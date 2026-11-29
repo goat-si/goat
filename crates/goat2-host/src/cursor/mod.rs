@@ -3,9 +3,13 @@
 //! `AgentCursorSnapshot` it is sent, with `packages/agent-cursor`. A cell script can ask for a host
 //! call but can never publish cursor state (v1 `apps/server/src/cua/ScreenCursorPhases.ts:16`).
 
+pub mod hub;
 pub mod phases;
+pub mod relay;
 
+pub use hub::CursorHub;
 pub use phases::{
-    CallKey, CursorHideReason, CursorPhaseEvent, ScreenCursorPhases, ScreenTargetKind,
-    ScreenTargetRef,
+    CallKey, CursorHideReason, CursorPhaseEvent, CursorSink, CursorView, HostCallGuard,
+    ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef,
 };
+pub use relay::{CURSOR_FRAME_GAP, CursorFrame, CursorRelay};

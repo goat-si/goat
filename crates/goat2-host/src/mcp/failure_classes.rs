@@ -1,0 +1,338 @@
+//! v1 `FAILURE_CLASSES` (packages/contracts/src/agentSurface/envelope.ts @916b5ccc1b2, lifted
+//! verbatim with its comments), plus the reasons only GOAT 2's agent surface returns: what a
+//! failure proves about a keyed call (owner, gaps row E2-MCPKEYS: v1 `nothingRan` instead of
+//! the `retryable` stand-in).
+
+use crate::api::ErrorCode::{self, *};
+
+/// v1 `FailureClass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FailureClass {
+    pub code: ErrorCode,
+    /// The failure proves nothing ran, so even a write without a key may be repeated.
+    pub nothing_ran: bool,
+    /// Nothing ran and the caller can fix the cause, so the same key may run once it is fixed.
+    pub releases_key: bool,
+}
+
+/// v1 `c`: a failure that proves nothing about effects.
+pub(crate) const fn c(code: ErrorCode) -> FailureClass {
+    FailureClass {
+        code,
+        nothing_ran: false,
+        releases_key: false,
+    }
+}
+
+/// v1 `before`: refused before anything ran.
+const fn before(code: ErrorCode) -> FailureClass {
+    FailureClass {
+        code,
+        nothing_ran: true,
+        releases_key: false,
+    }
+}
+
+/// v1 `{ code, nothingRan: true, releasesKey: true }`.
+const fn fixable(code: ErrorCode) -> FailureClass {
+    FailureClass {
+        code,
+        nothing_ran: true,
+        releases_key: true,
+    }
+}
+
+/// The class of a failure literal (its reason), if known.
+pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
+    Some(match reason {
+        // OrchestratorMcpFailure
+        "capability_denied" => before(PermissionDenied),
+        "runtime_mode_escalation_denied" => before(PermissionDenied),
+        "interaction_mode_escalation_denied" => before(PermissionDenied),
+        "thread_credential_required" => before(Unauthenticated),
+        "task_not_found" => before(NotFound),
+        "thread_not_found" => before(NotFound),
+        "run_not_found" => before(NotFound),
+        "not_found" => before(NotFound),
+        "parent_not_active" => before(Conflict),
+        "task_not_cancellable" => before(Conflict),
+        "thread_not_sendable" => before(Conflict),
+        "thread_not_interruptible" => before(Conflict),
+        "not_home" => before(Conflict),
+        "conflict" => before(Conflict),
+        "provider_unavailable" => before(Unavailable),
+        // A launch refused because the provider's CLI is missing there; install it, then retry.
+        "provider_cli_missing" => fixable(FailedPrecondition),
+        "session_receipt_pending" => before(Unavailable),
+        "model_unavailable" => before(Unavailable),
+        // A routed call may have reached the remote before it stopped answering.
+        "host_unavailable" => c(Unavailable),
+        "host_pressure" => before(ResourceExhausted),
+        // A channel workstream's descendant budget is full; admission refused before any launch.
+        "capacity_exceeded" => before(ResourceExhausted),
+        // Placement admission (goat_thread_launch with placement). Only a refusal decided from the
+        // target's reservation row, or of a key it never admitted, proves nothing ran.
+        "placement_full" => before(ResourceExhausted),
+        "placement_cordoned" => before(Unavailable),
+        "placement_placer_bound" => before(ResourceExhausted),
+        "placement_future" => before(InvalidRequest),
+        "placement_invalid" => before(InvalidRequest),
+        "placement_no_message" => before(InvalidRequest),
+        "placement_off" => before(FailedPrecondition),
+        "placement_not_started" => before(FailedPrecondition),
+        "placement_expired" => c(UnknownOutcome),
+        "placement_conflicting" => c(UnknownOutcome),
+        "placement_pending" => c(UnknownOutcome),
+        "placement_attachment_unavailable" => c(UnknownOutcome),
+        "placement_store_unavailable" => c(UnknownOutcome),
+        // Automatic memory cleanup already ran; repeating fails until a person frees space.
+        "memory_store_full" => before(FailedPrecondition),
+        "invalid_request" => before(InvalidRequest),
+        "target_required" => before(InvalidRequest),
+        "orchestration_error" => c(Internal),
+        // The MCP layer refused the arguments before the tool ran.
+        "invalid_params" => before(InvalidRequest),
+        // SSH dispatch (OrchestratorMcpFailure reason)
+        "ssh_failed" => c(Unavailable),
+        // Classified by remoteCode when the remote sent a known one.
+        "remote_refused" => c(FailedPrecondition),
+        "remote_outdated" => before(FailedPrecondition),
+        "caller_changed" => before(Conflict),
+        "duplicate_task" => before(Conflict),
+        // The discard kept ownership and skips an absent file, so repeating it is safe.
+        "attachment_remove_failed" => before(Unavailable),
+        // Linked hosts (OrchestratorMcpFailure reason)
+        "link_refused" => before(PermissionDenied),
+        // OpenCodex Child setup (ChildReadyFailureCode); remote_outdated, storage_failed and
+        // interrupted are classified elsewhere in this table.
+        "permission_denied" => before(PermissionDenied),
+        "destination_changed" => before(Conflict),
+        "stale_configuration" => before(Conflict),
+        "setup_approval_stale" => before(Conflict),
+        // Approval can be withdrawn while a step runs; the step's recorded progress stays.
+        "setup_approval_revoked" => c(PermissionDenied),
+        "purpose_expired" => before(Expired),
+        "proof_expired" => before(Expired),
+        "instance_changed" => before(Conflict),
+        "instance_busy" => before(Conflict),
+        "link_changed" => c(Conflict),
+        "probe_unsupported" => before(FailedPrecondition),
+        "ocx_unusable" => before(FailedPrecondition),
+        "platform_unsupported" => before(FailedPrecondition),
+        "route_unverified" => c(FailedPrecondition),
+        "attribution_unproven" => c(FailedPrecondition),
+        "installation_failed" => c(Internal),
+        "catalog_sync_failed" => c(Unavailable),
+        "startup_failed" => c(Unavailable),
+        "unreachable" => c(Unavailable),
+        // The probe's model request may have run and used Home's quota.
+        "probe_failed" => c(Unavailable),
+        "probe_timeout" => c(Timeout),
+        "phase_timeout" => c(Timeout),
+        // Cloud machines (CloudMachineErrorReason)
+        "not_configured" => before(FailedPrecondition),
+        "invalid_key" => before(Unauthenticated),
+        "scope_denied" => before(PermissionDenied),
+        "billing_required" => before(FailedPrecondition),
+        "limit_reached" => before(ResourceExhausted),
+        "snapshot_expired" => before(Expired),
+        "stopped" => before(FailedPrecondition),
+        "not_ready" => before(FailedPrecondition),
+        "readiness_timeout" => c(Timeout),
+        "ssh_config_failed" => c(Internal),
+        "ssh_config_overridden" => c(FailedPrecondition),
+        "forget_refused" => before(FailedPrecondition),
+        "protocol_error" => c(Internal),
+        "transport_error" => c(Unavailable),
+        "storage_failed" => c(Internal),
+        // Handoffs (HandoffErrorReason) and provider host sync (ProviderHostSyncErrorCode)
+        "expired" => before(Expired),
+        // Operations (OperationErrorReason): not_found and expired are classified above.
+        "not_cancellable" => before(FailedPrecondition),
+        "unavailable" => c(Unavailable),
+        "denied" => before(PermissionDenied),
+        "start_failed" => c(Internal),
+        // SecretRequestError
+        "load_failed" => c(Internal),
+        "already_answered" => before(Conflict),
+        "agent_stopped" => before(Cancelled),
+        "store_failed" => c(Internal),
+        "record_failed" => c(Internal),
+        "invalid_ref" => before(InvalidRequest),
+        "read_failed" => c(Internal),
+        "ref_unavailable" => before(NotFound),
+        "ref_expired" => before(Expired),
+        "consume_failed" => c(Internal),
+        // SSH hosts (SshHostErrorCode)
+        "host_unknown" => before(NotFound),
+        "host_unreachable" => c(Unavailable),
+        "alias_conflict" => before(Conflict),
+        "unsupported" => before(FailedPrecondition),
+        "declined" => before(Cancelled),
+        "cancelled" => c(Cancelled),
+        "operation_failed" => c(Internal),
+        // SSH workspace handoff (SshWorkspaceCode)
+        "invalid_target" => before(InvalidRequest),
+        "project_not_found" => before(NotFound),
+        "thread_project_mismatch" => before(InvalidRequest),
+        "thread_busy" => before(Conflict),
+        "caller_not_authorized" => before(PermissionDenied),
+        "thread_worktree_invalid" => before(FailedPrecondition),
+        "not_git_repository" => before(FailedPrecondition),
+        "project_not_repo_root" => before(FailedPrecondition),
+        "project_read_failed" => c(Internal),
+        "remote_unsupported" => before(FailedPrecondition),
+        "environment_mismatch" => before(FailedPrecondition),
+        "invalid_remote_response" => c(Internal),
+        "snapshot_failed" => c(Internal),
+        "unsupported_snapshot" => before(FailedPrecondition),
+        "head_changed" => before(Conflict),
+        "secret_candidate" => before(FailedPrecondition),
+        "foreign_path" => before(InvalidRequest),
+        "remote_init_failed" => c(Internal),
+        "push_failed" => c(Internal),
+        "push_ref_conflict" => c(Conflict),
+        "push_oid_mismatch" => c(Conflict),
+        "launch_refused" => before(FailedPrecondition),
+        // The thread may have started; the error's message names the read that settles it.
+        "launch_uncertain" => c(UnknownOutcome),
+        // clientRequestId reservations (docs/internals/agent-surface.md#idempotency); nothing runs.
+        "in_progress" => before(Conflict),
+        "idempotency_mismatch" => before(Conflict),
+        // The first call started and never recorded an outcome; details.reconcile names the read.
+        "outcome_unknown" => c(UnknownOutcome),
+        "invalid_branch" => before(InvalidRequest),
+        "source_not_found" => before(NotFound),
+        "source_ambiguous" => before(InvalidRequest),
+        "fetch_failed" => c(Unavailable),
+        // Worktrees (WorktreeMcpFailure)
+        "already_in_worktree" => before(Conflict),
+        "handoff_in_progress" => before(Conflict),
+        // Fleet rescheduling refusals
+        "no_capacity" => before(ResourceExhausted),
+        "host_still_answers" => before(FailedPrecondition),
+        "budget" => before(ResourceExhausted),
+        "no_resume_point" => before(FailedPrecondition),
+        "unsupported_remote" => before(FailedPrecondition),
+        "not_allowed" => before(PermissionDenied),
+        // Computer use refusals
+        "disabled" => before(FailedPrecondition),
+        "held" => before(Conflict),
+        "not_unattended" => before(FailedPrecondition),
+        // The host cannot detect private fields or human input.
+        "detection_unsupported" => before(FailedPrecondition),
+        // Required desktop permissions are missing.
+        "not_granted" => before(FailedPrecondition),
+        "unknown_app" => before(InvalidRequest),
+        "app_not_allowed" => before(PermissionDenied),
+        // A newer, different request from the same thread replaced this one before anyone answered.
+        "superseded" => before(Cancelled),
+        // Browser preview control (PreviewAutomationControlReason)
+        "agentMismatch" => before(Conflict),
+        "humanControl" => before(Conflict),
+        "blocked_url" => before(PermissionDenied),
+        // A password or passkey field has focus; control returns when it loses focus.
+        "privateMode" => before(Conflict),
+        "tabRequired" => before(InvalidRequest),
+        "closed" => before(NotFound),
+        "interrupted" => c(Cancelled),
+        "dialogPending" => before(FailedPrecondition),
+        "tabLimit" => before(ResourceExhausted),
+        "PreviewAutomationUnavailableError" => before(PermissionDenied),
+        "McpCapabilityUnavailableError" => before(PermissionDenied),
+        "PreviewAutomationNoAvailableHostError" => before(Unavailable),
+        "PreviewAutomationUnsupportedClientError" => before(FailedPrecondition),
+        "PreviewAutomationTabNotFoundError" => before(NotFound),
+        "PreviewAutomationTimeoutError" => c(Timeout),
+        "PreviewAutomationExecutionError" => c(Internal),
+        "scope_not_found" => before(NotFound),
+        "scope_ambiguous" => before(InvalidRequest),
+        "stale_ref" => before(FailedPrecondition),
+        "revision_required" => before(InvalidRequest),
+        "pageChanged" => before(Conflict),
+        "output_limit" => before(ResourceExhausted),
+        "render_cut" => before(ResourceExhausted),
+        "PreviewAutomationInvalidSelectorError" => before(InvalidRequest),
+        "PreviewAutomationTargetNotEditableError" => before(InvalidRequest),
+        "PreviewAutomationResultTooLargeError" => c(ResourceExhausted),
+        "PreviewAutomationClientDisconnectedError" => c(Unavailable),
+        "PreviewAutomationRequestQueueClosedError" => before(Unavailable),
+        "PreviewAutomationRemoteUnavailableError" => c(Unavailable),
+        "PreviewAutomationMalformedResponseError" => c(Internal),
+        "PreviewAutomationRecordingTransferError" => c(Internal),
+        "PreviewAutomationRecordingDesktopUpdateRequiredError" => before(FailedPrecondition),
+        "PreviewAutomationRecordingTooLargeError" => c(ResourceExhausted),
+        "PreviewAutomationRecordingDeadlineExpiredError" => c(Timeout),
+        "DeviceToolUnavailableError" => before(FailedPrecondition),
+        "DeviceHostUnavailableError" => before(Unavailable),
+        "DevicePlatformUnavailableError" => before(FailedPrecondition),
+        "DeviceNotFoundError" => before(NotFound),
+        "disk_space" => c(ResourceExhausted),
+        "timeout" => c(Timeout),
+        "launch_failed" => c(Internal),
+        "helper_missing" => before(FailedPrecondition),
+        "command_failed" => c(Internal),
+        "invalid_payload" => c(Internal),
+        "request_failed" => c(Internal),
+        "settings_failed" => c(Internal),
+        "hub_rejected" => c(Internal),
+        // PullRequestUnavailableError: the host's CLI is missing or signed out; fix the host, then retry.
+        "cli-missing" => fixable(FailedPrecondition),
+        "cli-unauthenticated" => fixable(Unauthenticated),
+        "provider-unsupported" => before(FailedPrecondition),
+        "PullRequestUrlInvalidError" => before(InvalidRequest),
+        "PullRequestTargetIncompleteError" => before(InvalidRequest),
+        "PullRequestHostRequiredError" => before(InvalidRequest),
+        "PullRequestUrlUnavailableError" => before(InvalidRequest),
+        "PullRequestThreadRequiredError" => before(InvalidRequest),
+        "PullRequestThreadNotFoundError" => before(NotFound),
+        "PullRequestProjectNotFoundError" => before(NotFound),
+        "PullRequestRepositoryAmbiguousError" => before(InvalidRequest),
+        "PullRequestRepositoryInvalidError" => before(InvalidRequest),
+        "PullRequestReadTooLargeError" => before(InvalidRequest),
+        "PullRequestNotOpenError" => before(FailedPrecondition),
+        "PullRequestWatchFromSubagentError" => before(FailedPrecondition),
+        "PullRequestLinkFailedError" => c(Internal),
+        "PullRequestUnlinkFailedError" => c(Internal),
+        "PullRequestListFailedError" => c(Internal),
+        "PullRequestWatchFailedError" => c(Internal),
+        "PullRequestGuideFailedError" => c(Internal),
+        "PullRequestReadFailedError" => c(Unavailable),
+        "PullRequestWriteFailedError" => c(UnknownOutcome),
+        "PullRequestWriteRefusedError" => before(FailedPrecondition),
+        // ---- GOAT 2's own reasons (not in v1), classified at their raise sites.
+        // The generic internal failure (mcp_ops.rs internal()): proves nothing about effects.
+        "internal" => c(Internal),
+        // thread.start: refused before the child is created (mcp_ops.rs thread_start). On a
+        // retry that repairs an earlier attempt, a missing `child.started` may be appended
+        // first; that repair is idempotent and a later retry finds it done (as v1
+        // capacity_exceeded: admission refused before any launch).
+        // Also releases the key, matching lane E command dedupe (goat2_host_dedupe_transient):
+        // a keyed MCP retry and a command retry behave the same.
+        "child_budget" => fixable(ResourceExhausted),
+        // thread.start from a worker thread: the first check.
+        "depth_limit" => before(PermissionDenied),
+        // report_result from a thread that is not a worker: the first check.
+        "not_a_worker" => before(FailedPrecondition),
+        "worker_only" => before(PermissionDenied),
+        // A child-addressed call on someone else's thread: refused when the card is read.
+        "not_your_child" => before(PermissionDenied),
+        // Caller resolution (mcp_ops.rs caller): before any tool runs.
+        "no_active_run" => before(FailedPrecondition),
+        "stale_host_generation" => before(Unauthenticated),
+        "stale_process_generation" => before(Unauthenticated),
+        // Argument checks before dispatch.
+        "unknown_path" => before(InvalidRequest),
+        "payload_too_large" => before(InvalidRequest),
+        "model_provider" => before(InvalidRequest),
+        // request.notify of a kind already sent this run: nothing is sent again.
+        "already_sent" => before(Conflict),
+        // thread.organize settle on a run the actor no longer knows: nothing armed.
+        "run_not_active" => before(FailedPrecondition),
+        // The thread log could not be read to check the key, so nothing was written.
+        "log_unreadable" => before(Unavailable),
+        // thread.wait (a read) passed its 60 s bound.
+        "wait_timeout" => before(Timeout),
+        _ => return None,
+    })
+}

@@ -34,7 +34,7 @@
       "visible": true,
       "opacity": 1,
       "holdMs": 700,
-      "ripple": { "diameterPx": 16, "color": "rgba(13,13,13,0.25)", "fromScale": 0.6, "toScale": 2.2, "durationMs": 600, "easing": "ease-out" }
+      "ripple": { "diameterPx": 16, "color": "rgba(13,13,13,0.25)", "fromScale": 0.6, "toScale": 2.2, "durationMs": 600, "easing": "cubic-bezier(0, 0, 0.58, 1)" }
     },
     "thinking": {
       "visible": true,

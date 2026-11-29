@@ -10,24 +10,26 @@ use ts_rs::TS;
 
 use crate::ids::{BotId, RequestId, ThreadId};
 
-/// v1 `GoatBotAlerts`: which events reach the person.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum GoatBotAlerts {
-    NeedsYou,
-    NeedsYouAndResults,
-    Off,
+crate::open_enum! {
+    /// v1 `GoatBotAlerts`: which events reach the person. Persisted in the host's settings.json,
+    /// so open (step 3h-1); commands take
+    /// [GoatBotAlertsKnown].
+    pub enum GoatBotAlerts => GoatBotAlertsKnown {
+        NeedsYou => "needs_you",
+        NeedsYouAndResults => "needs_you_and_results",
+        Off => "off",
+    }
 }
 
-/// v1 `ChannelAttentionKind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelAttentionKind {
-    Question,
-    Approval,
-    SignIn,
-    Failed,
-    Finished,
+crate::open_enum! {
+    /// v1 `ChannelAttentionKind`. Persisted with the host's attention events, so open (step 3h-1).
+    pub enum ChannelAttentionKind => ChannelAttentionKindKnown {
+        Question => "question",
+        Approval => "approval",
+        SignIn => "sign_in",
+        Failed => "failed",
+        Finished => "finished",
+    }
 }
 
 /// v1 `ChannelAttentionRequest.kind`: an engine request, or a durable approval handoff.

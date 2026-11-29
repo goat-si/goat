@@ -1,0 +1,1042 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "ChildCounts": {
+      "description": "Child counts for a parent card.",
+      "properties": {
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "total"
+      ],
+      "type": "object"
+    },
+    "EngineConfig": {
+      "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "modelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "runtimeMode": {
+          "$ref": "#/$defs/RuntimeMode"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "modelSelection",
+        "runtimeMode",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "EngineDriver": {
+      "description": "The provider behind an engine, as v1 `ProviderDriverKind` values (goat\n`apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the\ntransport, so moving a provider between driver crates never changes persisted lines. Registry\nagents are `acpRegistry` plus the agent id. Cloud kinds are Part 3.\n\nWire: `\"codex\"`, `\"claudeAgent\"`, `\"grok\"`, ..., `{\"acpRegistry\": {\"agentId\": \"kimi\"}}`.",
+      "oneOf": [
+        {
+          "enum": [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "fx",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "muse",
+            "pi",
+            "omo"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acpRegistry": {
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agentId"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acpRegistry"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EngineRef": {
+      "description": "Last seen engine session pointer (Codex threadId). Not the thread's identity.",
+      "properties": {
+        "driver": {
+          "$ref": "#/$defs/EngineDriver"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "driver",
+        "id"
+      ],
+      "type": "object"
+    },
+    "Epoch": {
+      "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
+      "type": "string"
+    },
+    "FenceReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "log_write_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FollowUpMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "steer",
+            "followup",
+            "collect"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForkedFrom": {
+      "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
+      "properties": {
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "runId"
+      ],
+      "type": "object"
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "ItemId": {
+      "description": "A finished item inside a run (TurnItem id).",
+      "type": "string"
+    },
+    "LatestRunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "stopped_by_person",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MeshCacheEntry": {
+      "additionalProperties": true,
+      "description": "One cached machine and its last card and observation time.",
+      "properties": {
+        "lastCard": {
+          "$ref": "#/$defs/ThreadCard"
+        },
+        "lastSeenAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "type": "object"
+    },
+    "ModelSelection": {
+      "description": "v1 `ModelSelection`: provider instance, model and model options.",
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ProviderOptionSelection"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "NeedsYou": {
+      "description": "The open human request summarised on the card.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/RequestKind"
+        },
+        "summary": {
+          "description": "At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "ParentRef": {
+      "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).",
+      "properties": {
+        "byItemId": {
+          "$ref": "#/$defs/ItemId",
+          "description": "The parent's tool-call item that started this child."
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "byItemId"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ProviderOptionSelection": {
+      "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProviderOptionSelectionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionSelectionValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "RequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval",
+            "question",
+            "signin",
+            "resend",
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SettledOverride": {
+      "anyOf": [
+        {
+          "enum": [
+            "settled",
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadCard": {
+      "description": "One row per thread. Every text field is bounded.",
+      "properties": {
+        "appliedSeq": {
+          "description": "Last `goat.jsonl` seq folded into this card, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "archivedAt": {
+          "description": "v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.\nArchived cards stay in the index.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoSettleDisabledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cardSeq": {
+          "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "children": {
+          "$ref": "#/$defs/ChildCounts"
+        },
+        "contextUsage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadTokenUsageSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last finished run's token usage (v1 provider thread `contextUsage`), folded from\n`run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a\nrun arrive as the non-stored `thread_usage` frame."
+        },
+        "engine": {
+          "$ref": "#/$defs/EngineConfig"
+        },
+        "engineRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "Generation of this thread's `goat.jsonl`."
+        },
+        "fenced": {
+          "$ref": "#/$defs/ThreadFence",
+          "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). This field is the contract for the host and the UI; at this version\nthe host doesn't publish it yet (lane E wires it to the thread actor's fence after a\nfailed log write), so clients don't receive it today.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
+        },
+        "followUpMode": {
+          "$ref": "#/$defs/FollowUpMode"
+        },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ThreadKind"
+        },
+        "lastActivityAt": {
+          "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer\nfires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestAnswerExcerpt": {
+          "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
+          "type": "string"
+        },
+        "latestRunCompletedAt": {
+          "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestRunOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LatestRunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent on old cached cards or before a run finishes; absent means unknown."
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
+        },
+        "needsYou": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NeedsYou"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "needsYouAt": {
+          "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openAsks": {
+          "description": "Open requests that need a person (`fold.openRequests` except kind `resend`), folded by the\nstore. Omitted when 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "openResends": {
+          "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParentRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pinOrderKey": {
+          "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinnedAt": {
+          "description": "v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed\n{pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Card index column for lookups by project."
+        },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sideChatOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The main thread for a side chat (v1 `sideChatOf`)."
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadStatus"
+        },
+        "title": {
+          "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unread": {
+          "description": "Derived by the host when it serves a card: the thread's last item not from the person is\nnewer than the `lastReadSeq` that `mark_read` keeps in `~/.goat2/ui-state.json`. Read state\nis UI state, not thread history (PRD model.md, storage.md): the store never sets it, so it\nis never written to `card.json` or `goat.jsonl` and is not part of the frozen format.\nOmitted when false.",
+          "type": "boolean"
+        },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "engine",
+        "status",
+        "latestAnswerExcerpt",
+        "children",
+        "followUpMode",
+        "updatedAt",
+        "epoch",
+        "appliedSeq",
+        "cardSeq"
+      ],
+      "type": "object"
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadFence": {
+      "description": "In-memory thread write fence.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "reason": {
+          "$ref": "#/$defs/FenceReason"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "ThreadKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot",
+            "worker",
+            "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "queued",
+            "running",
+            "needs_you",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadTokenUsageSnapshot": {
+      "properties": {
+        "autoCompactThreshold": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cachedInputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compactsAutomatically": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsageCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastCachedInputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastInputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastOutputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastReasoningOutputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastUsedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasoningOutputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolUses": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalProcessedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "usedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "usedTokens"
+      ],
+      "type": "object"
+    },
+    "ThreadWorkspace": {
+      "description": "Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        "note": {
+          "$ref": "#/$defs/WorkspaceNote",
+          "description": "Optional display context for an explicit worktree path (GOAT 2)."
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreePreparation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "preparation"
+      ],
+      "type": "object"
+    },
+    "TitleSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "person",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "TokenUsageCost": {
+      "properties": {
+        "amount": {
+          "format": "double",
+          "type": "number"
+        },
+        "currency": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[^\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:[\\s\\S]*[^\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "type": "object"
+    },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
+    },
+    "WorktreePreparation": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "preparing",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Disk-only mesh cache. A forwarding host can show these last-known cards before reconnecting;\nit is never embedded in a frame. Unknown fields are retained when rewritten.",
+  "properties": {
+    "machines": {
+      "items": {
+        "$ref": "#/$defs/MeshCacheEntry"
+      },
+      "maxItems": 1000,
+      "type": "array"
+    }
+  },
+  "required": [
+    "machines"
+  ],
+  "title": "MeshCache",
+  "type": "object"
+}

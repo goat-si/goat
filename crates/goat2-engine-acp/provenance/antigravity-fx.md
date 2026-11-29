@@ -32,6 +32,11 @@ Slice `antigravity-fx` of lane P2-B. One row per GOAT 2 file; line ranges are v1
 | tests/antigravity.rs | apps/server/src/orchestration-v2/Adapters/AntigravityModePolicy.test.ts, AntigravitySteering.test.ts; apps/server/src/provider/acp/AntigravityAcpSupport.test.ts, AntigravityProtocol.test.ts, AntigravityClientFiles.test.ts (behaviours, not code) | written new against the fake agent; the sign-in link tests also check the link is in no event other than `AuthRequired`; the subagent test reads the failed output from the `subagent` item (v1 adapter.ts:1999-2008) |
 | tests/fx.rs | packages/provider-fx/src/server/acpSupport.ts, adapter.ts (behaviours) | written new against the fake agent; the subagent test reads task and clipped reply from the `subagent` item, a `run` call has no title (v1 `emitSubagent` keeps `update.title`) |
 | tests/probe_status.rs (Antigravity and fx factories) | - | adapted: `Fx::default()` and `Antigravity { auth: AntigravityAuthConfig { .. } }`; the Gemini API key case launches with a synthetic key, since the flavor refuses to start without one |
+| src/agents/antigravity_account.rs (`AntigravityAccounts`, `build_models`) | apps/server/src/provider/AntigravityProvider.ts (73-95 `thinkingCapabilities`/`mergeLiveThinkingConfig`, 97-162 `sessionModelSlug`/`buildAntigravityModelsFromSession`, 288-307 `observeThinkingLevels`, 499-560 `onSessionStarted`, 574-597 `onConfigOptionsUpdated`, 651-698 `markSignedOut`/`clearAccountMetadata`, 760 `onAuthRequired`); acp/AntigravityAcpSupport.ts (274-279 `antigravityThinkingConfig`) | ported-to-Rust: the session-fed account state per profile (in memory, the host's life, as v1's draft); usage limits, slash commands, skills, runtime modes and the catalog probe (`refreshModels`) not carried |
+| src/flavor.rs (`session_started`, `config_options_updated`, `sign_in_required`, `observed_account`, `ObservedAccount`), src/engine.rs (the calls after session setup, on `config_option_update`, in `auth_required`), src/agents/antigravity.rs (the hooks, `accounts` shared by `with_home`) | apps/server/src/provider/Drivers/AntigravityDriver.ts (436-456 the runtime's `onSessionStarted`/`onSessionEvent`/`onAuthRequired` wiring); orchestration-v2/Adapters/AntigravityAdapterV2.ts (`onSessionStarted`, `onSessionEvent`) | adapted: v1's driver callbacks as flavor hooks |
+| src/agents/antigravity_account.rs (`CatalogCheck`, `begin_catalog`/`request_catalog`/`end_catalog`, `on_change`, `sign_ins`) | apps/server/src/provider/Drivers/AntigravityDriver.ts (827-875 `refreshModels`); AntigravityProvider.ts (263 "Checking Antigravity availability."); ws.ts (2191-2216, `refreshModels` on refresh) | adapted: the catalog check is started by the probe in the background, once per profile, retried 5 minutes after a failure; a refresh with `refreshModels` starts it again at once, or queues one more behind a running check; the host hears the row changed |
+| src/agents/antigravity_sign_in.rs, src/sign_in.rs (`FlowHandle::ask_code`, `verifying_with`), src/engine.rs (`setup`, `auth_*` for Antigravity) | apps/server/src/provider/AntigravityAuth.ts (336-434 runSignIn and the code-login link, 553-583 respond, 676-690 interaction, messages); Drivers/AntigravityDriver.ts (508-603 codeLogin, 648-659 onAuthenticated -> publishCatalog, 721 authMethods) | ported-to-Rust for the agy CLI's code login; a harness runtime is refused with a fixed message |
+| src/bin/mock_flavors/antigravity_fx.rs (`GOAT_ACP_ANTIGRAVITY_LOGIN_STATE`, `--login`) | apps/server/scripts/acp-mock-agent.ts (scenario style) | GOAT 2 addition |
 
 ## Not carried (v1 has it, GOAT 2 does not yet)
 
@@ -48,6 +53,20 @@ location (`AntigravityEditLocation.ts`), the picked `_t3/session-mode` under the
 ceiling, the browser-suppression preflight and user skill/rule linking (Node helper), `agy acp --login`
 code login (helpers `parse_authorization_url(Code)` and `login_response` are ported), installation
 resolution and updates.
+
+Antigravity provider status: the sign-in of a runtime with a harness (`agy_acp_server`: ACP
+`authenticate`, GOAT's browser helper, loopback callback forwarding, AntigravityAuth.ts `complete`),
+sign-out from settings (`logout`), managed release installs and updates (lane P2-U), the
+withdrawn-version check of the model manifest, usage limits (antigravityUsageLimits.ts: quota
+windows, not a model list), and the per-model thinking-level reads of `publishCatalog`. The
+catalog check runs once per profile when the probe knows nothing about the account, and again on
+each provider refresh with `refreshModels` (v1 ws.ts:2191-2216 calling AntigravityDriver.ts:827-875
+`refreshModels`): the host passes it as `ProbeOptions::refresh_models` and the probe starts a new
+check even after a finished, failed or signed-out one, or queues exactly one more behind a running
+check (`AntigravityAccounts::request_catalog`, `tests/antigravity_refresh.rs`). Each running check
+holds a `CatalogClaim`; a sign-in's check takes the claim over (`recheck`) and keeps a queued
+refresh, so the older check's end neither marks it done nor takes that refresh. The per-profile
+bound evicts only a profile whose check is not running.
 
 fx: replay
 fixtures (`record-fx-acp-replay-fixture.ts`) belong to P2-D; probes (`status.ts`) belong to the probe slice.

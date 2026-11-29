@@ -1717,3 +1717,51 @@ test("conflicting streamed terminal text fails and closes the owning session", a
     } finally { await session.shutdown(); }
   }
 });
+
+test("a delivered steer is reported completed as soon as the stream shows it, ahead of buffered recovery", async () => {
+  const fake = scriptedRuntime(); const events: EngineEvent[] = []; const finished = Promise.withResolvers<void>();
+  const host = { ...hostFor(events), emit(event: EngineEvent) { events.push(event); if (event.type === "turn_finished") finished.resolve(); } };
+  const session = await OpenCode2Session.fromRuntime(fake.runtime, params, host, async () => {});
+  try {
+    const turn = await session.startTurn(input("i", "hold"), settings); assert.equal(turn.status, "accepted"); if (turn.status !== "accepted") throw new Error("not admitted"); await tick();
+    fake.emit("session.execution.started", { sessionID: session.engineRef }); await tick();
+    assert.equal((await session.steer(turn.turnId, input("s", "steer"))).status, "accepted"); await tick();
+    const [prompt, steer] = fake.calls.filter((call) => call.method === "session.prompt").map((call) => call.input as { id: string });
+    if (!prompt || !steer) throw new Error("prompts not sent");
+    fake.setHistory([{ id: "idle", type: "idle", outcome: "succeeded", time: { created: 3 } }, { id: steer.id, type: "user", text: "steer", time: { created: 2 } }, { id: prompt.id, type: "user", text: "hold", time: { created: 1 } }]);
+    const history = fake.holdHistory(); fake.breakStream(); await history.reached;
+    // OpenCode has the steer in its history now; a helper dying before recovery ends must not
+    // leave it to the driver's unread-steer ledger, which would report it cancelled.
+    fake.emit("session.inbox.delivered", { sessionID: session.engineRef, inboxID: steer.id }); await tick();
+    assert.deepEqual(events.flatMap((event) => event.type === "steer_updated" ? [[event.inputIds, event.status.type]] : []), [[["s"], "completed"]]);
+    history.release(); await finished.promise;
+    assert.equal(events.filter((event) => event.type === "steer_updated").length, 1);
+    // The delivered steer is not taken back from the inbox before the next turn.
+    assert.equal((await session.startTurn(input("j", "next"), settings)).status, "accepted");
+    assert.equal(fake.calls.filter((call) => call.method === "session.inbox.cancel").length, 0);
+  } finally { await session.shutdown(); }
+});
+
+// Clear provider failures reach the app as a short safe message (never OpenCode's raw text).
+for (const [name, error, kind, pattern, auth] of [
+  ["rejected key", { type: "provider.unknown", status: 401, message: "Incorrect API key provided: sk-proj-SECRET123" }, "provider_error", /sign-in required/, true],
+  ["expired key", { type: "provider.unknown", message: "Your API key has expired: sk-proj-SECRET123" }, "provider_error", /sign-in required/, true],
+  ["billing", { type: "provider.unknown", status: 402, message: "Insufficient credits for sk-proj-SECRET123" }, "provider_error", /billing or credits/, false],
+  ["quota", { type: "provider.quota", message: "quota for sk-proj-SECRET123" }, "usage_limit", /usage limit reached/, false],
+  ["model not found", { type: "provider.unknown", status: 404, message: "model not found: SECRET123-model" }, "provider_error", /model was not found/, false],
+] as const) {
+  test(`OpenCode 2 ${name} failure is classified without raw provider text`, async () => {
+    const fake = scriptedRuntime(); const events: EngineEvent[] = []; const session = await OpenCode2Session.fromRuntime(fake.runtime, params, hostFor(events));
+    try {
+      const turn = await session.startTurn(input("i", "hold"), settings); assert.equal(turn.status, "accepted"); await tick();
+      fake.emit("session.execution.started", { sessionID: session.engineRef }); await tick();
+      fake.emit("session.execution.failed", { sessionID: session.engineRef, error }); await tick(); await tick();
+      const end = events.find((event) => event.type === "turn_finished");
+      assert.ok(end?.type === "turn_finished" && end.outcome.type === "failed" && pattern.test(end.outcome.reason), JSON.stringify(end));
+      const failure = events.find((event) => event.type === "item_completed" && event.item.type === "error");
+      assert.ok(failure?.type === "item_completed" && failure.item.type === "error" && failure.item.failure.class === kind && pattern.test(failure.item.failure.message), JSON.stringify(failure));
+      assert.equal(events.some((event) => event.type === "auth_required"), auth);
+      assert.doesNotMatch(JSON.stringify(events), /SECRET123/);
+    } finally { await session.shutdown(); }
+  });
+}

@@ -1,0 +1,233 @@
+// Types the desktop browser needs from GOAT v1 @goat/contracts @ 916b5ccc1b2, copied as plain TypeScript
+// (apps/desktop has no Effect/Schema; lane P3-B plan D3):
+// - packages/contracts/src/ipc.ts:656-736 (DesktopPreviewNavStatus, DesktopPreviewColorScheme,
+//   FAVICON_DATA_URL_MAX_LENGTH, DesktopPreviewFavicon, DesktopPreviewTabState, DesktopPreviewOpenLinkEvent,
+//   DesktopPreviewWebviewConfig), :1027-1031 (DesktopPreviewTabDefaults), :1256-1325 (DesktopPreviewBridge subset)
+// - packages/contracts/src/keybindings.ts:4,8,184-198 (KeybindingShortcut, PreviewForwardedShortcut, limits)
+// - packages/contracts/src/previewAutomationSnapshot.ts:93-99 (PreviewAutomationLoadError)
+// - slice 2a: packages/contracts/src/ipc.ts:813-820 (DesktopPreviewScreenshotArtifact), :1074-1076
+//   (DesktopPreviewArtifactInputSchema: a trimmed, non-empty path), :1301-1305 (captureScreenshot, revealArtifact,
+//   copyArtifactToClipboard); packages/contracts/src/previewCapture.ts:1-33 (PreviewCaptureFailure, its encoded
+//   shape and messages)
+// - slice 2b: packages/contracts/src/ipc.ts:707-728 (DesktopPreviewRecordingInput and its event), :794-801
+//   (DesktopPreviewRecordingArtifact), :1078-1082 (the save payload rules, in preview/ipc.ts), :1255
+//   (DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER), :1310-1319 (recording bridge without onFrame: v1's desktop path
+//   records through getDisplayMedia, so no frame fan-out has a caller)
+// GOAT 2 differences (shared contract with the web half, 2026-11-29): no serverTab (no server relay yet),
+// pictureInPicture is always false (no picture-in-picture: PRD decision 2026-11-29), getPreviewConfig has no
+// preloadUrl (main forces the guest preload in will-attach-webview), PreviewForwardedShortcut.command is any
+// string (v1 checked it against its own command list; GOAT 2's web decides its commands). PreviewCaptureFailure
+// has one more reason, "redaction-refused" (GOAT 2: a screenshot is refused when the page could not be checked for
+// secrets, lane P3-B plan 2a / PART3.md P3-B quality gates).
+// Recording (shared contract with the web half, 2026-11-29): two GOAT 2 additions, the "pointer-move" input (the
+// person's pointer in video pixels for the canvas compositor; GOAT 2 draws no cursor inside the page) and
+// recording.onPrivate (the page could not be verified as masked: the compositor draws a private frame).
+
+export type DesktopPreviewNavStatus =
+  | { kind: "Idle" }
+  | { kind: "Loading"; url: string; title: string }
+  | { kind: "Success"; url: string; title: string }
+  | {
+      kind: "LoadFailed";
+      url: string;
+      title: string;
+      code: number;
+      description: string;
+    };
+
+export type DesktopPreviewColorScheme = "system" | "light" | "dark";
+
+/**
+ * GOAT 2: the one persistent guest session (shared contract with the web half, 2026-11-29). main.ts refuses every
+ * other <webview> partition in will-attach-webview and installs the permission handlers on this one.
+ */
+export const GOAT2_BROWSER_PARTITION = "persist:goat2-browser";
+
+export const FAVICON_DATA_URL_MAX_LENGTH = 8192;
+
+export interface DesktopPreviewFavicon {
+  dataUrl: string;
+  pageUrl: string;
+  capturedAt: number;
+}
+
+export interface DesktopPreviewTabState {
+  tabId: string;
+  webContentsId: number | null;
+  navStatus: DesktopPreviewNavStatus;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  zoomFactor: number;
+  /** Always false in GOAT 2 (no picture-in-picture). */
+  pictureInPicture: boolean;
+  colorScheme: DesktopPreviewColorScheme;
+  audioMuted: boolean;
+  /** Chromium reports playback even when audioMuted is true. */
+  audible: boolean;
+  controller: "human" | "agent" | "none";
+  /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
+  capturing: boolean;
+  favicon?: DesktopPreviewFavicon;
+  updatedAt: string;
+}
+
+export interface DesktopPreviewOpenLinkEvent {
+  tabId: string;
+  url: string;
+  background: boolean;
+}
+
+export interface DesktopPreviewWebviewConfig {
+  partition: string;
+  webPreferences: string;
+}
+
+/** Apply zoom and color scheme at creation to avoid flashing browser defaults. */
+export interface DesktopPreviewTabDefaults {
+  readonly zoomFactor?: number | undefined;
+  readonly colorScheme?: DesktopPreviewColorScheme | undefined;
+}
+
+export const MAX_KEYBINDING_VALUE_LENGTH = 64;
+export const MAX_KEYBINDINGS_COUNT = 256;
+
+export interface KeybindingShortcut {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly modKey: boolean;
+}
+
+export interface PreviewForwardedShortcut {
+  readonly command: string;
+  readonly shortcut: KeybindingShortcut;
+}
+
+/** Why the tab shows the browser's error page instead of the page it tried to load. */
+export interface PreviewAutomationLoadError {
+  readonly url: string;
+  readonly code: number;
+  readonly description: string;
+}
+
+export interface DesktopPreviewScreenshotArtifact {
+  id: string;
+  tabId: string;
+  path: string;
+  mimeType: "image/png";
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export type PreviewCaptureFailureReason =
+  | "renderer-unavailable"
+  | "capture-unavailable"
+  | "capture-timeout"
+  | "recording-conflict"
+  | "capture-failed"
+  /** GOAT 2: the page could not be checked for secrets, so nothing was captured. */
+  | "redaction-refused";
+
+export type PreviewCaptureFailureStage = "screenshot" | "capture-page" | "recording-start";
+
+/** v1 PreviewCaptureFailureEncoded: a plain failure crosses IPC and contextBridge without an Error or stack. */
+export interface PreviewCaptureFailureEncoded {
+  readonly _tag: "PreviewCaptureFailure";
+  readonly reason: PreviewCaptureFailureReason;
+  readonly stage: PreviewCaptureFailureStage;
+}
+
+/** v1 PreviewCaptureFailure.message. */
+export const previewCaptureFailureMessage = (failure: PreviewCaptureFailureEncoded): string => {
+  switch (failure.reason) {
+    case "renderer-unavailable":
+      return "The preview renderer is unavailable. Reopen the preview tab before retrying.";
+    case "capture-unavailable":
+      return "The preview capture surface is unavailable. Present the target tab and check that the preview host is unlocked, its display is on and its window is restored before retrying.";
+    case "capture-timeout":
+      return `Preview capture timed out during ${failure.stage}. Check the preview host's lock, display and window state before retrying.`;
+    case "recording-conflict":
+      return "A recording capture is already starting, stopping or active. Wait for it to settle, or stop the active recording before retrying.";
+    case "capture-failed":
+      return `Preview capture failed during ${failure.stage}. Check the preview host and target tab before retrying.`;
+    case "redaction-refused":
+      return failure.stage === "recording-start"
+        ? "The page could not be checked for passwords and other secrets, so the recording did not start. Close DevTools for this tab and retry."
+        : "The page could not be checked for passwords and other secrets, so no screenshot was taken. Close DevTools for this tab and retry.";
+  }
+};
+
+/** window.goat2Desktop.preview: the slice-1 and 2a subset of v1 DesktopPreviewBridge, same names and shapes. */
+export interface DesktopPreviewBridge {
+  setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;
+  createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => Promise<void>;
+  closeTab: (tabId: string) => Promise<void>;
+  registerWebview: (tabId: string, guestId: number, reportDraw?: boolean) => Promise<void>;
+  navigate: (tabId: string, url: string) => Promise<void>;
+  goBack: (tabId: string) => Promise<void>;
+  goForward: (tabId: string) => Promise<void>;
+  refresh: (tabId: string) => Promise<void>;
+  stopLoading: (tabId: string) => Promise<void>;
+  zoomIn: (tabId: string) => Promise<void>;
+  zoomOut: (tabId: string) => Promise<void>;
+  resetZoom: (tabId: string) => Promise<void>;
+  setZoomFactor: (tabId: string, zoomFactor: number) => Promise<void>;
+  hardReload: (tabId: string) => Promise<void>;
+  setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
+  openDevTools: (tabId: string) => Promise<void>;
+  getPreviewConfig: (environmentId: string, profileId?: string) => Promise<DesktopPreviewWebviewConfig>;
+  onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
+  onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
+  captureScreenshot: (
+    tabId: string,
+  ) => Promise<DesktopPreviewScreenshotArtifact | PreviewCaptureFailureEncoded>;
+  revealArtifact: (path: string) => Promise<void>;
+  copyArtifactToClipboard: (path: string) => Promise<void>;
+  recording: {
+    startScreencast: (tabId: string) => Promise<void | PreviewCaptureFailureEncoded>;
+    stopScreencast: (tabId: string) => Promise<void>;
+    save: (tabId: string, mimeType: string, data: Uint8Array) => Promise<DesktopPreviewRecordingArtifact>;
+    onInput: (listener: (event: DesktopPreviewRecordingInputEvent) => void) => () => void;
+    /** GOAT 2: the tab's recording is private while its masks are not verified. */
+    onPrivate: (listener: (event: DesktopPreviewRecordingPrivateEvent) => void) => () => void;
+  };
+}
+
+export type DesktopPreviewRecordingInput =
+  | {
+      readonly type: "pointer";
+      readonly phase: "move" | "down" | "up" | "click";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | { readonly type: "key"; readonly label: string | null; readonly held: boolean; readonly width: number }
+  | { readonly type: "clear" }
+  /** GOAT 2: the person's pointer in video pixels (guest CSS px * zoom * screen scale), at most one per frame. */
+  | { readonly type: "pointer-move"; readonly x: number; readonly y: number };
+
+export interface DesktopPreviewRecordingInputEvent {
+  readonly tabId: string;
+  readonly input: DesktopPreviewRecordingInput;
+}
+
+/** GOAT 2 (recording.onPrivate). */
+export interface DesktopPreviewRecordingPrivateEvent {
+  readonly tabId: string;
+  readonly private: boolean;
+}
+
+export interface DesktopPreviewRecordingArtifact {
+  id: string;
+  tabId: string;
+  path: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+/** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */
+export const DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER = "__t3DesktopPreviewRecordingCapture";

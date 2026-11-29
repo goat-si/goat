@@ -41,6 +41,28 @@ GOAT v1 Nightly is a separate app with its own data (`~/.goat/desktop-nightly`);
   (jittered 1–30 s, 5 restarts per 10 min then pause; v1 `DesktopBackendRecoveryPolicy.ts`).
 - UI gets `{wsUrl, token}` from preload `window.goat2Host` and connects directly.
 
+## Attach, restart or replace a running host (lane R-L, owner rule 2026-11-29)
+
+The app looks at `<dataDir>/host.json` before it starts a host. Ownership proof is v1's: the host records the app
+that started it (one id per data dir, kept in the app's settings `userData/host-owner-id`; `GOAT2_APP_OWNER_ID` →
+`host.json` `ownerId`, `/health` `ownerId`, and its start in the
+owner log `<dataDir>/server-owner.log`, appended under the store lock). "Proven ours" = `host.json` owner `app` and
+ownerId = this app's id, the recorded pid alive with its recorded identity (start time + executable), the owner
+log's last line names that start (owner `app:<ownerId>`, instance, generation,
+pid, startedAt), and `/health` reports the same pid, instance, ownerId, startedAt, data dir and process group
+(pgid = pid; not provable on Windows yet). "Idle" = the host reports no busy thread, decided by the host itself
+(`POST /lifecycle/stop-if-idle`, under the lifecycle lock that also decides a detach).
+
+| Running host (from `host.json` + `/health`) | App start (slice 1) | "Restart GOAT Host…" (slice 1) | App start (slice 2, planned) |
+|---|---|---|---|
+| none, dead pid, or not answering as itself | start own host | (own host) restart it | same |
+| same version, any owner | attach | owned by this run: restart; attached: as the rows below | attach |
+| other version, service (`owner: service`, or detached) | attach, title "host update needed" | refused, says it runs as the background host | same as slice 1 |
+| other version, app-owned, not proven ours (another app's id, no owner record, pid/identity, owner log or `/health` mismatch, Windows) | attach, "host update needed" | refused, says why (`goat2-host stop --data-dir …`) | same as slice 1 |
+| other version, proven ours, idle | attach, "host update needed" | replace: host stops itself, its proven group is cleaned, app starts its own | replace automatically (v1, PRD /lifecycle) |
+| other version, proven ours, runs in flight | attach, "host update needed" | offers "Restart After They Finish" (title says so; cancellable); replaced once idle | attach; replace once idle |
+| older goat2-host record (no instance) | never attached or signalled; a start shows "blocked" naming it | refused (no owner record) | same |
+
 ## Window and build stamp (lane G, owner 2026-11-28)
 - `titleBarStyle: hiddenInset`, macOS buttons at x16 y13 (v1 `DesktopWindowAppearance.ts`), top bar 40px drawn by the UI as
   `-webkit-app-region: drag` (controls `no-drag`), traffic-light area x16..~84 left empty in the desktop build.
@@ -51,3 +73,7 @@ GOAT v1 Nightly is a separate app with its own data (`~/.goat/desktop-nightly`);
 
 - Part 2 (planned, P2-S): Cursor, OpenCode, Muse threads run one `apps/engine-helper` Node process per thread (own process group, nice +10), so a helper/SDK crash ends only that thread. Pi/OmO run one `--mode rpc` process per thread driven from Rust. Same shape as one Codex app-server per thread.
 - Part 2 (planned, P2-B): an ACP agent gets GOAT tools over HTTP MCP only if it advertises http AND its flavor prefers HTTP (v1 AcpSessionRuntime.ts:1475-1494); otherwise the driver spawns `goat2-acp-mcp-bridge` as the agent's stdio MCP server. No bridge available = session start fails (never toolless).
+
+## Built-in browser (P3-B, 2026-11-29)
+
+Electron main also runs the built-in browser manager (`apps/desktop/src/preview`: tab life, input, CDP control session) and one sandboxed guest renderer per open browser tab with the guest preload, on partition `persist:goat2-browser` (never the default session). Site permission prompts (camera/mic/location/clipboard) answer deny until the needs-you dock ask path exists; then they become dock asks.

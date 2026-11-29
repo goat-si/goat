@@ -15,6 +15,9 @@ merge lock script, fresh independent review PASS on the exact head, P0/P1 only b
 lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ownerSessionId> "[goat2_<lane> thread
 <id>] ..."` (owner id in `structure/50_lanes.md`).
 
+
+> **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
+
 ## Part 5 additions
 - **v1 pin `916b5ccc1b2`.** On `juns-macbook-pro`: `~/Developer/goat_v1_ref`. On `mac-studio` / `macbookpro2`:
   `~/Developer/goat` at that sha (`git -C ~/Developer/goat show 916b5ccc1b2:<path>`). Read with codemode, cite
@@ -68,6 +71,8 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - PRD: https://goat2.lidgeai.com/prd/part5/projects (`prd-src/part5/projects.md`).
 - v1: `apps/server/src/project/ProjectService.ts`, `orchestration-v2/ProjectStore.ts`, `ProjectSetupScriptRunner.ts`,
   `packages/contracts/src/goatProjectFile.ts`, `apps/web/src/projectScripts.ts`, `sidebarProjectGrouping.ts`.
+  (Lane F lifted `apps/web/src/sidebarProjectGrouping.ts`, `logicalProject.ts` and client-runtime `state/projectGrouping.ts`
+  verbatim for the thread sidebar's project filter, 2026-11-29; the web reads `subscribe_projects` via HostClient.watchProjects.)
 - Done: Part 5 done criterion 1 in host tests; Dev S2 (with P5-U).
 - Gate: C5.
 

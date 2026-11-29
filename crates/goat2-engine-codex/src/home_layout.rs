@@ -399,6 +399,11 @@ impl Redactor {
         self.needles.iter().any(|n| text.contains(n.as_str()))
     }
 
+    /// The private home's spellings (for the chunk-aware command-output redaction).
+    pub fn needles(&self) -> &[String] {
+        &self.needles
+    }
+
     /// A serde value (a TurnItem with its commands, paths, prompts and summaries) with the
     /// private home replaced in every string and object key. Untouched unless it names the home.
     pub fn value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, value: T) -> T {

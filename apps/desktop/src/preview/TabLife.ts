@@ -1,0 +1,787 @@
+// Preview tab life: GOAT v1 apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2, adapted to plain TypeScript (no
+// Effect; lane P3-B plan D1/D2). Same names, values and comments as v1 wherever the code is the same.
+// - PreviewNavStatus / PreviewTabState :167-196 (minus serverTab; pictureInPicture stays, always false),
+// - lifecycle locks and generations :340-344, :397-418, deliverEvent/emit/emitIfCurrent/update :576-637,
+// - assertTabZoom / assertTabAudioMuted / syncTabAudible / requireWebContents :639-709, tabIdForWebContents
+//   :735-740, detachListeners :938-951,
+// - attachListeners :953-1456 (nav sync, favicon capture, did-fail-load, audio, popups, window-open -> open-link)
+//   with the input listeners in Input.ts and without find-in-page, recording, passkeys and the server relay,
+// - createTab / closeTab :1491-1616, registerWebview :1618-1782, detachDestroyedWebContents :1784-1817,
+//   prepareWebview :1819-1854, navigate :1868-1922, withWebContents / goBack..hardReload :1924-1955,
+// - applyZoom :2218-2239, setAudioMuted :2345-2370, emitOpenLink :3268-3278.
+// v1 SynchronizedRef updates are synchronous Map swaps here (one JS turn is atomic); v1 tab lifecycle
+// semaphores are AsyncLocks. Server-tab (DesktopBrowserHost), picture-in-picture and pick/annotation branches are
+// left out (none exists in GOAT 2 yet); frame capture and recording live in Screencast.ts and Recording.ts, and this
+// file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
+import { AsyncLock } from "./asyncLock.ts";
+import type { ControlSessions } from "./ControlSession.ts";
+import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
+import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
+import type { GuestInput } from "./Input.ts";
+import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
+import {
+  attempt,
+  attemptPromise,
+  PreviewOperationError,
+  PreviewTabNotFoundError,
+  PreviewWebContentsNotFoundError,
+  PreviewWebviewNotInitializedError,
+} from "./ManagerErrors.ts";
+import { createPreviewPopupLifecycle, previewWindowOpenAction } from "./PopupLifecycle.ts";
+import type {
+  DesktopPreviewNavStatus,
+  DesktopPreviewOpenLinkEvent,
+  DesktopPreviewTabDefaults,
+  DesktopPreviewTabState,
+  PreviewAutomationLoadError,
+} from "./previewContracts.ts";
+import * as PreviewNavigation from "./previewNavigation.ts";
+import type { PreviewPort } from "./previewPort.ts";
+import { normalizePreviewUrl } from "./previewUrl.ts";
+import { DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, nextZoomLevel, ZOOM_EPSILON } from "./previewZoom.ts";
+import type { Screencast } from "./Screencast.ts";
+
+export type PreviewNavStatus = DesktopPreviewNavStatus;
+export type PreviewTabState = DesktopPreviewTabState;
+export type StateListener = (tabId: string, state: PreviewTabState) => void;
+export type OpenLinkListener = (event: DesktopPreviewOpenLinkEvent) => void;
+
+interface ManagedListeners {
+  readonly attachmentId: symbol;
+  readonly cancelFaviconCapture: () => void;
+  readonly dispose: () => void;
+  readonly webContents: Electron.WebContents;
+}
+
+export type TabStore = ReturnType<typeof createTabStore>;
+
+/** The tab map and its state-change listeners (v1 tabsRef + listenersRef). */
+export const createTabStore = (port: PreviewPort) => {
+  let tabs: ReadonlyMap<string, PreviewTabState> = new Map();
+  const listeners = new Set<StateListener>();
+
+  const deliverEvent = (
+    eventKind: "state-change" | "open-link" | "recording-input" | "recording-private",
+    tabId: string,
+    delivery: () => void,
+  ) => {
+    try {
+      delivery();
+    } catch (cause) {
+      port.log(`Desktop preview event listener failed. eventKind=${eventKind} tabId=${tabId} cause=${String(cause)}`);
+    }
+  };
+  const emit = (tabId: string, state: PreviewTabState): void => {
+    for (const listener of [...listeners]) deliverEvent("state-change", tabId, () => listener(tabId, state));
+  };
+  const emitIfCurrent = (tabId: string, state: PreviewTabState): void => {
+    if (tabs.get(tabId) === state) emit(tabId, state);
+  };
+  const nowIso = () => new Date(port.now()).toISOString();
+  const set = (tabId: string, state: PreviewTabState): void => {
+    tabs = replaceMap(tabs, (copy) => {
+      copy.set(tabId, state);
+    });
+  };
+  const update = (tabId: string, patch: Partial<PreviewTabState>): void => {
+    const current = tabs.get(tabId);
+    if (!current) return;
+    const state: PreviewTabState = { ...current, ...patch, updatedAt: nowIso() };
+    set(tabId, state);
+    // syncTabAudible can commit after this update; emitIfCurrent prevents publishing a stale snapshot.
+    emitIfCurrent(tabId, state);
+  };
+  return {
+    get: () => tabs,
+    replace: (next: ReadonlyMap<string, PreviewTabState>) => {
+      tabs = next;
+    },
+    set,
+    update,
+    emit,
+    emitIfCurrent,
+    nowIso,
+    deliverEvent,
+    tabIdForWebContents: (webContentsId: number): string | null =>
+      Array.from(tabs.entries()).find(([, tab]) => tab.webContentsId === webContentsId)?.[0] ?? null,
+    subscribe: (listener: StateListener): (() => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    clearListeners: () => listeners.clear(),
+  };
+};
+
+export type TabLife = ReturnType<typeof createTabLife>;
+
+export const createTabLife = (deps: {
+  readonly port: PreviewPort;
+  readonly store: TabStore;
+  readonly control: ControlSessions;
+  readonly input: GuestInput;
+  /** v1 keepFrameCaptureWebContentsUnthrottled at registerWebview (Manager.ts:1646, slice 2a) and the dom-ready
+   * recording flag restore (:1021-1035, :1391, slice 2b). */
+  readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor">;
+  /** The window whose page hosts the guests (v1 mainWindowRef). */
+  readonly mainWindow: () => Electron.BrowserWindow | undefined;
+}) => {
+  const { port, store, control, input } = deps;
+  const attached = new Map<number, ManagedListeners>();
+  const openLinkListeners = new Set<OpenLinkListener>();
+  const closingTabIds = new Set<string>();
+  const tabLifecycleLocks = new Map<string, { readonly lock: AsyncLock; users: number }>();
+  const tabLifecycleGenerations = new Map<string, number>();
+  // A guest can fail its first load before registerWebview installs its tab listeners.
+  const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+
+  const withTabLifecycleLock = async <A>(tabId: string, work: () => Promise<A>): Promise<A> => {
+    const lifecycle = tabLifecycleLocks.get(tabId) ?? { lock: new AsyncLock(), users: 0 };
+    lifecycle.users += 1;
+    tabLifecycleLocks.set(tabId, lifecycle);
+    try {
+      return await lifecycle.lock.run(work);
+    } finally {
+      lifecycle.users -= 1;
+      if (lifecycle.users === 0 && tabLifecycleLocks.get(tabId) === lifecycle) {
+        tabLifecycleLocks.delete(tabId);
+      }
+    }
+  };
+
+  const emitOpenLink = (event: DesktopPreviewOpenLinkEvent): void => {
+    for (const listener of [...openLinkListeners])
+      store.deliverEvent("open-link", event.tabId, () => listener(event));
+  };
+
+  /** Read zoom after awaits so concurrent zoom actions cannot be rolled back by an older snapshot. */
+  const assertTabZoom = (tabId: string): void => {
+    const tab = store.get().get(tabId);
+    if (!tab || tab.webContentsId == null) return;
+    const wc = port.fromId(tab.webContentsId);
+    if (!wc || wc.isDestroyed()) return;
+    try {
+      attempt({ operation: "assertTabZoom", tabId, webContentsId: wc.id }, () =>
+        wc.setZoomFactor(tab.zoomFactor),
+      );
+    } catch {
+      // v1: Effect.ignore.
+    }
+  };
+
+  /** Read committed mute and current guest at call time so stale snapshots cannot roll back newer actions. */
+  const assertTabAudioMuted = (tabId: string): void => {
+    const tab = store.get().get(tabId);
+    if (!tab || tab.webContentsId == null) return;
+    const wc = port.fromId(tab.webContentsId);
+    if (!wc || wc.isDestroyed()) return;
+    attempt({ operation: "assertTabAudioMuted", tabId, webContentsId: wc.id }, () =>
+      wc.setAudioMuted(tab.audioMuted),
+    );
+  };
+
+  const syncTabAudible = (tabId: string, wc: Electron.WebContents, audible: boolean): void => {
+    if (wc.isDestroyed()) return;
+    const current = store.get().get(tabId);
+    if (
+      !current ||
+      current.webContentsId !== wc.id ||
+      port.fromId(wc.id) !== wc ||
+      current.audible === audible
+    ) {
+      return;
+    }
+    const state: PreviewTabState = { ...current, audible, updatedAt: store.nowIso() };
+    store.set(tabId, state);
+    store.emitIfCurrent(tabId, state);
+  };
+
+  const requireWebContents = (tabId: string): Electron.WebContents => {
+    const tab = store.get().get(tabId);
+    if (!tab) throw new PreviewTabNotFoundError({ tabId });
+    if (tab.webContentsId == null) throw new PreviewWebviewNotInitializedError({ tabId });
+    const wc = port.fromId(tab.webContentsId);
+    if (!wc) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: tab.webContentsId });
+    return wc;
+  };
+
+  const detachListeners = (webContentsId: number): void => {
+    const managed = attached.get(webContentsId);
+    attached.delete(webContentsId);
+    if (managed) {
+      managed.cancelFaviconCapture();
+      managed.dispose();
+    }
+  };
+
+  const detachGuest = (webContentsId: number): Promise<void> =>
+    Promise.all([control.detachControlSession(webContentsId), detachListeners(webContentsId)]).then(
+      () => undefined,
+    );
+
+  const attachListeners = (tabId: string, wc: Electron.WebContents): void => {
+    const attachmentId = Symbol();
+    let popups: ReturnType<typeof createPreviewPopupLifecycle> | undefined;
+    let detachInput: (() => void) | undefined;
+    let documentId = 0;
+    let nextRequestId = 0;
+    let activeCapture: {
+      readonly controller: AbortController;
+      readonly documentId: number;
+      readonly eventKey: string;
+      readonly requestId: number;
+    } | null = null;
+    const cancelFaviconCapture = () => {
+      documentId += 1;
+      activeCapture?.controller.abort();
+      activeCapture = null;
+    };
+    const syncState = (preserveLoadFailure: boolean, confirmedNavigation = false): void => {
+      if (wc.isDestroyed()) return;
+      const computedNavStatus = PreviewNavigation.computeNavStatus(wc);
+      const canGoBack = wc.navigationHistory.canGoBack();
+      const canGoForward = wc.navigationHistory.canGoForward();
+      const current = store.get().get(tabId);
+      if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc) return;
+      // did-stop-loading follows did-fail-load without proving successful navigation.
+      const navStatus =
+        preserveLoadFailure &&
+        current.navStatus.kind === "LoadFailed" &&
+        computedNavStatus.kind === "Success"
+          ? current.navStatus
+          : computedNavStatus;
+      const clearFavicon =
+        confirmedNavigation &&
+        current.favicon !== undefined &&
+        safeHttpOrigin(current.favicon.pageUrl) !==
+          safeHttpOrigin(navStatus.kind === "Idle" ? wc.getURL() : navStatus.url);
+      const { favicon: _favicon, ...currentWithoutFavicon } = current;
+      const state: PreviewTabState = {
+        ...(clearFavicon ? currentWithoutFavicon : current),
+        navStatus,
+        canGoBack,
+        canGoForward,
+        // Guest zoom inherits app zoom; mirroring it would overwrite the tab's own setting.
+        updatedAt: store.nowIso(),
+      };
+      store.set(tabId, state);
+      store.emitIfCurrent(tabId, state);
+    };
+    const sync = () => syncState(true);
+    const syncNavigation = () => syncState(false, true);
+    const syncInPageNavigation = () => syncState(false);
+    const restoreRecordingCursor = () => deps.screencast.restoreRecordingCursor(tabId, wc);
+    const navigationStarted = (
+      event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+    ) => {
+      if (event.isMainFrame && !event.isSameDocument) cancelFaviconCapture();
+    };
+    const audioStateChanged = (
+      event: Electron.Event<Electron.WebContentsAudioStateChangedEventParams>,
+    ) => syncTabAudible(tabId, wc, event.audible);
+    const publishFavicon = (input: {
+      readonly captureDocumentId: number;
+      readonly dataUrl: string;
+      readonly pageUrl: string;
+      readonly requestId: number;
+    }): void => {
+      const pageOrigin = safeHttpOrigin(input.pageUrl);
+      const managed = attached.get(wc.id);
+      if (
+        !pageOrigin ||
+        wc.isDestroyed() ||
+        port.fromId(wc.id) !== wc ||
+        managed?.attachmentId !== attachmentId ||
+        activeCapture?.documentId !== input.captureDocumentId ||
+        activeCapture.requestId !== input.requestId ||
+        safeHttpOrigin(wc.getURL()) !== pageOrigin
+      ) {
+        return;
+      }
+      const capturedAt = port.now();
+      const current = store.get().get(tabId);
+      if (
+        !current ||
+        current.webContentsId !== wc.id ||
+        port.fromId(wc.id) !== wc ||
+        activeCapture?.documentId !== input.captureDocumentId ||
+        activeCapture.requestId !== input.requestId
+      ) {
+        return;
+      }
+      const state: PreviewTabState = {
+        ...current,
+        favicon: { dataUrl: input.dataUrl, pageUrl: pageOrigin, capturedAt },
+        updatedAt: store.nowIso(),
+      };
+      store.set(tabId, state);
+      store.emitIfCurrent(tabId, state);
+    };
+    const faviconUpdated = (_event: Event, rawCandidates: ReadonlyArray<string>): void => {
+      const pageUrl = wc.getURL();
+      if (!safeHttpOrigin(pageUrl)) return;
+      const candidates = selectFaviconCandidates(rawCandidates);
+      if (candidates.length === 0) return;
+      const eventKey = JSON.stringify([pageUrl, ...candidates]);
+      if (activeCapture?.eventKey === eventKey) return;
+      activeCapture?.controller.abort();
+      const captureDocumentId = documentId;
+      const requestId = ++nextRequestId;
+      const controller = new AbortController();
+      activeCapture = { controller, documentId: captureDocumentId, eventKey, requestId };
+      void captureFavicon({ webContents: wc, pageUrl, candidates, signal: controller.signal })
+        .then(
+          (result) => {
+            if (result.kind === "captured")
+              publishFavicon({ captureDocumentId, dataUrl: result.dataUrl, pageUrl, requestId });
+          },
+          (cause: unknown) => {
+            if (controller.signal.aborted) return;
+            const error = new PreviewOperationError({
+              operation: "captureFavicon",
+              tabId,
+              webContentsId: wc.id,
+              cause,
+            });
+            port.log(`Favicon capture failed. ${error.message}: ${String(cause)}`);
+          },
+        )
+        .finally(() => {
+          if (activeCapture?.requestId === requestId) activeCapture = null;
+        });
+    };
+    const failed = (
+      _event: Event,
+      code: number,
+      description: string,
+      validatedUrl: string,
+      isMainFrame: boolean,
+    ): void => {
+      if (code === -3 || !isMainFrame || wc.isDestroyed()) return;
+      const url = validatedUrl || wc.getURL();
+      const current = store.get().get(tabId);
+      if (!current || current.webContentsId !== wc.id || wc.isDestroyed() || port.fromId(wc.id) !== wc) {
+        return;
+      }
+      const state: PreviewTabState = {
+        ...current,
+        navStatus: { kind: "LoadFailed", url, title: wc.getTitle(), code, description },
+        updatedAt: store.nowIso(),
+      };
+      store.set(tabId, state);
+      store.emitIfCurrent(tabId, state);
+    };
+    const dispose = () => {
+      try {
+        cancelFaviconCapture();
+        popups?.dispose();
+        wc.off("did-start-navigation", navigationStarted);
+        wc.off("did-navigate", syncNavigation);
+        wc.off("did-navigate-in-page", syncInPageNavigation);
+        wc.off("page-title-updated", sync);
+        wc.off("page-favicon-updated", faviconUpdated as never);
+        wc.off("did-start-loading", sync);
+        wc.off("did-stop-loading", sync);
+        wc.off("dom-ready", restoreRecordingCursor);
+        wc.off("did-fail-load", failed as never);
+        wc.off("audio-state-changed", audioStateChanged);
+      } catch {
+        // v1: attempt({ operation: "detachListeners" }).pipe(Effect.ignore).
+      }
+      detachInput?.();
+    };
+    try {
+      attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
+        const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts);
+        popups = popupLifecycle;
+        wc.setIgnoreMenuShortcuts(true);
+        wc.on("did-start-navigation", navigationStarted);
+        wc.on("did-navigate", syncNavigation);
+        wc.on("did-navigate-in-page", syncInPageNavigation);
+        wc.on("page-title-updated", sync);
+        wc.on("page-favicon-updated", faviconUpdated as never);
+        wc.on("did-start-loading", sync);
+        wc.on("did-stop-loading", sync);
+        wc.on("dom-ready", restoreRecordingCursor);
+        wc.on("did-fail-load", failed as never);
+        wc.on("audio-state-changed", audioStateChanged);
+        wc.setWindowOpenHandler((details) => {
+          const action = previewWindowOpenAction(details);
+          if (action === "popup") {
+            return popupLifecycle.open(details);
+          }
+          if (action === "deny") return { action: "deny" };
+          if (action === "new-tab") {
+            emitOpenLink({
+              tabId,
+              url: details.url,
+              // v1 also opened agent-led links (no focused frame after the agent's press) in the
+              // background; GOAT 2 has no agent-driven guest yet, so only the page's own choice counts.
+              background: details.disposition === "background-tab",
+            });
+            return { action: "deny" };
+          }
+          return { action: "deny" };
+        });
+        detachInput = input.attach(tabId, wc);
+      });
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+    attached.set(wc.id, { attachmentId, cancelFaviconCapture, dispose, webContents: wc });
+  };
+
+  const createTabUnlocked = (tabId: string, defaults?: DesktopPreviewTabDefaults): PreviewTabState => {
+    const existing = store.get().get(tabId);
+    let state: PreviewTabState;
+    if (existing) {
+      state = existing;
+    } else {
+      state = {
+        tabId,
+        webContentsId: null,
+        navStatus: { kind: "Idle" },
+        canGoBack: false,
+        canGoForward: false,
+        zoomFactor: normalizeZoomFactor(defaults?.zoomFactor),
+        pictureInPicture: false,
+        colorScheme: defaults?.colorScheme ?? "system",
+        audioMuted: false,
+        audible: false,
+        controller: "none",
+        capturing: false,
+        updatedAt: store.nowIso(),
+      };
+      store.set(tabId, state);
+      tabLifecycleGenerations.set(tabId, (tabLifecycleGenerations.get(tabId) ?? 0) + 1);
+    }
+    store.emit(tabId, state);
+    return state;
+  };
+
+  const createTab = (tabId: string, defaults?: DesktopPreviewTabDefaults): Promise<PreviewTabState> =>
+    withTabLifecycleLock(tabId, async () => createTabUnlocked(tabId, defaults));
+
+  const closeTabUnlocked = async (tabId: string): Promise<void> => {
+    const closedTab = store.get().get(tabId);
+    if (!closedTab) return;
+    store.replace(
+      replaceMap(store.get(), (copy) => {
+        copy.delete(tabId);
+      }),
+    );
+    if (closedTab.webContentsId != null) await detachGuest(closedTab.webContentsId);
+    const closed: PreviewTabState = {
+      ...closedTab,
+      webContentsId: null,
+      navStatus: { kind: "Idle" },
+      canGoBack: false,
+      canGoForward: false,
+      zoomFactor: DEFAULT_ZOOM_FACTOR,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: false,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      updatedAt: store.nowIso(),
+    };
+    store.emit(tabId, closed);
+  };
+
+  const closeTab = async (tabId: string): Promise<void> => {
+    if (closingTabIds.has(tabId)) return;
+    closingTabIds.add(tabId);
+    try {
+      await withTabLifecycleLock(tabId, () => closeTabUnlocked(tabId));
+    } finally {
+      closingTabIds.delete(tabId);
+    }
+  };
+
+  const isStale = (tabId: string, expectedGeneration: number | undefined) =>
+    !store.get().get(tabId) ||
+    tabLifecycleGenerations.get(tabId) !== expectedGeneration ||
+    closingTabIds.has(tabId);
+
+  const registerWebviewUnlocked = async (
+    tabId: string,
+    webContentsId: number,
+    expectedGeneration: number | undefined,
+  ): Promise<void> => {
+    const tab = store.get().get(tabId);
+    if (!tab || isStale(tabId, expectedGeneration)) throw new PreviewTabNotFoundError({ tabId });
+    const wc = port.fromId(webContentsId);
+    const mainWindow = deps.mainWindow();
+    if (
+      !wc ||
+      wc.isDestroyed() ||
+      wc.getType() !== "webview" ||
+      (mainWindow !== undefined &&
+        !mainWindow.isDestroyed() &&
+        wc.hostWebContents !== mainWindow.webContents)
+    ) {
+      throw new PreviewWebContentsNotFoundError({ tabId, webContentsId });
+    }
+    const currentAttachment = attached.get(webContentsId);
+    await deps.screencast.keepFrameCaptureWebContentsUnthrottled(tabId, wc);
+    if (tab.webContentsId === webContentsId && currentAttachment?.webContents === wc) {
+      assertTabZoom(tabId);
+      return;
+    }
+    const replacedWebContentsId =
+      tab.webContentsId != null &&
+      (tab.webContentsId !== webContentsId || currentAttachment?.webContents !== wc)
+        ? tab.webContentsId
+        : null;
+    if (replacedWebContentsId !== null) await detachGuest(replacedWebContentsId);
+    const currentTab = store.get().get(tabId);
+    if (!currentTab || isStale(tabId, expectedGeneration)) throw new PreviewTabNotFoundError({ tabId });
+    // Restore the tab's zoom before publishing the guest so it never paints at inherited app zoom.
+    attempt({ operation: "registerWebview.restoreZoomFactor", tabId, webContentsId }, () =>
+      wc.setZoomFactor(currentTab.zoomFactor),
+    );
+    // Replacement guests start unmuted; restore mute before publishing them.
+    attempt({ operation: "registerWebview.restoreAudioMuted", tabId, webContentsId }, () =>
+      wc.setAudioMuted(currentTab.audioMuted),
+    );
+    attachListeners(tabId, wc);
+    const readAudible = (): boolean => {
+      try {
+        return attempt({ operation: "registerWebview.readAudible", tabId, webContentsId }, () =>
+          wc.isCurrentlyAudible(),
+        );
+      } catch {
+        return false;
+      }
+    };
+    const attachedAudible = readAudible();
+    const current = store.get().get(tabId);
+    if (!current || isStale(tabId, expectedGeneration)) {
+      await detachGuest(webContentsId);
+      throw new PreviewTabNotFoundError({ tabId });
+    }
+    const pendingUrl = current.navStatus.kind === "Loading" ? current.navStatus.url : null;
+    const failure = guestLoadFailures.get(webContentsId);
+    const { favicon: _favicon, ...currentWithoutFavicon } = current;
+    const registered: PreviewTabState = {
+      ...currentWithoutFavicon,
+      webContentsId,
+      navStatus:
+        failure && (pendingUrl === null || pendingUrl === failure.url)
+          ? { kind: "LoadFailed", title: wc.getTitle(), ...failure }
+          : pendingUrl === null
+            ? PreviewNavigation.computeNavStatus(wc)
+            : current.navStatus,
+      canGoBack: wc.navigationHistory.canGoBack(),
+      canGoForward: wc.navigationHistory.canGoForward(),
+      audible: attachedAudible,
+      updatedAt: store.nowIso(),
+    };
+    store.set(tabId, registered);
+    // Concurrent actions targeted the previous guest; reconcile this one with committed zoom and mute.
+    assertTabZoom(tabId);
+    try {
+      assertTabAudioMuted(tabId);
+    } catch {
+      // v1: Effect.ignore.
+    }
+    void control.restoreControlSession(tabId, wc);
+    store.emitIfCurrent(tabId, registered);
+    // Ownership checks dropped pre-attach audibility events; reconcile through the event path.
+    syncTabAudible(tabId, wc, readAudible());
+    const latestNavStatus = store.get().get(tabId)?.navStatus;
+    if (
+      pendingUrl &&
+      latestNavStatus?.kind === "Loading" &&
+      latestNavStatus.url === pendingUrl &&
+      wc.getURL() !== pendingUrl
+    ) {
+      void attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
+        wc.loadURL(pendingUrl),
+      ).catch(() => undefined);
+    }
+  };
+
+  const registerWebview = (tabId: string, webContentsId: number): Promise<void> => {
+    const expectedGeneration = tabLifecycleGenerations.get(tabId);
+    return withTabLifecycleLock(tabId, () =>
+      registerWebviewUnlocked(tabId, webContentsId, expectedGeneration),
+    );
+  };
+
+  // Clears a tab's dead guest so callers see "no webview" until the renderer registers a new one.
+  const detachDestroyedWebContents = async (tabId: string, webContentsId: number): Promise<void> => {
+    const expectedAttachment = attached.get(webContentsId);
+    await withTabLifecycleLock(tabId, async () => {
+      const currentTab = store.get().get(tabId);
+      const currentAttachment = attached.get(webContentsId);
+      const currentWebContents = port.fromId(webContentsId);
+      if (
+        currentTab?.webContentsId !== webContentsId ||
+        currentAttachment !== expectedAttachment ||
+        (currentWebContents && !currentWebContents.isDestroyed())
+      ) {
+        return;
+      }
+      await detachGuest(webContentsId);
+      const [detached, next] = detachDestroyedTab(tabId, webContentsId)(store.get());
+      store.replace(next);
+      if (detached) store.emitIfCurrent(tabId, detached);
+    });
+  };
+
+  // URL tabs can paint before registerWebview; set the background at attach time.
+  const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
+    const webContentsId = wc.id;
+    wc.on("did-start-navigation", (event) => {
+      if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
+    });
+    wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
+      if (code === -3 || !isMainFrame) return;
+      guestLoadFailures.set(webContentsId, {
+        url: validatedUrl || wc.getURL(),
+        code,
+        description,
+      });
+    });
+    wc.once("destroyed", () => {
+      guestLoadFailures.delete(webContentsId);
+      const tabId = store.tabIdForWebContents(webContentsId);
+      if (tabId) void detachDestroyedWebContents(tabId, webContentsId).catch(() => undefined);
+      void control.detachControlSession(webContentsId);
+    });
+    try {
+      await control.ensureControlSession(wc);
+    } catch (cause) {
+      port.log(
+        `Preview webview control session was not opened on attach. webContentsId=${webContentsId} cause=${String(cause)}`,
+      );
+    }
+  };
+
+  const navigate = async (tabId: string, rawUrl: string): Promise<void> => {
+    const url = attempt({ operation: "navigate.normalizeUrl", tabId }, () => normalizePreviewUrl(rawUrl));
+    const current = store.get().get(tabId);
+    const pending: PreviewTabState = {
+      tabId,
+      webContentsId: current?.webContentsId ?? null,
+      navStatus: {
+        kind: "Loading",
+        url,
+        title: current?.navStatus.kind === "Idle" || !current ? "" : current.navStatus.title,
+      },
+      canGoBack: current?.canGoBack ?? false,
+      canGoForward: current?.canGoForward ?? false,
+      zoomFactor: current?.zoomFactor ?? DEFAULT_ZOOM_FACTOR,
+      pictureInPicture: current?.pictureInPicture ?? false,
+      colorScheme: current?.colorScheme ?? "system",
+      // Keep audibility until Chromium replaces the document; clearing it here can lose the final transition.
+      audioMuted: current?.audioMuted ?? false,
+      audible: current?.audible ?? false,
+      controller: current?.controller ?? "none",
+      capturing: current?.capturing ?? false,
+      ...(current?.favicon ? { favicon: current.favicon } : {}),
+      updatedAt: store.nowIso(),
+    };
+    store.set(tabId, pending);
+    store.emitIfCurrent(tabId, pending);
+    if (pending.webContentsId == null) return;
+    const webContentsId = pending.webContentsId;
+    const wc = port.fromId(webContentsId);
+    if (!wc || wc.isDestroyed()) {
+      await detachDestroyedWebContents(tabId, webContentsId);
+      return;
+    }
+    await control.leaveBusyPage(wc);
+    if (wc.getURL() === url) {
+      attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () => wc.reload());
+      return;
+    }
+    await attemptPromise({ operation: "navigate.loadURL", tabId, webContentsId: wc.id }, () =>
+      loadUrlAllowingRedirects(wc, url),
+    );
+  };
+
+  const withWebContents = async (
+    operation: string,
+    tabId: string,
+    use: (wc: Electron.WebContents) => void,
+  ): Promise<void> => {
+    const wc = requireWebContents(tabId);
+    if (PreviewNavigation.needsNavigationProbe(operation)) await control.leaveBusyPage(wc);
+    attempt({ operation, tabId, webContentsId: wc.id }, () => use(wc));
+  };
+
+  const applyZoom = async (tabId: string, transform: (current: number) => number): Promise<void> => {
+    const tab = store.get().get(tabId);
+    if (!tab) return;
+    const next = transform(tab.zoomFactor);
+    if (Math.abs(next - tab.zoomFactor) < ZOOM_EPSILON) return;
+    if (tab.webContentsId != null) {
+      const wc = port.fromId(tab.webContentsId);
+      if (wc && !wc.isDestroyed()) {
+        attempt({ operation: "applyZoom", tabId, webContentsId: wc.id }, () => wc.setZoomFactor(next));
+      }
+    }
+    store.update(tabId, { zoomFactor: next });
+  };
+
+  const setAudioMuted = async (tabId: string, audioMuted: boolean): Promise<void> => {
+    if (!store.get().get(tabId)) throw new PreviewTabNotFoundError({ tabId });
+    // Serialize commit/apply, then read committed mute so concurrent toggles cannot reach Chromium out of order.
+    await withTabLifecycleLock(tabId, async () => {
+      const previous = store.get().get(tabId)?.audioMuted;
+      const committed = previous !== undefined && previous !== audioMuted;
+      if (committed) store.update(tabId, { audioMuted });
+      try {
+        assertTabAudioMuted(tabId);
+      } catch (error) {
+        // Roll back rejected mute commits so the UI reflects actual playback.
+        if (committed) store.update(tabId, { audioMuted: previous });
+        throw error;
+      }
+    });
+  };
+
+  return {
+    createTab,
+    closeTab,
+    registerWebview,
+    prepareWebview,
+    navigate,
+    requireWebContents,
+    isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
+    goBack: (tabId: string) =>
+      withWebContents("goBack", tabId, (wc) => {
+        if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+      }),
+    goForward: (tabId: string) =>
+      withWebContents("goForward", tabId, (wc) => {
+        if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+      }),
+    refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
+    stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, stopLoad),
+    hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),
+    zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
+    zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
+    resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
+    setZoomFactor: (tabId: string, zoomFactor: number) =>
+      applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
+    setAudioMuted,
+    openDevTools: async (tabId: string): Promise<void> => {
+      await control.openDevTools(tabId, requireWebContents(tabId));
+    },
+    subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => {
+      openLinkListeners.add(listener);
+      return () => {
+        openLinkListeners.delete(listener);
+      };
+    },
+    clearOpenLinkListeners: () => openLinkListeners.clear(),
+    /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
+    withTabLifecycleLock,
+  };
+};

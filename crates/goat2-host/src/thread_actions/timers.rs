@@ -1,0 +1,321 @@
+//! The auto-settle sweep over the card index: at host start and then every
+//! `HostOptions::auto_settle_sweep` (PRD part5/thread-actions.md proposes hourly; v1 swept every
+//! minute, ThreadSettlementService.ts:949-954, and re-swept on events).
+//!
+//! The snooze wake timer ([wake_loop]): one task on the nearest `snoozedUntil` (PRD section 4)
+//! that retires an expired snooze with a card change every subscriber sees.
+
+use std::sync::{Arc, Weak};
+use std::time::Instant;
+
+use goat2_contracts::{LogEvent, ThreadCard};
+
+use super::rules::{self, CardTimes, now_ms};
+use crate::core::{Host, Inner};
+
+/// Start the sweep. Called from [Host::start].
+pub(crate) fn start(host: &Host) {
+    let weak = Arc::downgrade(&host.inner);
+    let sweep = tokio::spawn(sweep_loop(weak.clone()));
+    host.track(&sweep);
+    let wakes = tokio::spawn(wake_loop(weak));
+    host.track(&wakes);
+}
+
+async fn sweep_loop(host: Weak<Inner>) {
+    loop {
+        let Some(inner) = host.upgrade() else { return };
+        let host_ref = Host { inner };
+        let every = host_ref.inner.opts.auto_settle_sweep;
+        sweep(&host_ref, host_ref.inner.opts.auto_settle_after).await;
+        drop(host_ref);
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// One pass over the card index: every card v1 would settle by inactivity is settled
+/// ([settle_quiet], v1 `thread.auto-settle` with the card as its snapshot).
+pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> usize {
+    let Some(after) = after else {
+        return 0;
+    };
+    let started = Instant::now();
+    let now = now_ms();
+    let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
+    let due: Vec<(ThreadCard, i64)> = host
+        .inner
+        .store
+        .cards()
+        .into_iter()
+        .filter_map(|card| {
+            rules::resolve_auto_settlement_at(&card, &CardTimes::of(&card), now, Some(after_ms))
+                .map(|at| (card, at))
+        })
+        .collect();
+    let mut settled = 0;
+    for (card, at) in due {
+        if settle_quiet(host, &card, at, now) {
+            settled += 1;
+        }
+    }
+    let took = started.elapsed();
+    if took >= crate::stall::STALL_THRESHOLD {
+        host.inner.stall.record(
+            "auto_settle_sweep",
+            took.as_millis() as u64,
+            serde_json::json!({ "settled": settled }),
+        );
+    }
+    settled
+}
+
+/// Settle one quiet thread from its index card alone (v1 `thread.auto-settle`).
+///
+/// The card the sweep read says the thread is idle with nothing open or queued
+/// ([rules::is_auto_settlement_candidate]); every input, run start or request is a log line,
+/// so a write conditional on that same card (epoch and `appliedSeq`) commits only while that
+/// is still true. Nothing is read before the write: no actor is started and no fold is loaded.
+/// The write itself passes through lane A's readiness check on a thread's first touch.
+fn settle_quiet(host: &Host, card: &ThreadCard, at: i64, now: i64) -> bool {
+    let id = &card.id;
+    let fenced = host
+        .inner
+        .runtime
+        .lock()
+        .expect("runtime")
+        .get(id)
+        .is_some_and(|rt| rt.fenced);
+    if fenced {
+        return false;
+    }
+    let snapshot = crate::store::card_cursor(card);
+    let change = match super::decide_auto_settle(card, &snapshot, at, now) {
+        Ok(change) => change,
+        Err(refusal) => {
+            tracing::debug!(thread = %id, reason = %refusal.message, "automatic thread settlement skipped");
+            return false;
+        }
+    };
+    if change == goat2_contracts::ThreadChanged::default() {
+        return false;
+    }
+    match host.append_if(
+        id,
+        &snapshot,
+        vec![LogEvent::ThreadChanged(Box::new(change))],
+    ) {
+        Ok(Some(_)) => {
+            // A live engine session stops as on a manual settle. Only a thread whose actor is
+            // already running can hold one; no actor is started for this.
+            host.send_if_live(id, crate::core::actor::Msg::Settled);
+            true
+        }
+        // v1 logs and skips (ThreadSettlementService.ts:515-525); the next sweep looks again.
+        Ok(None) => {
+            tracing::debug!(thread = %id, "automatic thread settlement skipped: the thread changed");
+            false
+        }
+        Err(err) => {
+            tracing::warn!(thread = %id, %err, "automatic thread settlement could not be written");
+            false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- snooze wake timer
+
+/// When a snooze runs out the host retires it as v1's mark-unread retires an expired one
+/// (Orchestrator.ts:3166-3180): `snoozedUntil` and `snoozedAt` cleared, `lastSnoozeWakeAt` = the
+/// expired `snoozedUntil` (lane C's card doc; v1's inactivity math reads the same instant,
+/// ThreadSettlementService.ts:263-267). Being a card change, it reaches every subscriber (PRD
+/// part5/thread-actions.md section 4: one host timer on the nearest `snoozedUntil`).
+///
+/// The timer follows the card broadcast (each thread's cards arrive in commit order, under the
+/// per-thread publish lock), seeded from the card index at start and again after a lag; it never
+/// reads a thread's log to decide. The write is conditional on the card it decided on, so an
+/// unsnooze, pin, message or archive landing first wins and the newer card decides again.
+fn wake_change(until: &str) -> goat2_contracts::ThreadChanged {
+    goat2_contracts::ThreadChanged {
+        snoozed_until: Some(None),
+        snoozed_at: Some(None),
+        last_snooze_wake_at: Some(Some(until.to_owned())),
+        ..Default::default()
+    }
+}
+
+/// The newest card seen per snoozed thread, and when a failed write may be tried again.
+#[derive(Default)]
+pub(crate) struct Wakes {
+    cards: std::collections::HashMap<goat2_contracts::ThreadId, Arc<ThreadCard>>,
+    /// Last `cardSeq` seen per thread (a removal included), so an older card never replaces it.
+    seen: std::collections::HashMap<goat2_contracts::ThreadId, (u64, u64)>,
+    /// When a failed write may be tried again, and how many have failed in a row.
+    retry_at: std::collections::HashMap<goat2_contracts::ThreadId, (i64, u32)>,
+}
+
+impl Wakes {
+    /// Take a card if it is newer than the last one seen for its thread: a higher `cardSeq`, or
+    /// the same `cardSeq` with a higher `appliedSeq` (a write that changed no card field).
+    pub(crate) fn update(&mut self, card: Arc<ThreadCard>) {
+        let key = (card.card_seq, card.applied_seq);
+        if self.seen.get(&card.id).is_some_and(|seen| *seen >= key) {
+            return;
+        }
+        self.seen.insert(card.id.clone(), key);
+        self.retry_at.remove(&card.id);
+        if card.snoozed_until.is_some() {
+            self.cards.insert(card.id.clone(), card);
+        } else {
+            self.cards.remove(&card.id);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &goat2_contracts::ThreadId, card_seq: u64) {
+        if self.seen.get(id).is_some_and(|(seen, _)| *seen > card_seq) {
+            return;
+        }
+        self.seen.insert(id.clone(), (card_seq, u64::MAX));
+        self.cards.remove(id);
+        self.retry_at.remove(id);
+    }
+
+    /// When the next wake is due (epoch ms): the earliest snooze end or retry.
+    pub(crate) fn next_due(&self) -> Option<i64> {
+        self.cards
+            .values()
+            .filter(|c| c.archived_at.is_none())
+            .filter_map(|c| {
+                let until = rules::parse_ms(c.snoozed_until.as_deref()?)?;
+                Some(
+                    self.retry_at
+                        .get(&c.id)
+                        .map_or(until, |(at, _)| *at)
+                        .max(until),
+                )
+            })
+            .min()
+    }
+
+    /// The cards whose snooze has run out at `now` (archived threads keep theirs, as v1 does).
+    pub(crate) fn due(&self, now: i64) -> Vec<Arc<ThreadCard>> {
+        self.cards
+            .values()
+            .filter(|c| c.archived_at.is_none())
+            .filter(|c| {
+                c.snoozed_until
+                    .as_deref()
+                    .and_then(rules::parse_ms)
+                    .is_some_and(|until| until <= now)
+                    && self.retry_at.get(&c.id).is_none_or(|(at, _)| *at <= now)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// After a failed write: 1 s, doubling to at most a minute, so a store error that does not
+    /// clear (a damaged thread) costs one try a minute until a new card or a restart.
+    fn retry_later(&mut self, id: &goat2_contracts::ThreadId, now: i64) -> u32 {
+        let failures = self.retry_at.get(id).map_or(0, |(_, n)| *n) + 1;
+        let delay = (1_000_i64 << (failures - 1).min(6)).min(60_000);
+        self.retry_at.insert(id.clone(), (now + delay, failures));
+        failures
+    }
+
+    /// After a write or a lost race: forget the card until the next broadcast of that thread
+    /// (our own wake, or the write that came first) says what it is now.
+    fn settled(&mut self, id: &goat2_contracts::ThreadId) {
+        self.cards.remove(id);
+    }
+}
+
+pub(crate) enum WakeResult {
+    /// Written, or no longer needed (the card changed first; the newer card decides again).
+    Done,
+    /// The write failed (store error): try again later.
+    Retry,
+}
+
+/// Retire one expired snooze with a write conditional on that card.
+pub(crate) fn wake(host: &Host, card: &ThreadCard) -> WakeResult {
+    let Some(until) = card.snoozed_until.as_deref() else {
+        return WakeResult::Done;
+    };
+    let fenced = host
+        .inner
+        .runtime
+        .lock()
+        .expect("runtime")
+        .get(&card.id)
+        .is_some_and(|rt| rt.fenced);
+    if fenced {
+        return WakeResult::Done;
+    }
+    let snapshot = crate::store::card_cursor(card);
+    match host.append_if(
+        &card.id,
+        &snapshot,
+        vec![LogEvent::ThreadChanged(Box::new(wake_change(until)))],
+    ) {
+        Ok(_) => WakeResult::Done,
+        Err(err) => {
+            tracing::debug!(thread = %card.id, %err, "snooze wake could not be written");
+            WakeResult::Retry
+        }
+    }
+}
+
+/// The longest single wait of the wake timer (see [wake_loop]).
+const WAKE_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn wake_loop(host: Weak<Inner>) {
+    let (mut rx, seed) = {
+        let Some(inner) = host.upgrade() else { return };
+        // Subscribe before reading the index: no change falls between the two.
+        (inner.cards_tx.subscribe(), inner.store.cards())
+    };
+    let mut wakes = Wakes::default();
+    for card in seed {
+        wakes.update(Arc::new(card));
+    }
+    loop {
+        // Never one long sleep: tokio's clock stops while the Mac sleeps (CLOCK_UPTIME_RAW), so a
+        // snooze ending during a closed lid would wake that much late. Each wait is at most
+        // WAKE_RECHECK and the wall clock decides again.
+        let sleep = wakes.next_due().map(|due| {
+            let wait = u64::try_from(due.saturating_sub(now_ms())).unwrap_or(0);
+            tokio::time::sleep(std::time::Duration::from_millis(wait).min(WAKE_RECHECK))
+        });
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Ok(crate::api::CardUpdate::Changed(card)) => wakes.update(card),
+                Ok(crate::api::CardUpdate::Removed { thread_id, card_seq }) => {
+                    wakes.remove(&thread_id, card_seq)
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let Some(inner) = host.upgrade() else { return };
+                    for card in inner.store.cards() {
+                        wakes.update(Arc::new(card));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
+            () = async { sleep.expect("guarded").await }, if sleep.is_some() => {
+                let Some(inner) = host.upgrade() else { return };
+                let host_ref = Host { inner };
+                let now = now_ms();
+                for card in wakes.due(now) {
+                    match wake(&host_ref, &card) {
+                        WakeResult::Retry => {
+                            let failures = wakes.retry_later(&card.id, now);
+                            if failures == 1 || failures % 10 == 0 {
+                                tracing::warn!(thread = %card.id, failures, "snooze wake could not be written; retrying");
+                            }
+                        }
+                        WakeResult::Done => wakes.settled(&card.id),
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,16 +1,29 @@
 // Seam for v1 apps/web/src/state/entities.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. The provider screens read
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
-// v1 projects, and P2-M does not wire thread shells: both lists are empty.
-// Lane F: the timeline uses useThreadShell only to title and link a "read thread" row; with no v1 shell for other
-// threads it returns null and the row shows its unlinked label (v1's own fallback). Planned: GOAT 2 thread cards.
-import type { EnvironmentId, ProjectId, ProviderInstanceId, ScopedThreadRef, ThreadId } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+// v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
+// Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
+import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { GOAT2_SCRATCH_ROOT, useListedProjects } from "../goat2/newThreadDraft";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { useContext, useMemo } from "react";
+import { useHostSelector } from "../../../host/HostProvider.tsx";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { cardShell } from "../goat2/sidebar/cardShell";
+import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
+
+export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
+  const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
+  return useMemo(() => Object.keys(cards).map((id) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(id))), [cards]);
+}
 
 export interface Goat2ProjectShell {
   readonly id: ProjectId;
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly workspaceRoot: string;
+  /** P3-W (lifted RightPanelTab.tsx: a pull request tab's forge host). GOAT 2 projects carry none yet. */
+  readonly repositoryIdentity?: RepositoryIdentity | null;
 }
 
 export interface Goat2ThreadShell {
@@ -18,18 +31,51 @@ export interface Goat2ThreadShell {
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly runtime: { readonly activeRunId: string | null } | null;
+  /** P3-W (lifted RightPanelTab.tsx resolves a pull request tab's link from thread shells). */
+  readonly pullRequests: EnvironmentThreadShell["pullRequests"];
 }
 
-export function useProjects(): ReadonlyArray<Goat2ProjectShell> {
+/** Lane F (owner new-thread brief part 1): the host's projects (subscribe_projects, published by thread mode) and the
+ * no-project folder, as v1 EnvironmentProjects (seam goat2/newThreadDraft.ts), for the draft hero's project picker. */
+export function useProjects(): ReadonlyArray<EnvironmentProject> {
+  return useListedProjects();
+}
+
+export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return [];
 }
 
-export function useThreadShells(): ReadonlyArray<Goat2ThreadShell> {
-  return [];
+/** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports
+ * no capabilities, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
+export function useServerConfigs(): ReadonlyMap<
+  EnvironmentId,
+  {
+    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } };
+    // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
+    // card offers no git rows and no usage limits.
+    readonly scratchWorkspaceRoot?: string;
+    readonly usageLimitSources?: ServerConfig["usageLimitSources"];
+  }
+> {
+  return GOAT2_SERVER_CONFIGS;
 }
+// Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
+// them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
+const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: {} }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
-export function useThreadShell(_ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
-  return null;
+// Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
+// thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).
+export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
+  const inSidebar = useContext(InThreadSidebar);
+  const threadId = inSidebar || ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID ? null : ref.threadId;
+  // Only this thread's card and its launcher's (for the parent title): other cards' frames do not re-render the caller.
+  const pair = useHostSelector((snapshot) => {
+    const card = threadId ? snapshot.state.cards[threadId] : undefined;
+    return { card, parent: card?.parent ? snapshot.state.cards[card.parent.threadId] : undefined };
+  });
+  if (!pair.card) return null;
+  const cards = pair.parent ? { [pair.card.id]: pair.card, [pair.parent.id]: pair.parent } : { [pair.card.id]: pair.card };
+  return cardShell(pair.card, cards);
 }
 
 // wp7 (MessagesTimeline): the shells the lifted rows read. GOAT 2 has no v1 thread/project shells, so they are null;
@@ -42,7 +88,15 @@ export function readThreadShell(_ref: ScopedThreadRef): EnvironmentThreadShell |
   return null;
 }
 
-export function useProject(_ref: unknown): { readonly repositoryIdentity?: { readonly rootPath?: string } | null; readonly workspaceRoot?: string } | null {
+/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (the host's projects and the
+ * no-project folder, seam goat2/newThreadDraft.ts), so the toolbar and the details card see the draft's project. */
+export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
+  const projects = useListedProjects();
+  if (ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
+  return projects.find((p) => p.id === ref.projectId) ?? null;
+}
+/** Lane F (BranchToolbar): v1 useThreadProjection; GOAT 2 has no v1 thread projections (threads come from the host log). */
+export function useThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThread | null {
   return null;
 }
 
@@ -51,4 +105,12 @@ export function useAssistantMessageText(
   row: { readonly item: { readonly type: string; readonly text?: string } } | undefined,
 ): string | null {
   return row?.item.type === "assistant_message" ? (row.item.text ?? null) : null;
+}
+
+// P3-D (lifted diffs/DiffPanelTurn.tsx): a tool call's own patch opens from its timeline row (P3-R). Until the Changes
+// tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
+export function useQuietThreadVisibleTurnItems(
+  _ref: ScopedThreadRef | null,
+): ReadonlyArray<import("@goat/client-runtime/state/shell").ThreadStructureVisibleTurnItem> {
+  return [];
 }

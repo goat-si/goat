@@ -27,3 +27,13 @@ flowchart BT
 - Part 2 (planned): `goat2-engine-sdk` -> `goat2-engine-api`, `goat2-contracts`; `goat2-host` -> `goat2-engine-sdk` (via the factory registry). Drivers never depend on `goat2-host`.
 - Part 2 (planned): `goat2-engine-acp` -> `goat2-engine-api`, `goat2-contracts`; it spawns `goat2-acp-mcp-bridge` as a separate binary (found beside the running exe or `$GOAT2_ACP_MCP_BRIDGE`), not a crate dependency. `goat2-acp-mcp-bridge` depends on no goat2-* crate.
 - `goat2-engine-codex` -> `url` 2 (WHATWG URL parsing with UTS46/IDNA, same as v1 `new URL`) for OpenAI-route classification; owner decision 2026-11-29 instead of a hand parser.
+
+
+- `packages/agent-cursor` -> `packages/contracts-rs` (types only). `apps/web` and future phone/recording surfaces -> `packages/agent-cursor`. (P3-K, 2026-11-29)
+
+- `packages/secret-redaction` (P3-V, owner 2026-11-29): the single secret-redaction ruleset as data (`rules.json`: sensitive form fields per v1 PreviewPrivateMode, secret names per v1 inPageFetch SECRET_NAME, token patterns Bearer/Basic, Authorization/Cookie headers, JWT, sk-/ghp_/xox* keys, Luhn-checked card numbers) + a thin TS engine; one shared fixture file both engines must pass. `apps/browser-helper`, `apps/desktop`, `apps/web` -> `packages/secret-redaction`; `crates/goat2-host` (`secrets::redact`) -> `packages/secret-redaction/rules.json` (data only, include_str). No other ruleset; `goat2-engine-codex` scrub moves onto it.
+- `crates/goat2-host` -> `rusqlite` (same bundled SQLite as `goat2-thread-store`), `unicode-normalization`, `unicode-general-category` for the v1 search matcher (P5-S, 2026-11-29).
+- `crates/goat2-host` -> `ignore` 0.4 (gitignore matching), `notify` 8 (folder watching) (P3-F, PRD part3/files.md decision 2).
+- `crates/goat2-fleet` -> `goat2-contracts`, `libc` (cfg unix only); `crates/goat2-host` -> `goat2-fleet` (R-E, PART4 plan.md:64,72).
+- `crates/goat2-mesh` -> `goat2-contracts` only; Pen 2 (`pen/`, Go) is reached over its control socket, no Go/Rust link (R-D).
+- `crates/goat2-control` -> `goat2-contracts` only (none yet), `openraft` =0.10.1 (serde feature; PRD home.md stack), `serde`/`serde_json`/`thiserror`/`tokio`; dev: `turmoil` 0.7 (PRD part4/plan.md 4.5 tests); `goat2-host` -> `goat2-control` (wires mesh as transport) (R-I).

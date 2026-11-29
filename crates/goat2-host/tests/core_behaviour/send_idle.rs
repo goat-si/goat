@@ -1,0 +1,440 @@
+//! Lane SQ: a send with no active run (or into a run a Stop already reached) is admitted to start
+//! the next run (`input.accepted` `startsRun`) and never reported queued; a send behind a running
+//! turn stays queued; a start that does not happen now is withdrawn (`input.changed`
+//! `startsRun: false`). v1: Orchestrator.ts:5680-5694 (queue only behind a blocking run) and
+//! :5563-5571 (no steer into a run a Stop reached) @916b5ccc1b2.
+
+use super::*;
+use goat2_contracts::{InputAccepted, InputId};
+
+fn accepted(t: &T, id: &ThreadId, input: &InputId) -> InputAccepted {
+    events(t, id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::InputAccepted(a) if &a.input_id == input => Some(a),
+            _ => None,
+        })
+        .expect("accepted")
+}
+
+fn starting(t: &T, id: &ThreadId) -> Vec<String> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .starting_input_ids
+        .iter()
+        .map(|i| i.to_string())
+        .collect()
+}
+
+fn withdrawn(t: &T, id: &ThreadId, input: &InputId) -> bool {
+    events(t, id).iter().any(|e| {
+        matches!(e, LogEvent::InputChanged(c) if &c.input_id == input && c.starts_run == Some(false))
+    })
+}
+
+fn started_with(t: &T, id: &ThreadId, input: &InputId) -> bool {
+    events(t, id)
+        .iter()
+        .any(|e| matches!(e, LogEvent::RunStarted(r) if r.input_ids.contains(input)))
+}
+
+async fn stop(t: &T, id: &ThreadId, key: &str) {
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_idle_send_is_admitted_to_start_and_a_send_in_the_start_window_waits_behind_it() {
+    // A cold engine: the process start is the window in which the UI used to show "Queued".
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 300,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = start_user_thread(&t, "idle", None).await;
+    let first = send(&t, &id, "idle-1", "hello", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        accepted(&t, &id, &first).starts_run,
+        "an idle send starts the next run"
+    );
+    assert_eq!(starting(&t, &id), [first.to_string()]);
+    // A person's input runs alone, so a second send in the start window waits behind the first
+    // run (v1 queued it behind the preparing run): queued, not starting.
+    let second = send(&t, &id, "idle-2", "and this", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    assert!(!accepted(&t, &id, &second).starts_run);
+    eventually("run started", || started_with(&t, &id, &first)).await;
+    assert!(starting(&t, &id).is_empty());
+    // run.started is on disk before the engine's turn call (the send boundary): wait for it.
+    eventually("first turn", || !turns(&t, &id).is_empty()).await;
+    assert_eq!(turns(&t, &id), vec![vec![first.to_string()]]);
+    t.fake.finish_turn(&id, "one");
+    eventually("second run", || started_with(&t, &id, &second)).await;
+}
+
+#[tokio::test]
+async fn a_send_after_a_finished_run_is_admitted_to_start() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "after", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("finished", || count(&t, &id, "run.finished") == 1).await;
+    let next = send(&t, &id, "after-2", "next", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &next).starts_run);
+    eventually("second turn", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![next.to_string()]);
+}
+
+#[tokio::test]
+async fn a_send_behind_a_running_turn_stays_queued() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "busy", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    let queued = send(&t, &id, "busy-1", "later", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        !accepted(&t, &id, &queued).starts_run,
+        "behind a running turn it waits"
+    );
+    t.fake.push_steer_result(
+        &id,
+        SteerResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    let declined = send(&t, &id, "busy-2", "steer", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        !accepted(&t, &id, &declined).starts_run,
+        "a declined steer is a queued followup"
+    );
+    assert!(starting(&t, &id).is_empty());
+}
+
+#[tokio::test]
+async fn a_send_right_after_stop_waits_for_the_ack_and_starts_a_fresh_run() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "stop", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.hold_interrupts(true);
+    stop(&t, &id, "stop-1").await;
+    // The engine has not acknowledged the Stop: the turn is still running there.
+    assert!(running(&t, &id));
+    let after = send(&t, &id, "stop-2", "after stop", InputMode::Steer).await;
+    let input = after.input_id.unwrap();
+    assert!(
+        after.run_id.is_none(),
+        "never steered into the stopping turn"
+    );
+    assert!(
+        !t.fake.calls().iter().any(|c| matches!(c, FakeCall::Steer { input_ids, .. } if input_ids.contains(&input.to_string()))),
+        "no steer reached the engine"
+    );
+    assert!(
+        accepted(&t, &id, &input).starts_run,
+        "it starts the next run, not a queue row"
+    );
+    assert_eq!(turns(&t, &id).len(), 1, "nothing starts before the ack");
+    t.fake.release_interrupts(&id);
+    eventually("fresh run", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![input.to_string()]);
+    assert!(
+        events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Interrupted))
+    );
+}
+
+#[tokio::test]
+async fn a_stop_inside_the_start_window_withdraws_the_start_and_holds_the_input() {
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 400,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = start_user_thread(&t, "window", None).await;
+    let input = send(&t, &id, "window-1", "hello", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &input).starts_run);
+    stop(&t, &id, "window-stop").await;
+    assert!(withdrawn(&t, &id, &input), "the start is withdrawn on disk");
+    assert!(starting(&t, &id).is_empty());
+    assert!(
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .queued_inputs
+            .iter()
+            .any(|q| q.input_id == input)
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(turns(&t, &id).is_empty(), "held: nothing started");
+    // The next send releases the hold: the held input runs first, the new one waits behind it.
+    let next = send(&t, &id, "window-2", "go", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(!accepted(&t, &id, &next).starts_run);
+    eventually("held input started", || started_with(&t, &id, &input)).await;
+    assert!(!started_with(&t, &id, &next));
+}
+
+#[tokio::test]
+async fn a_collect_send_is_not_admitted_to_start() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "collect", None).await;
+    let collected = send(&t, &id, "collect-1", "gather", InputMode::Collect)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        !accepted(&t, &id, &collected).starts_run,
+        "a collect window waits first"
+    );
+}
+
+#[tokio::test]
+async fn a_second_interrupt_before_the_stop_is_answered_waits_behind_the_first() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "int", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.hold_interrupts(true);
+    let a = send(&t, &id, "int-1", "stop and do a", InputMode::Interrupt)
+        .await
+        .input_id
+        .unwrap();
+    let b = send(&t, &id, "int-2", "stop and do b", InputMode::Interrupt)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        accepted(&t, &id, &a).starts_run,
+        "the first interrupt goes first"
+    );
+    assert!(
+        !accepted(&t, &id, &b).starts_run,
+        "the second waits behind it"
+    );
+    assert_eq!(starting(&t, &id), [a.to_string()]);
+    t.fake.release_interrupts(&id);
+    eventually("a started", || started_with(&t, &id, &a)).await;
+    assert!(!started_with(&t, &id, &b));
+}
+
+#[tokio::test]
+async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 400,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = start_user_thread(&t, "reorder", None).await;
+    let a = send(&t, &id, "reorder-1", "a", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let b = send(&t, &id, "reorder-2", "b", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &a).starts_run);
+    assert!(!accepted(&t, &id, &b).starts_run);
+    t.host
+        .command(ClientFrame::ReorderQueued {
+            req_id: "r-reorder".into(),
+            client_request_id: "reorder-3".into(),
+            thread_id: id.clone(),
+            input_ids: vec![b.clone(), a.clone()],
+        })
+        .await
+        .unwrap();
+    eventually("a no longer heads the next run", || withdrawn(&t, &id, &a)).await;
+    assert!(starting(&t, &id).is_empty());
+    eventually("b started", || started_with(&t, &id, &b)).await;
+    assert!(!started_with(&t, &id, &a));
+}
+
+#[tokio::test]
+async fn an_idle_send_that_must_wait_for_a_run_slot_is_queued() {
+    // Fill every run slot with other threads' turns.
+    let t = setup(manual()).await;
+    let mut busy = Vec::new();
+    for n in 0..4 {
+        let other = start_user_thread(&t, &format!("busy-{n}"), Some("work")).await;
+        busy.push(other);
+    }
+    for other in &busy {
+        eventually("busy", || running(&t, other)).await;
+    }
+    let id = start_user_thread(&t, "waits", None).await;
+    let input = send(&t, &id, "waits-1", "hello", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        !accepted(&t, &id, &input).starts_run,
+        "no slot: it waits, reported queued"
+    );
+    t.fake.finish_turn(&busy[0], "done");
+    eventually("started once a slot frees", || {
+        started_with(&t, &id, &input)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_collect_window_that_holds_the_next_run_withdraws_the_start() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "collect-stop", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.hold_interrupts(true);
+    stop(&t, &id, "collect-stop-1").await;
+    let a = send(&t, &id, "collect-stop-2", "a", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &a).starts_run);
+    // A collect send opens the window (150 ms in these tests): the next run waits for it.
+    send(&t, &id, "collect-stop-3", "b", InputMode::Collect).await;
+    eventually("the window holds the next run: a is queued now", || {
+        withdrawn(&t, &id, &a)
+    })
+    .await;
+    assert!(starting(&t, &id).is_empty());
+    t.fake.release_interrupts(&id);
+    eventually("a starts after the window", || started_with(&t, &id, &a)).await;
+}
+
+#[tokio::test]
+async fn a_fenced_thread_writes_no_withdrawal() {
+    // Lane E's probe: a failed run.started fences the thread; its starting input must not get an
+    // input.changed afterwards (the log takes no writes until restart; restart withdraws it).
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "fence-sq", None).await;
+    *fail_type.lock().unwrap() = Some("run.started");
+    let input = t
+        .host
+        .command(send_frame(&id, "fence-sq-1", InputMode::Followup))
+        .await
+        .unwrap()
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &input).starts_run);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    *fail_type.lock().unwrap() = None;
+    // More messages reach the fenced actor; none of them writes a withdrawal.
+    let _ = t
+        .host
+        .command(send_frame(&id, "fence-sq-2", InputMode::Followup))
+        .await;
+    stop(&t, &id, "fence-sq-stop").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!withdrawn(&t, &id, &input), "no write after the fence");
+}
+
+#[tokio::test]
+async fn reordering_the_waiting_rows_keeps_the_starting_input_first() {
+    // The composer lists only waiting inputs; a reorder of those never displaces the start.
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 400,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = start_user_thread(&t, "rows", None).await;
+    let a = send(&t, &id, "rows-1", "a", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let b = send(&t, &id, "rows-2", "b", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let c = send(&t, &id, "rows-3", "c", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &a).starts_run);
+    t.host
+        .command(ClientFrame::ReorderQueued {
+            req_id: "r-rows".into(),
+            client_request_id: "rows-4".into(),
+            thread_id: id.clone(),
+            input_ids: vec![c.clone(), b.clone()],
+        })
+        .await
+        .unwrap();
+    let order: Vec<InputId> = t
+        .host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .queued_inputs
+        .iter()
+        .map(|q| q.input_id.clone())
+        .collect();
+    assert_eq!(order, vec![a.clone(), c, b]);
+    assert!(!withdrawn(&t, &id, &a), "a still heads the next run");
+    eventually("a started", || started_with(&t, &id, &a)).await;
+}
+
+#[tokio::test]
+async fn an_idle_send_that_must_wait_for_a_process_start_slot_is_queued() {
+    // Run slots are free, but every process-start slot is taken by other threads' cold starts.
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 600,
+        ..FakeScript::default()
+    })
+    .await;
+    let others: Vec<ThreadId> = vec![
+        start_user_thread(&t, "cold-1", Some("go")).await,
+        start_user_thread(&t, "cold-2", Some("go")).await,
+    ];
+    eventually("both starts hold a slot", || {
+        t.fake.max_concurrent_starts() >= 2
+    })
+    .await;
+    let id = start_user_thread(&t, "cold-3", None).await;
+    let input = send(&t, &id, "cold-3-1", "hello", InputMode::Steer)
+        .await
+        .input_id
+        .unwrap();
+    assert!(
+        !accepted(&t, &id, &input).starts_run,
+        "no process-start slot free: it waits, reported queued"
+    );
+    for other in &others {
+        eventually("other running", || running(&t, other)).await;
+    }
+    eventually("started once a start slot frees", || {
+        started_with(&t, &id, &input)
+    })
+    .await;
+}

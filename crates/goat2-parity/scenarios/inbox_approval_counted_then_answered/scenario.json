@@ -1,0 +1,139 @@
+{
+  "v": 1,
+  "name": "inbox_approval_counted_then_answered",
+  "summary": "A command approval opens as one ask on the thread's card; accepting it closes the ask and the recorded turn finishes",
+  "spec": [
+    "docs/parity/inbox.md#inbox_approval_counted_then_answered"
+  ],
+  "v1Refs": [
+    "apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/codex_transcript.ndjson:49",
+    "apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/input.ts:3",
+    "apps/server/src/orchestration-v2/testkit/fixtures/index.ts:727",
+    "apps/server/src/goatclaw/DecisionInbox.ts:365"
+  ],
+  "streams": {
+    "codex": {
+      "engine": "codex",
+      "transcript": "transcripts/codex.ndjson",
+      "provenance": {
+        "source": "apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/codex_transcript.ndjson",
+        "commit": "916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4",
+        "sourceSha256": "797d2a120760257b78f4003231a5868c40057cb972737bd1bf92acadb9f79f1f",
+        "sha256": "797d2a120760257b78f4003231a5868c40057cb972737bd1bf92acadb9f79f1f"
+      }
+    }
+  },
+  "threads": {
+    "t1": {
+      "kind": "user",
+      "stream": "codex"
+    }
+  },
+  "steps": [
+    {
+      "do": "start",
+      "id": "start_t1",
+      "thread": "t1",
+      "kind": "user",
+      "input": "i1",
+      "text": "Create or overwrite .codex-probe-write-action.txt with exactly this text: codex app-server approval fixture. Use a local shell command or file edit only, then briefly report what happened. Do not read package metadata, use GitHub, use web, or use MCP.",
+      "runtimeMode": "approval-required"
+    },
+    {
+      "do": "resolve",
+      "id": "approve",
+      "thread": "t1",
+      "request": "q1",
+      "outcome": "accept"
+    },
+    {
+      "do": "await",
+      "id": "idle",
+      "thread": "t1",
+      "until": "idle"
+    }
+  ],
+  "expect": {
+    "complete": true,
+    "exhaustive": [
+      "input.accepted",
+      "input.refused",
+      "queue.changed",
+      "run.started",
+      "steer.applied",
+      "run.finished",
+      "request.opened",
+      "request.resolved",
+      "needs.count",
+      "command.refused"
+    ],
+    "threads": {
+      "t1": [
+        {
+          "id": "e1",
+          "kind": "input.accepted",
+          "thread": "t1",
+          "input": "i1",
+          "from": "user",
+          "mode": "start",
+          "text": "Create or overwrite .codex-probe-write-action.txt with exactly this text: codex app-server approval fixture. Use a local shell command or file edit only, then briefly report what happened. Do not read package metadata, use GitHub, use web, or use MCP."
+        },
+        {
+          "id": "e2",
+          "kind": "run.started",
+          "thread": "t1",
+          "run": "r1",
+          "inputs": [
+            "i1"
+          ]
+        },
+        {
+          "id": "e3",
+          "kind": "request.opened",
+          "thread": "t1",
+          "request": "q1",
+          "requestKind": "approval"
+        },
+        {
+          "id": "e4",
+          "kind": "needs.count",
+          "thread": "t1",
+          "asks": 1,
+          "resends": 0
+        },
+        {
+          "id": "e5",
+          "kind": "request.resolved",
+          "thread": "t1",
+          "request": "q1",
+          "outcome": "accept"
+        },
+        {
+          "id": "e6",
+          "kind": "needs.count",
+          "thread": "t1",
+          "asks": 0,
+          "resends": 0
+        },
+        {
+          "id": "e7",
+          "kind": "run.finished",
+          "thread": "t1",
+          "run": "r1",
+          "status": "done"
+        }
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "pending",
+      "reason": "The v1 runner does not map resolve yet (docs/parity/inbox.md H4): it must turn resolve into the fixture's approve_next_runtime_request (apps/server/src/orchestration-v2/testkit/fixtures/shared.ts:240-252) with a shell snapshot while pending, and emit request.opened / request.resolved from runtime-request.updated and needs.count from the shell flags. The recording itself already passes in v1's orchestrator suite (fixtures/index.ts:727)."
+    },
+    "goat2": {
+      "status": "pending",
+      "reason": "Blocked on a goat2-host defect (observed 2026-11-29 on goat2 1241eeef0a8 in every fresh run): when Codex asks the recorded command approval, the host's actor appends the engine's waiting approval item as item.completed before request.opened (crates/goat2-host/src/core/actor.rs:1580-1590), the Codex engine builds that item with status waiting (crates/goat2-engine-codex/src/approvals.rs:582-606), and the store refuses an unfinished item in item.completed (crates/goat2-thread-store/src/store.rs:394-409, 2014-2024). host.stderr: 'append failed: fencing the thread ... err=invalid event: item.completed for item approval:codex:1:0 that is still streaming or not finished', then 'stopping engine process ... why=the thread log could not be written'. No request.opened is written, so the request cannot be answered and the run cannot finish. The harness side is in place: the resolve step, the request.opened / request.resolved / needs.count trace kinds, and the fake forwarding the host's reply and replaying the rest of the turn (fake_codex test a_host_reply_to_an_approval_releases_the_rest_of_the_turn)."
+    }
+  }
+}

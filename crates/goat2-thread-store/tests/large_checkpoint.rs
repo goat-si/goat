@@ -18,6 +18,7 @@ fn runless_request_with_item(n: usize) -> LogEvent {
     let mut item = done.item;
     item.run_id = None;
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: RequestId::new(format!("ask-{n}")),
         run_id: None,
         item_id: Some(item.id.clone()),
@@ -27,6 +28,10 @@ fn runless_request_with_item(n: usize) -> LogEvent {
         recommended: None,
         context: None,
         item: Some(Box::new(item)),
+        origin: None,
+        expires_at: None,
+        secret: None,
+        handoff: None,
     })
 }
 

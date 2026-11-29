@@ -10,9 +10,44 @@
 //   FAKE_HOST_HEALTH_UNTIL_MS    /health answers 200 only until this long after start, then 503
 //   mode health-redirect         /health answers 302 to /ok, which answers 200
 //   mode no-announce             never print the start line
-import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+//   mode already-running         exit 75 at once (goat2-host: another host serves the data dir)
+//   FAKE_HOST_HOLDER_PID         with already-running: exit 75 only while this pid is alive
+//   GOAT2_DATA_DIR    when set, write <dir>/host.json as goat2-host does (pid, port, generation,
+//                     token, instance, owner from GOAT2_HOST_OWNER, version from FAKE_HOST_VERSION)
+//                     before the start line, answer /health with {pid, instance, generation}, and
+//                     remove host.json on SIGTERM
+//   FAKE_HOST_LEGACY=1      write host.json as a goat2-host from before R-L (no instance, owner,
+//                           version) with pgid and the leader identity from ps
+//                           (FAKE_HOST_NO_IDENTITY=1 leaves the identity out)
+//   FAKE_HOST_NO_TOKEN=1    host.json without a token
+//   FAKE_HOST_NO_OWNER=1    host.json without an owner
+//   FAKE_HOST_PGID          pgid written to host.json (default: the pid; 0 = Windows shape)
+//   FAKE_HOST_DETACH_DELAY_MS   POST /lifecycle/detach answers this late
+//   FAKE_HOST_LIFECYCLE_DELAY_MS GET /lifecycle answers this late
+//   FAKE_HOST_STOP_DETACHES_SILENTLY=1  stop-if-owned: the host detaches itself instead (owner
+//                                       service) and the reply is lost (connection dropped)
+//   FAKE_HOST_DETACH_THEN_EXIT=1        detach answers 200, then host.json goes and the host exits
+//   FAKE_HOST_STOP_DROPS=1              stop-if-owned: the connection drops, nothing changes
+//   FAKE_HOST_EOF_STOPS=1               stdin closing is an owned stop (as goat2-host): unless
+//                                       detached, remove host.json and exit
+//   FAKE_HOST_NO_RECORD=1               never writes host.json (a host stuck before it serves)
+//   FAKE_HOST_HEALTH_OWNER  owner /health answers (default: host.json's current owner, else app)
+//   mode health-other-instance   /health names another instance than host.json
+//   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
+//                           POST /lifecycle/detach rewrites host.json owner to service
+//   FAKE_HOST_BUSY_FILE     when set, the busy count is read from this file on every request
+//   GOAT2_APP_OWNER_ID      as goat2-host: an app-owned host records ownerId, startedAtMs and
+//                           dataDir in host.json and /health, and appends its start to
+//                           <dir>/server-owner.log (FAKE_HOST_OWNER_LOG=skip leaves the log alone)
+//   FAKE_HOST_HEALTH_DATA_DIR  dataDir /health reports instead of the real one
+//   POST /lifecycle/stop-if-idle  as goat2-host: 409 when detached or busy, else 200 and exit
+//   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
+//                             app's proof saw none)
+//   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { join } from "node:path";
 
 const modes = new Set((process.env.FAKE_HOST_MODE ?? "").split(",").filter(Boolean));
 const port = Number(process.env.GOAT2_HOST_PORT);
@@ -25,27 +60,208 @@ const record = (role, pid) => {
 };
 record("host", process.pid);
 if (modes.has("exit-now")) process.exit(3);
+if (modes.has("already-running")) {
+  const holder = Number(process.env.FAKE_HOST_HOLDER_PID ?? 0);
+  let held = holder === 0;
+  if (!held) {
+    try {
+      process.kill(holder, 0);
+      held = true;
+    } catch {}
+  }
+  if (held) process.exit(75);
+}
 if (modes.has("exit-clean")) process.exit(0);
+const dataDir = process.env.GOAT2_DATA_DIR;
+const instance = `fake-${process.pid}-${Date.now()}`;
+const generation = Number(process.env.FAKE_HOST_GENERATION ?? 1);
+const hostJson = dataDir ? join(dataDir, "host.json") : null;
+const appOwnerId = (process.env.GOAT2_HOST_OWNER ?? "app") === "app" ? (process.env.GOAT2_APP_OWNER_ID ?? "") : "";
+const busyNow = () =>
+  process.env.FAKE_HOST_BUSY_FILE ? Number(readFileSync(process.env.FAKE_HOST_BUSY_FILE, "utf8")) : Number(process.env.FAKE_HOST_BUSY ?? 0);
+// The host's own view of its record, kept in memory as goat2-host keeps its ownership: a record the
+// app cannot read (a test makes it unreadable) does not change what the host decides.
+let lastRecord = null;
+function currentRecord() {
+  try {
+    lastRecord = JSON.parse(readFileSync(hostJson, "utf8"));
+  } catch {}
+  return lastRecord;
+}
 if (modes.has("ignore-term")) process.on("SIGTERM", () => {});
+else if (hostJson)
+  process.on("SIGTERM", () => {
+    try {
+      if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+    } catch {}
+    process.exit(0);
+  });
 if (modes.has("grandchild")) {
   // Stands in for a codex app-server the host started: same group, ignores SIGTERM.
   const agent = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
   record("agent", agent.pid);
 }
 const startedAt = Date.now();
+let stopping = false;
+if (process.env.FAKE_HOST_EOF_STOPS === "1" && hostJson) {
+  process.stdin.on("end", () => {
+    let owner = "app";
+    try {
+      owner = currentRecord()?.owner ?? "app";
+    } catch {}
+    if (owner === "service") return; // detached: the app going does not end it
+    stopping = true;
+    try {
+      if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+    } catch {}
+    process.exit(0);
+  });
+  process.stdin.resume();
+}
 const healthStatus = Number(process.env.FAKE_HOST_HEALTH_STATUS ?? 200);
 const healthDelay = Number(process.env.FAKE_HOST_HEALTH_DELAY_MS ?? 0);
 const healthUntil = Number(process.env.FAKE_HOST_HEALTH_UNTIL_MS ?? Infinity);
 const server = createServer((req, res) => {
   if (req.url === "/ok") return void res.writeHead(200).end();
+  if (req.url?.startsWith("/lifecycle") && hostJson) {
+    const record = currentRecord();
+    if (record === null) return void res.writeHead(503).end();
+    if (req.headers.authorization !== `Bearer ${record.token}`) return void res.writeHead(401).end();
+    if (req.method === "GET" && req.url === "/lifecycle") {
+      return void setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ busyThreads: busyNow(), detached: record.owner === "service" }));
+      }, Number(process.env.FAKE_HOST_LIFECYCLE_DELAY_MS ?? 0));
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/detach") {
+      if (stopping) {
+        res.writeHead(409, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ refused: "stopping" }));
+      }
+      return void setTimeout(() => {
+        const thenExit = process.env.FAKE_HOST_DETACH_THEN_EXIT === "1";
+        if (thenExit) {
+          // The record is already gone when the answer is read.
+          try {
+            rmSync(hostJson);
+          } catch {}
+        } else {
+          lastRecord = { ...record, owner: "service" };
+          writeFileSync(hostJson, JSON.stringify(lastRecord), { mode: 0o600 });
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ detached: true, owner: "service" }), () => {
+          if (thenExit) setTimeout(() => process.exit(0), 10);
+        });
+      }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/stop-if-idle") {
+      // As goat2-host: decided under one state, refused when detached or busy.
+      const refuse = (body) => {
+        res.writeHead(409, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (record.owner === "service") return void refuse({ refused: "detached" });
+      if (stopping) return void refuse({ refused: "stopping" });
+      const busy = busyNow();
+      if (process.env.FAKE_HOST_STOP_IDLE_BUSY) return void refuse({ refused: "busy", busyThreads: Number(process.env.FAKE_HOST_STOP_IDLE_BUSY) });
+      if (busy > 0) return void refuse({ refused: "busy", busyThreads: busy });
+      stopping = true;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ stopping: true }));
+      return void setTimeout(() => {
+        try {
+          if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+        } catch {}
+        process.exit(0);
+      }, 50);
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/stop-if-owned") {
+      if (process.env.FAKE_HOST_STOP_DROPS === "1") return void req.socket.destroy();
+      if (process.env.FAKE_HOST_STOP_DETACHES_SILENTLY === "1") {
+        writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+        return void req.socket.destroy();
+      }
+      // As goat2-host: refused once detached; otherwise it shuts itself down.
+      if (record.owner === "service") {
+        res.writeHead(409, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ refused: "detached" }));
+      }
+      stopping = true;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ stopping: true }));
+      return void setTimeout(() => {
+        try {
+          if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+        } catch {}
+        process.exit(0);
+      }, 50);
+    }
+    return void res.writeHead(404).end();
+  }
   if (req.url !== "/health") return void res.writeHead(404).end();
   if (modes.has("health-redirect")) return void res.writeHead(302, { location: "/ok" }).end();
   const age = Date.now() - startedAt;
-  res.writeHead(age < healthDelay || age >= healthUntil ? 503 : healthStatus).end();
+  const status = age < healthDelay || age >= healthUntil ? 503 : healthStatus;
+  if (status === 200 && hostJson) {
+    res.writeHead(200, { "content-type": "application/json" });
+    const answered = modes.has("health-other-instance") ? "someone-else" : instance;
+    let owner = process.env.FAKE_HOST_HEALTH_OWNER;
+    if (owner === undefined) {
+      try {
+        owner = JSON.parse(readFileSync(hostJson, "utf8")).owner ?? "app";
+      } catch {
+        owner = "app";
+      }
+    }
+    const health = { ok: true, pid: process.pid, instance: answered, generation, owner, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid) };
+    if (appOwnerId !== "") {
+      Object.assign(health, { ownerId: appOwnerId, startedAtMs: startedAt, dataDir: process.env.FAKE_HOST_HEALTH_DATA_DIR ?? dataDir });
+    }
+    return void res.end(JSON.stringify(health));
+  }
+  res.writeHead(status).end();
 });
 server.listen(port, "127.0.0.1", () => {
   console.log("booting");
-  const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation: 1 }));
+  if (hostJson && process.env.FAKE_HOST_NO_RECORD !== "1") {
+    const legacy = process.env.FAKE_HOST_LEGACY === "1";
+    const record = { pid: process.pid, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid), port, generation };
+    if (process.env.FAKE_HOST_NO_TOKEN !== "1") record.token = `fake-token-${process.pid}`;
+    if (legacy) {
+      if (process.env.FAKE_HOST_NO_IDENTITY !== "1")
+        record.identity = execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+    } else {
+      Object.assign(record, {
+        instance,
+        version: process.env.FAKE_HOST_VERSION ?? "0.0.0",
+      });
+      if (process.env.FAKE_HOST_NO_OWNER !== "1") record.owner = process.env.GOAT2_HOST_OWNER ?? "app";
+      if (appOwnerId !== "") {
+        Object.assign(record, {
+          ownerId: appOwnerId,
+          startedAtMs: startedAt,
+          dataDir,
+          // As goat2-host: its group leader's start time + executable.
+          identity:
+            process.env.FAKE_HOST_IDENTITY ??
+            // As goat2-host's process_identity: fixed locale and time zone, whatever this host's own.
+            execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], {
+              encoding: "utf8",
+              env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+            }).trim(),
+        });
+        if (process.env.FAKE_HOST_OWNER_LOG !== "skip") {
+          appendFileSync(
+            join(dataDir, "server-owner.log"),
+            JSON.stringify({ generation, owner: `app:${appOwnerId}`, instance, pid: process.pid, started_at_ms: startedAt }) + "\n",
+          );
+        }
+      }
+    }
+    writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
+  }
+  const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation }));
   if (!modes.has("no-announce")) setTimeout(announce, Number(process.env.FAKE_HOST_ANNOUNCE_DELAY_MS ?? 0));
   if (modes.has("crash-after-ready")) setTimeout(() => process.exit(1), 300);
   if (modes.has("crash-first-after-ready") && firstHost) setTimeout(() => process.exit(1), 300);

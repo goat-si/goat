@@ -1,0 +1,211 @@
+// P3-W done criteria (docs/lanes/PART3.md P3-W; PRD part3/sidebar.md section 8, rows 1-2 and 5) on the lifted v1 tab frame,
+// in Chromium: Chrome-style widths (v1 usePanelTabLayout.ts:5-7, 45-55), scroll arrows only on overflow, middle-click close,
+// drag-free keyboard rule (arrows move focus, Enter opens; v1 RightPanelTab.tsx panelTabKeyAction), and a top row that holds
+// only the tabs, "+", collapse and full view.
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { V1Boundary } from "../../V1Boundary";
+import { rightPanelThreadRef, V1ThreadRightPanel } from "./V1ThreadRightPanel";
+import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import type { ThreadCard } from "@goat2/contracts-rs";
+
+// A side chat's parent: the contract fixture card (an idle thread, so v1's sideChatParentStatus says "Idle").
+const PARENT = thread_card__example as unknown as ThreadCard;
+
+const THREAD = "p3w-tab-frame";
+const ref = rightPanelThreadRef(THREAD);
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  useRightPanelStore.getState().removeThread(ref);
+});
+
+async function mount(rowWidth: number) {
+  const row = document.createElement("div");
+  row.style.cssText = `display:flex;width:${rowWidth}px;height:600px`;
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => {
+    root.unmount();
+    row.remove();
+  });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} />
+    </V1Boundary>,
+  );
+  await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
+  return row;
+}
+
+function openTerminals(count: number) {
+  const store = useRightPanelStore.getState();
+  for (let index = 1; index <= count; index += 1) store.openTerminal(ref, `term-${index}`);
+  store.setMaximized(ref, true);
+}
+
+const tabs = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
+const widths = (row: HTMLElement) => tabs(row).map((tab) => Math.round(tab.getBoundingClientRect().width));
+const arrows = (row: HTMLElement) => row.querySelector('[aria-label="Scroll panel tabs"]');
+
+it("shrinks seven tabs to one equal width and shows arrows only once tabs reach the 96px floor", async () => {
+  openTerminals(7);
+  const row = await mount(1100);
+  await expect.poll(() => tabs(row).length).toBe(7);
+  await expect.poll(() => new Set(widths(row)).size).toBe(1);
+  const width = widths(row)[0]!;
+  expect(width).toBeGreaterThanOrEqual(96);
+  expect(width).toBeLessThanOrEqual(192);
+  expect(arrows(row)).toBeNull();
+  for (let index = 8; index <= 14; index += 1) useRightPanelStore.getState().openTerminal(ref, `term-${index}`);
+  await expect.poll(() => tabs(row).length).toBe(14);
+  await expect.poll(() => arrows(row)).not.toBeNull();
+  expect(new Set(widths(row))).toEqual(new Set([96]));
+});
+
+it("keeps tabs at 192px when there is room, and the top row holds only tabs, +, collapse and full view", async () => {
+  openTerminals(2);
+  const row = await mount(1100);
+  await expect.poll(() => widths(row)).toEqual([192, 192]);
+  const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
+  const buttons = [...bar.querySelectorAll<HTMLElement>("button")].filter((button) => !button.closest('[role="tab"]'));
+  expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Add panel surface",
+    "Toggle right panel",
+    "Restore panel size",
+  ]);
+});
+
+it("closes a tab on middle click and opens a tab only on Enter after arrow focus", async () => {
+  openTerminals(3);
+  const row = await mount(1100);
+  await expect.poll(() => tabs(row).length).toBe(3);
+  await userEvent.click(tabs(row)[0]!, { button: "middle" });
+  await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal 2", "Terminal 3"]);
+  const active = () => tabs(row).find((tab) => tab.getAttribute("aria-selected") === "true")?.getAttribute("aria-label");
+  expect(active()).toBe("Terminal 3");
+  tabs(row)[1]!.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Terminal 2");
+  expect(active()).toBe("Terminal 3");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(active).toBe("Terminal 2");
+});
+
+it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the sheet", async () => {
+  await page.viewport(900, 700);
+  try {
+    openTerminals(1);
+    useRightPanelStore.getState().setMaximized(ref, false);
+    const row = await mount(800);
+    const sheet = () => document.querySelector<HTMLElement>('[data-preview-panel-mode="sheet"]');
+    await expect.poll(sheet).not.toBeNull();
+    expect(row.querySelector('[data-preview-panel-mode="inline"]')).toBeNull();
+    await userEvent.click(document.querySelector<HTMLElement>('[aria-label="Toggle right panel"]')!);
+    await expect.poll(() => useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.endsWith(THREAD))!]?.isOpen).toBe(false);
+  } finally {
+    await page.viewport(1280, 800);
+  }
+});
+
+it("offers v1's launcher surfaces except the pull request pair until GOAT 2 threads carry pull requests", async () => {
+  useRightPanelStore.getState().toggleVisibility(ref);
+  const row = await mount(1100);
+  const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open a surface"]');
+  await expect.poll(launcher).not.toBeNull();
+  const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
+  expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
+});
+
+it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightPanel.new when !terminalFocus)", async () => {
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const row = await mount(1100);
+  const drawer = document.createElement("div");
+  drawer.dataset.terminalOwner = "drawer";
+  const terminal = document.createElement("textarea");
+  terminal.setAttribute("aria-label", "Terminal input");
+  drawer.append(terminal);
+  document.body.append(drawer);
+  cleanups.push(() => drawer.remove());
+  const menuOpen = () => document.querySelector('[role="menuitem"]') !== null;
+  terminal.focus();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(menuOpen()).toBe(false);
+  row.querySelector<HTMLElement>('[role="tab"]')!.focus();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
+  await expect.poll(menuOpen).toBe(true);
+});
+
+it("drags the panel down to 320px (v1: 360) and keeps that width for every thread (PRD part3/side-chat.md section 3)", async () => {
+  await page.viewport(1280, 800);
+  localStorage.removeItem("goat:preview-panel-width");
+  cleanups.push(() => localStorage.removeItem("goat:preview-panel-width"));
+  const width = (row: HTMLElement) => Math.round(row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]')!.getBoundingClientRect().width);
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const first = await mount(1200);
+  await expect.poll(() => width(first)).toBe(540);
+  // A real pointer drag on v1's resize handle (left edge) far to the right: the width stops at the minimum.
+  const handle = first.querySelector<HTMLElement>('[role="separator"][aria-orientation="vertical"]')!;
+  const box = handle.getBoundingClientRect();
+  const target = document.createElement("div");
+  target.style.cssText = "position:fixed;left:" + Math.round(box.left + 500) + "px;top:" + Math.round(box.top + 200) + "px;width:4px;height:4px";
+  document.body.append(target);
+  cleanups.push(() => target.remove());
+  await userEvent.dragAndDrop(handle, target);
+  await expect.poll(() => width(first)).toBe(320);
+  await expect.poll(() => localStorage.getItem("goat:preview-panel-width")).toBe("320");
+  // Another thread opens at the same remembered width.
+  const other = rightPanelThreadRef("p3w-other-thread");
+  cleanups.push(() => useRightPanelStore.getState().removeThread(other));
+  useRightPanelStore.getState().openTerminal(other, "term-1");
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;width:1200px;height:600px";
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId="p3w-other-thread" cwd="/tmp/p3w" container={row} />
+    </V1Boundary>,
+  );
+  await expect.poll(() => row.querySelector('[data-preview-panel-mode="inline"]') && width(row)).toBe(320);
+});
+
+it("shows side chat tabs as Side N with the parent in the tooltip, opens one as a full thread and adds one from + (PRD part3/side-chat.md)", async () => {
+  await page.viewport(1280, 800);
+  const store = useRightPanelStore.getState();
+  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
+  store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
+  store.setMaximized(ref, true);
+  const opened: string[] = [];
+  let added = 0;
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;width:1100px;height:600px";
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
+        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT } }} onOpenSideChatThread={(id) => opened.push(id)} onNewSideChat={() => { added += 1; }} />
+    </V1Boundary>,
+  );
+  await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1", "Side 2"]);
+  await userEvent.hover(tabs(row)[0]!.querySelector("span.truncate")!);
+  await expect.poll(() => document.body.textContent?.includes("Side 1 · " + PARENT.title + " · Idle")).toBe(true);
+  await userEvent.click(tabs(row)[1]!, { button: "right" });
+  const item = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Open as a full thread");
+  await expect.poll(item).toBeTruthy();
+  await userEvent.click(item()!);
+  await expect.poll(() => opened).toEqual(["side-b"]);
+  await userEvent.click(row.querySelector<HTMLElement>('[aria-label="Add panel surface"]')!);
+  const newSideChat = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => entry.textContent?.includes("New side chat"));
+  await expect.poll(newSideChat).toBeTruthy();
+  await userEvent.click(newSideChat()!);
+  await expect.poll(() => added).toBe(1);
+});

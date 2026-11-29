@@ -5,6 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface ThreadView {
   threadId: string;
@@ -31,14 +32,32 @@ export interface ThreadView {
 export interface HostState {
   cardsSubId: string | null;
   cardsCaughtUp: boolean;
+  /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
+   * subscription, so readers that must know a reset happened (P5-N notifications) compare this. */
+  cardsResets?: number;
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
   threads: Record<string, ThreadView>;
+  /**
+   * Live output of unfinished tool items (text_append command_output / file_change_output), by threadId then itemId.
+   * Kept out of ThreadView on purpose: a delta never replaces the thread's view, so the timeline (which selects the
+   * view) does not re-project, and HostClient wakes listeners for these deltas at most every TOOL_OUTPUT_BATCH_MS
+   * (PRD part3/toolcalls.md 6.6). Cleared when the item completes, the thread resets or is closed.
+   */
+  toolOutput: Record<string, Record<string, ToolOutput>>;
+}
+
+export interface ToolOutput { kind: ToolOutputKind; text: string }
+export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
+
+/** Stream kinds that carry tool output (v1 RuntimeContentStreamKind, providerRuntime.ts:88-89). */
+export function isToolOutputKind(kind: ContentStreamKind | null | undefined): kind is ToolOutputKind {
+  return kind === "command_output" || kind === "file_change_output";
 }
 
 export const emptyState = (): HostState => ({
-  cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {},
+  cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {}, toolOutput: {},
 });
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
@@ -66,13 +85,29 @@ function withThread(state: HostState, threadId: string, f: (t: ThreadView) => Th
   return { ...state, threads: { ...state.threads, [threadId]: f(cur) } };
 }
 
+/** The state without one thread's tool output (or one item of it); the same object when there is none. */
+export function dropToolOutput(state: HostState, threadId: string, itemId?: string): HostState {
+  const outputs = state.toolOutput[threadId];
+  if (!outputs || (itemId !== undefined && outputs[itemId] === undefined)) return state;
+  const { [threadId]: _thread, ...rest } = state.toolOutput;
+  if (itemId === undefined) return { ...state, toolOutput: rest };
+  const { [itemId]: _item, ...items } = outputs;
+  return { ...state, toolOutput: Object.keys(items).length > 0 ? { ...rest, [threadId]: items } : rest };
+}
+
+/** True when the frame only changes HostState.toolOutput (HostClient batches its wake-up). */
+export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
+  return frame.type === "text_append" &&
+    (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
+}
+
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
   switch (frame.type) {
     case "cards_reset":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null });
+      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets: (state.cardsResets ?? 0) + 1 });
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
@@ -97,13 +132,16 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       const line = frame.line;
-      return none(withThread(state, frame.threadId, (v) => {
-        const next: ThreadView = { ...v, lines: mergeLines(v.lines, [line]) };
+      const updated = withThread(state, frame.threadId, (v) => {
+        // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
+        const last = v.lines[v.lines.length - 1];
+        const lines = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
+        const next: ThreadView = { ...v, lines };
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
@@ -116,7 +154,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.streamKinds = kinds;
         }
         return next;
-      }));
+      });
+      return none(line.type === "item.completed" ? dropToolOutput(updated, frame.threadId, line.item.id) : updated);
     }
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
@@ -133,6 +172,17 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "text_append": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
+      const output = state.toolOutput[frame.threadId]?.[frame.itemId];
+      if (output !== undefined || isToolOutputKind(frame.streamKind)) {
+        // Tool output: same offset rules as streamed text, kept beside the thread view (see HostState.toolOutput).
+        const have = output?.text ?? "";
+        if (frame.offset !== 0 && frame.offset !== have.length) {
+          return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+        }
+        const kind = output?.kind ?? (frame.streamKind as ToolOutputKind);
+        const text = frame.offset === 0 ? frame.text : have + frame.text;
+        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: { kind, text } } } });
+      }
       const have = t.streaming[frame.itemId] ?? "";
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
       const kinds = (v: ThreadView) => ({ ...v.streamKinds, [frame.itemId]: v.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text" });
@@ -149,13 +199,26 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, usage: { usage: frame.usage, updatedAt: frame.updatedAt } })));
     }
+    case "terminal_output":
+    case "terminal_exited":
     case "providers":
-      // Provider instances belong to the providers UI (goat2_providers_ui); the thread store ignores them.
+      // Terminal and provider subscriptions are handled directly by HostClient.
+      return none(state);
+    case "inbox":
+    case "attention":
+    case "settings":
+    case "projects":
+    case "host_status":
+    case "fleet":
+      // These feeds belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
     case "command_result":
+      return none(state);
+    default:
+      // Future host frames and feeds not yet consumed by this UI are ignored.
       return none(state);
   }
 }
@@ -173,11 +236,18 @@ export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | 
 export { askAnswer } from "./askAnswer.ts";
 
 
+/** An input the host admitted to start the next run; clientRequestId keys its row like the outbox row it replaces. */
+export interface StartingInput extends QueuedInput { clientRequestId: string; at: string }
+
 export interface DerivedThread {
   entries: TranscriptEntry[];
   openRequests: RequestOpened[];
-  /** Inputs accepted but not delivered, in queue order (v1 queue parity). */
+  /** Inputs accepted but not delivered that the host reports waiting, in queue order (v1 queue parity). Only these
+   * render as queue rows. */
   queued: QueuedInput[];
+  /** Inputs the host admitted to start the next run right away (input.accepted startsRun, not withdrawn) that no run
+   * carries yet: the start of the next run, never queue rows (v1 shows them as its optimistic user message). */
+  starting: StartingInput[];
   activeRunId: string | null;
   activeRunStartedAt: string | null;
   /** clientRequestIds seen in input.accepted (settles outbox entries). */
@@ -189,6 +259,7 @@ export interface DerivedThread {
 
 function toolStep(item: TurnItem): WorkStep | null {
   const base = { key: item.id, status: item.status };
+  if (!isKnownTurnItem(item)) return { ...base, verb: "Item", detail: item.title ?? item.type };
   switch (item.type) {
     case "command_execution": {
       const failing = item.outputIndicatesFailure || (item.exitCode !== undefined && item.exitCode !== 0);
@@ -212,11 +283,13 @@ function toolStep(item: TurnItem): WorkStep | null {
 
 export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const out: DerivedThread = {
-    entries: [], openRequests: [], queued: [], activeRunId: null, activeRunStartedAt: null,
+    entries: [], openRequests: [], queued: [], starting: [], activeRunId: null, activeRunStartedAt: null,
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
-  const requests = new Map<string, RequestOpened>();
+  // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
+  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, structure/71 §4).
+  const requests = new Map<string, RequestOpened & { readonly at?: string }>();
   const asks = new Map<string, TranscriptAsk>();
   const ask = (r: RequestOpened, at: string) => {
     if (asks.has(r.requestId)) return;
@@ -230,6 +303,8 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   };
   // Queue state: start from the checkpoint fold, then fold later lines.
   let queue: QueuedInput[] = [];
+  // Host-reported starts (fold startingInputIds, input.accepted startsRun) not withdrawn by input.changed.
+  let starting = new Set<string>();
   const delivered = new Set<string>();
   const accepted = new Map<string, { text: string; at: string; clientRequestId: string; source: TranscriptUser["source"] }>();
   const shown = new Set<string>();
@@ -241,13 +316,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     if (line.type === "checkpoint") {
       // A checkpoint carries the fold as of its seq; it replaces anything folded so far for these fields.
       queue = [...line.fold.queuedInputs];
+      starting = new Set(line.fold.startingInputIds ?? []);
       // Replay starts here, so inputs accepted earlier are known only from the fold: a queued one may start a later
       // run, a steered one already reached the active run.
       for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
         if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
       }
       for (const q of line.fold.steeredInputs ?? []) delivered.add(q.inputId);
-      for (const r of line.fold.openRequests) { requests.set(r.requestId, r); ask(r, line.at); ownItem(r); }
+      for (const r of line.fold.openRequests) { requests.set(r.requestId, { ...r, at: requests.get(r.requestId)?.at ?? line.at }); ask(r, line.at); ownItem(r); }
       out.activeRunId = line.fold.activeRunId;
       continue;
     }
@@ -256,12 +332,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         const source = line.from.kind;
         accepted.set(line.inputId, { text: line.text, at: line.at, clientRequestId: line.clientRequestId, source });
         out.acceptedClientRequestIds.add(line.clientRequestId);
+        if (line.startsRun === true && !queue.some((q) => q.inputId === line.inputId)) starting.add(line.inputId);
         if (!queue.some((q) => q.inputId === line.inputId)) {
           queue.push({ inputId: line.inputId, text: line.text, mode: line.mode, source: line.from, ...(line.attachments ? { attachments: line.attachments } : {}) });
         }
         break;
       }
       case "input.changed": {
+        if (line.startsRun === false || line.cancelled) starting.delete(line.inputId);
         const i = queue.findIndex((q) => q.inputId === line.inputId);
         if (i < 0) break;
         if (line.cancelled) { queue.splice(i, 1); break; }
@@ -291,11 +369,11 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
       case "item.completed": {
         const item = line.item;
-        if (item.type === "approval_request" || item.type === "user_input_request") {
+        if (isKnownTurnItem(item) && (item.type === "approval_request" || item.type === "user_input_request")) {
           out.requestItems[item.requestId] = item;
           break;
         }
-        if (item.type === "assistant_message") {
+        if (isKnownTurnItem(item) && item.type === "assistant_message") {
           out.entries.push({ kind: "bot", key: item.id, text: item.text, at: line.at, streaming: false });
         } else {
           const step = toolStep(item);
@@ -344,11 +422,17 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   }
   if (fold && firstSeq > 0 && view.lines.every((l) => l.type !== "checkpoint")) {
     queue = [...fold.queuedInputs];
+    starting = new Set(fold.startingInputIds ?? []);
   }
   // Streaming text for unfinished items goes last, as a live bot entry.
   out.entries.push(...streamingEntries(view));
   out.openRequests = [...requests.values()];
-  out.queued = queue.filter((q) => !delivered.has(q.inputId));
+  const waiting = queue.filter((q) => !delivered.has(q.inputId));
+  out.queued = waiting.filter((q) => !starting.has(q.inputId));
+  out.starting = waiting.filter((q) => starting.has(q.inputId)).map((q) => {
+    const a = accepted.get(q.inputId);
+    return { ...q, clientRequestId: a?.clientRequestId || q.inputId, at: a?.at ?? "" };
+  });
   return out;
 }
 

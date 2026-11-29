@@ -110,6 +110,19 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "FenceReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "log_write_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "FollowUpMode": {
       "anyOf": [
         {
@@ -155,9 +168,52 @@
       ],
       "type": "object"
     },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "LatestRunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "stopped_by_person",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
@@ -261,7 +317,10 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -317,6 +376,22 @@
           "type": "string"
         }
       ]
+    },
+    "ThreadFence": {
+      "description": "In-memory thread write fence.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "reason": {
+          "$ref": "#/$defs/FenceReason"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -531,6 +606,10 @@
         "mode": {
           "$ref": "#/$defs/ThreadEnvMode"
         },
+        "note": {
+          "$ref": "#/$defs/WorkspaceNote",
+          "description": "Optional display context for an explicit worktree path (GOAT 2)."
+        },
         "preparation": {
           "anyOf": [
             {
@@ -541,8 +620,14 @@
             }
           ]
         },
+        "repository": {
+          "type": "string"
+        },
         "root": {
           "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
         },
         "worktreePath": {
           "type": [
@@ -595,6 +680,11 @@
         "currency"
       ],
       "type": "object"
+    },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
     },
     "WorktreePreparation": {
       "anyOf": [
@@ -683,6 +773,10 @@
       "$ref": "#/$defs/Epoch",
       "description": "Generation of this thread's `goat.jsonl`."
     },
+    "fenced": {
+      "$ref": "#/$defs/ThreadFence",
+      "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). This field is the contract for the host and the UI; at this version\nthe host doesn't publish it yet (lane E wires it to the thread actor's fence after a\nfailed log write), so clients don't receive it today.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
+    },
     "followUpMode": {
       "$ref": "#/$defs/FollowUpMode"
     },
@@ -702,9 +796,45 @@
     "kind": {
       "$ref": "#/$defs/ThreadKind"
     },
+    "lastActivityAt": {
+      "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastSnoozeWakeAt": {
+      "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer\nfires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "latestAnswerExcerpt": {
       "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
       "type": "string"
+    },
+    "latestRunCompletedAt": {
+      "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "latestRunOutcome": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LatestRunOutcome"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Absent on old cached cards or before a run finishes; absent means unknown."
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineRef",
+      "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
     },
     "needsYou": {
       "anyOf": [
@@ -716,12 +846,29 @@
         }
       ]
     },
+    "needsYouAt": {
+      "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "openAsks": {
       "description": "Open requests that need a person (`fold.openRequests` except kind `resend`), folded by the\nstore. Omitted when 0.",
       "format": "uint32",
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "openResends": {
+      "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "parent": {
       "anyOf": [
@@ -773,6 +920,17 @@
           "type": "null"
         }
       ]
+    },
+    "sideChatOf": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The main thread for a side chat (v1 `sideChatOf`)."
     },
     "snoozedAt": {
       "type": [

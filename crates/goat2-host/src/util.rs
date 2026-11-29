@@ -43,3 +43,50 @@ pub fn token_eq(a: &str, b: &str) -> bool {
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
+
+/// The one older file a capped log keeps: `<path>.1`.
+pub fn older_log(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".1");
+    name.into()
+}
+
+/// Make room in a capped log (`path` holding `len` bytes, plus one older `<path>.1`) for a
+/// record of `add` bytes before it is written, so neither file ever goes over `max`
+/// (the desktop RotatingLogFile's rules). `Ok(true)`: the current file was moved to `.1`, or
+/// removed when it was already over the cap (a file from before this rule), and the caller
+/// reopens it empty. `Ok(false)`: the record fits. An error (the record alone is larger than
+/// the cap, or the rotation failed) means the caller writes nothing: a log that cannot rotate
+/// stops instead of growing. An older file over the cap is removed too.
+pub fn make_log_room(
+    path: &std::path::Path,
+    len: u64,
+    add: u64,
+    max: u64,
+) -> std::io::Result<bool> {
+    use std::io::{Error, ErrorKind};
+    if add > max {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "the log record is larger than the log's cap",
+        ));
+    }
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let older = older_log(path);
+    if std::fs::metadata(&older).is_ok_and(|m| m.len() > max) {
+        gone(std::fs::remove_file(&older))?;
+    }
+    if len.saturating_add(add) <= max {
+        return Ok(false);
+    }
+    if len > max {
+        gone(std::fs::remove_file(path))?;
+    } else {
+        // A log deleted from outside (NotFound) just starts again.
+        gone(std::fs::rename(path, &older))?;
+    }
+    Ok(true)
+}

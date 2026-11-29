@@ -8,7 +8,8 @@ import { classifyCursorRejection } from "./rejections.ts";
 import { cursorMcpServers, cursorSdkModelSelection, makeCursorAgentOptions } from "./options.ts";
 import { CursorProjection } from "./projection.ts";
 import { cursorFailure } from "./errors.ts";
-import { cursorCatalog } from "./catalog.ts";
+import { fetchCursorCatalog } from "./catalog.ts";
+import type { ServerProviderModel } from "@goat2/contracts-rs";
 import { errorItem } from "../../items.ts";
 
 // Redact credentials from every event and diagnostic emitted by this adapter.
@@ -114,6 +115,8 @@ function setupEnvironment(params: Pick<InitializeParams, "launch">) {
   }
 }
 
+const sessionClosed = new Error("Cursor session is closed");
+
 class CursorSession implements EngineSession {
   readonly engineRef: string;
   private active: { run: Run; projection: CursorProjection; interrupted: boolean; prompt: string; finalized: boolean; cancelPending?: Promise<boolean> } | undefined;
@@ -127,14 +130,30 @@ class CursorSession implements EngineSession {
   private readonly checkpointStore: Awaited<ReturnType<Sdk["createAgentPlatform"]>>["checkpointStore"];
   private recoverAbandoned: boolean;
   private configured: TurnSettings | undefined;
-  constructor(agent: SDKAgent, platform: CursorAgentPlatform, checkpointStore: Awaited<ReturnType<Sdk["createAgentPlatform"]>>["checkpointStore"], params: InitializeParams, host: EngineHost) {
-    this.agent = agent; this.platform = platform; this.params = params; this.host = host;
+  // The model catalog for run-time option defaults (v1 adapter.ts:1387-1391 getModels); [] when unknown.
+  // Loaded on the first turn, so a session that never runs a turn makes no catalog request.
+  private catalog: Promise<ServerProviderModel[]> | undefined;
+  private readonly loadCatalog: () => Promise<ServerProviderModel[]>;
+  // Set first in shutdown(): a turn still waiting for the catalog must not start a run afterwards.
+  private closed = false;
+  // The turn currently being admitted; shutdown waits (bounded) for it so a run it started is cancelled
+  // before the helper process exits.
+  private admission: Promise<unknown> | undefined;
+  constructor(agent: SDKAgent, platform: CursorAgentPlatform, checkpointStore: Awaited<ReturnType<Sdk["createAgentPlatform"]>>["checkpointStore"], params: InitializeParams, host: EngineHost, loadCatalog: () => Promise<ServerProviderModel[]> = async () => []) {
+    this.agent = agent; this.platform = platform; this.params = params; this.host = host; this.loadCatalog = loadCatalog;
     this.checkpointStore = checkpointStore;
     this.recoverAbandoned = params.resume !== null;
     this.engineRef = agent.agentId;
     this.preamble = params.resume ? "" : [params.instructions?.appendSystemPrompt, params.instructions?.firstMessagePreamble].filter(Boolean).join("\n\n");
   }
-  async startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
+  startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
+    // Refused before anything changes, so an overlapping start never replaces the admission shutdown waits for.
+    if (this.starting || this.active) return Promise.resolve({ status: "declined" as const, reason: "a turn is already running" });
+    const admission = this.admitTurn(inputs, settings);
+    this.admission = admission.catch(() => undefined);
+    return admission;
+  }
+  private async admitTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings) {
     if (this.starting || this.active) return { status: "declined" as const, reason: "a turn is already running" };
     const turnSettings = this.configured ?? settings;
     if (turnSettings.runtimeMode !== this.params.runtimeMode) return { status: "declined" as const, reason: "Cursor cannot change runtime mode within a session" };
@@ -165,30 +184,51 @@ class CursorSession implements EngineSession {
     let projection: CursorProjection | undefined;
     let activeRef: NonNullable<CursorSession["active"]> | undefined;
     const pending: InteractionUpdate[] = [];
+    // Bounded: a slow catalog must not hold the turn; without it only explicit options are sent (v1 with no models).
+    let catalogTimer: NodeJS.Timeout | undefined;
+    this.catalog ??= this.loadCatalog();
+    const models = await Promise.race([this.catalog, new Promise<ServerProviderModel[]>((resolve) => { catalogTimer = setTimeout(() => resolve([]), 5_000); catalogTimer.unref(); })]);
+    if (catalogTimer) clearTimeout(catalogTimer);
+    if (this.closed) { this.starting = false; return { status: "declined" as const, reason: "Cursor session is closed" }; }
     try {
-      const send = () => this.agent.send(images.length ? { text: message, images } : message, {
-        model: cursorSdkModelSelection(turnSettings.modelSelection), mode: "agent",
+      // Every send, the recovery retry included, rechecks shutdown first: nothing starts after it.
+      const send = () => { if (this.closed) throw sessionClosed; return this.agent.send(images.length ? { text: message, images } : message, {
+        model: cursorSdkModelSelection(turnSettings.modelSelection, models), mode: "agent",
         mcpServers: cursorMcpServers(this.params) ?? {},
         onDelta: ({ update }) => { if (activeRef?.finalized) return; if (projection) projection.update(update); else pending.push(update); },
-      });
+      }); };
       let run: Run;
       try { run = await send(); } catch (error) {
-        if (!this.recoverAbandoned || !(error instanceof Error) || !/already has active run/i.test(error.message)) throw error;
+        if (error === sessionClosed || !this.recoverAbandoned || !(error instanceof Error) || !/already has active run/i.test(error.message)) throw error;
         this.recoverAbandoned = false;
         // v1 CursorAgentSdk.ts:633-685: find the newest abandoned local run across pages.
         let cursor: string | undefined;
         let abandoned: Run | undefined;
         do {
+          if (this.closed) throw sessionClosed;
           const page = await this.platform.listRuns(this.engineRef, cursor === undefined ? {} : { cursor });
           abandoned = page.items.findLast(candidate => candidate.status === "running") ?? abandoned;
           cursor = page.nextCursor;
         } while (cursor !== undefined);
         if (!abandoned) throw error;
+        if (this.closed) throw sessionClosed;
         await this.platform.cancelRun(abandoned.id);
         pending.length = 0;
         run = await send();
       }
       this.recoverAbandoned = false;
+      if (this.closed) {
+        // A send that was already on its way when shutdown came: stop the run it started.
+        // Bounded: a hanging cancel must not keep the turn from settling.
+        let cancelTimer: NodeJS.Timeout | undefined;
+        const cancelled = await Promise.race([
+          run.cancel().then(() => true, () => false),
+          new Promise<false>((resolve) => { cancelTimer = setTimeout(() => resolve(false), 5_000); cancelTimer.unref(); }),
+        ]);
+        if (cancelTimer) clearTimeout(cancelTimer);
+        if (!cancelled) this.host.log("debug", "Cursor could not cancel a run started during shutdown");
+        return { status: "unknown" as const, reason: "Cursor session closed while the turn was starting" };
+      }
       projection = new CursorProjection(run.id, this.engineRef, turnSettings.modelSelection.instanceId, this.host);
       const active: NonNullable<CursorSession["active"]> = { run, projection, interrupted: false, prompt: message, finalized: false };
       activeRef = active;
@@ -200,6 +240,7 @@ class CursorSession implements EngineSession {
       setImmediate(() => { void this.finish(active); });
       return { status: "accepted" as const, turnId: run.id };
     } catch (error) {
+      if (error === sessionClosed) return { status: "declined" as const, reason: "Cursor session is closed" };
       const failure = cursorFailure(error);
       if (failure.auth) this.host.emit({ type: "auth_required", turnId: null, url: null, message: failure.message });
       return { status: "unknown" as const, reason: failure.message };
@@ -296,6 +337,13 @@ class CursorSession implements EngineSession {
     this.configured = settings;
   }
   async shutdown() {
+    this.closed = true;
+    // Under the server's 5 s shutdown grace: let a starting turn settle (it cancels a run it started late).
+    if (this.admission) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([this.admission, new Promise((resolve) => { timer = setTimeout(resolve, 4_000); timer.unref(); })]);
+      if (timer) clearTimeout(timer);
+    }
     try { if (this.active) { this.active.interrupted = true; await this.active.run.cancel(); } this.agent.close(); }
     catch { throw new HelperError("transport", "Cursor could not close the agent."); }
   }
@@ -326,7 +374,8 @@ export const cursorEngine: EngineModule = {
       const agent = params.resume === null ? await platform.createAgent(options) : await platform.resumeAgent(params.resume, options);
       const secrets = [key ?? "", params.mcp?.bearerToken ?? "", ...Object.entries(process.env).filter(([name]) => /CURSOR.*(token|secret|password|api.?key)/i.test(name)).map(([, value]) => value ?? ""), ...Object.entries(params.launch?.env ?? {}).filter(([name]) => /token|secret|password|api.?key/i.test(name)).map(([, value]) => value)];
       sessionOpen = true;
-      return new CursorSession(agent, platform, shared.checkpointStore, params, safeHost(host, secrets));
+      const loadCatalog = async () => key === undefined ? [] : fetchCursorCatalog(key).then((result) => result.models, () => { host.log("debug", "Cursor model catalog unavailable"); return []; });
+      return new CursorSession(agent, platform, shared.checkpointStore, params, safeHost(host, secrets), loadCatalog);
     } catch (error) {
       if (error instanceof HelperError) throw error;
       throw new HelperError("start_failed", "Cursor SDK could not open the agent.");
@@ -343,22 +392,7 @@ export const cursorEngine: EngineModule = {
     const key = process.env.CURSOR_API_KEY?.trim();
     if (!key) return { installed: true, version: "1.2.0", status: "warning", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor sign-in state could not be determined without an API key." };
     try {
-      // v1 CursorSdkCatalog.ts:111-165: read public catalog routes directly, without SDK key exchange.
-      const configured = (process.env.CURSOR_BACKEND_URL?.trim() || "https://api2.cursor.sh").replace(/\/+$/, "");
-      const parsed = new URL(configured);
-      const base = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, "")}` === "https://api2.cursor.sh" ? "https://api.cursor.com" : configured;
-      const get = async (path: string) => {
-        const response = await fetch(`${base}${path}`, { method: "GET", headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30_000), redirect: "error" });
-        if (!response.ok) throw Object.assign(new Error("Cursor catalog request failed"), { status: response.status });
-        const length = Number(response.headers.get("content-length") ?? 0);
-        if (length > 4 * 1024 * 1024) throw new Error("Cursor catalog response too large");
-        const body = await response.text();
-        if (Buffer.byteLength(body) > 4 * 1024 * 1024) throw new Error("Cursor catalog response too large");
-        return JSON.parse(body) as unknown;
-      };
-      const [user, models] = await Promise.all([get("/v1/me"), get("/v1/models")]);
-      if (typeof user !== "object" || user === null || typeof models !== "object" || models === null || !("items" in models) || !Array.isArray(models.items)) throw new Error("Invalid Cursor catalog response");
-      const discovered = cursorCatalog(models.items as Parameters<typeof cursorCatalog>[0]);
+      const { user, models: discovered } = await fetchCursorCatalog(key);
       const keyName = "apiKeyName" in user && typeof user.apiKeyName === "string" ? user.apiKeyName : "";
       return { installed: true, version: "1.2.0", status: discovered.length ? "ready" : "warning", auth: { status: "authenticated", type: "api-key", label: keyName && !keyName.includes(key) ? `Cursor API key (${keyName})` : "Cursor API key" }, models: discovered, checkedAt };
     } catch (error) {

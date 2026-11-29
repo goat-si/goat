@@ -1,10 +1,41 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/UserMessageContextChips.tsx @916b5cc. GOAT 2 user messages carry no composer context references yet.
+// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/UserMessageContextChips.tsx @916b5cc. GOAT 2 user messages carry no composer context references yet,
+// except P3-D's line comments: a message the composer sent with Changes tab comments carries them as v1's legacy
+// <review_comment> blocks, which the lifted TimelineUserMessageRow upgrades to review-comment references; those show
+// as a chip (v1's review-comment registry entry, UserMessageContextChips.tsx:503-545: icon, reviewCommentContextLabel,
+// "Review comment, <label>"), with the file, range and comment on hover. Other kinds still render nothing.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import type { KnownComposerContextRecord } from "@goat/contracts";
 
-export function UserMessageContextReferenceChip(_props: {
+import { reviewCommentContextLabel } from "../../../lib/composerContextRecords";
+import { MessageCircleIcon } from "../../../components/solar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+
+export function UserMessageContextReferenceChip(props: {
+  readonly record?: KnownComposerContextRecord | undefined;
   readonly onExpandImage: (image: { readonly id: string }) => void;
   readonly onExpandVideo: (file: never) => void;
   readonly onOpenFile: (file: never) => void;
-} & Record<string, unknown>): null {
-  return null;
+} & Record<string, unknown>) {
+  const record = props.record;
+  if (record?.kind !== "review-comment") return null;
+  const label = reviewCommentContextLabel(record);
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-review-comment-reference={record.contextId}
+            aria-label={`Review comment, ${label}`}
+            className="inline-flex max-w-64 items-center gap-1 rounded-md border border-border bg-muted/40 px-1.5 py-0.5 align-middle text-xs text-foreground"
+          />
+        }
+      >
+        <MessageCircleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">{label}</span>
+      </TooltipTrigger>
+      <TooltipPopup side="top" className="max-w-80 whitespace-pre-wrap">
+        {`${record.filePath} ${record.rangeLabel}\n${record.text}`}
+      </TooltipPopup>
+    </Tooltip>
+  );
 }

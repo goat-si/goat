@@ -21,6 +21,53 @@ export declare const ThreadTitlebarControls: ComponentType<{
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
 }>;
+/** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
+export declare const ThreadSidebarList: ComponentType<{
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly activeThreadId: string | null;
+  readonly foldOpen: boolean;
+  readonly onFoldOpenChange: (open: boolean) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onPin: (threadId: string, orderKey: string | null) => void;
+  readonly onUnpin: (threadId: string) => void;
+  readonly onRename: (threadId: string, title: string) => void;
+  /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
+  readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+  /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
+  readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+}>;
+/** The new thread's hero: v1's draft hero (DraftHeroHeadline) with its project picker (owner new-thread brief part 1). */
+export declare const NewThreadHero: ComponentType;
+/** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
+export declare const NewThreadToolbar: ComponentType;
+/** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
+export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
+/** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
+export declare const NewThreadDetailsToggle: ComponentType;
+/** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
+export declare function resetNewThreadWorkspace(): void;
+/** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
+export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
+/** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
+export declare function useNewThreadTarget(): {
+  readonly cwd: string | undefined;
+  readonly projectTitle: string;
+  readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> } | null;
+  /** The project and its default model by value: changes only when either really changes. */
+  readonly modelKey: string;
+  /** start_thread's workspaceStrategy for the toolbar's choice (undefined: the host default). */
+  readonly workspaceStrategy: import("@goat2/contracts-rs").WorkspaceStrategy | undefined;
+};
+/** The thread sidebar's top row from v1 (SidebarThreadHeader + SidebarProjectScope): search, project filter, new thread.
+ * Its search text and project scope are shared with ThreadSidebarList, which lists the results and applies the scope. */
+export declare const ThreadSidebarHeader: ComponentType<{
+  readonly projects: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+  /** The host's refusal of subscribe_projects; the project filter then shows disabled with it. */
+  readonly projectsUnavailable?: string | null;
+  readonly onNewThread: () => void;
+  readonly onOpenThread: (threadId: string) => void;
+}>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
  * row). Render `probe` (invisible) inside a V1Boundary. */
 export declare function useThreadSidebarWidth(input: {
@@ -80,6 +127,9 @@ export declare const SettingsSidebarNav: ComponentType<{ pathname: string; place
 /** Settings > Providers (v1 ProviderSettingsPanel for GOAT 2's environment); instanceId focuses one provider. */
 export declare const ProvidersSettingsScreen: ComponentType<{ instanceId?: string }>;
 
+/** Settings > General: v1's tool-call visibility row (Show all / Hide successful / Hide all / Zen) for this browser. */
+export declare const GeneralSettingsScreen: ComponentType;
+
 /** Where the GOAT 2 frame is, for v1 code that reads its router location (settings paths, ?instanceId=). */
 export interface V1Location { readonly pathname: string; readonly hash?: string; readonly search?: Readonly<Record<string, unknown>> }
 export declare const setV1Location: (location: V1Location) => void;
@@ -97,6 +147,9 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** The host's refusal of the last choice, shown next to the trigger. */
   error?: string | null;
+  /** A started thread's driver (v1 lockedProvider): only its models are offered (gap G9). */
+  lockedProvider?: string | null;
+  lockedContinuationGroupKey?: string | null;
 }
 export declare const ModelPicker: ComponentType<ModelPickerProps>;
 /** Settings > bot: the Model row (board 1QYE-2). onChange null until the bot has a thread. */
@@ -112,6 +165,114 @@ export declare const BotModelSettings: ComponentType<{
  * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
  * projected turn items; every row, markdown included, is v1's.
  */
+export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
+/**
+ * v1's ProjectScriptsControl for the thread's project (P3-T project scripts): Run <script> with the script menu, or
+ * "Add project script" without scripts; a run opens a new drawer terminal and types the command into it. Draws nothing
+ * for a thread outside a project. displayMode "panel" is v1's ≡ details row (P3-W), "toolbar" v1's header actions.
+ */
+export declare const V1ThreadProjectScripts: ComponentType<{
+  threadId: string | null;
+  cwd: string | null;
+  displayMode?: "toolbar" | "panel";
+}>;
+/** The header's "Toggle terminal drawer" (v1 PanelLayoutControls, P3-T): the thread's drawer open state in v1's
+ * terminalUiStateStore, the same one the mod+j binding toggles, and v1's shortcut label. Unavailable without a workspace. */
+export declare function useThreadTerminalDrawer(threadId: string | null, cwd: string | null): {
+  readonly open: boolean;
+  readonly available: boolean;
+  readonly shortcutLabel: string | null;
+  readonly toggle: () => void;
+};
+
+/**
+ * One side chat tab (P3-T, PRD part3/side-chat.md; v1 components/sideChat/SideChatSurface.tsx without its header): the
+ * side chat threadId, the "/side" question asked once it exists, and before the first message one line ("Ask on the
+ * side. The main thread keeps going.") with the main thread's status. renderThread draws the side thread (GOAT 2's thread
+ * column) with empty in its timeline area until the first message.
+ */
+export declare const V1SideChatSurface: ComponentType<{
+  readonly parent: import("@goat2/contracts-rs").ThreadCard;
+  readonly threadId: string;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly renderThread: (threadId: string, empty: ReactNode) => ReactNode;
+}>;
+/** "Close side chat?" with "Don't ask again", shown when a closed side chat tab had a conversation. */
+export declare const V1SideChatCloseConfirm: ComponentType<Record<string, never>>;
+/** v1 ChatHeader's side chat toggle (MessagesSquare icon, "Toggle side chat"). */
+export declare const V1SideChatToggle: ComponentType<{ readonly pressed: boolean; readonly onToggle: () => void; readonly shortcutLabel?: string | null }>;
+/** Side chat entry points (seam/goat2/sideChat/sideChatPort.ts) on P3-W's right panel tabs. */
+export declare const sideChat: {
+  /** "/side" or "/side <question>" (v1 parseSideChatCommand), else null. */
+  readonly sideChatCommand: (text: string) => { readonly prompt: string } | null;
+  /** v1 composerSideChatIsLocal: "/side ..." in a thread that offers a side chat keeps Send instead of Stop while a turn runs. */
+  readonly composerTextIsLocal: (prompt: string, sideChatAvailable: boolean) => boolean;
+  /** Whether the thread's right panel shows one of its side chats. */
+  readonly useSideChatOpen: (threadId: string | null) => boolean;
+  /** The main thread's side chats: keeps one tab per live side chat and binds the actions to the host client. */
+  readonly useSideChats: (parentId: string | null, cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>) => {
+    /** A refused start or close, until dismissed. */
+    readonly notice: string | null;
+    readonly dismissNotice: () => void;
+    /** Starts the next "Side N" in a new tab (prompt asked there, focus on its composer); false while one is starting. */
+    readonly newSideChat: (options?: { readonly prompt?: string; readonly focus?: boolean }) => boolean;
+    /** The last viewed side chat tab, or a new Side 1 when there is none. */
+    readonly showSideChat: () => void;
+    readonly toggleSideChat: () => void;
+    /** Archives the side chats and closes their tabs, asking first when one has a conversation. */
+    readonly closeSideChats: (threadIds: readonly string[]) => void;
+    /** The side chat in the active tab of the main thread's panel, else null. */
+    readonly activeSideChat: () => string | null;
+  };
+  /** mod+/ (toggle), mod+W (close, v1 rightPanel.close), mod+alt+S (new), shift+Esc (focus the main composer). */
+  readonly sideChatKey: (event: KeyboardEvent) => "toggle" | "close" | "new" | "focus-main" | null;
+  readonly sideChatShortcutLabel: string | null;
+  readonly newSideChatShortcutLabel: string;
+  /** True once for a side chat whose composer should take focus (mod+alt+S). */
+  readonly takeComposerFocus: (threadId: string) => boolean;
+  /** A side chat's unsent text by side thread id (null for a main thread), kept while its tab is not shown; empty removes it. */
+  readonly useSideChatDraft: (threadId: string | null) => readonly [string, (update: string | ((current: string) => string)) => void];
+};
+/** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
+ * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
+ * inside a V1Boundary as the workspace row's last column. */
+export declare const V1ThreadRightPanel: ComponentType<{
+  readonly threadId: string | null;
+  /** The thread's workspace folder (terminal and files need one, as v1's active project). */
+  readonly cwd: string | null;
+  /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
+  readonly container: HTMLElement | null;
+  /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
+  readonly sideChat?: ((threadId: string) => ReactNode) | null;
+  /** P3-T: closing side chat tabs archives their side chats (sideChat.useSideChats closeSideChats). */
+  readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
+  /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
+  readonly onOpenSideChatThread?: (threadId: string) => void;
+  /** P3-W: the "+" menu's "New side chat" (P3-T's newSideChat); absent when the thread offers no side chat. */
+  readonly onNewSideChat?: (() => void) | undefined;
+  readonly newSideChatShortcut?: string | undefined;
+  /** P3-W: the parent thread's card and the cards its shell reads, for a side chat tab's tooltip "Side N · <title> · <status>". */
+  readonly sideChatParent?: {
+    readonly card: import("@goat2/contracts-rs").ThreadCard;
+    readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  } | null | undefined;
+  /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
+  readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
+}>;
+/** P3-B: the app-root host of built-in browser tabs (v1 ElectronBrowserHost's role; seam goat2/browser/
+ * Goat2BrowserHost.tsx). Mount once inside a V1Boundary; renders nothing outside the desktop app. A tab's <webview>
+ * starts only once its Browser tab has been shown in this app session. */
+export declare const Goat2BrowserHost: ComponentType;
+/** The thread's right panel state from v1's rightPanelStore and its toggles (v1 useRightPanelActions.ts). */
+export declare function useThreadRightPanel(threadId: string | null): {
+  readonly open: boolean;
+  readonly maximized: boolean;
+  /** Below 980px (v1 rightPanelLayout.ts) the panel is a sheet over the chat. */
+  readonly sheet: boolean;
+  readonly toggle: () => void;
+  readonly toggleMaximized: () => void;
+  readonly close: () => void;
+};
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
@@ -126,6 +287,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   awaitingUser?: "approval" | "input" | null;
   /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
   pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  /** The host admitted an input to start the next run that no run carries yet: show the Working row. */
+  starting?: boolean;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -161,8 +324,194 @@ export declare function useV1RequestDock(input: {
   readonly primary: import("react").ReactNode;
   /** The composer input changed (while a question is active, its typed answer). */
   readonly onInput: (text: string) => void;
-  readonly submit: () => Promise<boolean>;
+  readonly submit: (text?: string) => Promise<boolean>;
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
   readonly error: string | null;
 };
+
+/**
+ * The thread composer from v1 (lane F, gap G5): v1 ChatComposer's frame and footer with v1's attach button (Planned)
+ * and runtime mode control; the GOAT 2 model + effort control and the send/dock action are passed in.
+ */
+export declare const V1ThreadComposer: ComponentType<{
+  readonly input: ReactNode;
+  readonly picker: ReactNode;
+  readonly send: ReactNode;
+  readonly banner?: ReactNode;
+  readonly drawer?: ReactNode;
+  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
+  readonly runtimeMode: string;
+  /** null: the control is shown but disabled. */
+  readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
+  readonly attachments: { readonly title: string };
+  /** The new thread's toolbar under the composer (v1 context strip). */
+  readonly contextStrip?: ReactNode;
+}>;
+
+/** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
+/** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
+export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
+/** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
+export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
+export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
+/** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
+export declare function setGoat2InboxSource(source: {
+  readonly connected: boolean;
+  readonly waiting: ReadonlyArray<string>;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly threads: Readonly<Record<string, {
+    readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
+    readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+    readonly caughtUp: boolean;
+  }>>;
+} | null): void;
+/** A resolve_request body the inbox sends (the composer dock's bodies). */
+export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
+  | { readonly outcome: string }
+  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "decided"; readonly optionId: string }
+);
+/** Installs how the inbox's answers reach the host (resolve_request); returns the uninstall. */
+export declare function installGoat2InboxPort(port: {
+  resolve(body: V1InboxResolve): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
+} | null): () => void;
+
+/**
+ * A bot's face from v1's face engine (lane F; owner FACE FINAL): v1's states, hold and eye motion for every bot; the GOAT bot
+ * (main) draws v1's GOAT head, a member its bot-face shape with the same eyes. place ranks the page's one moving face.
+ */
+export declare const V1BotFace: ComponentType<{
+  readonly face: { readonly shape: string; readonly color: string };
+  readonly main: boolean;
+  readonly size: number;
+  readonly place: "rail" | "list" | "header";
+  readonly card: import("@goat2/contracts-rs").ThreadCard | null;
+  readonly workers: ReadonlyArray<import("@goat2/contracts-rs").ThreadCard>;
+  readonly waitingCount: number;
+  readonly reading?: boolean;
+  readonly title?: string;
+}>;
+/** A face in a given state with v1's drawing and motion (face gallery, new-bot preview). */
+export declare const V1BotFaceAt: ComponentType<{
+  readonly shape: string;
+  readonly color: string;
+  readonly main: boolean;
+  readonly size: number;
+  readonly place: "rail" | "list" | "header";
+  readonly state: "idle" | "reading" | "working" | "waiting" | "failed" | "finished" | "sleeping";
+  readonly title?: string | undefined;
+}>;
+
+/** v1's thread notification mode (packages/contracts/src/settings.ts NotificationMode; default "off"). */
+export type V1NotificationMode = "off" | "notifications" | "sound" | "notifications-and-sound";
+/** The v1 gate's observation of one thread (components/ThreadNotificationCoordinator.logic.ts:15-26). */
+export interface V1NotificationObservation {
+  readonly attention: string | null;
+  readonly requestId?: string | null;
+  readonly settled: boolean;
+  readonly completedAt: number | null;
+  readonly backgroundWake: boolean;
+}
+/** v1 createThreadNotificationGate (logic.ts:42-129): first sightings, archived, quiet and snoozed threads stay silent. */
+export interface V1NotificationGate<Key> {
+  observe(
+    key: Key,
+    prior: V1NotificationObservation | undefined,
+    next: V1NotificationObservation,
+    options: { readonly archived: boolean; readonly quiet: boolean; readonly snoozed?: boolean },
+  ): void;
+  pause(): void;
+  retain(keys: ReadonlySet<Key>): void;
+  clear(): void;
+}
+/** v1 BackgroundThreadSnapshot (components/backgroundThreadAnnouncement.ts:13-25); runStatus is a v1 run status. */
+export interface V1BackgroundThreadSnapshot {
+  readonly key: string;
+  readonly title: string;
+  readonly request: "approval" | "input" | null;
+  readonly requestId: string | null;
+  readonly runId: string | null;
+  readonly runStatus: "queued" | "running" | "completed" | "failed" | "interrupted" | "cancelled" | null;
+  readonly activeRunId: string | null;
+  readonly snoozed: boolean;
+}
+export type V1BackgroundThreadMemory = ReadonlyMap<string, unknown>;
+/** The lifted v1 notification pieces (seam goat2/notifications.ts): mode setting, sounds, tag, gate, announcements. */
+export declare const v1Notifications: {
+  mode(): V1NotificationMode;
+  setMode(mode: V1NotificationMode): Promise<boolean>;
+  /** Called on every v1 client settings change. */
+  subscribe(listener: () => void): () => void;
+  readonly modeLabels: Readonly<Record<V1NotificationMode, string>>;
+  hasDesktopNotifications(mode: V1NotificationMode): boolean;
+  hasNotificationSound(mode: V1NotificationMode): boolean;
+  playSound(kind: "completion" | "input", shouldPlay: () => boolean): Promise<void>;
+  unlockAudio(): void;
+  /** v1 threadNotificationTag for GOAT 2's one environment (short hash, Windows drops long tags). */
+  tag(threadId: string): string;
+  createGate<Key>(notify: (key: Key, kind: "input" | "completion") => void): V1NotificationGate<Key>;
+  nextBackgroundAnnouncement(
+    memory: V1BackgroundThreadMemory,
+    threads: ReadonlyArray<V1BackgroundThreadSnapshot>,
+    openThreadKey: string | null,
+  ): { readonly memory: V1BackgroundThreadMemory; readonly announcement: string | null };
+  /** v1 createLiveRegion (hooks/useLiveRegion.ts): a polite live region written straight to the DOM. */
+  createLiveRegion(): { attach(node: HTMLElement | null): void; announce(text: string): void; clear(): void };
+};
+/** Settings › Notifications (P5-N): v1's Notifications section (SettingsPanels.tsx:818-835: the Thread notifications
+ * row, NotificationSettings.tsx) with GOAT 2's results choice, and v1's Bot alerts section (GoatBotAlertSettings.tsx)
+ * for this computer. */
+export declare const NotificationSettingsScreen: ComponentType<{
+  readonly threadAlerts: "needs_you" | "needs_you_and_results";
+  readonly onThreadAlertsChange: (value: "needs_you" | "needs_you_and_results") => void;
+  readonly botAlerts: "needs_you" | "needs_you_and_results" | "off";
+  readonly onBotAlertsChange: (value: "needs_you" | "needs_you_and_results" | "off") => void;
+  /** A status line under the bot alerts row (a save that failed). */
+  readonly botAlertsStatus: string | null;
+  readonly botAlertsSaving: boolean;
+}>;
+/** P3-D: one diff line comment from the Changes tab, waiting for its thread's next message (opaque to GOAT 2 code). */
+export interface V1ReviewComment {
+  readonly id: string;
+}
+/** P3-D (PRD part3/diff.md section 4): a main thread's line comments go above its composer's input and out with the
+ * next message, after the typed text (v1's legacy send: one <review_comment> block per comment). */
+export declare const reviewComments: {
+  /** The thread's comments, the same array until they change; none for null. */
+  readonly useThreadComments: (threadId: string | null) => ReadonlyArray<V1ReviewComment>;
+  /** The message text with the comments after it (the text alone without comments). */
+  readonly messageWith: (text: string, comments: ReadonlyArray<V1ReviewComment>) => string;
+  /** Drops comments that went out (one saved meanwhile stays). */
+  readonly remove: (threadId: string, commentIds: ReadonlyArray<string>) => void;
+  /** The comments as chips above the input, each removable. */
+  readonly Chips: ComponentType<{ readonly threadId: string; readonly comments: ReadonlyArray<V1ReviewComment> }>;
+  /** A sent message's typed text and its trailing comment blocks (none: the message, "" and 0). */
+  readonly split: (message: string) => { readonly text: string; readonly blocks: string; readonly count: number };
+  /** The typed text with its blocks after it again. */
+  readonly join: (text: string, blocks: string) => string;
+  /** A queue row's or outbox line's text: the typed text and "N line comments". */
+  readonly summary: (message: string) => string;
+};
+
+/** Fleet (lane R-E, Paper M7): the header, Table | Analysis tabs, v1's FleetGraph and the Machines table, over the host's fleet feed. */
+export type V1FleetTab = "table" | "analysis";
+export declare const V1FleetScreen: ComponentType<{
+  readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
+  readonly unavailable: string | null;
+  readonly live: boolean;
+  readonly tab: V1FleetTab;
+  readonly onTab: (tab: V1FleetTab) => void;
+  readonly selectedMachineId: string | null;
+  readonly onSelectMachine: (machineId: string | null) => void;
+  readonly onOpenSettings: () => void;
+}>;
+/** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
+export declare const V1FleetSidebar: ComponentType<{
+  readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
+  readonly live: boolean;
+  readonly unavailable?: string | null;
+  readonly selectedMachineId: string | null;
+  readonly onSelectMachine: (machineId: string | null) => void;
+  readonly onOpenSettings: () => void;
+}>;

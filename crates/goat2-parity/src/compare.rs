@@ -144,6 +144,13 @@ pub(crate) fn kind(e: &TraceEvent) -> crate::trace::TraceKind {
         E::ParentWoken { .. } => K::ParentWoken,
         E::ToolResult { .. } => K::ToolResult,
         E::HostRestarted { .. } => K::HostRestarted,
+        E::ThreadCreated { .. } => K::ThreadCreated,
+        E::ThreadArchived { .. } => K::ThreadArchived,
+        E::CommandRefused { .. } => K::CommandRefused,
+        E::RequestOpened { .. } => K::RequestOpened,
+        E::RequestResolved { .. } => K::RequestResolved,
+        E::NeedsCount { .. } => K::NeedsCount,
+        E::TerminalRefused { .. } => K::TerminalRefused,
     }
 }
 pub(crate) fn thread(e: &TraceEvent) -> &str {
@@ -159,6 +166,13 @@ pub(crate) fn thread(e: &TraceEvent) -> &str {
         | ChildReported { thread, .. }
         | ParentWoken { thread, .. }
         | ToolResult { thread, .. }
-        | HostRestarted { thread } => thread,
+        | HostRestarted { thread }
+        | ThreadCreated { thread, .. }
+        | ThreadArchived { thread, .. }
+        | CommandRefused { thread, .. }
+        | RequestOpened { thread, .. }
+        | RequestResolved { thread, .. }
+        | NeedsCount { thread, .. }
+        | TerminalRefused { thread, .. } => thread,
     }
 }

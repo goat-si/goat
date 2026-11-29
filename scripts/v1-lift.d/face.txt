@@ -1,0 +1,5 @@
+# lane F (goat2_ui): one face engine for every bot (owner FACE FINAL, PRD goat2-design b794ff3)
+packages/client-runtime/src/goatBot/face.ts
+packages/client-runtime/src/goatBot/faceHead.ts
+packages/client-runtime/src/goatBot/faceMotion.ts
+apps/web/src/components/goatBot/GoatBotFace.tsx

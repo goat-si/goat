@@ -38,7 +38,7 @@ const init = { protocol: 1, engine: "cursor", threadId: "t", cwd: "/tmp", resume
   mcp: { url: "http://127.0.0.1:9/mcp", bearerToken: "fake-mcp" }, instructions: null, launch: null };
 const settings = { modelSelection: init.modelSelection, runtimeMode: init.runtimeMode };
 function helper(env: Record<string, string> = {}) {
-  const child = spawn(process.execPath, [entry], { env: { PATH: process.env.PATH, HOME: "/nonexistent", GOAT2_ENGINE_HELPER_SDK_CURSOR: fake, CURSOR_API_KEY: "fake-key", ...env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [entry], { env: { PATH: process.env.PATH, HOME: "/nonexistent", GOAT2_ENGINE_HELPER_SDK_CURSOR: fake, CURSOR_API_KEY: "fake-key", CURSOR_BACKEND_URL: "http://127.0.0.1:9", ...env }, stdio: ["pipe", "pipe", "pipe"] });
   const lines: any[] = [];
   let stderr = "";
   child.stderr.on("data", chunk => { stderr += String(chunk); });
@@ -147,6 +147,73 @@ test("Cursor probe discovers models without a turn", async () => {
     assert.equal(p.status, "ready"); assert.equal(p.auth.status, "authenticated"); assert.equal(p.models[0].slug, "test-model");
     assert.deepEqual(requests.map(r => [r.method, r.url, r.authorization]).sort(), [["GET", "/v1/me", "Bearer fake-key"], ["GET", "/v1/models", "Bearer fake-key"]]);
   } finally { h.child.kill(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+// v1 packages/provider-cursor/src/server/sdkModel.ts:79-106: unset catalog options get their current
+// value and Fast stays off unless picked, so the run matches what the composer shows.
+test("Cursor fills unset catalog options with their current value and keeps Fast off unless picked", async () => {
+  const { cursorSdkModelSelection } = await import("../src/engines/cursor/options.ts");
+  const models = [{ slug: "m", name: "M", isCustom: false, capabilities: { optionDescriptors: [
+    { type: "select" as const, id: "reasoning", label: "Reasoning", options: [{ id: "high", label: "High", isDefault: true }, { id: "low", label: "Low" }] },
+    { type: "select" as const, id: "contextWindow", label: "Context", currentValue: "1m", options: [{ id: "200k", label: "200k" }, { id: "1m", label: "1M" }] },
+    { type: "boolean" as const, id: "fastMode", label: "Fast", currentValue: true },
+  ] } }];
+  assert.deepEqual(cursorSdkModelSelection({ instanceId: "cursor", model: "m" }, models).params,
+    [{ id: "reasoning", value: "high" }, { id: "context", value: "1m" }, { id: "fast", value: "false" }]);
+  assert.deepEqual(cursorSdkModelSelection({ instanceId: "cursor", model: "m", options: [{ id: "fastMode", value: true }] }, models).params,
+    [{ id: "fast", value: "true" }, { id: "reasoning", value: "high" }, { id: "context", value: "1m" }]);
+  // Without a catalog only explicit options are sent (v1 with an empty model list).
+  assert.deepEqual(cursorSdkModelSelection({ instanceId: "cursor", model: "m", options: [{ id: "fastMode", value: true }] }).params, [{ id: "fast", value: "true" }]);
+  assert.equal(cursorSdkModelSelection({ instanceId: "cursor", model: "m" }).params, undefined);
+  assert.equal(cursorSdkModelSelection({ instanceId: "cursor", model: "other" }, models).params, undefined);
+});
+
+test("a Cursor turn whose selection lacks fastMode runs with fast=false from the session's catalog", async () => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(req.url === "/v1/me" ? { apiKeyName: "" } : { items: [{ id: "test-model", displayName: "Test model",
+      parameters: [{ id: "fast", values: [{ value: "true" }, { value: "false" }] }],
+      variants: [{ isDefault: true, params: [{ id: "fast", value: "true" }] }] }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const backend = "http://127.0.0.1:" + address.port;
+  try {
+    for (const [options, expected] of [[undefined, '[{"id":"fast","value":"false"}]'], [[{ id: "fastMode", value: true }], '[{"id":"fast","value":"true"}]']] as const) {
+      const h = helper({ GOAT_TEST_EXPECT_PARAMS: expected });
+      try {
+        const modelSelection = { instanceId: "cursor", model: "test-model", ...(options ? { options } : {}) };
+        await h.request("initialize", { ...init, modelSelection, launch: { env: { CURSOR_BACKEND_URL: backend, CURSOR_API_KEY: "fake-key" } } });
+        const turn = (await h.request("turn.start", { inputs: input("check-fast"), settings: { ...settings, modelSelection } })).result;
+        assert.equal(turn.status, "accepted", JSON.stringify(turn));
+        const end = await h.waitFor(l => l.event?.type === "turn_finished" && l.event.turnId === turn.turnId);
+        assert.equal(end.event.outcome.type, "done", JSON.stringify(end.event.outcome));
+      } finally { h.child.kill(); }
+    }
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+// Review finding: the real helper exits right after answering shutdown, so a send still on its way must
+// be settled (its run cancelled) before shutdown answers.
+test("shutdown waits for a starting turn and cancels the run it started before the helper exits", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "goat2-cursor-cancel-"));
+  const log = join(dir, "cancel.log");
+  await writeFile(log, "");
+  const h = helper({ GOAT_TEST_CANCEL_LOG: log, GOAT_TEST_SEND_DELAY_MS: "300" });
+  try {
+    await h.request("initialize", init);
+    const exited = new Promise<void>((resolve) => h.child.once("exit", () => resolve()));
+    h.child.stdin.write(JSON.stringify({ id: 100, method: "turn.start", params: { inputs: input("send-slow"), settings } }) + "\n");
+    const { readFile } = await import("node:fs/promises");
+    // Wait until the fake SDK has begun the send (it writes "sending"), then shut down.
+    for (let i = 0; i < 500 && !(await readFile(log, "utf8")).includes("sending"); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    // An overlapping start is declined; it must not replace the admission shutdown waits for (review finding).
+    assert.equal((await h.request("turn.start", { inputs: input("plain"), settings })).result?.status, "declined");
+    await h.request("shutdown", {});
+    await exited;
+    assert.match(await readFile(log, "utf8"), /^sending\nrun-\d+\n$/);
+  } finally { h.child.kill(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("Cursor probe distinguishes invalid keys from an unknown sign-in", async () => {
@@ -302,7 +369,8 @@ test("Cursor scopes inherited credentials to their configured destinations", asy
     { launch: { CURSOR_BACKEND_URL: "https://other.example", CURSOR_API_KEY: "instance-key", CURSOR_AUTH_TOKEN: "instance-token" }, key: "instance-key", token: "instance-token" },
     { launch: { CURSOR_API_ENDPOINT: "https://other.example" }, key: "fake-key", token: "none" },
   ]) {
-    const h = helper({ CURSOR_AUTH_TOKEN: "host-token", GOAT_TEST_EXPECT_KEY: scenario.key, GOAT_TEST_EXPECT_TOKEN: scenario.token });
+    // The inherited backend must stay the default here (an inherited CURSOR_BACKEND_URL changes the scoping under test).
+    const h = helper({ CURSOR_BACKEND_URL: "", CURSOR_AUTH_TOKEN: "host-token", GOAT_TEST_EXPECT_KEY: scenario.key, GOAT_TEST_EXPECT_TOKEN: scenario.token });
     try {
       const reply = await h.request("initialize", { ...init, launch: { env: scenario.launch } });
       assert.equal(reply.result?.engineRef, "cursor-new", JSON.stringify(reply));
@@ -453,4 +521,15 @@ test("Cursor streams reasoning and command output on completed item ids and reda
       assert.ok(!JSON.stringify(events).includes("fake-key"));
     }
   } finally { h.child.kill(); }
+});
+
+test("Cursor billing, model and key failures are classified without SDK text", async () => {
+  const { cursorFailure } = await import("../src/engines/cursor/errors.ts");
+  const billing = cursorFailure({ name: "CursorSdkError", status: 402, message: "Payment required for sk-SECRET123" });
+  assert.equal(billing.kind, "provider_error"); assert.match(billing.message, /billing or credits/);
+  const model = cursorFailure({ name: "CursorSdkError", message: "Model not found: SECRET123" });
+  assert.equal(model.kind, "provider_error"); assert.match(model.message, /model was not found/);
+  const key = cursorFailure({ name: "CursorSdkError", message: "Invalid API key sk-SECRET123" });
+  assert.equal(key.auth, true);
+  assert.doesNotMatch(JSON.stringify([billing, model, key]), /SECRET123/);
 });

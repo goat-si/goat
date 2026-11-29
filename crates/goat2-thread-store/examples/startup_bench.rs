@@ -58,6 +58,7 @@ fn created(i: usize) -> ThreadCreated {
         title: format!("Thread {i}: investigate something reasonably long so titles look real"),
         project_id: Some(ProjectId::new(format!("proj-{}", i % 7))),
         bot_id: None,
+        side_chat_of: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),
@@ -96,6 +97,7 @@ fn input(id: &str) -> LogEvent {
         text: "Please look at the failing test and fix it; explain what changed.".into(),
         attachments: Vec::new(),
         client_request_id: format!("cr-{id}"),
+        starts_run: false,
     })
 }
 
@@ -133,6 +135,7 @@ fn run_events(r: usize, done: bool, accepted: bool) -> Vec<LogEvent> {
         events.push(item(&run, &format!("{run}-cmd"), json!({"type": "command_execution", "input": "cargo test -p something", "outputOmitted": true, "exitCode": 0})));
         events.push(item(&run, &format!("{run}-ans"), json!({"type": "assistant_message", "messageId": format!("m{r}"), "text": "x".repeat(800), "streaming": false})));
         events.push(LogEvent::RunFinished(RunFinished {
+            stopped_by: None,
             run_id: RunId::new(&run),
             outcome: RunOutcome::Completed,
             reason: None,

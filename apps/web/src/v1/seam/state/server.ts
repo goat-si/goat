@@ -34,7 +34,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
-import type { AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
+import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import {
   currentProviderPort,
@@ -276,6 +276,10 @@ const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
 
 /** v1 ServerConfig fields the lifted provider screens read; the rest of v1's config has no GOAT 2 source. */
 export interface Goat2ServerConfig {
+  readonly availableEditors?: undefined;
+  /** P3-T project scripts (ProjectScriptsControl reads script shortcuts here): GOAT 2 has no keybindings file yet, so
+   * absent and v1's `?? DEFAULT_RESOLVED_KEYBINDINGS` applies. */
+  readonly keybindings?: undefined;
   readonly environment: {
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -317,7 +321,21 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
 // query stays empty (v1 shows the prompt text then).
 const NO_SCHEDULED_TASKS = Atom.make(AsyncResult.initial<{ readonly tasks: ReadonlyArray<{ readonly id: string; readonly title: string }> }, never>(false));
 
+// Lane F, gap G6 (decision inbox): durable decisions and targeted approval handoffs come from v1's decision feed, which
+// GOAT 2 does not have yet (lane C's inbox feed, structure/71 I-9). The lifted inbox only reaches these for feed items or
+// a targeted handoff route, neither of which GOAT 2 produces: answering fails with the reason, and a targeted handoff
+// stays v1's initial (not loaded) result.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const NO_TARGETED_HANDOFF: Atom.Atom<AsyncResult.AsyncResult<{ readonly item: any }, never>> = Atom.make(AsyncResult.initial());
+const noDecisionFeed = new Error("Decisions without a thread are not in GOAT 2 yet.");
+const answerDecisionCommand: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, never, Error> = {
+  label: "environment-data:server:answer-decision",
+  run: async () => AsyncResult.failure(Cause.fail(noDecisionFeed)),
+};
+
 export const serverEnvironment = {
+  targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,
+  answerDecision: answerDecisionCommand,
   scheduledTasksLive: (_input: { readonly environmentId: EnvironmentId; readonly input: object }) => NO_SCHEDULED_TASKS,
   configValueAtom,
   providersValueAtom,

@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "AbsoluteWorktreePath": {
+      "description": "Absolute, NUL-free worktree path in a guarded client request.",
+      "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+      "type": "string"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -112,6 +117,26 @@
       ],
       "type": "string"
     },
+    "DiffScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "turn",
+            "thread",
+            "uncommitted",
+            "staged",
+            "unstaged",
+            "branch",
+            "tool-call",
+            "pr"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
@@ -121,6 +146,19 @@
         "steer",
         "followup",
         "collect"
+      ],
+      "type": "string"
+    },
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
+      "type": "string"
+    },
+    "GoatBotAlertsKnown": {
+      "enum": [
+        "needs_you",
+        "needs_you_and_results",
+        "off"
       ],
       "type": "string"
     },
@@ -140,6 +178,139 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "MachineInterest": {
+      "anyOf": [
+        {
+          "enum": [
+            "focus",
+            "visible",
+            "summary"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "McpAppRequestBody": {
+      "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpCallTool`.",
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "call_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpToolInfo`.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "tool_info",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpReadResource`.",
+          "properties": {
+            "op": {
+              "const": "read_resource",
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "uri"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Replaces the app's prior context for that conversation; no content clears it. Answer: ok.",
+          "properties": {
+            "content": {
+              "items": true,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "conversationThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "op": {
+              "const": "update_model_context",
+              "type": "string"
+            },
+            "structuredContent": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "conversationThreadId"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
@@ -354,8 +525,15 @@
         "answered",
         "decided",
         "resend",
-        "dropped"
+        "dropped",
+        "expired",
+        "withdrawn",
+        "saved"
       ],
+      "type": "string"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
     },
     "RuntimeModeKnown": {
@@ -367,6 +545,134 @@
       ],
       "type": "string"
     },
+    "SecretReference": {
+      "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "SecretRequestAnswer": {
+      "description": "v1 `SecretRequestAnswerInput.answer`. A client command: closed, unknown tags and fields are\nrefused. Reading applies v1's checks: `secret`, `username` and reference fields are trimmed\n(JavaScript `trim`) and must not be blank, a password needs a non-space character, a card goes\nthrough [normalize_card_details], a reference provider is a slug (at most 64) and a reference\none line of at most 1024 characters. The JSON Schema states the shape only.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "secret": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "secret"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "authenticatorSetupKey": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "password": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save_login",
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cvc": {
+              "type": "string"
+            },
+            "expiryMonth": {
+              "type": "string"
+            },
+            "expiryYear": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "number": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save_card",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "number",
+            "expiryMonth",
+            "expiryYear",
+            "cvc",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "decline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reference": {
+              "$ref": "#/$defs/SecretReference"
+            },
+            "type": {
+              "const": "reference",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
       "enum": [
@@ -374,6 +680,28 @@
         "wait"
       ],
       "type": "string"
+    },
+    "TerminalCursor": {
+      "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "position"
+      ],
+      "type": "object"
     },
     "ThreadCursor": {
       "description": "Position in one thread's `goat.jsonl`.",
@@ -406,11 +734,247 @@
         "user"
       ],
       "type": "string"
+    },
+    "VcsRefKind": {
+      "description": "v1 `VcsListRefsInput.refKind` (git.ts:151). Closed: an unknown kind is refused.",
+      "enum": [
+        "all",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
+    "WorkspaceFileRange": {
+      "additionalProperties": false,
+      "description": "A byte range of a file to read (new in GOAT 2). `offset` is a byte offset that must fall on a\nUTF-8 character boundary (the host refuses one inside a character); `length` is the most bytes\nto return, 1..=[crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES]. The host may return fewer\nbytes so the page ends on a character boundary.",
+      "properties": {
+        "length": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "length"
+      ],
+      "type": "object"
+    },
+    "WorkspaceLineEnding": {
+      "anyOf": [
+        {
+          "enum": [
+            "lf",
+            "crlf",
+            "cr",
+            "mixed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceStrategy": {
+      "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "root",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseRef": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "startFromOrigin": {
+              "description": "Absent: use newWorktreesStartFromOrigin.",
+              "type": "boolean"
+            },
+            "submodules": {
+              "$ref": "#/$defs/WorktreeSubmodulesKnown",
+              "description": "Absent: use goat.json, then recursive."
+            },
+            "type": {
+              "const": "worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "existing_worktree",
+              "type": "string"
+            },
+            "worktreePath": {
+              "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "worktreePath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorkspaceTextEncoding": {
+      "anyOf": [
+        {
+          "enum": [
+            "utf-8",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceTextFormat": {
+      "additionalProperties": false,
+      "description": "v1 `ProjectTextFormat`: how a text file is stored, so a save writes it back the same way.",
+      "properties": {
+        "bom": {
+          "description": "The file starts with a UTF-8 byte order mark.",
+          "type": "boolean"
+        },
+        "encoding": {
+          "$ref": "#/$defs/WorkspaceTextEncoding"
+        },
+        "lineEnding": {
+          "$ref": "#/$defs/WorkspaceLineEnding"
+        }
+      },
+      "required": [
+        "encoding",
+        "bom",
+        "lineEnding"
+      ],
+      "type": "object"
+    },
+    "WorktreeSubmodulesKnown": {
+      "enum": [
+        "recursive",
+        "top-level",
+        "none"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result).",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Open a remote machine. R-D handles remote connections; until then it is unavailable.\nLike other commands, request ids and unknown interest strings have no per-field limit;\nthe host's `WS_MAX_CLIENT_MESSAGE_BYTES` bounds the whole incoming frame.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "open_machine",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Set the remote machine stream interest; R-D applies the level and connection policy.\nRequest ids and unknown levels have no per-field limit; the host bounds the whole frame\nwith `WS_MAX_CLIENT_MESSAGE_BYTES`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/MachineInterest"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "set_machine_interest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine",
+        "level"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to the entire live fleet snapshot, on subscribe and on change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_fleet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
     {
       "properties": {
         "subId": {
@@ -424,6 +988,166 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with\nevery open item at once and again on each change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_inbox",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats.",
+      "properties": {
+        "afterSequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_attention",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the settings feed: `settings` at subscribe and after each change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_projects",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.\nThis feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows\n\"This Mac is busy\" and the pressure reasons.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_host_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change host settings; absent fields stay as they are. Answered by `command_result`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "goatBotAlerts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoatBotAlertsKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "update_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`: ok, or an error whose\n`reason` is a [crate::secret::SecretRequestFailureReason] value when the answer itself failed\n(v1 `secretRequest.ts:53-84`), or one of the generic command reasons every command can return\n(`not_available`, `invalid_request`, `thread_not_found`, `request_not_found`). Until lanes E\nand P2-E deliver answers, the host refuses every answer with `not_available`.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/SecretRequestAnswer"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "answer_secret_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId",
+        "answer"
       ],
       "type": "object"
     },
@@ -606,6 +1330,70 @@
         "clientRequestId",
         "threadId",
         "itemId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "create_asset_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "itemId": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/McpAppRequestBody"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "mcp_app_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "itemId",
+        "request"
       ],
       "type": "object"
     },
@@ -1094,6 +1882,574 @@
       "type": "object"
     },
     {
+      "description": "A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:\n`vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`\nscope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).",
+      "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "`branch` scope: the base to compare with (a branch name such as `main` or\n`origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:\nthe host picks it as v1 does (configured base, upstream, remote default, main/master)."
+        },
+        "ignoreWhitespace": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/DiffScope"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "scope"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);\n`paths` are repository-relative, a renamed file lists its old and new path. Answer:\n`vcs_patch` with the same `reqId`, or `error` naming it.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "ignoreWhitespace": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "to": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "from",
+        "to",
+        "paths"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`\n(program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shell": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_open",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Hand an idle thread's engine session to its interactive CLI in a terminal.\nAnswer: `command_result` with `terminal`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_open_tui",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and\n`terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "End a terminal this GOAT owns.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_close",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "terminalId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cursor": {
+          "description": "Index of the first ref to return: a previous answer's `nextCursor`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeMatchingRemoteRefs": {
+          "description": "Keep `origin/x` next to a local `x` (v1 drops it by default).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "refKind": {
+          "$ref": "#/$defs/VcsRefKind"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "list_refs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Stream a terminal's output: the buffer from `after` (the start when absent or from another\nattach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_terminal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a\nfailure comes back as an `error` frame naming the terminal.\nNon-empty, at most [crate::limits::TERMINAL_INPUT_MAX_UTF16] UTF-16 units; clients split\nlonger pastes across frames.\nContains secrets: never log or persist this frame (typed passwords reach the shell here).",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_input",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "terminalId",
+        "data"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The view's size in cells (cols 1..=1000, rows 1..=500). No `command_result`, as\n`terminal_input`.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resize",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).\n`cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `\"\"`\nfor the root. Answer: `command_result` with `workspaceListing`. Reading is idempotent.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "directoryPath": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_list_entries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "directoryPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`\nproject.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host\npath as v1 allows for reads (only workspace-relative paths are writable); non-empty, at most\n[crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative: the JSON\nSchema's `maxLength` counts code points, an accepted residual). `range` (new) reads one page.\nAnswer: `command_result` with `workspaceFile`; a refusal's `error.reason` is a v1\n`ProjectFileFailure` tag (see [CommandError]). As v1: a binary file (a NUL byte) is refused\nwith `binary_file`; text that is not UTF-8 is answered, decoded lossily, with\n`textFormat.encoding` `unsupported`. The answer always fits one frame: the host ends\n`contents` early (`truncated`, `nextOffset` = the next unread byte) rather than exceed it, and\nrefuses with `payload_too_large` when the request id leaves no room for any text. The\n`clientRequestId` is reserved with these arguments (another command or other arguments on it\nare an `idempotency_conflict`), but each identical frame reads the file afresh: never replayed.",
+      "properties": {
+        "allowMissing": {
+          "description": "An absent file answers `exists: false` with empty contents instead of a refusal.",
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/WorkspaceFileRange"
+        },
+        "relativePath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_read_file",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relativePath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`\nproject.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at\nmost [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`\nthe host saves only if the file still has that version, else refuses with\n`changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and\nline endings the file was read with; a `textFormat` the host cannot write back (encoding\n`unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.\n`expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes\n(serde is authoritative; the schema counts code points). Answer: `command_result` with\n`workspaceFileWritten`.\nResidual, as v1 (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked,\nthen published by name with one rename, so a folder swapped for a link in between can move\nthe save elsewhere. It needs write access inside the workspace and only redirects the\nperson's own save; descriptor-relative writes (`openat`/`renameat`) are a follow-up.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "contents": {
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "expectedVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "relativePath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "textFormat": {
+          "$ref": "#/$defs/WorkspaceTextFormat"
+        },
+        "type": {
+          "const": "workspace_write_file",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relativePath",
+        "contents"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,\nnever replayed. The host refuses it with `not_available` until its asset service lands\n(lane P3-F, shared with P3-R's `create_asset_url`).",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "relativePath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_asset_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relativePath"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "directories"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "at": {
           "type": "string"
@@ -1139,6 +2495,9 @@
         "type": {
           "const": "send_input",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
@@ -1176,6 +2535,10 @@
         "kind": {
           "$ref": "#/$defs/ThreadKindKnown"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Destination machine; omitted for the local host. If offline, the UI keeps the send\nqueued. It never automatically resends; `clientRequestId` makes execution at most once."
+        },
         "mode": {
           "anyOf": [
             {
@@ -1187,7 +2550,15 @@
           ]
         },
         "modelSelection": {
-          "$ref": "#/$defs/ModelSelection"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required for ordinary threads. A side chat can inherit its parent's selection."
         },
         "parent": {
           "anyOf": [
@@ -1212,6 +2583,16 @@
             }
           ]
         },
+        "sideChatOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "text": {
           "type": [
             "string",
@@ -1227,14 +2608,16 @@
         "type": {
           "const": "start_thread",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
         "type",
         "reqId",
         "clientRequestId",
-        "kind",
-        "modelSelection"
+        "kind"
       ],
       "type": "object"
     },
@@ -1338,6 +2721,200 @@
         "threadId",
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Retry a workspace_preparation failure without sending a new message. When supported,\na thread outside that state is refused as failed_precondition / not_retryable.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "retry_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Thread actions are answered by command_result; their effects arrive as thread.changed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "expectedLatestRunId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "settle_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "unsettle_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,\nv1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes\nno log line, never replays a cached reply (each call is checked afresh) and changes nothing\nin GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing\nit is `idempotency_conflict`. The\nhost routes it to the lane that owns the target; handing the screen back is\n`resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing\ncommand reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,\nor one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open\nrequest of another kind), `not_available` (no screen owner in this host build yet).",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_take_over",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "snoozedUntil": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "snooze_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "snoozedUntil"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "unsnooze_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "set_auto_settle",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "enabled"
       ],
       "type": "object"
     },
@@ -1540,6 +3117,101 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Workspace-specific change from v1 thread.metadata.update; stale guards refuse with\nconflict / stale_workspace. Kept separate so the existing change_thread remains unchanged.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "expectedBranch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitRefName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedWorktreePath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsoluteWorktreePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "change_thread_workspace",
+          "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "workspaceStrategy"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Move a thread into a worktree; result is worktreeHandoff.",
+      "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "branch": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "continuationPrompt": {
+          "maxLength": 120000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runSetupScript": {
+          "type": "boolean"
+        },
+        "startFromOrigin": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_worktree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "branch"
       ],
       "type": "object"
     },

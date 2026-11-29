@@ -51,3 +51,28 @@ Cards stream after a deletion: a reconnecting `subscribe_cards` whose cursor pre
 ## UI outbox (send-first)
 Renderer keeps an outbox keyed by `clientRequestId` (persisted): shows at once, sent once when the socket is up.
 No `command_result` before a drop → "Not confirmed" with Resend / Delete; never auto-resend.
+
+
+## Terminal commands (P3-T, owner 2026-11-29)
+
+`terminal_open` is deduped by `clientRequestId` in its own namespace (a repeat returns the first result with `deduped: true`; other args -> `idempotency_conflict`; reusing a host command's id is not a conflict). `terminal_list` / `terminal_close` are idempotent and not deduped. `terminal_input` / `terminal_resize` are plain frames without `command_result` (high rate; failures arrive as error frames). Terminal commands run outside the host's single command lock so a slow `hc server start` never blocks thread commands.
+
+## agent_cursor server frame (P3-K, owner 2026-11-29)
+
+`agent_cursor {threadId, snapshot: AgentCursorSnapshot}`: ephemeral (never in goat.jsonl or the card), latest-only per target, sent on `subscribe_thread` connections; the current snapshots are replayed after `thread_caught_up`. Coalesced per target to at most one frame per animation tick (~30/s cap). A final hidden/ended snapshot is sent when the run or the target ends, so a stale cursor never lingers after reconnect. v1 equivalent: desktop preview cursor-state events. Contract type: lane C; host side: P3-K.
+
+## Settings frames used by the web client (P5-N, 2026-11-29)
+
+`subscribe_settings` / `update_settings` (lane C 3h-2 contracts): the web client reads and writes thread notification mode and bot alerts through them. Until the host serves them (lane E), the choice stays on the device.
+
+## Desktop notification IPC (P5-N)
+
+`window.goat2Desktop {platform, revealWindow, setNotificationBadge}` over IPC `goat2:reveal-window`, `goat2:set-notification-badge` (Electron main <-> renderer).
+
+## Files and diff frames (P3-F, P3-D, 2026-11-29)
+
+`workspace_list_entries` (command -> `workspaceListing`), `subscribe_workspace` (replace-set per subId), `workspace_watching`, `workspace_changed` (P3-F). Read-only client frames `vcs_diff` / `vcs_patch` answered by `vcs_diff` / `vcs_patch` or an error frame with `reqId`, like `read_page` (P3-D).
+
+## Coding MCP catalog (P5-M, 2026-11-30)
+
+One registry, still reached through `goat_describe` / `goat_call`. The Part 5 coding tools are grouped in the catalog as `projects`, `worktrees`, `thread`, `workspace`, `queue` and `operation` with one adapter per group; aliases keep v1 names (`worktree.status`, `thread.status`, `thread.interrupt`, `thread.configuration_read`), `thread.launch` folds into `thread.start`, agent deletes of a project or another thread answer `needs_human`, every write is keyed and paired with a reconcile read (P5-M).

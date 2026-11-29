@@ -1,0 +1,44 @@
+{
+  "$defs": {
+    "ProjectEntryKindKnown": {
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Serde is authoritative: it trims ECMAScript whitespace before counting UTF-16 units.\nJSON Schema counts the untrimmed query in code points. For example, 256 ASCII `a`s\nsurrounded by spaces pass serde after trimming but exceed the schema's 256 limit.",
+  "properties": {
+    "cwd": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "imageOnly": {
+      "type": "boolean"
+    },
+    "kind": {
+      "$ref": "#/$defs/ProjectEntryKindKnown"
+    },
+    "limit": {
+      "format": "uint64",
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "query": {
+      "maxLength": 256,
+      "type": "string"
+    }
+  },
+  "required": [
+    "cwd",
+    "query",
+    "limit"
+  ],
+  "title": "ProjectSearchEntriesInput",
+  "type": "object"
+}

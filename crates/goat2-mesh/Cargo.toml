@@ -1,0 +1,19 @@
+[package]
+name = "goat2-mesh"
+version = "0.0.0"
+description = "GOAT 2 device mesh: the host's side of Pen 2 (control-socket client; the goat2 service stream and the connection manager come next)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+base64 = "0.22"
+rand = "0.9"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

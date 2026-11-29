@@ -16,7 +16,7 @@ fn all_scenarios_load() {
             count += 1;
         }
     }
-    assert_eq!(count, 16);
+    assert_eq!(count, 20);
 }
 #[test]
 fn steer_error_only_outbound_contains_steer() {
@@ -78,7 +78,13 @@ fn pinned_prompts_match_source_when_available() {
             }
             let text = String::from_utf8(data).unwrap();
             for step in &s.scenario.steps {
-                if let goat2_parity::scenario::Step::Send { text: prompt, .. } = step
+                use goat2_parity::scenario::Step;
+                let prompt = match step {
+                    Step::Send { text, .. } => Some(text),
+                    Step::Start { text, .. } => text.as_ref(),
+                    _ => None,
+                };
+                if let Some(prompt) = prompt
                     && prompt != "temporary queued text"
                     && prompt != "steer after the interrupt"
                 {

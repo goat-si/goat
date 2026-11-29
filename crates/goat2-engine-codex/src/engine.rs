@@ -16,8 +16,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings,
-    TurnStartResult,
+    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TerminalLaunch, TurnOutcome,
+    TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -26,8 +26,8 @@ use tokio::time::Instant;
 use crate::approvals::{self, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
-    EngineDriver, EngineItemLocator, EngineRef, ItemId, ProviderRequestKind, RequestId,
-    RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+    EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId, ProviderRequestKind,
+    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
 };
 use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
@@ -148,6 +148,51 @@ impl EngineFactory for CodexEngineFactory {
         start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
     }
 
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        if session.driver != EngineDriver::Codex {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        let layout = instance_layout(&self.options, Some(target));
+        if let Some(layout) = &layout {
+            materialize(layout).map_err(EngineError::StartFailed)?;
+        }
+        let options = instance_options(&self.options, target.launch.as_ref());
+        let launch = base_launch(&options, &options.program, PathBuf::new(), layout.as_ref());
+        let env = std::env::vars_os()
+            .chain(launch.env_set)
+            .filter(|(key, _)| {
+                !launch.env_remove.contains(key)
+                    && !launch
+                        .env_remove_prefixes
+                        .iter()
+                        .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
+            })
+            .collect();
+        // The same configuration as GOAT's app-server: the overlay's marketplace override, then
+        // the factory's and instance's config overrides, then the thread's runtime mode (sent
+        // with every turn to the app-server), before the subcommand.
+        let mut args: Vec<OsString> = layout
+            .as_ref()
+            .map(HomeLayout::launch_args)
+            .unwrap_or_default();
+        args.extend(config_overrides(&options.extra_args));
+        args.extend(crate::runtime::terminal_overrides(
+            engine.runtime_mode.clone(),
+        ));
+        args.extend(["resume".into(), session.id.clone().into()]);
+        Ok(TerminalLaunch {
+            program: launch.program,
+            args,
+            env,
+            display_args: vec!["resume".into(), session.id.clone()],
+        })
+    }
+
     /// v1 `CodexProviderCapabilitiesV2` (src/capabilities.rs, compared whole by a test).
     fn capabilities(&self) -> crate::contract::ProviderCapabilities {
         crate::capabilities::codex_capabilities()
@@ -233,6 +278,31 @@ impl EngineFactory for CodexEngineFactory {
             .respond(target, flow_id, interaction_id, response)
             .await
     }
+}
+
+/// The configuration flags among launch arguments, which the interactive `codex` takes before a
+/// subcommand as the app-server takes them after its own: `-c`/`--config` overrides (also
+/// `--config=…` and `-ckey=…`) and `--enable`/`--disable` feature toggles. Everything else is
+/// app-server or protocol specific and stays with GOAT's engine.
+pub fn config_overrides(args: &[OsString]) -> Vec<OsString> {
+    const WITH_VALUE: [&str; 4] = ["-c", "--config", "--enable", "--disable"];
+    let mut out = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.to_string_lossy();
+        if WITH_VALUE.contains(&text.as_ref()) {
+            if let Some(value) = words.next() {
+                out.extend([word.clone(), value.clone()]);
+            }
+        } else if WITH_VALUE[1..]
+            .iter()
+            .any(|flag| text.starts_with(&format!("{flag}=")))
+            || (text.starts_with("-c") && !text.starts_with("--") && text.len() > 2)
+        {
+            out.push(word.clone());
+        }
+    }
+    out
 }
 
 /// v1 `codexAppServerArgs(launchArgs, routeArgs, unloadImmediately = true)` with v1's client
@@ -356,6 +426,31 @@ fn launch_for(
     Ok((launch, redact))
 }
 
+/// The turn an item, request or delta belongs to: such an event of the turn GOAT started is
+/// preceded by its TurnStarted. Exhaustive, so a new event kind needs a decision here.
+fn turn_scoped(event: &EngineEvent) -> Option<&str> {
+    match event {
+        EngineEvent::TextDelta { turn_id, .. }
+        | EngineEvent::ContentDelta { turn_id, .. }
+        | EngineEvent::ItemStarted { turn_id, .. }
+        | EngineEvent::ItemCompleted { turn_id, .. }
+        | EngineEvent::RequestOpened { turn_id, .. } => Some(turn_id),
+        EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
+        // Not proof the turn ran (a turn that failed before it started also finishes), or not
+        // turn content.
+        EngineEvent::TurnStarted { .. }
+        | EngineEvent::TurnFinished { .. }
+        | EngineEvent::TokenUsage { .. }
+        | EngineEvent::AuthRequired { .. }
+        | EngineEvent::SessionRequestOpened { .. }
+        | EngineEvent::RequestClosed { .. }
+        | EngineEvent::ContinuationWithdrawn { .. }
+        | EngineEvent::ContinuationRequested { .. }
+        | EngineEvent::SteerUpdated { .. }
+        | EngineEvent::Exited { .. } => None,
+    }
+}
+
 /// [EngineEvent] with an instance's private home replaced in every text and item. Exhaustive,
 /// so a new event kind needs a decision here.
 fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
@@ -382,6 +477,12 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             item_id,
             stream_kind,
             text: text(t),
+        },
+        // A running item's input (a command line, a path) can name the private home as a
+        // finished one can.
+        EngineEvent::ItemStarted { turn_id, item: i } => EngineEvent::ItemStarted {
+            turn_id,
+            item: item(i),
         },
         EngineEvent::ItemCompleted {
             turn_id,
@@ -456,6 +557,8 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             input_ids,
             status,
         },
+        // Ids only: the run and the native turn id, nothing to redact.
+        EngineEvent::TurnStarted { run_id, turn } => EngineEvent::TurnStarted { run_id, turn },
         EngineEvent::TurnFinished { turn_id, outcome } => EngineEvent::TurnFinished {
             turn_id,
             outcome: match outcome {
@@ -569,6 +672,10 @@ async fn start_launched(
         rejected,
         instance,
         redact: redact.clone(),
+        output_redaction: crate::output::OutputRedaction::new(
+            &spec.mcp.bearer_token,
+            redact.needles(),
+        ),
         options,
         spec_thread: spec.thread_id.clone(),
         cwd: spec.engine.cwd.clone(),
@@ -889,6 +996,12 @@ impl EngineSession for CodexSession {
         Ok(())
     }
 
+    /// Codex reports its turn's start (turn/start answer or turn/started) before the agent's
+    /// first tool call in it: the driver sends TurnStarted then (Actor::announce).
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
+
     fn group_rss_bytes(&self) -> Option<u64> {
         group_rss_bytes_of(self.pgid).ok()
     }
@@ -939,6 +1052,19 @@ struct Owned {
     ordinal: u32,
     /// Credentials ticket taken just before turn/start was written (auth::Rejections).
     ticket: u64,
+    /// The run the host started this turn for (TurnSettings.run_id).
+    run_id: Option<goat2_contracts::RunId>,
+    /// TurnStarted was sent (once per turn).
+    announced: std::cell::Cell<bool>,
+    /// Position and start time taken when an item started (v1 resolveItemPosition on
+    /// item/started), kept for its item/completed: the finished item sits where it started (also
+    /// where its running row was), and keeps its start time if the completion omits it.
+    positions: HashMap<String, (u32, Option<i64>)>,
+    /// Live output of this turn's commands, by item id (src/output.rs).
+    outputs: HashMap<String, crate::output::CommandOutput>,
+    /// Items of this turn that completed: output for them arriving later is dropped (its
+    /// stream state, cap and held-back tail are gone).
+    completed: HashSet<String>,
 }
 
 enum DispatchPhase {
@@ -997,6 +1123,8 @@ struct Actor {
     instance: String,
     /// The instance's private home never leaves in an event reason.
     redact: Redactor,
+    /// What a command's live output must not show (GOAT MCP token, private home), chunk-aware.
+    output_redaction: crate::output::OutputRedaction,
     options: CodexEngineOptions,
     spec_thread: ThreadId,
     cwd: String,
@@ -1055,7 +1183,12 @@ impl Actor {
         loop {
             if self.exited {
                 // Answer whatever is still asked, then stop.
-                while let Ok(command) = self.commands.try_recv() {
+                // Closed first: a send after this fails at the session (Declined, nothing sent)
+                // instead of landing in a queue that is dropped unanswered (Unknown).
+                self.commands.close();
+                // recv (not try_recv): after close it still waits for a send that has counted
+                // its message but not yet published it, and returns None only when none is left.
+                while let Some(command) = self.commands.recv().await {
                     self.refuse_after_exit(command);
                 }
                 break;
@@ -1144,7 +1277,36 @@ impl Actor {
     /// logged): reasons and Codex's text, request summaries and the waiting and completed
     /// items with their commands, file paths and prompts.
     fn emit(&self, event: EngineEvent) {
+        // TurnStarted comes before anything of the turn GOAT started (engine API promise).
+        if let Some(turn) = turn_scoped(&event)
+            && self.owned.as_ref().is_some_and(|o| o.turn_id == turn)
+        {
+            self.announce();
+        }
         let _ = self.events.send(redact_event(&self.redact, event));
+    }
+
+    /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its
+    /// turn/start answer says inProgress, or turn/started arrives for it), or before its first
+    /// item, request or delta. Never for a turn GOAT did not start (v1 CodexAdapterV2.ts:4012-4030
+    /// resolves only its own turn context's start on turn/started).
+    fn announce(&self) {
+        if let Some(owned) = &self.owned
+            && !owned.announced.get()
+            // A turn GOAT is stopping (also one stopped before Codex answered its start) is
+            // never announced: the host must not bind calls to a stopped run.
+            && !owned.interrupting
+            && let Some(run_id) = &owned.run_id
+        {
+            owned.announced.set(true);
+            let _ = self.events.send(EngineEvent::TurnStarted {
+                run_id: run_id.clone(),
+                turn: EngineTurnRef {
+                    driver: EngineDriver::Codex,
+                    id: owned.turn_id.clone(),
+                },
+            });
+        }
     }
 
     fn arm_idle(&mut self) {
@@ -1686,6 +1848,7 @@ impl Actor {
                 match self.owned.as_mut() {
                     Some(owned) if owned.turn_id == turn => {
                         owned.started = true;
+                        self.announce();
                         let ready: Vec<u64> = self
                             .steers
                             .iter()
@@ -1702,6 +1865,16 @@ impl Actor {
             Notification::TurnCompleted(n) => {
                 let turn = n.turn.id.clone();
                 if self.owned.as_ref().is_some_and(|o| o.turn_id == turn) {
+                    // Output still held back for a command of this turn goes out before the end.
+                    let mut held: Vec<String> = self
+                        .owned
+                        .as_ref()
+                        .map(|o| o.outputs.keys().cloned().collect())
+                        .unwrap_or_default();
+                    held.sort();
+                    for item in held {
+                        self.finish_output(&turn, &item);
+                    }
                     let owned = self.owned.take().expect("owned turn");
                     let outcome = match n.turn.status {
                         Some(TurnStatusWire::Completed) if owned.interrupting => {
@@ -1785,24 +1958,38 @@ impl Actor {
                             .collect(),
                     );
                 }
+                self.on_item_started(n);
             }
             Notification::ItemCompleted(n) => {
-                let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
+                if self.owned.as_ref().is_none_or(|o| o.turn_id != n.turn_id) {
                     return;
-                };
+                }
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
                 }
+                // What the command printed last streams before its completed item.
+                if let Some(id) = n.item.id().map(str::to_string) {
+                    self.finish_output(&n.turn_id, &id);
+                    if let Some(owned) = self.owned.as_mut() {
+                        owned.completed.insert(id);
+                    }
+                }
+                let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
+                    return;
+                };
+                let reserved = n.item.id().and_then(|id| owned.positions.remove(id));
                 let ctx = ItemContext {
                     thread_id: &self.spec_thread,
                     codex_thread_id: &self.codex_thread,
                     turn_id: &n.turn_id,
-                    ordinal: owned.ordinal,
-                    started_at_ms: n.started_at_ms,
+                    ordinal: reserved.map_or(owned.ordinal, |(ordinal, _)| ordinal),
+                    started_at_ms: n.started_at_ms.or(reserved.and_then(|(_, at)| at)),
                     completed_at_ms: n.completed_at_ms.unwrap_or_else(now_ms),
                 };
                 if let Some(item) = items::completed_item(&n.item, &ctx) {
-                    owned.ordinal += 1;
+                    if reserved.is_none() {
+                        owned.ordinal += 1;
+                    }
                     let locator = n.item.id().map(|item_id| EngineItemLocator {
                         turn_id: n.turn_id.clone(),
                         item_id: item_id.to_string(),
@@ -1823,6 +2010,25 @@ impl Actor {
                     text: d.delta,
                 });
             }
+            // v1 CodexAdapterV2.ts item/commandExecution/outputDelta (916b5ccc1b2): a running
+            // command's output streams live under its item id (never stored; the completed item
+            // keeps no output). v1 has no file-change output stream (Codex no longer sends one).
+            Notification::CommandOutputDelta(d)
+                if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
+            {
+                let owned = self.owned.as_mut().expect("owned turn");
+                if owned.completed.contains(&d.item_id) {
+                    return;
+                }
+                let ready = owned
+                    .outputs
+                    .entry(d.item_id.clone())
+                    .or_default()
+                    .push(&self.output_redaction, &d.delta);
+                if let Some(text) = ready {
+                    self.emit_output(d.turn_id, d.item_id, text);
+                }
+            }
             Notification::ServerRequestResolved { request_id, .. } => {
                 let key = self
                     .pending
@@ -1836,6 +2042,88 @@ impl Actor {
             }
             _ => {}
         }
+    }
+
+    /// v1 CodexAdapterV2.ts item/started (916b5ccc1b2): a command, MCP or dynamic tool, web
+    /// search, image generation or context compaction of the owned turn shows as a running item
+    /// (live only, [EngineEvent::ItemStarted]); its item/completed, with the same id and the
+    /// position taken here, supersedes it. A file change shows only when it completes (v1 records
+    /// its change kinds at start and emits nothing).
+    fn on_item_started(&mut self, n: crate::protocol::server::ItemNotification) {
+        use crate::protocol::server::ThreadItem;
+        // v1 takes a position at start for every item but reasoning; the user's own message is
+        // the host's input, never a driver item.
+        if matches!(
+            n.item,
+            ThreadItem::Reasoning { .. } | ThreadItem::UserMessage { .. }
+        ) {
+            return;
+        }
+        let running = matches!(
+            n.item,
+            ThreadItem::CommandExecution { .. }
+                | ThreadItem::McpToolCall { .. }
+                | ThreadItem::DynamicToolCall { .. }
+                | ThreadItem::WebSearch { .. }
+                | ThreadItem::ImageGeneration { .. }
+                | ThreadItem::ContextCompaction { .. }
+        );
+        let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
+            return;
+        };
+        let Some(id) = n.item.id() else {
+            return;
+        };
+        let ordinal = match owned.positions.get(id) {
+            Some((ordinal, _)) => *ordinal,
+            None => {
+                let ordinal = owned.ordinal;
+                owned.ordinal += 1;
+                owned
+                    .positions
+                    .insert(id.to_string(), (ordinal, n.started_at_ms));
+                ordinal
+            }
+        };
+        if !running {
+            return;
+        }
+        let ctx = ItemContext {
+            thread_id: &self.spec_thread,
+            codex_thread_id: &self.codex_thread,
+            turn_id: &n.turn_id,
+            ordinal,
+            started_at_ms: n.started_at_ms,
+            completed_at_ms: n.started_at_ms.unwrap_or_else(now_ms),
+        };
+        if let Some(item) = items::started_item(&n.item, &ctx) {
+            self.emit(EngineEvent::ItemStarted {
+                turn_id: n.turn_id.clone(),
+                item: Box::new(item),
+            });
+        }
+    }
+
+    /// A command's held-back output, when it completes or its turn ends.
+    fn finish_output(&mut self, turn_id: &str, item_id: &str) {
+        let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == turn_id) else {
+            return;
+        };
+        let Some(mut output) = owned.outputs.remove(item_id) else {
+            return;
+        };
+        if let Some(text) = output.finish(&self.output_redaction) {
+            self.emit_output(turn_id.to_string(), item_id.to_string(), text);
+        }
+    }
+
+    fn emit_output(&self, turn_id: String, item_id: String, text: String) {
+        self.emit(EngineEvent::ContentDelta {
+            turn_id,
+            item_id: ItemId::new(item_id),
+            stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
+            text,
+        });
     }
 
     /// Called when a turn ends or the thread goes idle: a start waiting for a stopped turn may go.
@@ -1903,6 +2191,9 @@ impl Actor {
             }
             return;
         };
+        // A request for the turn GOAT started proves it runs: its TurnStarted comes first, also
+        // when the request is answered here without reaching the host (full-access approval).
+        self.announce();
         let mode = self.runtime_mode.clone();
         let key = format!("codex:{}:{id}", self.process_generation);
         let request_id = RequestId::new(key.clone());
@@ -2229,14 +2520,28 @@ impl Actor {
                     if self.native_running.as_deref() == Some(turn) {
                         self.native_running = None;
                     }
+                    let run_id = self
+                        .dispatch
+                        .as_ref()
+                        .and_then(|d| d.settings.run_id.clone());
+                    // GOAT stopped this start before Codex answered: the turn is stopping from
+                    // the moment it is known, so it is never announced (review r1 P1).
+                    let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.owned = Some(Owned {
                         turn_id: turn.to_string(),
                         started,
-                        interrupting: false,
+                        interrupting: interrupt,
                         ordinal: 0,
                         ticket,
+                        run_id,
+                        announced: std::cell::Cell::new(false),
+                        positions: HashMap::new(),
+                        outputs: HashMap::new(),
+                        completed: HashSet::new(),
                     });
-                    let interrupt = std::mem::take(&mut self.interrupt_pending);
+                    if started {
+                        self.announce();
+                    }
                     self.finish_dispatch(TurnStartResult::Accepted {
                         turn_id: turn.to_string(),
                     });
@@ -2342,13 +2647,29 @@ impl Actor {
         for key in keys {
             self.emit(EngineEvent::RequestClosed { key });
         }
-        self.finish_dispatch(TurnStartResult::Unknown {
-            reason: reason.to_string(),
+        // Only a start that wrote turn/start may have reached Codex; one still guarding or
+        // reading its settings sent nothing (host: Declined holds the inputs for a safe retry).
+        let sent = matches!(
+            self.dispatch.as_ref().map(|d| &d.phase),
+            Some(DispatchPhase::Sending)
+        );
+        self.finish_dispatch(if sent {
+            TurnStartResult::Unknown {
+                reason: reason.to_string(),
+            }
+        } else {
+            TurnStartResult::Declined {
+                reason: reason.to_string(),
+            }
         });
         for (_, mut steer) in self.steers.drain() {
             if let Some(reply) = steer.reply.take() {
-                let _ = reply.send(SteerResult::Unknown {
-                    reason: reason.to_string(),
+                // A steer still waiting for its turn's native start was never written.
+                let reason = reason.to_string();
+                let _ = reply.send(if steer.start_deadline.is_some() {
+                    SteerResult::Declined { reason }
+                } else {
+                    SteerResult::Unknown { reason }
                 });
             }
         }

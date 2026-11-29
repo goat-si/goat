@@ -12,7 +12,9 @@ use crate::card::{
     EngineConfig, EngineDriver, EngineRef, FollowUpMode, ParentRef, RequestKind, ThreadCard,
     ThreadKind,
 };
-use crate::ids::{BotId, Epoch, InputId, ItemId, ProjectId, RequestId, RunId, ThreadId};
+use crate::ids::{
+    BotId, Epoch, InputId, ItemId, ProjectId, ProviderInstanceId, RequestId, RunId, ThreadId,
+};
 use crate::limits::LOG_FORMAT_VERSION;
 use crate::model::{ModelSelection, RuntimeMode};
 use crate::subscribe::ThreadCursor;
@@ -169,6 +171,9 @@ pub struct ThreadCreated {
     pub project_id: Option<ProjectId>,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
     pub follow_up_mode: FollowUpMode,
 }
@@ -183,6 +188,10 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model_selection: Option<ModelSelection>,
+    /// Host-written with modelSelection only while the thread has never started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_instance_id: Option<ProviderInstanceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runtime_mode: Option<RuntimeMode>,
@@ -240,6 +249,16 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<String>")]
     pub snoozed_at: Option<Option<String>>,
+    /// Last snooze wake timestamp; null clears it.
+    #[serde(
+        default,
+        deserialize_with = "nullable_rfc3339",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub last_snooze_wake_at: Option<Option<String>>,
+
     #[serde(
         default,
         deserialize_with = "crate::serde_util::present_nullable",
@@ -331,10 +350,20 @@ pub struct InputAccepted {
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
+    /// The host admitted this input to start the thread's next run right away: no active run
+    /// (or the active run already has a Stop sent and only waits for the engine's answer), no
+    /// Stop hold, no resend hold, no collect window, and run admission open. A UI shows it as
+    /// the start of the next run, never as a queued message. Withdrawn by `input.changed`
+    /// `startsRun: false` when that start does not happen now; confirmed by the `run.started`
+    /// that carries it. Omitted when false (lines written before it read as false = queued).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(type = "true", optional)]
+    pub starts_run: bool,
 }
 
 /// `input.changed`: a person edited an input that is still queued (`edit_queued`,
-/// `cancel_queued`, `reorder_queued`, `promote_to_steer`). Only the changed fields are present.
+/// `cancel_queued`, `reorder_queued`, `promote_to_steer`), or the host withdrew its admission to
+/// start (`startsRun: false`). Only the changed fields are present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InputChanged {
@@ -354,6 +383,12 @@ pub struct InputChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub position: Option<u32>,
+    /// `false`: the host withdrew `input.accepted.startsRun`; the start it was admitted for does
+    /// not happen now (a Stop inside the start window, the run waiting for a slot, the session's
+    /// terminal UI holding it) and the input waits in the queue. Only `false` is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub starts_run: Option<bool>,
 }
 
 crate::open_enum! {
@@ -465,6 +500,15 @@ pub struct ItemCompleted {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestOpened {
+    /// Fold-only opening time, copied from the log line; absent in old caches means unknown.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub opened_at: Option<String>,
     pub request_id: RequestId,
     pub run_id: Option<RunId>,
     /// The approval/question item, when the request came from the engine.
@@ -497,6 +541,35 @@ pub struct RequestOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<Box<crate::TurnItem>>,
+    /// Who asked; absent = `engine`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<RequestOrigin>,
+    /// When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host
+    /// then resolves it `expired`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(
+        with = "Option<String>",
+        regex(
+            pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        )
+    )]
+    pub expires_at: Option<String>,
+    /// Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.
+    /// Never the value: the answer travels in `answer_secret_request` and is never written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret: Option<crate::RequestSecret>,
+    /// Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop
+    /// held and what the person does there. Resolution outcomes: see [crate::handoff_request].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<crate::RequestHandoff>,
 }
 
 /// One choice of a `decision` request.
@@ -526,6 +599,29 @@ crate::open_enum! {
     Resend => "resend",
     /// `resend` request: drop the unknown run.
     Dropped => "dropped",
+    /// The request's `expiresAt` passed unanswered (v1 DecisionInbox.ts:220-233). Silence never
+    /// approves: an expired request decides nothing.
+    Expired => "expired",
+    /// Closed without a person's answer by the engine or the run's end, the asker withdrawing, or
+    /// a usage limit clearing. A person's Cancel on a question or decision also lists as withdrawn
+    /// in inbox history (v1 DecisionInbox.ts:366-373). The host writes `withdrawn` only for its
+    /// own closes; the store's restart settlement keeps writing `cancel` with its restart text,
+    /// which inbox history maps to withdrawn.
+    Withdrawn => "withdrawn",
+    /// `secret` request: the value was stored for the asking thread (v1 `secretStatus` `saved`;
+    /// declined is `decline`, withdrawn with the run is `cancel`). The value itself is never logged.
+    Saved => "saved",
+    }
+}
+
+crate::open_enum! {
+    /// Who opened a request (structure/71 I-8). Absent on `request.opened` means `engine`.
+    pub enum RequestOrigin => RequestOriginKnown {
+    /// The engine asked (approval, question, sign-in) or the host did for the engine's run.
+    Engine => "engine",
+    /// An agent's own ask (`goat_ask`, `decision.request`), so inbox history and routing never
+    /// guess from an id prefix or a null `runId`.
+    Agent => "agent",
     }
 }
 
@@ -561,12 +657,30 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Origin of an explicit stop; absent when it was not recorded.
+    pub enum StoppedBy {
+        Person => "person",
+        Host => "host",
+        Engine => "engine",
+    }
+}
+
 /// `run.finished`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFinished {
     pub run_id: RunId,
     pub outcome: RunOutcome,
+    /// Origin of a stop, present only for interrupted runs; omit when not recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "StoppedBy")]
+    #[ts(optional)]
+    pub stopped_by: Option<StoppedBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,
@@ -687,6 +801,16 @@ pub struct Fold {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<QueuedInput>>")]
     pub pending_steers: Vec<QueuedInput>,
+    /// Queued inputs the host admitted to start the next run right away (`input.accepted`
+    /// `startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id
+    /// leaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`
+    /// that carries it, and every transition that takes it out of `queuedInputs` (steering, a
+    /// resend hold, its `input.delivered`). The store's restart settlement withdraws the ones
+    /// whose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;
+    /// checkpoints written before this field read as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<InputId>>")]
+    pub starting_input_ids: Vec<InputId>,
     /// Requests still open (including `resend`), so the inbox renders without earlier lines.
     pub open_requests: Vec<RequestOpened>,
     /// Children started and not yet reported; `card.children.running` is its length.
@@ -788,4 +912,21 @@ crate::open_enum! {
     Fallback => "fallback",
     Fixed => "fixed",
     }
+}
+
+fn nullable_rfc3339<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    let value = <Option<String> as serde::Deserialize>::deserialize(d)?;
+    if value
+        .as_deref()
+        .is_some_and(|s| !crate::serde_util::is_rfc3339(s))
+    {
+        return Err(serde::de::Error::custom("not an RFC 3339 timestamp"));
+    }
+    Ok(Some(value))
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }

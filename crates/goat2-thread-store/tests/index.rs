@@ -265,3 +265,53 @@ fn a_second_store_on_the_same_directory_is_refused() {
         Err(StoreError::Locked)
     ));
 }
+
+#[test]
+fn a_lock_held_for_a_moment_does_not_refuse_the_open() {
+    // goat2_search, macbookpro2: a child spawned between fork and exec briefly shares the open
+    // store.lock description (O_CLOEXEC closes it only at exec), so a store dropped and reopened
+    // in the same process was refused with Locked about 7% of the time. A lock that goes away
+    // within the wait is not a second holder: open waits for it instead of failing.
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("store.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(lock);
+    });
+    let opened = goat2_thread_store::Store::open(dir.path(), Default::default());
+    releaser.join().unwrap();
+    assert!(opened.is_ok(), "{:?}", opened.err());
+}
+
+#[cfg(unix)]
+#[test]
+fn reopening_a_dropped_store_is_not_refused_while_children_are_spawned() {
+    // The real cause behind the test above: another thread spawning processes in a loop.
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let spawner = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = std::process::Command::new("/usr/bin/true").status();
+            }
+        })
+    };
+    let mut refused = 0;
+    for _ in 0..100 {
+        match goat2_thread_store::Store::open(dir.path(), Default::default()) {
+            Ok(store) => drop(store),
+            Err(StoreError::Locked) => refused += 1,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    spawner.join().unwrap();
+    assert_eq!(refused, 0);
+}

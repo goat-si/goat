@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::core::Host;
-use crate::engine::{EngineError, EngineFactory, ProviderTarget};
+use crate::engine::{EngineError, EngineFactory, ProbeOptions, ProviderTarget};
 
 /// The latest list, `None` until every enabled instance was probed once.
 pub type ProviderList = Option<Vec<ServerProviderEntry>>;
@@ -31,9 +31,17 @@ const FILE: &str = "provider-instances.json";
 /// Folder under the data dir that holds each non-default instance's private home.
 const HOMES: &str = "provider-homes";
 /// Upper bound on one driver's probe; a slower probe is reported as timed out.
-const PROBE_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long before a refresh's deadline it stops waiting for probes (at most a tenth of the time
+/// left), for the marking, publishing and the connection's flush that follow.
+const ANSWER_MARGIN: Duration = Duration::from_millis(500);
 /// The message of a row whose probe is still running.
 const CHECKING: &str = "Checking status…";
+/// The message of a row whose check was still running when refresh_providers had to answer.
+const CHECK_TIMED_OUT: &str = "The status check timed out.";
+/// How long refresh_providers waits for the probes before it answers with what it has: under
+/// the web client's 15 s command bound.
+pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// Environment variable values per instance (`{instanceId: {name: value}}`, 0600): kept apart
 /// from the instances file, never on the providers frame.
 const SECRETS_FILE: &str = "provider-secrets.json";
@@ -53,6 +61,9 @@ pub trait RegistryAgents: Send + Sync {
     /// The setup flags of instance `instance_id` of agent `agent_id` (v1 builds one driver per
     /// instance, so two instances of one agent never share them).
     fn setup(&self, agent_id: &str, instance_id: &str) -> goat2_contracts::ProviderSetup;
+    /// Forget the instance's setup flags (a turned-off instance cannot sign in, v1
+    /// driverSnapshots.ts:71-78).
+    fn clear_setup(&self, agent_id: &str, instance_id: &str);
 }
 
 /// v1 settings `providerInstances` entry.
@@ -115,11 +126,17 @@ struct State {
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     gens: HashMap<String, u64>,
+    /// The generation that wrote each instance's row (a probe result or a settings row); a
+    /// refresh's timed-out marker is no result and leaves it as it was.
+    row_gens: HashMap<String, u64>,
     /// Set once every listed instance has a row (a probe result or a Checking row): before
     /// that nothing is published (no partial first list). Probes start on demand.
     ready: bool,
     /// Environment variable values per instance (the secrets file).
     secrets: BTreeMap<String, BTreeMap<String, String>>,
+    /// Bumped by every applied settings write; a writer checks it did not move between its
+    /// read and its apply (all writers hold `Providers::writer`, so it never does).
+    settings_version: u64,
 }
 
 pub struct Providers {
@@ -131,6 +148,10 @@ pub struct Providers {
     /// Factories of `acpRegistry` instances, by agent id (none: the driver is not in this build).
     registry: OnceLock<Arc<dyn RegistryAgents>>,
     state: Mutex<State>,
+    /// Serializes the settings writers (instances and secrets files). The only lock held across
+    /// their saves (fsync): the state mutex is held only to read and to apply, so probes,
+    /// publishing and refreshes never wait for the disk.
+    writer: Mutex<()>,
     list: watch::Sender<ProviderList>,
     /// Set by the first subscription, which starts the initial probes.
     initial_probe: std::sync::atomic::AtomicBool,
@@ -208,9 +229,12 @@ impl Providers {
                 auth: HashMap::new(),
                 installs: HashMap::new(),
                 gens: HashMap::new(),
+                row_gens: HashMap::new(),
                 ready: false,
                 secrets,
+                settings_version: 0,
             }),
+            writer: Mutex::new(()),
             list: watch::channel(None).0,
             initial_probe: std::sync::atomic::AtomicBool::new(false),
         }
@@ -238,37 +262,45 @@ impl Providers {
         values: BTreeMap<String, String>,
     ) -> Result<(), String> {
         {
-            let mut state = self.state.lock().expect("providers");
-            let mut instances = state.instances.clone();
-            let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
-                return Err(format!("No provider instance {instance_id}."));
-            };
-            for name in values.keys() {
-                if !instance.sign_in_environment.contains(name) {
-                    instance.sign_in_environment.push(name.clone());
+            let _writer = self.writer.lock().expect("provider settings writer");
+            let (instances, secrets, version) = {
+                let state = self.state.lock().expect("providers");
+                let mut instances = state.instances.clone();
+                let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id)
+                else {
+                    return Err(format!("No provider instance {instance_id}."));
+                };
+                for name in values.keys() {
+                    if !instance.sign_in_environment.contains(name) {
+                        instance.sign_in_environment.push(name.clone());
+                    }
                 }
-            }
-            let patch: Vec<goat2_contracts::ProviderEnvironmentPatch> = values
-                .into_iter()
-                .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
-                    name,
-                    value: Some(value),
-                    sensitive: Some(true),
-                })
-                .collect();
-            let merged = settings::apply_environment(
-                &state.secrets.get(instance_id).cloned().unwrap_or_default(),
-                &patch,
-            )?;
-            instance.environment = merged.keys().cloned().collect();
-            let mut secrets = state.secrets.clone();
-            secrets.insert(instance_id.to_owned(), merged);
+                let patch: Vec<goat2_contracts::ProviderEnvironmentPatch> = values
+                    .into_iter()
+                    .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
+                        name,
+                        value: Some(value),
+                        sensitive: Some(true),
+                    })
+                    .collect();
+                let merged = settings::apply_environment(
+                    &state.secrets.get(instance_id).cloned().unwrap_or_default(),
+                    &patch,
+                )?;
+                instance.environment = merged.keys().cloned().collect();
+                let mut secrets = state.secrets.clone();
+                secrets.insert(instance_id.to_owned(), merged);
+                (instances, secrets, state.settings_version)
+            };
             settings::save_private(&self.secrets_path, &secrets)
                 .map_err(|_| "Could not save the sign-in values.".to_owned())?;
             save(&self.path, &instances)
                 .map_err(|_| "Could not save the provider instance.".to_owned())?;
-            state.secrets = secrets;
-            state.instances = instances;
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            // A probe started with the old environment (also during the save) lands as stale;
+            // the sign-in flow probes the instance again after it succeeds.
+            invalidate_probes(&mut state, instance_id);
         }
         self.publish(host);
         Ok(())
@@ -282,32 +314,39 @@ impl Providers {
         instance_id: &str,
     ) -> Result<Vec<String>, String> {
         let removed = {
-            let mut state = self.state.lock().expect("providers");
-            let mut instances = state.instances.clone();
-            let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
-                return Err(format!("No provider instance {instance_id}."));
+            let _writer = self.writer.lock().expect("provider settings writer");
+            let (instances, secrets, version, removed) = {
+                let state = self.state.lock().expect("providers");
+                let mut instances = state.instances.clone();
+                let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id)
+                else {
+                    return Err(format!("No provider instance {instance_id}."));
+                };
+                let removed = std::mem::take(&mut instance.sign_in_environment);
+                if removed.is_empty() {
+                    return Ok(removed);
+                }
+                let mut values = state.secrets.get(instance_id).cloned().unwrap_or_default();
+                for name in &removed {
+                    values.remove(name);
+                }
+                instance.environment.retain(|name| !removed.contains(name));
+                let mut secrets = state.secrets.clone();
+                if values.is_empty() {
+                    secrets.remove(instance_id);
+                } else {
+                    secrets.insert(instance_id.to_owned(), values);
+                }
+                (instances, secrets, state.settings_version, removed)
             };
-            let removed = std::mem::take(&mut instance.sign_in_environment);
-            if removed.is_empty() {
-                return Ok(removed);
-            }
-            let mut values = state.secrets.get(instance_id).cloned().unwrap_or_default();
-            for name in &removed {
-                values.remove(name);
-            }
-            instance.environment.retain(|name| !removed.contains(name));
-            let mut secrets = state.secrets.clone();
-            if values.is_empty() {
-                secrets.remove(instance_id);
-            } else {
-                secrets.insert(instance_id.to_owned(), values);
-            }
             settings::save_private(&self.secrets_path, &secrets)
                 .map_err(|_| "Could not remove the sign-in values.".to_owned())?;
             save(&self.path, &instances)
                 .map_err(|_| "Could not save the provider instance.".to_owned())?;
-            state.secrets = secrets;
-            state.instances = instances;
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            // As for a sign-in: older probes land as stale; the sign-out probes again.
+            invalidate_probes(&mut state, instance_id);
             removed
         };
         self.publish(host);
@@ -348,6 +387,53 @@ impl Providers {
     /// The latest published list (`None` before the first probes finished).
     pub fn current(&self) -> ProviderList {
         self.list.borrow().clone()
+    }
+
+    /// A saved provider instance, if any.
+    pub fn instance(&self, instance_id: &str) -> Option<ProviderInstance> {
+        let state = self.state.lock().expect("providers");
+        state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
+            .cloned()
+    }
+
+    /// Gap G9c: an instance of another driver that lists `model` when no instance of
+    /// `instance_id`'s driver does (a model id meant for another provider). Models belong to
+    /// the driver: two accounts of one driver can list different catalogs, so another instance
+    /// of the same driver never counts. None when the own instance's list is unknown (no
+    /// successful probe with models: failed, signed out, still checking), when no list exists
+    /// yet, or when no other provider's catalog lists the model (custom ids stay allowed, also
+    /// when another provider carries them as custom entries). Lane E and review P2 on 6188928354.
+    pub fn model_elsewhere(&self, instance_id: &str, model: &str) -> Option<String> {
+        let list = self.current()?;
+        let lists = |e: &ServerProviderEntry| e.probe.models.iter().any(|m| m.slug == model);
+        // Another provider owns a model only through its catalog: custom entries are ids a
+        // person typed in (review r3 P2).
+        let catalogs = |e: &ServerProviderEntry| {
+            e.probe
+                .models
+                .iter()
+                .any(|m| m.slug == model && !m.is_custom)
+        };
+        // Registry agents share the acpRegistry driver but each runs its own agent
+        // (factory_of picks it by acp_agent_id): each agent is a provider of its own.
+        let same = |a: &ServerProviderEntry, b: &ServerProviderEntry| {
+            a.driver == b.driver && (a.driver != ACP_REGISTRY || a.acp_agent_id == b.acp_agent_id)
+        };
+        let own = list
+            .iter()
+            .find(|e| e.instance_id.to_string() == instance_id)?;
+        // The own list is known only from a probe that succeeded: a failed one can still carry
+        // fallback entries (Fx's "Default"), an empty one is checking or signed out (review r3 P2).
+        let known = own.probe.status == ServerProviderState::Ready && !own.probe.models.is_empty();
+        if !known || list.iter().any(|e| same(e, own) && lists(e)) {
+            return None;
+        }
+        list.iter()
+            .find(|e| !same(e, own) && catalogs(e))
+            .map(|e| e.instance_id.to_string())
     }
 
     /// The factory a thread's engine starts with (the factory registry: provider instance ->
@@ -394,12 +480,33 @@ impl Providers {
         }
     }
 
-    /// Probe one instance (or every listed one) again, then publish. Slow: callers that answer
-    /// a command run it in a task (it must never hold the command lock).
+    /// Probe one instance (or every listed one) again, publishing each result as it comes.
+    /// Slow: callers that answer a command run it unlocked (it must never hold the command lock).
+    /// A background refresh: the probes get the default [ProbeOptions] (no catalog reload).
     pub async fn refresh(&self, host: &Host, only: Option<&str>) -> Result<(), ProviderRefusal> {
+        let targets = self.begin_refresh(only)?;
+        self.probe_targets(host, targets, None, ProbeOptions::default())
+            .await;
+        Ok(())
+    }
+
+    /// The instances a refresh probes, each with a new generation (a result from an older
+    /// generation is dropped). Refuses an unknown instance.
+    pub fn begin_refresh(
+        &self,
+        only: Option<&str>,
+    ) -> Result<Vec<(ProviderInstance, u64)>, ProviderRefusal> {
+        let mut guard = self.state.lock().expect("providers");
+        self.begin_refresh_locked(&mut guard, only)
+    }
+
+    /// [Providers::begin_refresh] on state the caller already holds.
+    fn begin_refresh_locked(
+        &self,
+        state: &mut State,
+        only: Option<&str>,
+    ) -> Result<Vec<(ProviderInstance, u64)>, ProviderRefusal> {
         let targets: Vec<(ProviderInstance, u64)> = {
-            let mut guard = self.state.lock().expect("providers");
-            let state = &mut *guard;
             let listed = state.instances.iter().filter(|i| self.listed(i));
             let picked: Vec<ProviderInstance> = match only {
                 Some(id) => {
@@ -423,8 +530,26 @@ impl Providers {
                 })
                 .collect()
         };
-        let probes =
-            futures_util::future::join_all(targets.iter().map(|(i, generation)| async move {
+        Ok(targets)
+    }
+
+    /// Probe these instances concurrently; each result is written and published as soon as it
+    /// comes (one slow provider never holds the others back). `pending` loses each id whose
+    /// result is in. Every probe gets `options`.
+    pub async fn probe_targets(
+        &self,
+        host: &Host,
+        targets: Vec<(ProviderInstance, u64)>,
+        pending: Option<Arc<Mutex<std::collections::HashSet<String>>>>,
+        options: ProbeOptions,
+    ) {
+        let pending = &pending;
+        let options = &options;
+        let mut probes: futures_util::stream::FuturesUnordered<_> = targets
+            .iter()
+            .map(|(i, generation)| async move {
+                let generation = *generation;
+                let id = i.instance_id.clone();
                 let factory = self.factory_of(i).expect("a listed instance has a factory");
                 let factory = factory.as_ref();
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
@@ -436,55 +561,236 @@ impl Providers {
                     )
                 } else {
                     match self.target_of(i) {
-                        Ok(target) => (probe(factory, &target).await, Some(target)),
+                        Ok(target) => (probe(factory, &target, options).await, Some(target)),
                         Err(why) => (status_only(ServerProviderState::Error, &why), None),
                     }
                 };
+                // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
+                let turned_off = (!i.enabled && i.driver == ACP_REGISTRY)
+                    .then(|| i.acp_agent_id.clone().unwrap_or_default());
+                // The result is written and published as soon as it is in; sign-in methods
+                // come after (a slow methods call must not keep a finished check hidden: item 3
+                // review r5 P2).
+                let applied = {
+                    let mut state = self.state.lock().expect("providers");
+                    if let Some(pending) = pending {
+                        pending.lock().expect("pending").remove(&id);
+                    }
+                    // A settings change or a newer refresh since this probe started wins, except
+                    // over a timed-out marker that no newer result has replaced (an older
+                    // refresh's late result still lands when the newer probe is slower; item 3
+                    // review r4 P2).
+                    let row_gen = state.row_gens.get(&id).copied().unwrap_or(0);
+                    let marker = state.probes.get(&id).is_some_and(is_timed_out_marker);
+                    let applied = state.gens.get(&id) == Some(&generation)
+                        || (marker && row_gen < generation);
+                    if applied {
+                        state.probes.insert(id.clone(), probe);
+                        state.row_gens.insert(id.clone(), generation);
+                        if let Some(agent_id) = turned_off {
+                            self.forget_registry_sign_in(&mut state, &agent_id, &id);
+                        }
+                    }
+                    self.update_ready(&mut state);
+                    applied
+                };
+                self.publish(host);
                 // Sign-in methods for an instance with no flow yet (v1 lists them idle).
                 // Bounded like the probe: a hanging driver never stalls the whole list.
-                let methods = match target {
-                    Some(target) if self.setup_of(i, factory).can_authenticate => {
-                        tokio::time::timeout(PROBE_DEADLINE, factory.auth_methods(&target))
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                    }
-                    _ => None,
+                let Some(target) = target.filter(|_| applied) else {
+                    return;
                 };
-                (i.instance_id.clone(), *generation, probe, methods)
-            }))
-            .await;
-        {
-            let mut state = self.state.lock().expect("providers");
-            for (id, generation, probe, methods) in probes {
-                // A settings change or a newer refresh since this probe started wins.
-                if state.gens.get(&id) != Some(&generation) {
-                    continue;
+                if !self.setup_of(i, factory).can_authenticate {
+                    return;
                 }
-                state.probes.insert(id.clone(), probe);
-                if let Some(methods) = methods
-                    && state
-                        .auth
-                        .get(&id)
-                        .is_none_or(|a| a.phase == ProviderAuthPhase::Idle)
+                let Some(methods) =
+                    tokio::time::timeout(PROBE_DEADLINE, factory.auth_methods(&target))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                else {
+                    return;
+                };
                 {
-                    state.auth.insert(id.clone(), idle_auth(&id, methods));
+                    let mut state = self.state.lock().expect("providers");
+                    // Only while this probe's row still stands.
+                    if state.row_gens.get(&id) == Some(&generation)
+                        && state
+                            .auth
+                            .get(&id)
+                            .is_none_or(|a| a.phase == ProviderAuthPhase::Idle)
+                    {
+                        state.auth.insert(id.clone(), idle_auth(&id, methods));
+                    }
+                }
+                self.publish(host);
+            })
+            .collect();
+        while futures_util::StreamExt::next(&mut probes).await.is_some() {}
+    }
+
+    /// Ready only when every listed instance has a row: the initial probe's results can be
+    /// discarded by a newer refresh or setting, and an empty or partial first list would read
+    /// as "no providers".
+    fn update_ready(&self, state: &mut State) {
+        if !state.ready {
+            let ready = state
+                .instances
+                .iter()
+                .filter(|i| self.listed(i))
+                .all(|i| state.probes.contains_key(&i.instance_id));
+            state.ready = ready;
+        }
+    }
+
+    /// refresh_providers: the list must reach the client before the command answers (the web
+    /// port reads the reply as "the refreshed list is here"), and on time even when one
+    /// provider's check hangs (owner, Jun's Antigravity report). Waits for the probes until
+    /// `deadline` (the command's arrival plus REFRESH_ANSWER_WITHIN, so time spent waiting for the
+    /// command lock counts too); an instance still being checked then shows "The status check
+    /// timed out." and its probe goes on, replacing that row when it finishes.
+    /// Each probe of this refresh gets `options` (`refreshModels` asks for a catalog reload).
+    pub async fn refresh_for_command(
+        &self,
+        host: &Host,
+        only: Option<&str>,
+        options: ProbeOptions,
+        deadline: tokio::time::Instant,
+        busy_deadline: tokio::time::Instant,
+    ) -> Result<(), ProviderRefusal> {
+        // Every state access of the refresh polls up to the deadline: a settings save can hold
+        // the mutex across fsync (item 3 reviews r5/r6 P1; that save is a follow-up).
+        let targets = {
+            let Some(mut state) = self.state_until(deadline, busy_deadline).await? else {
+                return Ok(());
+            };
+            // A full refresh is the initial probe when it comes first (the first subscription
+            // then probes nothing again); claimed only here, once this refresh will probe
+            // (item 3 review r7 P1).
+            if only.is_none() {
+                self.claim_initial_probe();
+            }
+            self.begin_refresh_locked(&mut state, only)?
+        };
+        let generations: Vec<(String, u64)> = targets
+            .iter()
+            .map(|(i, generation)| (i.instance_id.clone(), *generation))
+            .collect();
+        let pending = Arc::new(Mutex::new(
+            generations
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<std::collections::HashSet<_>>(),
+        ));
+        let probing = host.clone();
+        let still = pending.clone();
+        let task = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .probe_targets(&probing, targets, Some(still), options)
+                .await;
+        });
+        host.track(&task);
+        // Stop waiting a little before the deadline, so marking, publishing and the
+        // connection's flush still answer by it (item 3 review r4 P1).
+        let margin =
+            ANSWER_MARGIN.min(deadline.saturating_duration_since(tokio::time::Instant::now()) / 10);
+        let mut task = task;
+        let _ = tokio::time::timeout_at(deadline - margin, &mut task).await;
+        // The state mutex can be held across a settings save (fsync): polled up to the deadline;
+        // if still busy, the answer goes out with the list already published, unmarked (item 3
+        // review r5 P1, lane E; the save holding it is a follow-up).
+        let Some(mut state) = self.state_until(deadline, busy_deadline).await? else {
+            return Ok(());
+        };
+        {
+            // State first, then pending (the order probe_targets takes them): an id is still
+            // pending only if its result has not been written, so the marker never replaces one.
+            let late = pending.lock().expect("pending").clone();
+            // An instance of this refresh still probing shows the marker unless a result newer
+            // than this refresh's start is there (a newer refresh's or a settings row). Judged by
+            // the row's own generation, so an overlapping newer refresh that is still probing
+            // does not leave the old healthy row standing (item 3 review r4 P2).
+            for (id, generation) in &generations {
+                let row_gen = state.row_gens.get(id).copied().unwrap_or(0);
+                if late.contains(id) && row_gen < *generation {
+                    state.probes.insert(
+                        id.clone(),
+                        status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
+                    );
                 }
             }
-            // Ready only when every listed instance has a row: the initial probe's results can
-            // be discarded by a newer refresh or setting, and an empty or partial first list
-            // would read as "no providers".
-            if !state.ready {
-                let ready = state
-                    .instances
-                    .iter()
-                    .filter(|i| self.listed(i))
-                    .all(|i| state.probes.contains_key(&i.instance_id));
-                state.ready = ready;
+            // A refresh of one instance while another one's first probe is still running: that
+            // instance has no row, and the first list waits for a row of every instance, so the
+            // answer would carry no list (item 3 review P1). It shows the same marker; its probe
+            // replaces it when it lands (the marker does not change its generation).
+            let missing: Vec<String> = state
+                .instances
+                .iter()
+                .filter(|i| self.listed(i) && !state.probes.contains_key(&i.instance_id))
+                .map(|i| i.instance_id.clone())
+                .collect();
+            for id in missing {
+                state.probes.insert(
+                    id,
+                    status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
+                );
             }
+            self.update_ready(&mut state);
         }
-        self.publish(host);
+        self.publish_locked(host, &state);
         Ok(())
+    }
+
+    /// The state, polled until `deadline`; Ok(None) (logged) when it stays busy and a list is
+    /// already published, which the refresh then answers with. With no list published yet there
+    /// is nothing to answer with: it keeps polling until `busy_deadline` (the per-provider probe
+    /// bound), so a settings save stalled across fsync makes that first refresh late, never
+    /// empty, and past it the refresh answers an error, never a success without a list (item 3
+    /// review r8 P1, lane E decision; the save holding the mutex is a follow-up).
+    async fn state_until(
+        &self,
+        deadline: tokio::time::Instant,
+        busy_deadline: tokio::time::Instant,
+    ) -> Result<Option<std::sync::MutexGuard<'_, State>>, ProviderRefusal> {
+        let mut warned = false;
+        loop {
+            if let Some(state) = self.try_state() {
+                return Ok(Some(state));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                if self.current().is_some() {
+                    tracing::warn!(
+                        "refresh_providers: provider state busy at the deadline; answering with the published list"
+                    );
+                    return Ok(None);
+                }
+                if now >= busy_deadline {
+                    tracing::warn!("refresh_providers: provider state still busy; refusing");
+                    return Err(ProviderRefusal::NotAvailable(
+                        "Provider settings are being saved. Try again in a moment.".into(),
+                    ));
+                }
+                if !warned {
+                    tracing::warn!(
+                        "refresh_providers: provider state busy at the deadline and no list published yet; waiting for it"
+                    );
+                    warned = true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The state if nobody holds it right now.
+    fn try_state(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+        match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+            Err(std::sync::TryLockError::Poisoned(e)) => panic!("providers: {e}"),
+        }
     }
 
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
@@ -816,8 +1122,9 @@ impl Providers {
                 next.driver
             )));
         }
-        {
-            let mut state = self.state.lock().expect("providers");
+        let _writer = self.writer.lock().expect("provider settings writer");
+        let (instances, secrets, secrets_changed, version) = {
+            let state = self.state.lock().expect("providers");
             // Ids name folders, and macOS folders ignore case: two ids that differ only in
             // case would share one home (and its credentials).
             if let Some(other) = state.instances.iter().find(|i| {
@@ -828,6 +1135,30 @@ impl Providers {
                     "instanceId {} differs from the existing {} only in letter case",
                     next.instance_id, other.instance_id
                 )));
+            }
+            // An instance keeps its driver and agent: two windows can pick the same id for two
+            // different agents, and an update must never turn one agent's instance (its config,
+            // secrets and home) into another's.
+            if let Some(current) = state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == next.instance_id)
+            {
+                if current.driver != next.driver {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} uses driver {}; it cannot change to {}",
+                        current.instance_id, current.driver, next.driver
+                    )));
+                }
+                // Only a registry instance runs an agent; a built-in driver ignores the field.
+                if current.driver == ACP_REGISTRY && current.acp_agent_id != next.acp_agent_id {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} already runs agent {}; it cannot become {}",
+                        current.instance_id,
+                        current.acp_agent_id.as_deref().unwrap_or("none"),
+                        next.acp_agent_id.as_deref().unwrap_or("none")
+                    )));
+                }
             }
             // Saved first: a failed save changes nothing.
             let mut instances = state.instances.clone();
@@ -872,22 +1203,32 @@ impl Providers {
             } else {
                 secrets.insert(next.instance_id.clone(), values);
             }
-            if secrets != state.secrets {
-                settings::save_private(&self.secrets_path, &secrets).map_err(|e| {
-                    ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
-                })?;
-            }
-            save(&self.path, &instances).map_err(|e| {
-                ProviderRefusal::Internal(format!("provider instances not saved: {e}"))
+            let changed = secrets != state.secrets;
+            (instances, secrets, changed, state.settings_version)
+        };
+        // Saved with only the writer mutex held (never the state: probes, publishing and
+        // refreshes go on meanwhile). Until the apply below, readers see the old settings; the
+        // apply bumps the instance's generation, so a probe started from them lands as stale.
+        if secrets_changed {
+            settings::save_private(&self.secrets_path, &secrets).map_err(|e| {
+                ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
             })?;
-            state.secrets = secrets;
-            state.instances = instances;
-            *state.gens.entry(next.instance_id.clone()).or_default() += 1;
+        }
+        save(&self.path, &instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            invalidate_probes(&mut state, &next.instance_id);
             if !next.enabled {
                 state.probes.insert(
                     next.instance_id.clone(),
                     status_only(ServerProviderState::Disabled, "Turned off in settings."),
                 );
+                if next.driver == ACP_REGISTRY {
+                    let agent_id = next.acp_agent_id.clone().unwrap_or_default();
+                    self.forget_registry_sign_in(&mut state, &agent_id, &next.instance_id);
+                }
             } else if state
                 .probes
                 .get(&next.instance_id)
@@ -909,14 +1250,19 @@ impl Providers {
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.
     pub fn publish(&self, host: &Host) {
+        let state = self.state.lock().expect("providers");
+        self.publish_locked(host, &state);
+    }
+
+    /// [Providers::publish] with the state the caller already holds.
+    fn publish_locked(&self, host: &Host, state: &State) {
         // Order: providers state, then sign-in links, then store reads (no path takes them the
         // other way round), so the links match the state the list is built from.
-        let state = self.state.lock().expect("providers");
         if !state.ready {
             return;
         }
         let links = host.signin_links();
-        let entries = self.entries(host, &state, &links);
+        let entries = self.entries(host, state, &links);
         self.list.send_if_modified(|current| {
             if current.as_ref() == Some(&entries) {
                 false
@@ -997,8 +1343,18 @@ impl Providers {
     }
 }
 
-async fn probe(factory: &dyn EngineFactory, target: &ProviderTarget) -> ProviderProbeResult {
-    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance(target)).await {
+fn is_timed_out_marker(probe: &ProviderProbeResult) -> bool {
+    probe.status == ServerProviderState::Warning
+        && probe.message.as_deref() == Some(CHECK_TIMED_OUT)
+        && probe.models.is_empty()
+}
+
+async fn probe(
+    factory: &dyn EngineFactory,
+    target: &ProviderTarget,
+    options: &ProbeOptions,
+) -> ProviderProbeResult {
+    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance_with(target, options)).await {
         Ok(Ok(mut probe)) => {
             // A sign-in action with an unusable URL would stop the whole list: dropped.
             if probe
@@ -1045,6 +1401,38 @@ fn unknown_auth() -> ServerProviderAuth {
 }
 
 /// The instances file, readable by this user only (it can hold paths).
+impl Providers {
+    /// The in-memory half of a settings write, after both files are saved. The writer read
+    /// `version` under the same writer mutex it still holds, so no other write came between.
+    fn apply_settings(
+        &self,
+        state: &mut State,
+        version: u64,
+        instances: Vec<ProviderInstance>,
+        secrets: BTreeMap<String, BTreeMap<String, String>>,
+    ) {
+        debug_assert_eq!(
+            state.settings_version, version,
+            "a provider settings write ran without the writer mutex"
+        );
+        state.settings_version += 1;
+        state.instances = instances;
+        state.secrets = secrets;
+    }
+}
+
+/// After a settings write: the instance's row now stands for the new settings, so no probe
+/// started before it (from the old settings, also while the save ran) may replace the row, not
+/// even over a timed-out marker (item 3 review r5 P2; settings writer review P2).
+fn invalidate_probes(state: &mut State, instance_id: &str) {
+    let generation = {
+        let generation = state.gens.entry(instance_id.to_owned()).or_default();
+        *generation += 1;
+        *generation
+    };
+    state.row_gens.insert(instance_id.to_owned(), generation);
+}
+
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {
     settings::save_private(path, &instances)
 }
@@ -1147,6 +1535,21 @@ impl Providers {
     /// Listed: a valid id and a driver this build has.
     fn listed(&self, instance: &ProviderInstance) -> bool {
         valid_instance_id(&instance.instance_id) && self.factory_of(instance).is_some()
+    }
+
+    /// A turned-off registry instance offers no sign-in (v1 driverSnapshots.ts:71-78): its setup
+    /// flags are cleared and an idle sign-in entry (its methods) goes; a running flow stays.
+    fn forget_registry_sign_in(&self, state: &mut State, agent_id: &str, instance_id: &str) {
+        if let Some(registry) = self.registry.get() {
+            registry.clear_setup(agent_id, instance_id);
+        }
+        if state
+            .auth
+            .get(instance_id)
+            .is_some_and(|a| a.phase == ProviderAuthPhase::Idle)
+        {
+            state.auth.remove(instance_id);
+        }
     }
 
     /// The instance as a driver runs it. A non-default instance gets its private home,
@@ -1344,6 +1747,436 @@ fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> ProviderAuthSt
         state.interaction = None;
     }
     state
+}
+
+#[cfg(test)]
+mod settings_writer_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    use super::{ProviderInstance, ServerProviderState, settings};
+
+    /// The save hook is process-wide: the tests that set it run one at a time.
+    static HOOKED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A settings save parked in fsync (lane E follow-up of item 3): the providers state stays
+    /// free, so a refresh answers on time with a list; the command answers only after the apply;
+    /// and a probe started from the old settings during the save lands as stale after the apply.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_settings_save_holds_up_nothing_else() {
+        let _hooked = HOOKED.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: Duration::from_millis(300),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed": true, "version": "1.0.0", "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap()));
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let codex = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+        };
+
+        // Park saves under this data dir until released.
+        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
+        let ours = path.clone();
+        settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
+            if saving.starts_with(&ours) {
+                entered_tx.lock().unwrap().send(()).unwrap();
+                released.lock().unwrap().recv().unwrap();
+            }
+        })));
+        let writing = host.clone();
+        let writer = std::thread::spawn(move || {
+            let done = writing.inner.providers.set_instance(
+                &writing,
+                ProviderInstance {
+                    instance_id: "codex".into(),
+                    driver: "codex".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+                &Default::default(),
+                &[],
+            );
+            (done, Instant::now())
+        });
+        entered.recv().unwrap();
+        settings::save_hook::set(None);
+
+        // While the save is parked: the state is free and a refresh answers on time with a list.
+        assert!(
+            host.inner.providers.try_state().is_some(),
+            "state held across the save"
+        );
+        fake.set_probe_delay(Duration::from_millis(800));
+        let refreshing = Instant::now();
+        host.command(goat2_contracts::ClientFrame::RefreshProviders {
+            req_id: "r".into(),
+            client_request_id: "during-save".into(),
+            instance_id: None,
+            refresh_models: None,
+        })
+        .await
+        .expect("answered");
+        assert!(
+            refreshing.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            refreshing.elapsed()
+        );
+        assert!(
+            codex(&host).enabled,
+            "readers see the old settings until the apply"
+        );
+
+        // Release: the command answers only after the apply.
+        release.send(()).unwrap();
+        let (done, answered_at) = writer.join().unwrap();
+        done.expect("saved");
+        assert!(
+            !codex(&host).enabled,
+            "applied before the answer: {answered_at:?}"
+        );
+        assert_eq!(codex(&host).probe.status, ServerProviderState::Disabled);
+        // The refresh's probe (old, enabled settings) ends after the apply: stale, not applied.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            codex(&host).probe.status,
+            ServerProviderState::Disabled,
+            "{:?}",
+            codex(&host).probe
+        );
+    }
+
+    fn ready(version: &str) -> goat2_contracts::ProviderProbeResult {
+        serde_json::from_value(serde_json::json!({
+            "installed": true, "version": version, "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    /// Settings writer review P2: a sign-in or sign-out environment write also makes a probe
+    /// started with the old environment (here during its parked save) land as stale.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sign_in_environment_writes_make_older_probes_stale() {
+        let _hooked = HOOKED.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: Duration::from_millis(300),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_probe(Ok(ready("1.0.0")));
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let version = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .probe
+                .version
+        };
+        for (round, write) in ["store", "forget"].into_iter().enumerate() {
+            let late = format!("2.0.{round}");
+            fake.set_probe(Ok(ready(&late)));
+            // The refresh's probe stays in flight until the write has applied (a fixed probe
+            // delay raced a slow save under load: P3-W's gate on 284f33a7f2d).
+            let hold = fake.hold_probes();
+            let probes_before = fake.probes();
+            let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
+            let ours = path.clone();
+            settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
+                if saving.starts_with(&ours) {
+                    let _ = entered_tx.lock().unwrap().send(());
+                    let _ = released.lock().unwrap().recv();
+                }
+            })));
+            let writing = host.clone();
+            let writer = std::thread::spawn(move || {
+                let providers = &writing.inner.providers;
+                match write {
+                    "store" => providers.store_sign_in_environment(
+                        &writing,
+                        "codex",
+                        [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
+                    ),
+                    _ => providers
+                        .forget_sign_in_environment(&writing, "codex")
+                        .map(|_| ()),
+                }
+            });
+            entered.recv().unwrap();
+            let tasks_before = host.tracked_tasks();
+            // The refresh's probe starts with the old environment while the save is parked.
+            host.command(goat2_contracts::ClientFrame::RefreshProviders {
+                req_id: "r".into(),
+                client_request_id: format!("during-{write}"),
+                instance_id: None,
+                refresh_models: None,
+            })
+            .await
+            .expect("answered");
+            let start = Instant::now();
+            while fake.probes() == probes_before {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{write}: probe never started"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Each write saves two files (values, then instances): release both, then unhook.
+            release.send(()).unwrap();
+            entered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("second save");
+            release.send(()).unwrap();
+            writer.join().unwrap().expect("saved");
+            settings::save_hook::set(None);
+            // Now the old-environment probe finishes; the refresh's task ends once its result
+            // was judged (and published if it had been current).
+            hold.release();
+            let start = Instant::now();
+            while !host.tracked_finished_since(tasks_before) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{write}: probe never ended"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_ne!(
+                version(&host).as_deref(),
+                Some(late.as_str()),
+                "{write}: stale probe applied"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod busy_state_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    async fn host(answer_within: Duration, busy_within: Duration) -> (Host, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: answer_within,
+            refresh_busy_within: busy_within,
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed": true, "version": "1.0.0", "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap()));
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        (host, dir)
+    }
+
+    fn refresh(key: &str) -> goat2_contracts::ClientFrame {
+        goat2_contracts::ClientFrame::RefreshProviders {
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            instance_id: None,
+            refresh_models: None,
+        }
+    }
+
+    /// Holds the providers state (as a settings save stalled across fsync would) for `hold`.
+    fn hold_state(host: &Host, hold: Duration) -> std::thread::JoinHandle<()> {
+        let held = host.clone();
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _state = held.inner.providers.state.lock().unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(hold);
+        });
+        is_locked.recv().unwrap();
+        thread
+    }
+
+    /// Item 3 review r8 P1 (lane E): no list published yet and the state held past the answer
+    /// bound but released before the busy bound: the refresh waits and answers with a list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_refresh_waits_for_busy_state_and_answers_with_a_list() {
+        let (host, _dir) = host(Duration::from_millis(200), Duration::from_secs(3)).await;
+        assert!(host.current_providers().is_none());
+        let holder = hold_state(&host, Duration::from_millis(700));
+        let start = Instant::now();
+        host.command(refresh("busy-1")).await.expect("answered");
+        assert!(
+            start.elapsed() >= Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            host.current_providers().is_some(),
+            "a list before the answer"
+        );
+        holder.join().unwrap();
+    }
+
+    /// The state still held at the busy bound: an error, never a success without a list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_refresh_refuses_when_the_state_stays_busy() {
+        let (host, _dir) = host(Duration::from_millis(200), Duration::from_millis(600)).await;
+        let holder = hold_state(&host, Duration::from_millis(1500));
+        let start = Instant::now();
+        let refused = host.command(refresh("busy-2")).await.unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(1400),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(refused.reason, "not_available");
+        assert_eq!(
+            refused.message,
+            "Provider settings are being saved. Try again in a moment."
+        );
+        assert!(host.current_providers().is_none());
+        holder.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod model_elsewhere_tests {
+    use super::*;
+
+    fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> ServerProviderEntry {
+        let models: Vec<serde_json::Value> = models
+            .iter()
+            .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
+            .collect();
+        ServerProviderEntry {
+            instance_id: id.into(),
+            driver: driver.into(),
+            display_name: None,
+            enabled: true,
+            acp_agent_id: agent.map(Into::into),
+            setup: None,
+            capabilities: crate::engine::codex::codex_capabilities(),
+            probe: serde_json::from_value(serde_json::json!({
+                "installed": true, "version": "1.0.0", "status": "ready",
+                "auth": { "status": "authenticated", "type": "chatgpt" },
+                "models": models, "checkedAt": "2026-11-29T00:00:00Z"
+            }))
+            .unwrap(),
+            auth_flow: None,
+            install: None,
+            config: Vec::new(),
+            environment: Vec::new(),
+        }
+    }
+
+    /// G9c review r2 P2: two ACP registry agents share the acpRegistry driver but are different
+    /// providers; a model only agent B lists is refused on agent A, and the reverse.
+    #[test]
+    fn registry_agents_are_providers_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        providers.list.send_replace(Some(vec![
+            entry("agent-a", ACP_REGISTRY, Some("a"), &["a-model"]),
+            entry("agent-b", ACP_REGISTRY, Some("b"), &["b-model"]),
+            entry("agent-a-2", ACP_REGISTRY, Some("a"), &["a-plus"]),
+        ]));
+        assert_eq!(
+            providers.model_elsewhere("agent-a", "b-model").as_deref(),
+            Some("agent-b")
+        );
+        assert_eq!(
+            providers.model_elsewhere("agent-b", "a-model").as_deref(),
+            Some("agent-a")
+        );
+        // Another instance of the same agent lists it: its own model.
+        assert_eq!(providers.model_elsewhere("agent-a", "a-plus"), None);
+        assert_eq!(providers.model_elsewhere("agent-a", "custom"), None);
+    }
+
+    /// G9c review r3 P2: a failed own probe can still carry fallback entries (Fx "Default"):
+    /// unknown, nothing refused. Another provider's custom entry is no proof it owns the id.
+    #[test]
+    fn failed_own_probes_and_custom_entries_refuse_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        let mut failed = entry("fx", "fx", None, &["Default"]);
+        failed.probe.status = ServerProviderState::Error;
+        let mut claude = entry(
+            "claudeAgent",
+            "claudeAgent",
+            None,
+            &["claude-sonnet-5-5", "typed-id"],
+        );
+        claude.probe.models[1].is_custom = true;
+        providers.list.send_replace(Some(vec![
+            failed,
+            entry("codex", "codex", None, &["gpt-6.1-terra"]),
+            claude,
+        ]));
+        assert_eq!(providers.model_elsewhere("fx", "claude-sonnet-5-5"), None);
+        assert_eq!(providers.model_elsewhere("codex", "typed-id"), None);
+        assert_eq!(
+            providers
+                .model_elsewhere("codex", "claude-sonnet-5-5")
+                .as_deref(),
+            Some("claudeAgent")
+        );
+    }
 }
 
 #[cfg(test)]

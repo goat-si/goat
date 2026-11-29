@@ -73,6 +73,16 @@ steeredInputs?: Array<QueuedInput>,
  */
 pendingSteers?: Array<QueuedInput>,
 /**
+ * Queued inputs the host admitted to start the next run right away (`input.accepted`
+ * `startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id
+ * leaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`
+ * that carries it, and every transition that takes it out of `queuedInputs` (steering, a
+ * resend hold, its `input.delivered`). The store's restart settlement withdraws the ones
+ * whose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;
+ * checkpoints written before this field read as empty.
+ */
+startingInputIds?: Array<InputId>,
+/**
  * Requests still open (including `resend`), so the inbox renders without earlier lines.
  */
 openRequests: Array<RequestOpened>,

@@ -2,7 +2,7 @@
 
 This is a source-reading specification of v1 admission, provider delivery, queueing, interruption and their observable races. It distinguishes a rejected command from a provider-declined steer after a command was accepted: the pinned implementation has materially different recovery paths. Scenario traces are proposed semantic projections, not claims that a replay or a test was executed.
 
-Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export `/tmp/goat-v1-916b5cc`).
+Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that commit).
 
 ## Rules
 

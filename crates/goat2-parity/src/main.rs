@@ -276,7 +276,18 @@ fn execute() -> Result<(), String> {
                             eprint!("{}", run.stderr);
                         }
                         let report = compare(&scenario, &run.trace);
-                        println!("{}: {report:?}", scenario.scenario.name);
+                        // A run whose runner skipped steps is not a full pass: say which.
+                        let skips = support
+                            .map(|s| &s.unsupported_steps)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| {
+                                format!(
+                                    " ({target_name} skips: {})",
+                                    s.keys().cloned().collect::<Vec<_>>().join(", ")
+                                )
+                            })
+                            .unwrap_or_default();
+                        println!("{}: {report:?}{skips}", scenario.scenario.name);
                         if report.passed() {
                             passed.insert(name.clone());
                         }

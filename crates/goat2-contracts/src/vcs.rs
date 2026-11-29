@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::ids::RunId;
+
 crate::open_enum! {
     /// The Changes tab scope: v1 selection kinds plus GOAT 2 `thread` (first turn to now) and `pr`.
     pub enum DiffScope => DiffScopeKnown {
@@ -44,4 +46,100 @@ pub struct CheckpointFileTotals {
     pub count: u32,
     pub additions: u32,
     pub deletions: u32,
+}
+
+/// One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,
+/// `packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,
+/// `rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFileStat {
+    pub path: String,
+    pub previous_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub change_type: Option<String>,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+crate::open_enum! {
+    /// Whether a Changes tab list could be read (GOAT 2; v1 spread these over query errors and
+    /// `DiffPanelTurn` states).
+    pub enum DiffListState => DiffListStateKnown {
+    Ready => "ready",
+    /// The thread's folder is not inside a git work tree.
+    NotRepository => "not_repository",
+    /// No turn has a checkpoint yet (`turn` / `thread` scopes).
+    NoCheckpoint => "no_checkpoint",
+    /// The latest run has not ended, so its checkpoint does not exist yet; another turn is never shown
+    /// in its place (v1 `DiffPanel.logic.ts:6-34`, `resolveDiffPanelTurn`).
+    WaitingForCheckpoint => "waiting_for_checkpoint",
+    /// The scope is not served yet, or git failed; `message` says why.
+    Unavailable => "unavailable",
+    }
+}
+
+/// One turn checkpoint of a thread: turn `0` is the folder before the first run, turn `n` the folder
+/// when run `n` ended (v1 `checkpoint` turn items, `OrchestrationV2Checkpoint`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpoint {
+    pub turn: u32,
+    pub run_id: Option<RunId>,
+    /// v1 checkpoint status: `ready`, `missing` (the folder cannot be checkpointed), `error`; GOAT 2 adds `running` (reserved when the run started; read as unavailable once the run ended without a capture), `pending` (the run ended and its capture is reserved; read as unavailable once no capture runs for it) and `cancelled` (the capture was still running when the next run started).
+    pub status: String,
+    pub captured_at: String,
+    /// The turn's files against the checkpoint before it (none for turn 0 or a failed capture).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub files: Option<CheckpointFileTotals>,
+}
+
+/// Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per
+/// opened file (`vcs_patch`) between `from` and `to`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffList {
+    pub scope: DiffScope,
+    pub state: DiffListState,
+    /// The run whose turn is shown (`turn` scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn: Option<u32>,
+    /// Commit ids to pass to `vcs_patch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub to: Option<String>,
+    pub files: Vec<DiffFileStat>,
+    pub totals: CheckpointFileTotals,
+    /// \`branch\` scope: the base the branch is compared with (v1 review source \`baseRef\`, e.g.
+    /// \`origin/main\`); absent when no base was found (then the comparison is with HEAD, as v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_ref: Option<String>,
+    /// \`branch\` scope: the folder's branch (v1 \`headRef\`); absent on a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub head_ref: Option<String>,
+    /// The thread's turn checkpoints, oldest first.
+    pub turns: Vec<TurnCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
+}
+
+/// Answer to `vcs_patch`: the unified patch of the asked paths, cut at 10,000,000 bytes with v1's
+/// `\n\n[truncated]` marker (`checkpointDiff.ts:8`, `CheckpointDiffQuery.ts:236-267`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffPatch {
+    pub patch: String,
+    pub truncated: bool,
 }

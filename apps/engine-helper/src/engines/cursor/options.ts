@@ -1,9 +1,26 @@
 import type { AgentOptions, McpServerConfig, ModelSelection as SdkModelSelection } from "@cursor/sdk";
+import type { ProviderOptionDescriptor, ServerProviderModel } from "@goat2/contracts-rs";
 import type { InitializeParams } from "../../protocol.ts";
+import { knownRuntimeMode } from "../../runtimeMode.ts";
 
-// v1 sdkModel.ts:8-17, 90-125; explicit values are forwarded even without a catalog.
-export function cursorSdkModelSelection(selection: InitializeParams["modelSelection"]): SdkModelSelection {
-  const params = (selection.options ?? []).map((option) => ({
+// v1 packages/shared/src/model.ts:292-320 getProviderOptionCurrentValue, for dispatch (no reported selection).
+function currentValue(descriptor: ProviderOptionDescriptor): string | boolean | undefined {
+  if (descriptor.type === "boolean") return descriptor.currentValue;
+  return descriptor.currentValue || descriptor.options.find((option) => option.isDefault)?.id;
+}
+
+// v1 sdkModel.ts:8-17, 79-106: explicit values are forwarded even without a catalog; with the model's
+// catalog entry, every unset option gets its current value and Fast stays off until the user picks it
+// (some Cursor plans reject runs that leave a catalog parameter unset, and Cursor's own default is Fast on).
+export function cursorSdkModelSelection(selection: InitializeParams["modelSelection"], models: ReadonlyArray<ServerProviderModel> = []): SdkModelSelection {
+  const explicit = selection.options ?? [];
+  const descriptors = models.find((model) => model.slug === selection.model)?.capabilities?.optionDescriptors ?? [];
+  const defaults = descriptors.flatMap((descriptor) => {
+    if (explicit.some((option) => option.id === descriptor.id)) return [];
+    const value = descriptor.id === "fastMode" ? false : currentValue(descriptor);
+    return value === undefined ? [] : [{ id: descriptor.id, value }];
+  });
+  const params = [...explicit, ...defaults].map((option) => ({
     id: ({ contextWindow: "context", fastMode: "fast" } as Record<string, string>)[option.id] ?? option.id,
     value: String(option.value),
   }));
@@ -18,8 +35,9 @@ export function cursorMcpServers(params: InitializeParams): Record<string, McpSe
 }
 
 export function makeCursorAgentOptions(params: InitializeParams, apiKey?: string): AgentOptions {
-  const autoReview = params.runtimeMode === "approval-required" || params.runtimeMode === "auto";
-  const sandboxEnabled = params.runtimeMode !== "full-access" && !(process.platform === "win32" && autoReview);
+  const runtimeMode = knownRuntimeMode(params.runtimeMode);
+  const autoReview = runtimeMode === "approval-required" || runtimeMode === "auto";
+  const sandboxEnabled = runtimeMode !== "full-access" && !(process.platform === "win32" && autoReview);
   const settingSources = ["user", "team", "mdm", "plugins"] as const;
   return {
     model: cursorSdkModelSelection(params.modelSelection),
@@ -29,7 +47,7 @@ export function makeCursorAgentOptions(params: InitializeParams, apiKey?: string
     local: {
       cwd: params.cwd,
       autoReview,
-      settingSources: params.runtimeMode === "full-access" && !sandboxEnabled && !autoReview
+      settingSources: runtimeMode === "full-access" && !sandboxEnabled && !autoReview
         ? ["project", ...settingSources] : [...settingSources],
       sandboxOptions: { enabled: sandboxEnabled },
       enableAgentRetries: true,

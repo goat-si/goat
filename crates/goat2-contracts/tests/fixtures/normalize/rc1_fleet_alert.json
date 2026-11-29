@@ -1,0 +1,25 @@
+{
+  "root": "fleet_alert",
+  "input": {
+    "kind": "connection",
+    "tone": "warning",
+    "machine": {
+      "nodeId": "node-1",
+      "name": " Mac "
+    },
+    "key": "node-1:connection",
+    "label": "Mac",
+    "detail": "Disconnected"
+  },
+  "output": {
+    "kind": "connection",
+    "tone": "warning",
+    "machine": {
+      "nodeId": "node-1",
+      "name": "Mac"
+    },
+    "key": "node-1:connection",
+    "label": "Mac",
+    "detail": "Disconnected"
+  }
+}

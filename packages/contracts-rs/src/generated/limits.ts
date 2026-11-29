@@ -10,6 +10,7 @@ export const NEEDS_YOU_SUMMARY_MAX_CHARS = 200;
 export const CARD_EXCERPT_MAX_CHARS = 280;
 export const CHILD_SUMMARY_MAX_BYTES = 8192;
 export const BLOB_THRESHOLD_BYTES = 65536;
+/** Upper bound for GOAT2_MAX_RUNS; the host default has no fixed run cap. */
 export const MAX_CONCURRENT_RUNS = 4;
 export const MAX_CONCURRENT_STARTS = 2;
 export const MAX_CHILDREN_PER_BOT = 4;
@@ -24,4 +25,7 @@ export const AGENT_NICE = 10;
 export const ENGINE_GROUP_MEMORY_LIMIT_BYTES = 8589934592;
 export const ENGINE_MEMORY_SAMPLE_SECS = 10;
 export const ENGINE_MEMORY_WARN_PERCENT = 80;
+export const WORKSPACE_FILE_PATH_MAX_UTF16 = 512;
+export const WORKSPACE_FILE_CONTENTS_MAX_BYTES = 1048576;
+export const WORKSPACE_FILE_VERSION_MAX_BYTES = 128;
 export const LOG_EVENT_TYPES = ["thread.created", "thread.changed", "input.accepted", "input.changed", "input.delivered", "input.steering", "run.started", "run.accepted", "item.completed", "request.opened", "request.resolved", "run.finished", "child.started", "child.reported", "user.notified", "checkpoint"] as const;

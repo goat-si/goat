@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "terminal": {
+      "argv": [
+        "/bin/zsh",
+        "-l"
+      ],
+      "cols": 120,
+      "cwd": "/work",
+      "live": true,
+      "rows": 30,
+      "terminalId": "t7",
+      "threadId": "example",
+      "title": ""
+    },
+    "terminals": [
+      {
+        "argv": [
+          "/bin/zsh",
+          "-l"
+        ],
+        "cols": 80,
+        "cwd": "/work",
+        "live": false,
+        "rows": 24,
+        "terminalId": "t3",
+        "threadId": "example",
+        "title": "vim"
+      }
+    ]
+  }
+}

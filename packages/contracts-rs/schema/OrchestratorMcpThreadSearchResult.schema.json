@@ -1,0 +1,172 @@
+{
+  "$defs": {
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "McpThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "preparing",
+            "queued",
+            "starting",
+            "running",
+            "waiting",
+            "completed",
+            "interrupted",
+            "failed",
+            "cancelled",
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "McpUnavailableHost": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "OrchestratorMcpThreadSearchMatch": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        },
+        "messageCreatedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "projectTitle": {
+          "type": "string"
+        },
+        "snippet": {
+          "$ref": "#/$defs/SearchSnippet"
+        },
+        "source": {
+          "$ref": "#/$defs/ThreadSearchSource"
+        },
+        "status": {
+          "$ref": "#/$defs/McpThreadStatus"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "threadId",
+        "projectId",
+        "projectTitle",
+        "title",
+        "status",
+        "updatedAt",
+        "archived",
+        "source",
+        "snippet",
+        "messageCreatedAt"
+      ],
+      "type": "object"
+    },
+    "SearchSnippet": {
+      "maxLength": 240,
+      "type": "string"
+    },
+    "ThreadSearchSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "user",
+            "assistant",
+            "title"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "currentThreadId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "matches": {
+      "items": {
+        "$ref": "#/$defs/OrchestratorMcpThreadSearchMatch"
+      },
+      "type": "array"
+    },
+    "nextCursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "unavailableHosts": {
+      "items": {
+        "$ref": "#/$defs/McpUnavailableHost"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "matches",
+    "nextCursor",
+    "truncated"
+  ],
+  "title": "OrchestratorMcpThreadSearchResult",
+  "type": "object"
+}

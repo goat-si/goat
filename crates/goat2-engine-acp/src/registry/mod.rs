@@ -14,6 +14,7 @@ pub mod environment;
 pub mod index;
 pub mod install;
 pub mod local_presets;
+pub mod modes;
 pub mod package;
 pub mod runtime_temp;
 pub mod schema;
@@ -26,14 +27,15 @@ pub use catalog::{AcpRegistryCatalog, CatalogOptions, HostContext, RegistryLaunc
 pub use install::{ArchiveDownload, HttpsDownload, RegistryError};
 pub use settings::RegistrySettings;
 
-use goat2_contracts::{EngineDriver, ModelSelection, ProviderCapabilities};
+use goat2_contracts::{EngineDriver, ModelSelection, ProviderCapabilities, RuntimeMode};
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value};
 
 use crate::capabilities::acp_base_capabilities;
 use crate::flavor::{
-    AcpFlavor, AgentEnv, AuthPolicy, FlavorEvent, LaunchCommand, ModelWrite, NativeElicitationForm,
-    PromptError, PromptOutcomeCheck, SubagentSessionEvent, SubagentUpdate, model_write_with_custom,
+    AcpFlavor, AgentEnv, AuthPolicy, FlavorEvent, LaunchCommand, ModeContext, ModeWrite,
+    ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck, SubagentSessionEvent,
+    SubagentUpdate, model_write_with_custom,
 };
 use crate::items::ToolState;
 use crate::wire::SessionSetup;
@@ -169,6 +171,10 @@ impl AcpFlavor for RegistryAgentFlavor {
             }
         }
         model_write_with_custom(selection, &setup, &self.custom_models)
+    }
+    /// Full access runs the agent's widest reported mode ([modes::registry_mode_write]).
+    fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
+        modes::registry_mode_write(mode, context)
     }
     fn capabilities(&self) -> ProviderCapabilities {
         let mut caps = acp_base_capabilities();

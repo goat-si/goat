@@ -129,6 +129,7 @@ async fn turn(
         .start_turn(
             inputs,
             &TurnSettings {
+                run_id: None,
                 model_selection: model.clone(),
                 runtime_mode: mode,
             },
@@ -225,6 +226,7 @@ async fn first_mode_write_goes_out_even_when_reported() {
     run.handle
         .session
         .set_config(&TurnSettings {
+            run_id: None,
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,
         })
@@ -266,16 +268,99 @@ async fn newer_fx_takes_auto() {
 #[tokio::test]
 async fn unadvertised_mode_fails_session_setup() {
     let model = fx_model("fx-default");
-    let error = start(Fx::default(), RuntimeMode::FullAccess, &model, &[])
-        .await
-        .err()
-        .unwrap();
+    let error = start(
+        Fx::default(),
+        RuntimeMode::Auto,
+        &model,
+        &[("GOAT_ACP_FX_MODES", "ask")],
+    )
+    .await
+    .err()
+    .unwrap();
     assert_eq!(
         error,
         goat2_engine_api::EngineError::StartFailed(
-            "fx cannot run in mode \"full-access\"; it advertises ask, code.".into()
+            "fx cannot run in mode \"auto\"; it advertises ask.".into()
         )
     );
+}
+
+/// Full access on fx without a full-access mode (GOAT 2 starts threads in full access; v1 runs fx in
+/// `ask` then, RuntimePolicy.ts:63-71): the session starts in `ask`; with the mode it runs it.
+#[tokio::test]
+async fn full_access_without_the_mode_runs_ask() {
+    let model = fx_model("fx-default");
+    let run = start(Fx::default(), RuntimeMode::FullAccess, &model, &[])
+        .await
+        .unwrap();
+    let log = read_log(&run.log);
+    assert!(logged(&log, "session/set_mode").is_empty());
+    let writes = logged(&log, "session/set_config_option");
+    assert!(
+        writes
+            .iter()
+            .any(|p| p["configId"] == "mode" && p["value"] == "ask"),
+        "{writes:?}"
+    );
+    run.handle.session.shutdown().await;
+    let run = start(
+        Fx::default(),
+        RuntimeMode::FullAccess,
+        &model,
+        &[("GOAT_ACP_FX_MODES", "ask,code,full-access")],
+    )
+    .await
+    .unwrap();
+    let log = read_log(&run.log);
+    assert_eq!(logged(&log, "session/set_mode")[0]["modeId"], "full-access");
+    run.handle.session.shutdown().await;
+}
+
+/// Approval-required after a full-access turn runs fx in `ask`, with and without fx's own
+/// full-access mode (fx maps every runtime mode to its mode, `fxSessionModeForPolicy`).
+#[tokio::test]
+async fn approval_required_after_full_access_runs_ask() {
+    let model = fx_model("fx-default");
+    for env in [
+        &[][..],
+        &[("GOAT_ACP_FX_MODES", "ask,code,full-access")][..],
+    ] {
+        let mut run = start(Fx::default(), RuntimeMode::FullAccess, &model, env)
+            .await
+            .unwrap();
+        let (_, outcome) = turn(
+            &mut run,
+            input("go"),
+            RuntimeMode::FullAccess,
+            &model,
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        let (_, outcome) = turn(
+            &mut run,
+            input("go"),
+            RuntimeMode::ApprovalRequired,
+            &model,
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        let log = read_log(&run.log);
+        let last_mode = log
+            .iter()
+            .rev()
+            .filter_map(|m| match m["method"].as_str()? {
+                "session/set_mode" => m["params"]["modeId"].as_str(),
+                "session/set_config_option" if m["params"]["configId"] == "mode" => {
+                    m["params"]["value"].as_str()
+                }
+                _ => None,
+            })
+            .next();
+        assert_eq!(last_mode, Some("ask"), "{env:?}");
+        run.handle.session.shutdown().await;
+    }
 }
 
 /// v1 applyFxModelSelection + applyFxEffortDefault (acpSupport.ts:159-206): a picked model is sent

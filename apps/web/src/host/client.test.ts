@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
-import { CLOSED_THREADS_KEPT, HostClient, type CacheStorage } from "./client.ts";
+import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
@@ -16,6 +16,36 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("refuses unavailable workspace commands without changing the world", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const before = JSON.stringify(fake.world);
+    const requests = [
+      { type: "start_thread", kind: "user", workspaceStrategy: { type: "root" } },
+      { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
+      { type: "retry_thread", threadId: "t-main" },
+      { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: "t-main", branch: "feature" },
+    ] satisfies CommandBody[];
+    for (const request of requests) {
+      expect(await client.command(request)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "not_available" } });
+    }
+    expect(JSON.stringify(fake.world)).toBe(before);
+  });
+  it("ignores cursor and future frames and continues processing", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const emit = (frame: unknown) => (fake as unknown as { emit: (f: unknown) => void }).emit(frame);
+    const before = client.getSnapshot().state;
+    emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
+    emit({ type: "future_frame" });
+    await tick();
+    expect(client.getSnapshot().state).toBe(before);
+    emit({ type: "ping", at: "now" });
+    await tick();
+    expect(fake.received).toContainEqual({ type: "pong", at: "now" });
+    expect(client.getSnapshot().connection).toBe("open");
+  });
   it("subscribes to cards and bots, then replays a thread", async () => {
     const { client } = setup();
     await tick(5);
@@ -175,6 +205,23 @@ describe("client + fake host", () => {
     expect(JSON.stringify(fake.received)).not.toContain(secret);
     expect(JSON.stringify(recorded[0])).toContain("apiKey");
   });
+  it("a secret answer is refused and its value never reaches the received log or the dedupe cache", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const secret = "SECRET_SENTINEL_answer";
+    const body = { type: "answer_secret_request", threadId: "t-main", requestId: "rq-1", answer: { type: "save_login", username: secret, password: secret } } satisfies CommandBody<"answer_secret_request">;
+    const r = await client.command(body, "fixed-secret-id");
+    expect(r.ok).toBe(false);
+    expect(r.error?.reason).toBe("not_available");
+    // The same request id again still gets the refusal: nothing was cached under it.
+    const again = await client.command({ ...body, answer: { type: "decline" } }, "fixed-secret-id");
+    expect(again.error?.reason).toBe("not_available");
+    const cache = JSON.stringify([...(fake as unknown as { results: Map<string, unknown> }).results]);
+    for (const kept of [JSON.stringify(fake.received), cache]) {
+      expect(kept).not.toContain("SECRET_SENTINEL");
+    }
+    expect(JSON.stringify(fake.received)).toContain("save_login");
+  });
   it("provider environment values and config paths never reach the received log or the dedupe cache", async () => {
     const { client, fake } = setup();
     await tick(5);
@@ -229,8 +276,99 @@ describe("cold start from the cache against the real host", () => {
     onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
     open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
     emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    close() {}
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
+
+  it("resumes a terminal with the last opaque cursor and grid and ignores stale output", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    const stop = client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    transport.open();
+    const first = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(first).toMatchObject({ terminalId: "t1", cols: 120, rows: 30 });
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first!.subId, terminalId: "t1", cursor, data: "é" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    transport.close();
+    transport.open();
+    const resumed = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(resumed).toMatchObject({ terminalId: "t1", after: cursor, cols: 90, rows: 40 });
+    expect(resumed!.subId).not.toBe(first!.subId);
+    transport.emit(output);
+    transport.emit({ ...output, subId: resumed!.subId, terminalId: "t2" });
+    const reset = { ...output, subId: resumed!.subId, cursor: { epoch: 56, position: 3 }, data: "new", reset: true, gap: true };
+    transport.emit(reset);
+    stop();
+    transport.emit(reset);
+    expect(frames).toEqual([output, reset]);
+    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: resumed!.subId });
+  });
+
+  it("shows the overflow notice once, replaces only the affected subscription and never replays dropped input", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    const other: HostFrame[] = [];
+    client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    client.watchTerminal("t10", { cols: 80, rows: 24 }, (frame) => other.push(frame));
+    transport.open();
+    const first = transport.sent.find((f) => f.type === "subscribe_terminal" && f.terminalId === "t1")!;
+    if (first.type !== "subscribe_terminal") throw new Error("Expected a terminal subscription");
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first.subId, terminalId: "t1", cursor, data: "echo" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    const paste = client.writeTerminal("t1", "a".repeat(300_000));
+    const settled = paste.then(() => "resolved", (error: unknown) => error);
+    await Promise.resolve();
+    // The host's one notice of the episode (goat2-host terminal/ws.rs INPUT_OVERFLOW).
+    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input dropped: the terminal core is not keeping up; type or paste it again" };
+    transport.emit(overflow);
+    const subs = transport.sent.filter((f) => f.type === "subscribe_terminal");
+    expect(subs.map((f) => f.terminalId)).toEqual(["t1", "t10", "t1"]);
+    const resumed = subs[2]!;
+    expect(resumed).toMatchObject({ after: cursor, cols: 90, rows: 40 });
+    expect(resumed.subId).not.toBe(first.subId);
+    expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: first.subId });
+    transport.emit(output);
+    // The view shows the notice (the drawer prints it once); the cut paste adds no second message.
+    expect(frames).toEqual([output, overflow]);
+    expect(other).toEqual([]);
+    expect(await settled).toBe("resolved");
+    expect(transport.sent.filter((f) => f.type === "terminal_input").map((f) => f.data.length)).toEqual(Array(8).fill(32768));
+    await client.writeTerminal("t1", "new input");
+    expect(transport.sent.at(-1)).toEqual({ type: "terminal_input", terminalId: "t1", data: "new input" });
+  });
+
+  it("routes unscoped terminal errors to every active view of the named terminal", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const grid = { cols: 80, rows: 24 };
+    const first: HostFrame[] = [];
+    const second: HostFrame[] = [];
+    const other: HostFrame[] = [];
+    const stop = client.watchTerminal("t1", grid, (frame) => first.push(frame));
+    client.watchTerminal("t1", grid, (frame) => second.push(frame));
+    client.watchTerminal("t10", grid, (frame) => other.push(frame));
+    transport.open();
+
+    const error = { type: "error" as const, code: "terminal_error", message: "t1: terminal t1 is not attached" };
+    transport.emit(error);
+    expect(first).toEqual([error]);
+    expect(second).toEqual([error]);
+    expect(other).toEqual([]);
+
+    stop();
+    const writeError = { ...error, message: "t1: core write failed: connection closed" };
+    transport.emit(writeError);
+    transport.emit({ ...error, code: "invalid_request" });
+    transport.emit({ ...error, message: "unscoped failure" });
+    expect(first).toEqual([error]);
+    expect(second).toEqual([error, writeError]);
+    expect(other).toEqual([]);
+  });
 
   it("the host's current cards replace cached ones with a higher cardSeq, and cards it no longer has are dropped", () => {
     const world = demoWorld();
@@ -258,5 +396,118 @@ describe("cold start from the cache against the real host", () => {
     const cards = client.getSnapshot().state.cards;
     expect(cards[live.id]!.status).toBe("needs_you");
     expect(cards[gone.id]).toBeUndefined();
+  });
+});
+
+describe("tool output batching (P3-R)", () => {
+  it("wakes listeners once per 100ms for tool output, never replacing the thread view; other changes flush it at once", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    const emit = (f: Record<string, unknown>) => (fake as unknown as { emit: (f: unknown) => void }).emit({ subId, threadId: "t-reviewer", ...f });
+    const view = client.getSnapshot().state.threads["t-reviewer"]!;
+    let wakes = 0;
+    const off = client.subscribe(() => { wakes++; });
+    let text = "";
+    for (let i = 0; i < 30; i++) {
+      emit({ type: "text_append", itemId: "cmd", offset: text.length, text: "line " + i + "\n", streamKind: "command_output" });
+      text += "line " + i + "\n";
+    }
+    await tick(10);
+    // The snapshot already holds every delta; listeners have not been woken yet.
+    expect(client.getSnapshot().state.toolOutput["t-reviewer"]!.cmd!.text).toBe(text);
+    expect(wakes).toBe(0);
+    await tick(TOOL_OUTPUT_BATCH_MS + 20);
+    expect(wakes).toBe(1);
+    expect(client.getSnapshot().state.threads["t-reviewer"]).toBe(view);
+    // Answer text is not batched, and it delivers a pending tool-output batch with it.
+    emit({ type: "text_append", itemId: "cmd", offset: text.length, text: "more", streamKind: "command_output" });
+    emit({ type: "text_append", itemId: "answer", offset: 0, text: "Hi" });
+    await tick(5);
+    expect(wakes).toBe(2);
+    await tick(TOOL_OUTPUT_BATCH_MS + 20);
+    expect(wakes).toBe(2);
+    off();
+    stop();
+    // A closed thread keeps its lines but not its live tool output.
+    expect(client.getSnapshot().state.toolOutput["t-reviewer"]).toBeUndefined();
+  });
+});
+
+describe("projects feed (subscribe_projects)", () => {
+  const at = "2026-11-29T00:00:00Z";
+  const project = (id: string) => ({ id, title: id, workspaceRoot: "/p/" + id, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });
+  it("delivers the host's list, replays it to a later watcher, drops a stale subscription's list and reports a refusal", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const seen: unknown[] = [];
+    const stop = client.watchProjects((f) => seen.push(f));
+    await tick(5);
+    const subs = (fake as unknown as { projectSubs: Set<string>; emit: (f: unknown) => void });
+    const [subId] = [...subs.projectSubs];
+    expect(seen.at(-1)).toEqual({ projects: [], unavailable: null });
+    subs.emit({ type: "projects", subId, projects: [project("a")] });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ projects: [project("a")], unavailable: null });
+    subs.emit({ type: "projects", subId: "projects-stale", projects: [project("x")] });
+    await tick(5);
+    expect(seen).toHaveLength(2);
+    const late: unknown[] = [];
+    const stopLate = client.watchProjects((f) => late.push(f));
+    expect(late).toEqual([{ projects: [project("a")], unavailable: null }]);
+    // A host whose projects module has not landed refuses the subscription: the feed is empty and says why.
+    subs.emit({ type: "error", subId, code: "not_available", message: "projects are not available on this host" });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ projects: [], unavailable: "projects are not available on this host" });
+    stopLate();
+    stop();
+  });
+});
+
+describe("fleet feed (subscribe_fleet, lane R-E)", () => {
+  const machine = (name: string) => ({ status: { machine: { nodeId: "dev-1", name }, state: "online" as const } });
+  it("holds one subscription for many watchers, keeps the last snapshot while disconnected and renews only on reconnect", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const subscribes = () => fake.received.filter((f) => (f as { type: string }).type === "subscribe_fleet").length;
+    const seen: unknown[] = [];
+    const stop = client.watchFleet((f) => seen.push(f));
+    const other: unknown[] = [];
+    const stopOther = client.watchFleet((f) => other.push(f));
+    await tick(5);
+    expect(subscribes()).toBe(1);
+    const hidden = fake as unknown as { fleetSubs: Set<string>; emit: (f: unknown) => void };
+    const [subId] = [...hidden.fleetSubs];
+    hidden.emit({ type: "fleet", subId, snapshot: { machines: [machine("Box")] } });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ snapshot: { machines: [machine("Box")] }, unavailable: null });
+    expect(other.at(-1)).toEqual(seen.at(-1));
+    // A frame for an older subscription is ignored.
+    hidden.emit({ type: "fleet", subId: "fleet-stale", snapshot: { machines: [] } });
+    await tick(5);
+    expect((seen.at(-1) as { snapshot: { machines: unknown[] } }).snapshot.machines).toHaveLength(1);
+    // Disconnected: nothing clears the shown snapshot; reconnect renews the one subscription.
+    const before = seen.length;
+    fake.drop();
+    await tick(5);
+    expect(seen.length).toBe(before);
+    fake.reconnect();
+    await tick(5);
+    expect(subscribes()).toBe(2);
+    // A later watcher gets the last snapshot at once, without a new subscription.
+    const late: unknown[] = [];
+    const stopLate = client.watchFleet((f) => late.push(f));
+    expect((late[0] as { snapshot: { machines: unknown[] } }).snapshot.machines.length).toBeGreaterThan(0);
+    expect(subscribes()).toBe(2);
+    // A refusal keeps the last snapshot and says why.
+    const [renewed] = [...hidden.fleetSubs];
+    hidden.emit({ type: "error", subId: renewed, code: "not_available", message: "no fleet here" });
+    await tick(5);
+    expect(seen.at(-1)).toMatchObject({ unavailable: "no fleet here" });
+    expect((seen.at(-1) as { snapshot: unknown }).snapshot).not.toBeNull();
+    stopLate(); stopOther(); stop();
+    expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: renewed });
   });
 });

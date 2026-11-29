@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, InputId, ItemId,
+    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
     ProviderAuthMethod, ProviderAuthState, ProviderCapabilities, ProviderInstallState,
-    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, ThreadId, TurnItem,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, RunId, ThreadId, TurnItem,
     TurnItemStatus,
 };
 use tokio::sync::mpsc;
@@ -91,6 +91,18 @@ impl std::fmt::Debug for LaunchSpec {
     }
 }
 
+/// An interactive resume command and its effective environment. Keep `args` and `env` out of
+/// logs, the terminal core and wire replies: a launch argument (`--settings` JSON, a `-c` override,
+/// an inline MCP config) or the environment may contain provider credentials.
+pub struct TerminalLaunch {
+    pub program: PathBuf,
+    pub args: Vec<std::ffi::OsString>,
+    pub env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    /// What a terminal listing shows after the program: the resume subcommand or flag and the
+    /// session id, never other arguments.
+    pub display_args: Vec<String>,
+}
+
 /// One input handed to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineInput {
@@ -105,6 +117,11 @@ pub struct TurnSettings {
     /// v1 `ModelSelection` (instance, model, options).
     pub model_selection: goat2_contracts::ModelSelection,
     pub runtime_mode: goat2_contracts::RuntimeMode,
+    /// The run this turn starts: the host fills it on every `start_turn`. None where no run
+    /// exists (settings applied at session start, `set_config`). A driver that reports turn
+    /// starts ([EngineSession::reports_turn_started]) echoes it in [EngineEvent::TurnStarted], so
+    /// the host never has to guess which start a running turn belongs to. Other drivers ignore it.
+    pub run_id: Option<RunId>,
 }
 
 /// Answer to a turn start.
@@ -181,6 +198,15 @@ pub enum EngineEvent {
         item_id: ItemId,
         stream_kind: goat2_contracts::ContentStreamKind,
         text: String,
+    },
+    /// A tool item started and is still running (status `running`, body without output): Codex
+    /// `item/started`, Claude `tool_use`, ACP `tool_call` pending. Never stored. Contract for the
+    /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
+    /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
+    /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    ItemStarted {
+        turn_id: String,
+        item: Box<TurnItem>,
     },
     /// A finished item.
     ItemCompleted {
@@ -293,6 +319,22 @@ pub enum EngineEvent {
         input_ids: Vec<InputId>,
         status: SteerStatus,
     },
+    /// The turn GOAT started for `run_id` is running in the engine. Sent once per such turn by a
+    /// driver whose [EngineSession::reports_turn_started] is true, for a `start_turn` that
+    /// carried a `run_id`, as soon as the driver knows the turn is GOAT's and running. It comes
+    /// before that turn's first item, request (also one the driver answers itself), delta or
+    /// subagent update. It can arrive before `start_turn` returns. A turn that ends without
+    /// having run (stopped first, or failed before it started) can get its `TurnFinished` with
+    /// no `TurnStarted`. Never sent for a turn the driver did not start for GOAT (a turn it
+    /// waited on before starting, a native or foreign turn) or for a turn GOAT is stopping (also
+    /// one stopped before the engine answered its start).
+    ///
+    /// The agent's GOAT calls travel to the host on their own connection, so one can reach the
+    /// host just before this event. A host that binds calls to the run named here holds a call
+    /// that arrives while a start is in flight: an `Accepted` answer alone is no permission to
+    /// bind (keep holding, bounded, until this event or the turn's `TurnFinished`); a
+    /// `Declined`, `RefusedUnowned` or `Unknown` answer means refuse.
+    TurnStarted { run_id: RunId, turn: EngineTurnRef },
     TurnFinished {
         turn_id: String,
         outcome: TurnOutcome,
@@ -335,6 +377,17 @@ impl std::fmt::Debug for EngineHandle {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Prepare the interactive CLI for an already-owned native session, without starting it.
+    /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
+    /// engine runs with. May touch the file system (an instance home): call it off the runtime.
+    fn terminal_resume(
+        &self,
+        _target: &ProviderTarget,
+        _session: &EngineRef,
+        _engine: &EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        Err(EngineError::Unsupported("terminal_resume".into()))
+    }
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;
@@ -352,6 +405,18 @@ pub trait EngineFactory: Send + Sync + 'static {
     ) -> Result<ProviderProbeResult, EngineError> {
         let _ = target;
         self.probe().await
+    }
+    /// [Self::probe_instance] with what the person asked of this check ([ProbeOptions]). The
+    /// host probes through this, so a driver that honours an option overrides it; one without
+    /// such a need keeps the default, which ignores the options and calls
+    /// [Self::probe_instance].
+    async fn probe_instance_with(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = options;
+        self.probe_instance(target).await
     }
 
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
@@ -476,6 +541,29 @@ impl std::fmt::Debug for ProviderTarget {
     }
 }
 
+/// What the person asked of one provider probe ([EngineFactory::probe_instance_with]).
+/// Background probes (the initial one, after a settings change, a sign-in or an install) use
+/// the default. `#[non_exhaustive]`: build it from [ProbeOptions::default] and the `with_*`
+/// methods, so a later option does not break drivers.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeOptions {
+    /// The person asked to reload the model catalog (`refresh_providers` with
+    /// `refreshModels: true`, Settings > Providers Refresh and the provider status banner): a
+    /// driver bypasses a cached catalog and starts a new background catalog check even if one
+    /// already finished. Drivers without a catalog ignore it. The host's refresh answer bound
+    /// still applies: a catalog check slower than it reports later, as any probe result does.
+    pub refresh_models: bool,
+}
+
+impl ProbeOptions {
+    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`.
+    pub fn with_refresh_models(mut self, refresh_models: bool) -> Self {
+        self.refresh_models = refresh_models;
+        self
+    }
+}
+
 /// Controls one engine process.
 ///
 /// The host's thread actor awaits `start_turn`, `start_continuation`, `steer`, `interrupt` and
@@ -526,6 +614,18 @@ pub trait EngineSession: Send + Sync {
         let _ = locator;
         Err(EngineError::Unsupported("read_item".into()))
     }
+    /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
+    /// carried a `run_id` (the host always fills it) and that ran, before that turn's first
+    /// item, request, delta or subagent update, so the host can bind the agent's GOAT calls to
+    /// that run; a turn that ends without having run can finish with no TurnStarted, and the
+    /// calls themselves can reach the host just before the event (see
+    /// [EngineEvent::TurnStarted]). The host then holds a call that arrives while a start is in
+    /// flight (bounded) until the event binds the run or the start or turn ends. false
+    /// (default): no such event; the host binds calls when it starts the turn. This is an
+    /// engine-api promise, separate from the v1 `emitsTurnStarted` capability flag.
+    fn reports_turn_started(&self) -> bool {
+        false
+    }
     /// Resident memory of the engine's whole process group, when the driver can measure it
     /// (lane B `ChildProcess::group_rss_bytes()`). Sampled by the host's memory policy.
     fn group_rss_bytes(&self) -> Option<u64> {
@@ -536,8 +636,50 @@ pub trait EngineSession: Send + Sync {
     fn process_group_id(&self) -> Option<i32> {
         None
     }
+    /// The program this session's process was started with, recorded at spawn (no I/O):
+    /// its display path (a path inside an instance's private home is redacted) and the version
+    /// the engine reported when it started. None (default): the driver does not track it. The
+    /// host aggregates it per provider instance for runningPrograms ("N threads still run
+    /// vX · Restart them").
+    fn running_program(&self) -> Option<RunningProgram> {
+        None
+    }
+    /// Whether a process started now would run another program than this session's: the
+    /// identity recorded at spawn (resolved path, canonical path, dev/inode/size/mtime of the
+    /// native target) against a fresh resolve. Cheap and synchronous: file metadata only, no
+    /// process spawn, no version read, nothing awaited. The host calls it right before
+    /// `start_turn` on a reused session whose thread has no active run; on `Stale` it stops the
+    /// session as the idle stop does and starts a new one (resume, new process_generation,
+    /// current provider settings) before the turn. A running turn is never interrupted for it,
+    /// and a steer is unaffected. `Unknown` (default; also when the program cannot be resolved
+    /// now, e.g. mid-update): the host keeps the session.
+    fn program_status(&self) -> ProgramStatus {
+        ProgramStatus::Unknown
+    }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
+}
+
+/// What [EngineSession::running_program] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProgram {
+    /// Display path of the program as resolved at spawn (redacted inside a private home).
+    pub path: String,
+    /// The version the engine reported at start (Codex: initialize.userAgent), when known.
+    pub version: Option<String>,
+}
+
+/// [EngineSession::program_status]: whether a new process would run the same program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramStatus {
+    /// A fresh resolve finds the program this session runs.
+    Current,
+    /// A fresh resolve finds another program (updated or replaced): restart before the next
+    /// turn.
+    Stale,
+    /// Cannot tell (the driver does not track it, or the program does not resolve now): keep
+    /// the session.
+    Unknown,
 }
 
 #[cfg(test)]

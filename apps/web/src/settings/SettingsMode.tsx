@@ -2,4 +2,6 @@
 // (providers/BotSettings.tsx, board 1QYE-2). v1-style links (?instanceId=) keep working through settingsSearch.
 export const SETTINGS_PROVIDERS_PATH = "/settings/providers";
 export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
+/** Settings > General: v1's tool-call visibility row (P3-R, v1/seam/goat2/GeneralSettingsScreen.tsx). */
+export const SETTINGS_GENERAL_PATH = "/settings/general";
 

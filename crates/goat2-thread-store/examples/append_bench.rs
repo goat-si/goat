@@ -36,6 +36,7 @@ fn created() -> ThreadCreated {
         title: "append bench".into(),
         project_id: None,
         bot_id: None,
+        side_chat_of: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),
@@ -63,6 +64,7 @@ fn start_run(store: &Store, t: &ThreadId) {
                     text: "go".into(),
                     attachments: Vec::new(),
                     client_request_id: "cr-i1".into(),
+                    starts_run: false,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("r1"),

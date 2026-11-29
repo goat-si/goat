@@ -1,10 +1,58 @@
+import { playwright } from "@vitest/browser-playwright";
+import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { v1Aliases } from "./vite-plugin-v1.ts";
 
-// v1Aliases: tests that import @v1/surfaces or seam modules resolve the lifted tree the way the app does. Lifted v1
-// directories are excluded: their tests stay in v1 (lifts skip them), only seam tests run here.
+const ghostty = "src/v1/terminal/ghostty";
+
 export default defineConfig({
   plugins: [v1Aliases(fileURLToPath(new URL(".", import.meta.url)))],
-  test: { include: ["src/**/*.test.{ts,tsx}"], exclude: ["src/v1/{apps,packages,components,lib,hooks,state}/**"], environment: "node" },
+  assetsInclude: ["**/*.wasm"],
+  resolve: {
+    alias: [
+      { find: "vite-plus/test", replacement: "vitest" },
+      // The v1 key and ABI tests reach these fixtures from the original repo root.
+      {
+        find: /^\.\.\/\.\.\/\.\.\/\.\.\/\.\.\/native\/libghostty-vt\//,
+        replacement: fileURLToPath(new URL("./src/v1/native/libghostty-vt/", import.meta.url)),
+      },
+    ],
+  },
+  test: {
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "unit",
+          include: ["src/**/*.test.{ts,tsx}"],
+          exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
+          environment: "node",
+        },
+      },
+      {
+        // Timing gates (P5-N notifications re-check, PRD perf.md #14): one file at a time, apart from the unit suite.
+        extends: true,
+        test: {
+          name: "perf",
+          include: ["src/**/*.perf.test.ts"],
+          environment: "node",
+          fileParallelism: false,
+          // The harness collects the setup's garbage (the store copies its card map per card frame) before each timed
+          // step, so a collection owed by setup does not land inside the 16 ms budget.
+          pool: "forks",
+          execArgv: ["--expose-gc"],
+        },
+      },
+      {
+        extends: true,
+        plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
+        test: {
+          name: "browser",
+          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx"],
+          browser: { enabled: true, headless: true, provider: playwright(), instances: [{ browser: "chromium" }] },
+        },
+      },
+    ],
+  },
 });

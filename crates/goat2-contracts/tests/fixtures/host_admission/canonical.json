@@ -1,0 +1,8 @@
+{
+  "running": 2,
+  "waiting": 3,
+  "waitingThreadIds": [
+    "thread-1"
+  ],
+  "maxRuns": null
+}

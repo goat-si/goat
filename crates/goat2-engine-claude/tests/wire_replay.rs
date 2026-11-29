@@ -2048,3 +2048,245 @@ async fn a_result_without_evidence_ends_the_turn_even_before_started() {
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
+
+/// `TurnStarted` (engine-api, lane B 1918b91): a turn the host started for a run is announced
+/// exactly once, with that run and the turn id, before any other event of the turn; a turn with no
+/// run is never announced; the session says it reports turn starts.
+#[tokio::test]
+async fn a_turn_with_a_run_is_announced_before_its_events() {
+    let run = Run::new("wire/thinking_stream.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    assert!(handle.session.reports_turn_started());
+    let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
+    with_run.run_id = Some(goat2_contracts::RunId::from("run-1"));
+    let turn_id = match handle
+        .session
+        .start_turn(input("Think, then answer."), &with_run)
+        .await
+    {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("{other:?}"),
+    };
+    let events = until_finished(&mut handle).await;
+    let announced: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, e)| match e {
+            EngineEvent::TurnStarted { run_id, turn } => {
+                assert_eq!(run_id.as_str(), "run-1");
+                assert_eq!(turn.id, turn_id);
+                assert_eq!(turn.driver, goat2_contracts::EngineDriver::ClaudeAgent);
+                Some(at)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced.len(), 1, "{events:?}");
+    let first_of_turn = events
+        .iter()
+        .position(|e| !matches!(e, EngineEvent::TurnStarted { .. }))
+        .unwrap();
+    assert!(announced[0] < first_of_turn, "{events:?}");
+    assert!(
+        events.len() > 3,
+        "the turn has deltas, items and usage after the announcement"
+    );
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}
+
+#[tokio::test]
+async fn a_turn_without_a_run_is_not_announced() {
+    let run = Run::new("wire/thinking_stream.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    turn(
+        &handle,
+        "Think, then answer.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let events = until_finished(&mut handle).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TurnStarted { .. })),
+        "{events:?}"
+    );
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}
+
+/// A continuation the host runs for a run (a held wake) is announced before its replayed frames.
+#[tokio::test]
+async fn a_continuation_with_a_run_is_announced_before_its_replay() {
+    let run = Run::new("wire/wake_blocks_reopen.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    turn(
+        &handle,
+        "Start the work.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    assert_eq!(
+        finished(&until_finished(&mut handle).await),
+        TurnOutcome::Done
+    );
+    let events = until(&mut handle, |e| {
+        matches!(e, EngineEvent::ContinuationRequested { .. })
+    })
+    .await;
+    let Some(EngineEvent::ContinuationRequested { key, .. }) = events.last().cloned() else {
+        unreachable!()
+    };
+    let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
+    with_run.run_id = Some(goat2_contracts::RunId::from("run-wake"));
+    let wake_turn = match handle
+        .session
+        .start_continuation(&key, input("continuation"), &with_run)
+        .await
+    {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("{other:?}"),
+    };
+    let wake = until_finished(&mut handle).await;
+    match wake.first() {
+        Some(EngineEvent::TurnStarted { run_id, turn }) => {
+            assert_eq!(run_id.as_str(), "run-wake");
+            assert_eq!(turn.id, wake_turn);
+        }
+        other => panic!("first event of the continuation: {other:?}"),
+    }
+    assert_eq!(
+        wake.iter()
+            .filter(|e| matches!(e, EngineEvent::TurnStarted { .. }))
+            .count(),
+        1
+    );
+    turn(&handle, "Next.", MODEL, RuntimeMode::ApprovalRequired).await;
+    until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}
+
+/// Review P2-1 on 1aef2f9: a permission request handled before any frame of the turn (here,
+/// while the prompt's write acknowledgement is held) still comes after the turn's TurnStarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_before_any_turn_frame_comes_after_the_announcement() {
+    let run = Run::new("wire/request_before_turn_frames.ndjson");
+    let mut factory = run.factory();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = std::sync::Mutex::new(go_rx);
+    factory.options.write_hook = Some(std::sync::Arc::new(move |line: &str| {
+        if line.contains("Ask first.") {
+            let _ = go_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10));
+        }
+    }));
+    let mut handle = goat2_engine_api::EngineFactory::start(
+        &factory,
+        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
+    )
+    .await
+    .unwrap();
+    let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
+    with_run.run_id = Some(goat2_contracts::RunId::from("run-req"));
+    let EngineHandle {
+        session, events, ..
+    } = &mut handle;
+    let start = session.start_turn(input("Ask first."), &with_run);
+    let collect = async {
+        let mut seen = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .expect("event within 10 s")
+                .expect("events open");
+            let opened = matches!(event, EngineEvent::RequestOpened { .. });
+            seen.push(event);
+            if opened {
+                // Only now let the prompt's write be acknowledged.
+                let _ = go_tx.send(());
+                return seen;
+            }
+        }
+    };
+    let (started, seen) = tokio::join!(start, collect);
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let announced = seen
+        .iter()
+        .position(|e| matches!(e, EngineEvent::TurnStarted { .. }))
+        .expect("the turn is announced");
+    let opened = seen
+        .iter()
+        .position(|e| matches!(e, EngineEvent::RequestOpened { .. }))
+        .unwrap();
+    assert!(announced < opened, "{seen:?}");
+    handle.session.shutdown().await;
+}
+
+/// A tool still running when the turn is interrupted ends interrupted before TurnFinished
+/// (v1 endToolCalls), so no running row outlives its turn.
+#[tokio::test]
+async fn a_running_tool_ends_with_its_interrupted_turn() {
+    let run = Run::new("wire/interrupt_pending_approval.ndjson");
+    let mut factory = run.factory();
+    factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(30);
+    let mut handle = goat2_engine_api::EngineFactory::start(
+        &factory,
+        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
+    )
+    .await
+    .unwrap();
+    let turn_id = turn(
+        &handle,
+        "Run the tests.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let opened = until(&mut handle, |e| {
+        matches!(e, EngineEvent::RequestOpened { .. })
+    })
+    .await;
+    let running = opened
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } => Some(item.clone()),
+            _ => None,
+        })
+        .expect("the Bash call shows running");
+    assert_eq!(running.id.as_str(), "toolu_bash1");
+    assert_eq!(running.status, TurnItemStatus::Running);
+    match &running.body {
+        TurnItemBody::CommandExecution { input, output, .. } => {
+            assert!(input.contains("npm test"), "{input}");
+            assert!(output.is_none(), "no output while running");
+        }
+        other => panic!("{other:?}"),
+    }
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let events = until_finished(&mut handle).await;
+    let ended = events
+        .iter()
+        .position(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id == running.id))
+        .expect("the running row ends");
+    let EngineEvent::ItemCompleted { item, .. } = &events[ended] else {
+        unreachable!()
+    };
+    assert_eq!(item.status, TurnItemStatus::Interrupted);
+    assert_eq!(item.ordinal, running.ordinal);
+    let finished_at = events
+        .iter()
+        .position(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+        .unwrap();
+    assert!(ended < finished_at, "ended before TurnFinished");
+    assert_eq!(finished(&events), TurnOutcome::Interrupted);
+    handle.session.shutdown().await;
+}

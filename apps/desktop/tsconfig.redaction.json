@@ -1,0 +1,12 @@
+{
+  "//": "Lane P3-B slice 2a: compiles @goat2/secret-redaction (lane P3-V) into dist/node_modules so dev (electron .) and the packaged app resolve it from dist. scripts/emit-secret-redaction.ts runs this and writes the package.json; the ruleset is never copied by hand.",
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "../../packages/secret-redaction",
+    "outDir": "dist/node_modules/@goat2/secret-redaction",
+    "resolveJsonModule": true,
+    "types": []
+  },
+  "files": ["../../packages/secret-redaction/src/index.ts", "../../packages/secret-redaction/rules.json"]
+}

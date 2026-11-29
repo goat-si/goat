@@ -64,6 +64,7 @@ async fn probe_and_set_config_default_to_unsupported() {
     assert!(factory.capabilities().turns.supports_interrupt);
 
     let settings = TurnSettings {
+        run_id: None,
         model_selection: ModelSelection {
             instance_id: ProviderInstanceId::from("claudeAgent"),
             model: "claude-opus-5-5".into(),
@@ -92,4 +93,49 @@ async fn probe_and_set_config_default_to_unsupported() {
             .await,
         TurnStartResult::Declined { .. }
     ));
+}
+
+/// Overrides only probe_instance (as every driver did before probe options existed).
+struct InstanceProbeFactory;
+
+#[async_trait::async_trait]
+impl EngineFactory for InstanceProbeFactory {
+    async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        Err(EngineError::Unavailable("test".into()))
+    }
+    fn capabilities(&self) -> ProviderCapabilities {
+        caps()
+    }
+    async fn probe_instance(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        Err(EngineError::Unavailable(format!(
+            "probe_instance {}",
+            target.instance_id
+        )))
+    }
+}
+
+#[tokio::test]
+async fn probe_instance_with_defaults_to_probe_instance() {
+    assert!(!ProbeOptions::default().refresh_models);
+    let reload = ProbeOptions::default().with_refresh_models(true);
+    assert!(reload.refresh_models);
+    assert!(!reload.clone().with_refresh_models(false).refresh_models);
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("codex-2"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    for options in [ProbeOptions::default(), reload] {
+        match InstanceProbeFactory
+            .probe_instance_with(&target, &options)
+            .await
+        {
+            Err(EngineError::Unavailable(why)) => assert_eq!(why, "probe_instance codex-2"),
+            other => panic!("{options:?}: {other:?}"),
+        }
+    }
 }

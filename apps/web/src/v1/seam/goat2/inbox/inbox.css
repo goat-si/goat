@@ -1,0 +1,4 @@
+/* Lane F, gap G6: v1's inbox page is sized to the window (h-dvh, DecisionInbox.tsx:82); in GOAT 2 it fills the workspace
+   frame below the top bar, so the page's sidebar inset may shrink (min-height 0) and v1's overflow-y-auto main scrolls. */
+[data-goat2-inbox] [data-slot="sidebar-inset"] { min-height: 0; overflow: hidden; }
+[data-goat2-inbox] .h-dvh { height: 100%; }

@@ -1,0 +1,15 @@
+{
+  "type": "mcp_app_request",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "itemId": "i",
+  "request": {
+    "op": "call_tool",
+    "name": "get_weather",
+    "arguments": {
+      "city": "Seoul",
+      "days": 3
+    }
+  }
+}

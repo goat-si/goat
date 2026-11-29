@@ -9,22 +9,30 @@ import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
+import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { Face } from "./bot-home/Face.tsx";
-import { BotFace, FaceGallery, faceFromId } from "@goat2/bot-face";
+import { cardNeedsYouCount } from "./requests/needsYouCount.ts";
+import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { installProviderPort, setV1Navigator } from "@v1/surfaces";
+import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
+import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
+import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
+import { FleetMode } from "./fleet/FleetMode.tsx";
+import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider } from "./providers/context.tsx";
 import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
+import { useProviderLock } from "./providers/lock.ts";
+import { followUpModeOf } from "./host/followUpMode.ts";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -35,9 +43,23 @@ function sortBots(rows: BotRowData[]) {
   return rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r);
 }
 
+/** A rail bot's badge: the open items waiting on the person in its session thread (structure/71 §5, per request). */
+const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
+
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
-  if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery /></div>;
-  return <WithProviders><Workspace ui={store} scene={scene} /></WithProviders>;
+  if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
+  // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
+  // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
+  // Built-in browser tabs are hosted once at the app root (P3-B; v1 mounts ElectronBrowserHost at its root): a tab's
+  // <webview> keeps its page while its panel tab is hidden or another thread is open.
+  return <WithProviders><InboxBridge /><NotificationsMount ui={store} />
+    <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Goat2BrowserHost /></V1Boundary>
+    <Workspace ui={store} scene={scene} /></WithProviders>;
+}
+
+/** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
+function NotificationsMount({ ui }: { ui: UiStore }) {
+  return <ThreadNotifications ui={ui} />;
 }
 
 /** One provider port per host client: the GOAT 2 provider screens read it from context, the lifted v1 seam from
@@ -58,6 +80,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [ui, setUi] = useUi(store);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
+  // Thread read baselines in every mode (threads/readState.ts).
+  useReadBaselines(ui, setUi);
+  // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
+  const inbox = useV1InboxSummary();
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
   const demo = useHostSelector((s) => s.demo, Object.is);
@@ -73,6 +99,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   // "/<environmentId>/<threadId>" opens the thread in thread mode.
   useEffect(() => {
     setV1Navigator((to) => {
+      // v1's decision inbox route (DecisionInboxSidebarRow links to it): GOAT 2's inbox mode (gap G6).
+      if (to.pathname === "/decisions") { setUi({ mode: "inbox" }); return; }
       if (to.pathname.startsWith("/settings")) {
         setUi({ mode: "settings", settingsPath: to.pathname, settingsSearch: to.search as Record<string, string> });
         return;
@@ -81,12 +109,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       if (thread) setUi({ mode: "threads", threadId: decodeURIComponent(thread[1]!) });
     });
   }, [setUi]);
+  // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
+  // targets) follow the GOAT 2 frame instead of the seam's default /settings/providers.
+  const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_PROVIDERS_PATH : null;
+  const settingsSearch = ui.mode === "settings" ? ui.settingsSearch : undefined;
+  useEffect(() => {
+    if (settingsPath !== null) setV1Location({ pathname: settingsPath, search: settingsSearch ?? {} });
+  }, [settingsPath, settingsSearch]);
   const rows = useMemo(() => botRows(hostState), [hostState]);
   const main = rows.find((r) => r.role === "main") ?? null;
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
   /** The bot whose settings page is open (?botId=, else the main bot). */
   const settingsBot = rows.find((r) => r.botId === ui.settingsSearch?.botId) ?? main;
-  const needsCount = rows.filter((r) => r.state === "needs-you").length;
+  const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
 
@@ -116,20 +151,20 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const topRight = (
     <P.TopRight>
       {ui.mode === "settings"
-        ? (main ? <P.TopTitle face={<Face bot={main} size={20} />} name={`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`} button={{}} /> : <span />)
-        : bot ? <P.TopTitle face={<Face bot={bot} size={20} />} name={bot.name} button={{}} /> : <span />}
+        ? (main ? <P.TopTitle face={<Face bot={main} size={20} live />} name={`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`} button={{}} /> : <span />)
+        : bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : <span />}
       <P.TopActions split={plannedProps("multiplexer")} share={plannedProps("share")} stamp={stamp}
         panel={btn("Toggle right panel", () => setUi((s) => ({ panelOpen: !s.panelOpen })), { "aria-pressed": ui.panelOpen, "data-active": ui.panelOpen })} />
     </P.TopRight>
   );
 
   const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
-    <P.RailMainBot key={r.botId} face={<Face bot={r} size={17} />} badge={r.state === "needs-you" ? <P.RailBadge count={1} /> : null}
+    <P.RailMainBot key={r.botId} face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
       button={btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId, title: r.name })} />
   ));
   const rail = (
     <P.Rail
-      main={main ? <P.RailMainBot face={<Face bot={main} size={17} />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
+      main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
       extra={railExtra}
       home={<P.RailHome button={btn("Threads", () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: "Threads" })} />}
@@ -139,12 +174,16 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       </div>}
       nav={<>
         <P.RailActivity button={plannedProps("activity")} />
-        <P.RailInbox button={plannedProps("inbox")} />
+        <div style={{ position: "relative" }} data-rail-inbox="">
+          <P.RailInbox button={btn(inbox.count > 0 ? `Inbox, ${inbox.count} waiting on you` : "Inbox", () => setUi({ mode: "inbox" }),
+            { "data-active": ui.mode === "inbox", title: inbox.count > 0 ? `Inbox · ${inbox.count} waiting on you` : "Inbox", ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}) })} />
+          {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
+        </div>
         <P.RailUsage button={plannedProps("usage")} />
         <P.RailPulls button={plannedProps("pull-requests")} />
         <P.RailMemory button={plannedProps("library-memory")} />
         <P.RailRoutines button={plannedProps("routines")} />
-        <P.RailMachines button={plannedProps("machines")} />
+        <P.RailMachines button={btn("Fleet", () => setUi({ mode: "fleet" }), { "data-active": ui.mode === "fleet", title: "Fleet", ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}) })} />
       </>}
       bottom={<><P.RailSearch button={plannedProps("search")} /><P.RailSettings button={btn("Settings", () => setUi({ mode: "settings" }), { "data-active": ui.mode === "settings", title: "Settings" })} /></>}
     />
@@ -161,6 +200,29 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       </div>
     );
   }
+  if (ui.mode === "fleet") {
+    return (
+      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
+        <FleetMode ui={ui} setUi={setUi} rail={rail}
+          top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
+      </div>
+    );
+  }
+  if (ui.mode === "inbox") {
+    const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} live />} name="Inbox" button={{}} /> : <span />;
+    return (
+      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
+        <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
+          main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
+            {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
+            <V1InboxScreen onOpenThread={(threadId) => {
+              const bot = rows.find((r) => r.threadId === threadId);
+              setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+            }} />
+          </V1Boundary>} />
+      </div>
+    );
+  }
   if (ui.mode === "settings") {
     const top = <P.TopBar>{topLeft}{topRight}</P.TopBar>;
     const settingsNav = <SettingsNav path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH} onOpen={(path) => setUi({ settingsPath: path, settingsSearch: {} })} />;
@@ -168,6 +230,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         {ui.settingsPath === SETTINGS_GOAT_BOT_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<BotSettingsPage bot={settingsBot} />} />
+          : ui.settingsPath === SETTINGS_GENERAL_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
+              <V1Boundary data-settings-page="general" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+                <GeneralSettingsScreen />
+              </V1Boundary>} />
+          : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}
@@ -303,13 +372,15 @@ function RailSearchPopover({ rows, railBots, onAdd, onClose }: { rows: BotRowDat
 /** Settings > GOAT Bot: the bot's model (board 1QYE-2), the same picker and change_thread as the composer. */
 function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   const { change, error, selection } = useThreadModelChange(bot?.threadId ?? null, bot?.card?.engine.modelSelection);
+  const locked = useProviderLock(bot?.card);
   if (!bot) return <div style={{ padding: 32, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
-  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} />;
+  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
 }
 
 function BotModelPicker({ bot }: { bot: BotRowData }) {
   const { change, error, selection, applying } = useThreadModelChange(bot.threadId, bot.card?.engine.modelSelection);
-  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} />;
+  const locked = useProviderLock(bot.card);
+  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={locked} />;
 }
 
 function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
@@ -328,7 +399,7 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     // approval is declined only when the message really goes out.
     if (!text || modelChangePending(bot.threadId)) return;
     if (!(await dock.beforeSend())) return;
-    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, bot.card?.followUpMode === "steer" ? "steer" : "followup");
+    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, followUpModeOf(bot.card));
     // Text typed while the approval was being declined stays.
     setDraft((d) => (d.trim() === text ? "" : d));
   };
@@ -336,7 +407,9 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
   for (const e of thread.entries) {
     if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
     else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
-    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={e.text} />);
+    // Gap G8: the bot's answer is markdown, drawn by v1's ChatMarkdown inside the board's gray bubble.
+    // The same streamingId in both states (the bare item id), as v1 keys an assistant message by its id.
+    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
     else if (e.kind === "child") {
       const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
       items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
@@ -349,7 +422,7 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
     items.push(
       <P.SentMessage key={o.clientRequestId} text={o.text} status={status}
-        face={o.status === "unconfirmed" || o.status === "failed" ? null : <BotFace face={bot.face ?? faceFromId(bot.botId)} size={12} mood="work" tier="live" />}
+        face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
         actions={o.status === "unconfirmed" || o.status === "failed" ? <>
           <TextButton label="Resend" onClick={() => client.resend(o.clientRequestId)} />
           <TextButton label="Delete" onClick={() => client.discard(o.clientRequestId)} />
@@ -408,4 +481,9 @@ function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: 
       <P.RoutinesSection extra={<Planned id="routines" style={{ marginLeft: 6 }} />} />
     </P.Panel>
   );
+}
+
+/** The face gallery's faces (board 2D0-1): v1's face engine in a given state. */
+function GalleryFace({ face, size, state }: { face: Parameters<RenderFace>[0]; size: number; state: Parameters<RenderFace>[2] }) {
+  return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place="list" state={state} />;
 }

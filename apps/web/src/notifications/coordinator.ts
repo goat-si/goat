@@ -1,0 +1,496 @@
+// P5-N: thread notifications for GOAT 2 (PRD part6/health.md 알림; structure/71 §6 and owner O-5). A port of v1's
+// startThreadNotifications (apps/web/src/components/ThreadNotificationCoordinator.tsx @ 916b5ccc1b2) and its bot alert
+// presenter (components/goatBot/GoatBotAttentionNotifier.tsx:23-58) over GOAT 2's host cards, driving v1's own gate
+// (ThreadNotificationCoordinator.logic.ts, lifted verbatim, through @v1/surfaces) and v1's background announcer fold
+// (backgroundThreadAnnouncement.ts, BackgroundThreadAnnouncer.tsx:33-83).
+// GOAT 2 differences (recorded in docs/PROVENANCE.md):
+// - Stopped runs: v1 read run.status and completionNotification (:582-584); GOAT 2 reads the card's latestRunOutcome
+//   (cards.ts cardRunQuiet).
+// - Thread notifications default to what needs the person; finished, failed and usage-limit alerts only with
+//   "Needs you and results" (v1 notified every kind, logic.ts:177-183).
+// - The thread on screen never alerts, sound included, while the window has focus (v1 played the sound anyway, :410-415).
+// - One host, so one environment: no remote parents, owning-bot lookups or decision-feed approvals (:276-345, :589-680).
+// - Bots' threads alert from card changes with v1's bot rules (needs_you / needs_you_and_results / off); the host
+//   attention feed (structure/71 I-2) is not served yet.
+import type { BotProfile, ThreadCard } from "../host/wire.ts";
+import type { CardChanges } from "../host/client.ts";
+import type {
+  V1BackgroundThreadMemory,
+  V1BackgroundThreadSnapshot,
+  V1NotificationGate,
+  V1NotificationMode,
+  v1Notifications,
+} from "@v1/surfaces";
+import {
+  allowsBotAlert,
+  allowsThreadAlert,
+  botAttentionKind,
+  botAttentionTitle,
+  cardRunQuiet,
+  cardSnoozed,
+  cardSnoozedForNotification,
+  notificationRoute,
+  observeCard,
+  threadNotificationTitle,
+  type BotAlerts,
+  type CardAskMemory,
+  type CardAttentionStatus,
+  type CardObservation,
+  type NotificationRoute,
+  type ThreadAlerts,
+} from "./cards.ts";
+
+export type NotificationKit = Pick<
+  typeof v1Notifications,
+  "mode" | "hasDesktopNotifications" | "hasNotificationSound" | "playSound" | "tag" | "createGate" | "nextBackgroundAnnouncement"
+>;
+
+/** What the coordinator reads from the host client (HostClient structurally). */
+export interface NotificationSource {
+  getSnapshot(): {
+    readonly connection: string;
+    readonly fromCache: boolean;
+    readonly state: { readonly cards: Readonly<Record<string, ThreadCard>>; readonly bots: Readonly<Record<string, BotProfile>>; readonly cardsCaughtUp: boolean; readonly cardsSubId?: string | null; readonly cardsResets?: number };
+  };
+  subscribe(listener: () => void): () => void;
+  /** HostClient.watchCards: coalesced wakes with the cards changed since the last one, also while the window is hidden.
+   * The app wires this (S19); a source without it (tests on the animation-frame wake) re-checks every card per wake. */
+  watchCards?(listener: (changes: CardChanges) => void): () => void;
+}
+
+export interface NotificationHandle {
+  close(): void;
+}
+
+/** The page the coordinator runs in (the DOM in the app, fakes in tests). */
+export interface NotificationEnv {
+  now(): number;
+  /** The window is visible and has focus (v1 document.visibilityState === "visible" && document.hasFocus()). */
+  focused(): boolean;
+  /** Windows drops toast clicks after a toast moves into Notification Center (v1 :488-489). */
+  windows(): boolean;
+  permission(): "granted" | "denied" | "default" | "unsupported";
+  /** Shows a system notification, or null when the platform refuses it. */
+  show(title: string, options: { readonly body?: string; readonly tag: string; readonly silent?: boolean; readonly requireInteraction?: boolean }, onClick: () => void): NotificationHandle | null;
+  /** Brings the app window forward (window.focus + the desktop shell's revealWindow). */
+  reveal(): void;
+  /** Called when the window gains focus; returns the unsubscribe. */
+  onFocus(listener: () => void): () => void;
+}
+
+export interface NotificationDeps {
+  readonly kit: NotificationKit;
+  readonly source: NotificationSource;
+  readonly env: NotificationEnv;
+  readonly threadAlerts: () => ThreadAlerts;
+  readonly botAlerts: () => BotAlerts;
+  /** Threads on screen now: the thread in thread mode, a bot's chat, the worker in the right panel. */
+  readonly openThreadIds: () => ReadonlyArray<string>;
+  /** Opens a thread where its asks are answered (structure/71: the inbox's rule). */
+  readonly open: (threadId: string) => void;
+  /** Speaks a background thread's status change (polite live region). */
+  readonly announce: (text: string) => void;
+}
+
+interface State extends CardObservation {
+  readonly card: ThreadCard;
+  readonly route: NotificationRoute;
+  readonly status: CardAttentionStatus | null;
+}
+
+const RUN_STATUS: Record<string, V1BackgroundThreadSnapshot["runStatus"]> = { queued: "queued", running: "running", needs_you: "running", failed: "failed" };
+
+/** How the last finished run ended, for the announcer (v1 runOutcomeText: "Done", "Failed", "Stopped"). A stopped or
+ * interrupted run says "Stopped", never "Done" (v1 announced interrupted and cancelled runs as stopped); an unknown
+ * outcome (settled after a restart, or a newer value) says nothing; an absent outcome on an older card keeps "Done". */
+function finishedRunStatus(card: ThreadCard): V1BackgroundThreadSnapshot["runStatus"] {
+  if (!card.latestRunCompletedAt) return null;
+  const outcome = card.latestRunOutcome;
+  if (outcome == null || outcome === "completed") return "completed";
+  if (outcome === "failed") return "failed";
+  if (outcome === "interrupted" || outcome === "stopped_by_person") return "interrupted";
+  return null;
+}
+
+/** v1 BackgroundThreadSnapshot for a card (BackgroundThreadAnnouncer.tsx:45-58): open threads and snoozed threads stay
+ * quiet (open threads are passed as snoozed: the v1 fold takes one open thread, GOAT 2 can show two). */
+function announcerSnapshot(state: State, open: ReadonlySet<string>, now: number): V1BackgroundThreadSnapshot {
+  const { card, status } = state;
+  const request = status === "approval" ? "approval" : status === "input" ? "input" : null;
+  return {
+    key: card.id,
+    title: card.title,
+    request,
+    requestId: request === null ? null : (state.requestId ?? null),
+    runId: card.latestRunCompletedAt ?? null,
+    runStatus: RUN_STATUS[card.status] ?? finishedRunStatus(card),
+    activeRunId: null,
+    snoozed: open.has(card.id) || cardSnoozed(card, now),
+  };
+}
+
+/** Every card field the notification decision reads is the same (cards.ts observeCard, cardAttentionStatus,
+ * cardNeedsYouCount, cardSnoozed*, cardRunQuiet, notificationRoute), so re-checking the card would observe exactly what
+ * was seen: skipping it is safe whatever its cardSeq or log position (a cards reset renumbers cardSeqs; the frozen-clock
+ * demo host can change a card without moving appliedSeq or updatedAt; review P1 on 5336407). Plain field compares, no
+ * JSON. The title and summary are re-read from the new card object, which replaces the old one in the kept state. */
+const sameForNotifications = (a: ThreadCard, b: ThreadCard) =>
+  a.status === b.status &&
+  a.needsYou?.kind === b.needsYou?.kind &&
+  a.needsYou?.summary === b.needsYou?.summary &&
+  (a.openAsks ?? 0) === (b.openAsks ?? 0) &&
+  (a.openResends ?? 0) === (b.openResends ?? 0) &&
+  a.needsYouAt === b.needsYouAt &&
+  a.latestRunCompletedAt === b.latestRunCompletedAt &&
+  a.latestRunOutcome === b.latestRunOutcome &&
+  a.updatedAt === b.updatedAt &&
+  a.archivedAt === b.archivedAt &&
+  a.snoozedUntil === b.snoozedUntil &&
+  a.snoozedAt === b.snoozedAt &&
+  a.kind === b.kind &&
+  a.botId === b.botId &&
+  a.sideChatOf === b.sideChatOf &&
+  a.parent?.threadId === b.parent?.threadId;
+
+const sameRoute = (a: NotificationRoute, b: NotificationRoute) =>
+  a.kind === "thread" ? b.kind === "thread" : b.kind === "bot" && a.botId === b.botId && a.botName === b.botName && a.own === b.own;
+
+export function startThreadNotifications(deps: NotificationDeps): () => void {
+  const { kit, source, env } = deps;
+  // v1 trackNotification (:124-133): one system notification per tag; all close when the window gains focus.
+  const pending = new Map<string, NotificationHandle>();
+  const track = (tag: string, handle: NotificationHandle) => {
+    pending.get(tag)?.close();
+    pending.set(tag, handle);
+  };
+  const clearPending = () => {
+    for (const handle of pending.values()) handle.close();
+    pending.clear();
+  };
+
+  let previous = new Map<string, State>();
+  const asks = new Map<string, CardAskMemory>();
+  // The background announcer's per-thread memory (v1 BackgroundThreadMemory entries), stepped per changed card.
+  const announced = new Map<string, unknown>();
+  let lastCards: object | null = null;
+  let lastBots: object | null = null;
+  let lastSubId: string | null = null;
+  let lastResets: number | null = null;
+  let botIndexFor: object | null = null;
+  let botIndexCache: ReadonlyMap<string, BotProfile> = new Map();
+  /** Bot profiles by their own thread, built once per bots map (review P2 on 99350ad). */
+  const botIndex = (bots: Readonly<Record<string, BotProfile>>) => {
+    if (bots !== botIndexFor) {
+      botIndexFor = bots;
+      botIndexCache = new Map(Object.values(bots).map((b) => [b.sessionThreadId, b]));
+    }
+    return botIndexCache;
+  };
+  let paused = true;
+  let stopped = false;
+
+  const viewing = (threadId: string) => env.focused() && deps.openThreadIds().includes(threadId);
+
+  const show = (title: string, options: Parameters<NotificationEnv["show"]>[1], threadId: string, tracked: boolean) => {
+    const handle = env.show(title, options, () => {
+      handle?.close();
+      pending.delete(options.tag);
+      env.reveal();
+      deps.open(threadId);
+    });
+    if (handle && tracked) track(options.tag, handle);
+  };
+
+  // Whether a thread banner may show now: banners on, the window not in front, permission (v1 :476-482).
+  const threadBannerOk = () => kit.hasDesktopNotifications(kit.mode()) && !env.focused() && env.permission() === "granted";
+  // Whether a bot banner may show now: permission only; the "on that thread" rule is in the allowance (v1
+  // GoatBotAttentionNotifier.tsx:35-43, 71).
+  const botBannerOk = () => env.permission() === "granted";
+
+  // v1 present (:396-504), GOAT 2 rules above.
+  const presentThread = (state: State, kind: "input" | "completion") => {
+    const { card, status } = state;
+    if (!allowsThreadAlert(deps.threadAlerts(), kind, status) || viewing(card.id)) return;
+    const mode: V1NotificationMode = kit.mode();
+    if (kit.hasNotificationSound(mode)) {
+      void kit.playSound(kind, () => !stopped && kit.hasNotificationSound(kit.mode()));
+    }
+    if (threadBannerOk()) threadBanner(state, kind);
+  };
+  const threadBanner = (state: State, kind: "input" | "completion") => {
+    const { card, status } = state;
+    // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
+    const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
+    show(
+      threadNotificationTitle(kind, status),
+      {
+        body: summary ? summary + " · " + card.title : card.title,
+        tag: kit.tag(card.id),
+        silent: true,
+        requireInteraction: kind === "completion" && env.windows(),
+      },
+      card.id,
+      true,
+    );
+  };
+
+  // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): no sound setting, shown unless the person is
+  // on that thread, only with permission; one tag per event.
+  const presentBot = (state: State, kind: "input" | "completion") => {
+    const { card, status, route } = state;
+    if (route.kind !== "bot") return;
+    const event = botAttentionKind(route, card, kind, status);
+    if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(card.id)) return;
+    if (botBannerOk()) botBanner(state, kind);
+  };
+  const botBanner = (state: State, kind: "input" | "completion") => {
+    const { card, status, route } = state;
+    if (route.kind !== "bot") return;
+    const event = botAttentionKind(route, card, kind, status);
+    if (event === null) return;
+    const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
+    show(botAttentionTitle(route.botName, event), { tag: "goat2:" + card.id + ":" + event + ":" + identity }, card.id, false);
+  };
+
+  // Results (finished, failed, usage limit; a bot's finished or failed) the first pass after an outage finds are held
+  // here and shown together (owner 2026-11-29: a long outage gives at most one summary banner for results, never one per
+  // thread; v1 showed one per thread). Needs-you asks always show on their own.
+  let heldResults: Array<{ readonly state: State; readonly kind: "input" | "completion" }> | null = null;
+  const isResult = (state: State, kind: "input" | "completion") => {
+    if (kind === "completion") return true;
+    return state.status === "failed" || state.status === "limited";
+  };
+  // Would this result be shown on its own right now (alert settings, the thread on screen)? Mirrors present*.
+  const resultAllowed = ({ state, kind }: { readonly state: State; readonly kind: "input" | "completion" }) => {
+    if (viewing(state.card.id)) return false;
+    if (state.route.kind === "bot") {
+      const event = botAttentionKind(state.route, state.card, kind, state.status);
+      return event !== null && allowsBotAlert(deps.botAlerts(), event);
+    }
+    return allowsThreadAlert(deps.threadAlerts(), kind, state.status);
+  };
+  const flushResults = (held: ReadonlyArray<{ readonly state: State; readonly kind: "input" | "completion" }>) => {
+    const allowed = held.filter(resultAllowed);
+    // Sound: one completion sound for the thread results allowed, as one thread result would play (review P1 on fa50473:
+    // sound and banners are decided separately).
+    if (allowed.some(({ state }) => state.route.kind !== "bot") && kit.hasNotificationSound(kit.mode())) {
+      void kit.playSound("completion", () => !stopped && kit.hasNotificationSound(kit.mode()));
+    }
+    // Banners: each result by its own rule (thread: banners on, window not in front; bot: permission); the summary
+    // counts, names and opens only those.
+    const threadOk = threadBannerOk();
+    const botOk = botBannerOk();
+    const banners = allowed.filter(({ state }) => (state.route.kind === "bot" ? botOk : threadOk));
+    if (banners.length === 0) return;
+    if (banners.length === 1) {
+      const only = banners[0]!;
+      (only.state.route.kind === "bot" ? botBanner : threadBanner)(only.state, only.kind);
+      return;
+    }
+    // Each kind counted on its own (review P2 on ef7fe8a): "3 threads finished, 1 failed", "2 threads hit a usage limit".
+    const count = (match: (item: { readonly state: State; readonly kind: "input" | "completion" }) => boolean) => banners.filter(match).length;
+    const parts = [
+      { n: count(({ kind }) => kind === "completion"), verb: "finished" },
+      { n: count(({ state, kind }) => kind !== "completion" && state.status === "failed"), verb: "failed" },
+      { n: count(({ state, kind }) => kind !== "completion" && state.status === "limited"), verb: "hit a usage limit" },
+    ].filter((part) => part.n > 0);
+    const summaryTitle = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
+    const titles = banners.map(({ state }) => state.card.title);
+    const shown = titles.slice(0, 3).join(", ");
+    show(
+      summaryTitle,
+      { body: titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:results:" + env.now(), silent: true },
+      banners[0]!.state.card.id,
+      true,
+    );
+  };
+
+  // One v1 gate per thread (review P1/P2 on 99350ad): v1's gate forgets threads only through retain(keys), which walks
+  // all it holds; with one per thread, a thread that leaves (or is recreated under its id) just drops its gate, so no
+  // pass walks the others. Same v1 gate, same rules, keyed by one thread each.
+  const gates = new Map<string, V1NotificationGate<string>>();
+  const onGate = (threadId: string, kind: "input" | "completion") => {
+    if (stopped) return;
+    const state = previous.get(threadId);
+    if (!state) return;
+    if (heldResults && isResult(state, kind)) {
+      heldResults.push({ state, kind });
+      return;
+    }
+    if (state.route.kind === "bot") presentBot(state, kind);
+    else presentThread(state, kind);
+  };
+  const gateFor = (threadId: string) => {
+    let gate = gates.get(threadId);
+    if (!gate) {
+      gate = kit.createGate<string>(onGate);
+      gates.set(threadId, gate);
+    }
+    return gate;
+  };
+  /** Forget a thread entirely: its gate, ask generation and announcer memory. */
+  const forget = (threadId: string) => {
+    gates.get(threadId)?.clear();
+    gates.delete(threadId);
+    asks.delete(threadId);
+    announced.delete(threadId);
+  };
+
+  /** The changed cards leave every other card's route as it was: each was seen before (no arrival, no departure of a
+   * card that notified) and kept its kind, parent, bot and, for a bot's own thread, its title (notificationRoute reads
+   * these of a worker's ancestors). A side chat never notifies and is never anyone's route, so it may come and go. */
+  const routeSafe = (ids: ReadonlySet<string>, cards: Readonly<Record<string, ThreadCard>>) => {
+    for (const id of ids) {
+      const card = cards[id];
+      const prior = previous.get(id);
+      if (!card) {
+        if (prior) return false;
+        continue;
+      }
+      if (!prior) {
+        if (card.sideChatOf) continue;
+        return false;
+      }
+      const was = prior.card;
+      if (was.kind !== card.kind || was.botId !== card.botId || was.parent?.threadId !== card.parent?.threadId || was.sideChatOf !== card.sideChatOf) return false;
+      if (card.kind === "bot" && was.title !== card.title) return false;
+    }
+    return true;
+  };
+
+  // v1 observeThreads (:506-587) over cards; the host's cards are live only after cards_caught_up (v1: a live shell).
+  // changes: what HostClient.watchCards says changed since the last wake; absent (a plain subscribe), every card is
+  // looked at.
+  const observe = (changes?: CardChanges) => {
+    if (stopped) return;
+    const snapshot = source.getSnapshot();
+    const { cards, bots } = snapshot.state;
+    if (snapshot.connection !== "open" || !snapshot.state.cardsCaughtUp || snapshot.fromCache) {
+      // v1 paused the gate here to stop background-wake grace timers; GOAT 2 cards have no background wakes
+      // (observeCard sets backgroundWake false), so the gates hold no timers and nothing walks them.
+      paused = true;
+      return;
+    }
+    if (cards === lastCards && bots === lastBots && !paused && (snapshot.state.cardsSubId ?? null) === lastSubId && (snapshot.state.cardsResets ?? 0) === lastResets) return;
+    // After an outage every card is compared with what was last seen in one pass (v1 entry.reconnecting, :536-544). A
+    // card the host did not change keeps its object across a cursor resume, so it is skipped by identity; a cards reset
+    // sends fresh objects, which are looked at again and notify only for what really changed (PRD perf.md #14: O(T),
+    // no JSON comparisons, no banners from re-evaluation itself). v1 re-observed every thread to restart paused
+    // background-wake timers; GOAT 2 cards have no background wakes.
+    // A new cards subscription is a reconnect even when the wakes coalesced the outage away (review P1 on bfc8673), and
+    // so is a cards_reset the host sends on the same subscription after the client fell behind (ws/mod.rs cards_reset,
+    // too_far_behind): the client counts accepted resets (review P1 on 9203d13).
+    const subId = snapshot.state.cardsSubId ?? null;
+    const resets = snapshot.state.cardsResets ?? 0;
+    const resubscribed = (lastSubId !== null && subId !== lastSubId) || (lastResets !== null && resets !== lastResets);
+    lastSubId = subId;
+    lastResets = resets;
+    const afterOutage = paused || resubscribed;
+    paused = false;
+    const baseline = lastCards !== null;
+    const botsSame = bots === lastBots;
+    lastCards = cards;
+    lastBots = bots;
+    const now = env.now();
+    const open = new Set(deps.openThreadIds());
+    const botsByThread = botIndex(bots);
+    const changed: Array<[State | undefined, State, boolean]> = [];
+    const spoken: string[] = [];
+    /** One card: its route resolved against the current cards and bots; skipped when the same object or every field the
+     * decision reads is unchanged; otherwise observed, queued for its gate and stepped through the announcer. Returns
+     * the state to keep, or null for a card that never notifies (a side chat). */
+    const visit = (card: ThreadCard, prior: State | undefined): State | null => {
+      // The same id with another log epoch is a new thread (the store recreated it): nothing of the old one carries over,
+      // but it is a thread the person was already shown, so an ask it opened (even before its first card reached us,
+      // during an outage) still notifies once (review P1 on ef7fe8a).
+      let recreated = false;
+      if (prior && prior.card.epoch !== card.epoch) {
+        forget(card.id);
+        prior = undefined;
+        recreated = true;
+      }
+      const route = notificationRoute(card, cards, bots, botsByThread);
+      if (route === null) return null;
+      if (prior && (prior.card === card || sameForNotifications(prior.card, card))) {
+        return prior.card === card && sameRoute(prior.route, route) ? prior : { ...prior, card, route };
+      }
+      const seen = observeCard(card, asks.get(card.id));
+      asks.set(card.id, seen.memory);
+      const state: State = { ...seen.observation, card, route, status: seen.status };
+      changed.push([prior, state, recreated]);
+      // The background announcer, stepped for this card only: v1's fold (backgroundThreadAnnouncement.ts:76-113) on
+      // the thread's own memory; an unchanged card cannot announce, so it is not stepped (v1 refolded every thread).
+      if (card.archivedAt !== null) {
+        announced.delete(card.id);
+      } else {
+        const memory = announced.has(card.id) ? new Map([[card.id, announced.get(card.id)]]) : new Map<string, unknown>();
+        const step = kit.nextBackgroundAnnouncement(memory, [announcerSnapshot(state, open, now)], null);
+        announced.set(card.id, step.memory.get(card.id));
+        if (step.announcement !== null) spoken.push(step.announcement);
+      }
+      return state;
+    };
+    // Live, between outages, the watcher names the cards that changed (owner 2026-11-30: a thread streaming next to
+    // 10,000 cards must not cost a pass over all of them per wake): only those are visited, when nothing another card's
+    // route reads moved (the bots, a card arriving or leaving, a card's own kind, parent, bot or a bot's title).
+    if (changes && !changes.all && !afterOutage && baseline && botsSame && routeSafe(changes.ids, cards)) {
+      for (const id of changes.ids) {
+        const card = cards[id];
+        if (!card) continue; // a side chat that left (onlyRouteSafe: nothing that notified)
+        const state = visit(card, previous.get(id));
+        if (state) previous.set(id, state);
+        else previous.delete(id);
+      }
+    } else {
+      // One pass over the cards (PRD perf.md #14, reviews on fa50473, 6fafef4, 99350ad): a card the pass meets is struck
+      // from the previous map, so what is left there is exactly what left the host, forgotten by key; nothing walks all
+      // cards or all gates again. No JSON comparisons.
+      const leaving = previous;
+      const next = new Map<string, State>();
+      for (const card of Object.values(cards)) {
+        const prior = leaving.get(card.id);
+        if (prior) leaving.delete(card.id);
+        const state = visit(card, prior);
+        if (state) next.set(card.id, state);
+      }
+      // What is left in the previous map left the host (deleted threads, a thread missing reset): forgotten by key.
+      for (const id of leaving.keys()) forget(id);
+      previous = next;
+    }
+    if (changed.length === 0) return;
+    heldResults = afterOutage ? [] : null;
+    for (const [prior, state, recreated] of changed) {
+      const gate = gateFor(state.card.id);
+      const options = {
+        archived: state.card.archivedAt !== null,
+        quiet: cardRunQuiet(state.card),
+        snoozed: cardSnoozedForNotification(state.card, state.completedAt, now),
+      };
+      if (recreated) {
+        // Prime the fresh gate with the thread "seen, nothing open" at its current run (a first sighting marks that run
+        // handled, so an older completion stays quiet), then observe it: an open ask is fresh and notifies once.
+        const primed: State = { ...state, attention: null, requestId: null };
+        gate.observe(state.card.id, undefined, primed, options);
+        gate.observe(state.card.id, primed, state, options);
+      } else {
+        gate.observe(state.card.id, prior, state, options);
+      }
+    }
+    const held = heldResults;
+    heldResults = null;
+    if (held && held.length > 0) flushResults(held);
+    if (spoken.length > 0) deps.announce(spoken.join(". "));
+  };
+
+  const unsubscribe = source.watchCards ? source.watchCards(observe) : source.subscribe(() => observe());
+  const stopFocus = env.onFocus(clearPending);
+  observe();
+  return () => {
+    stopped = true;
+    unsubscribe();
+    stopFocus();
+    for (const gate of gates.values()) gate.clear();
+    gates.clear();
+    clearPending();
+  };
+}

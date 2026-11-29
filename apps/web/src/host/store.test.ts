@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, deriveThread, emptyState, emptyThread, mergeLines, type HostState } from "./store.ts";
+import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -27,6 +27,13 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("renders a future item as a generic work step", () => {
+    const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
+    const s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: future })));
+    expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "work", steps: [expect.objectContaining({ verb: "Item", detail: "Future action" })] })]);
+  });
   const accepted = (seq: number, id: string, text: string) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
   it("shows a user message once its run starts, then the bot answer", () => {
     const s = run(withSub(),
@@ -65,6 +72,15 @@ describe("thread fold", () => {
     expect(s2.threads.t!.hasOlder).toBe(true);
     expect(d2.openRequests.map((r) => r.requestId)).toEqual(["rq2"]);
     expect(d2.queued.map((q) => q.text)).toEqual(["later"]);
+  });
+  it("an open request keeps the time it was opened across a checkpoint; one known only from a checkpoint takes the checkpoint's", () => {
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [],
+      openRequests: [{ requestId: "early", runId: null, itemId: null, kind: "approval" as const, summary: "Early?" }, { requestId: "carried", runId: null, itemId: null, kind: "approval" as const, summary: "Carried?" }] };
+    const s = run(withSub(),
+      ev(line(1, "2026-11-28T01:00:00Z", { type: "request.opened", requestId: "early", runId: null, itemId: null, kind: "approval", summary: "Early?" })),
+      ev(line(2, "2026-11-28T02:00:00Z", { type: "checkpoint", card: card("t", 1), fold })));
+    const open = deriveThread(s.threads.t).openRequests as ReadonlyArray<{ requestId: string; at?: string }>;
+    expect(open.map((r) => [r.requestId, r.at])).toEqual([["early", "2026-11-28T01:00:00Z"], ["carried", "2026-11-28T02:00:00Z"]]);
   });
   it("shows a run's question when its input was accepted before the replay's checkpoint", () => {
     const card0 = card("t", 1);
@@ -126,5 +142,74 @@ describe("text_append", () => {
   });
   it("answers ping with pong", () => {
     expect(apply(withSub(), { type: "ping", at: "now" }).outgoing).toEqual([{ type: "pong", at: "now" }]);
+  });
+});
+
+describe("tool output (P3-R: batched 100ms, never in the thread view)", () => {
+  const out = (itemId: string, offset: number, text: string, streamKind?: "command_output" | "file_change_output"): HostFrame =>
+    ({ type: "text_append", subId: "s1", threadId: "t", itemId, offset, text, ...(streamKind ? { streamKind } : {}) });
+  it("keeps tool output beside the thread view: the view object is not replaced", () => {
+    const base = withSub();
+    const s = run(base, out("c", 0, "build", "command_output"), out("c", 5, "ing\n"));
+    expect(s.toolOutput).toEqual({ t: { c: { kind: "command_output", text: "building\n" } } });
+    expect(s.threads.t).toBe(base.threads.t);
+    expect(s.threads.t!.streaming).toEqual({});
+  });
+  it("asks for a resync on an offset mismatch and replaces on offset 0", () => {
+    const s = run(withSub(), out("c", 0, "abc", "file_change_output"));
+    const bad = apply(s, out("c", 7, "x", "file_change_output"));
+    expect(bad.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
+    expect(bad.state).toBe(s);
+    expect(run(s, out("c", 0, "whole", "file_change_output")).toolOutput.t!.c).toEqual({ kind: "file_change_output", text: "whole" });
+  });
+  it("drops an item's output when it completes and a thread's output when it resets; ignores stale subscriptions", () => {
+    let s = run(withSub(), out("c", 0, "one", "command_output"), out("d", 0, "two", "command_output"));
+    s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "c", "t", { type: "command_execution", input: "ls", exitCode: 0 }) })));
+    expect(s.toolOutput).toEqual({ t: { d: { kind: "command_output", text: "two" } } });
+    expect(apply(s, { ...out("d", 3, "!", "command_output"), subId: "stale" } as HostFrame).state).toBe(s);
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.toolOutput).toEqual({});
+  });
+  it("tells tool-output frames apart from answer text", () => {
+    const s = run(withSub(), out("c", 0, "x", "command_output"));
+    expect(isToolOutputFrame(s, out("c", 1, "y"))).toBe(true);
+    expect(isToolOutputFrame(s, out("n", 0, "y", "command_output"))).toBe(true);
+    expect(isToolOutputFrame(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "hi" })).toBe(false);
+  });
+});
+
+describe("send when idle never queues (lane SQ)", () => {
+  const accepted = (seq: number, id: string, startsRun?: true) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "steer", text: id, clientRequestId: "c-" + id, ...(startsRun ? { startsRun } : {}) });
+  it("an input the host admitted to start is the next run's start, never a queue row", () => {
+    let s = run(withSub(), ev(accepted(1, "i1", true)));
+    let d = deriveThread(s.threads.t);
+    expect(d.queued).toEqual([]);
+    expect(d.starting.map((x) => [x.inputId, x.clientRequestId])).toEqual([["i1", "c-i1"]]);
+    s = run(s, ev(line(2, "t", { type: "run.started", runId: "r1", inputIds: ["i1"], generation: 1, engineRef: null })));
+    d = deriveThread(s.threads.t);
+    expect(d.queued).toEqual([]);
+    expect(d.starting).toEqual([]);
+    expect(d.entries.map((e) => e.kind)).toEqual(["user"]);
+  });
+  it("an input the host reports waiting (no startsRun) stays in the queue; a withdrawn start goes back to it", () => {
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(accepted(2, "q1")), ev(accepted(3, "s1", true)));
+    let d = deriveThread(s.threads.t);
+    expect(d.queued.map((q) => q.inputId)).toEqual(["q1"]);
+    expect(d.starting.map((q) => q.inputId)).toEqual(["s1"]);
+    s = run(s, ev(line(4, "t", { type: "input.changed", inputId: "s1", startsRun: false })));
+    d = deriveThread(s.threads.t);
+    expect(d.queued.map((q) => q.inputId)).toEqual(["q1", "s1"]);
+    expect(d.starting).toEqual([]);
+  });
+  it("a checkpoint's startingInputIds keep the start out of the queue", () => {
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 1, runs: 0, items: 0 }, openRequests: [],
+      queuedInputs: [{ inputId: "w", text: "w", mode: "followup" as const, source: { kind: "user" as const } }, { inputId: "s", text: "s", mode: "steer" as const, source: { kind: "user" as const } }],
+      startingInputIds: ["s"] };
+    const s = run(withSub(), ev(line(5, "t", { type: "checkpoint", card: card("t", 1), fold })));
+    const d = deriveThread(s.threads.t);
+    expect(d.queued.map((q) => q.inputId)).toEqual(["w"]);
+    expect(d.starting.map((q) => q.inputId)).toEqual(["s"]);
   });
 });

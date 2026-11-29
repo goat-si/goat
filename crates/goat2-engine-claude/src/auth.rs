@@ -514,14 +514,16 @@ mod pty {
                 ws_xpixel: 0,
                 ws_ypixel: 0,
             };
-            // SAFETY: out-pointers to locals; no name buffer or termios requested.
+            // SAFETY: out-pointers to locals; no name buffer or termios requested. The size goes as
+            // a raw pointer: libc declares it `*mut` on macOS and `*const` on Linux, and `*mut`
+            // coerces to both (a `&mut` would trip clippy's unnecessary_mut_passed on Linux).
             let opened = unsafe {
                 libc::openpty(
                     &mut master,
                     &mut slave,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    &mut size,
+                    &raw mut size,
                 )
             };
             if opened != 0 {

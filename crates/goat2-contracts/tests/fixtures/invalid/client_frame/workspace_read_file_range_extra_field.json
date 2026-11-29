@@ -1,0 +1,1 @@
+{"type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "a.txt", "range": {"offset": 0, "length": 10, "end": 10}}

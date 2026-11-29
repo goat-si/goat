@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "GoatBotAlerts": {
+      "anyOf": [
+        {
+          "enum": [
+            "needs_you",
+            "needs_you_and_results",
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostSettings": {
+      "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
+      "properties": {
+        "goatBotAlerts": {
+          "$ref": "#/$defs/GoatBotAlerts",
+          "default": "needs_you",
+          "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`<dataDir>/settings.json`.",
+  "properties": {
+    "settings": {
+      "$ref": "#/$defs/HostSettings"
+    },
+    "version": {
+      "const": 1,
+      "description": "Always [HOST_SETTINGS_FILE_VERSION]; any other value is refused, so a build never rewrites\na newer file it cannot fully read.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "settings"
+  ],
+  "title": "HostSettingsFile",
+  "type": "object"
+}

@@ -1,0 +1,16 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "mcpReadResource": {
+      "contents": [
+        {
+          "uri": "ui://weather/card.html",
+          "mimeType": "text/html",
+          "text": "<p>card</p>"
+        }
+      ]
+    }
+  }
+}

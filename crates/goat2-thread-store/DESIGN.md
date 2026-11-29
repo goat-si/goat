@@ -9,6 +9,8 @@ v1 rules this crate carries over are listed in `docs/PROVENANCE.md` (section goa
 ```
 <dataDir>/
   store.lock                   exclusive lock (std File::try_lock); a second open fails with Locked
+                               after waiting up to 1 s (a child mid fork/exec briefly shares the lock);
+                               a dropped store unlocks explicitly, after its files and index close
   cards.sqlite                 card index (cache). WAL, synchronous=NORMAL, user_version = 1
   threads/<threadId>/
     goat.jsonl                 header {"v":1,"epoch":uuid}, then one LogLine per line {v, seq, at, type, ...}
@@ -63,7 +65,9 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    reset. `run.started` is the send boundary: the host sends to the engine only after `append`
    returns. Only finished items are appended: `item.completed` with a non-terminal status (idle,
    pending, running, waiting) or a body still `streaming` is refused, so streaming deltas stay in
-   memory and never become per-token syncs. Durability is per thread (its own lock and file); on Apple
+   memory and never become per-token syncs. One exception: an `approval_request` or
+   `user_input_request` card with status `waiting` is accepted, because the card is final content
+   and its open or answered state lives in `request.opened` / `request.resolved`. Durability is per thread (its own lock and file); on Apple
    the drive cache flush is shared across threads by group commit (`src/syncgroup.rs`: plain `fsync`
    of the file, then one `F_FULLFSYNC` that started after it); elsewhere `sync_data`. Measured with
    `examples/append_bench.rs` on an M5 Max: 3.8 ms per append for one thread; 20 threads appending at
@@ -163,7 +167,12 @@ growth) and an unterminated last line whose JSON ends early (a torn write). They
 `goat.jsonl.torn-<n>` and cut. A complete unterminated last line that is the next valid line gets its
 newline (also for v > 1). A complete line that is invalid, has a seq gap or a syntax error before its
 end, terminated or not, is `CorruptLog` and the file is left as it is. A write error poisons the thread
-until the store is reopened.
+until the store is reopened. A goat.jsonl replaced or truncated outside the store while it runs (the
+store keeps appending through its open file) is shorter than the store wrote: `read`, `read_page`,
+`subscribe_thread` and `read_raw` report `CorruptLog` ("goat.jsonl is shorter than the store
+wrote") rather than an I/O error (`read_raw` checks unsupported threads too). The thread then stays
+corrupt and refuses appends until the store is reopened, so nothing more goes to the removed file; a
+restart reads the file as it is.
 
 Format v1 rules (lane C freeze): a v1 line with an unknown `type` is skipped (the fold only advances
 `appliedSeq`; reads leave it out; `read_raw` returns it). A line with `v > 1` stops the thread:
@@ -187,9 +196,16 @@ it at all. A declined continuation is never resent and keeps its declined delive
 request. Pending steers of a run that fails to start join the same hold. A resend request
 must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
 repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
-request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
+request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them. Other outcomes on a hold (`cancel`, `expired`, `withdrawn`, values from newer builds) close it and discard its inputs; only `resend` requeues. Card counts: `openAsks` = open requests except `resend` and `usage_limit` (a usage limit shows only on the bot's needs-you strip); `openResends` = open `resend` requests, absent when 0. A `request.opened` of kind `secret` must carry `secret`, and no other kind may (refused).
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.
+
+The card's `needsYouAt` is the earliest `openedAt` of counted asks and resends; it is absent
+if any counted request has an unknown opening time. `lastActivityAt` is the latest user-source
+`input.accepted`, `run.started`, or `run.finished` time. `latestRunCompletedAt` is the last
+`run.finished` time; restart settlement uses restart time, not crash time. `lastSnoozeWakeAt` is
+host-written through `thread.changed`. Absence on cards and checkpoints cached before C5-2c means
+unknown; consumers use conservative fallbacks.
 
 ## Cursor contract
 
@@ -209,7 +225,8 @@ active run -> running; queued inputs -> queued; last run failed -> failed; else 
 
 Every thread read returns cursor (epoch, head). Subscriptions register their channel under the same
 lock as appends, so nothing falls between replay and live. A full channel (1024) drops the subscriber;
-the client resubscribes with its last cursor.
+the client resubscribes with its last cursor. A thread quarantined because its goat.jsonl was replaced
+outside the store also drops its subscribers; a resubscribe returns `CorruptLog`.
 
 ## Compaction (PRD perf finding 9)
 
@@ -264,3 +281,11 @@ Max (18 cores, macOS, APFS), 41 lines per thread (19.2 MB of logs), 50 threads l
 | unclean (50 open runs settled: 25 interrupted, 25 unknown) | 236 ms | 50 |
 
 The unclean case is dominated by one F_FULLFSYNC per settled run (send-boundary durability).
+
+## Provider changes before start (G9)
+
+A `thread.changed` may carry `providerInstanceId` only with `modelSelection` and while
+`fold.counters.inputs == 0`, `fold.counters.runs == 0`, and `card.engine_ref` is absent.
+An accepted input counts even while queued. The fold applies the instance to the card;
+replay and checkpoints use the same rule. The host derives the driver from the instance.
+The instance must equal `modelSelection.instanceId` in the same event.

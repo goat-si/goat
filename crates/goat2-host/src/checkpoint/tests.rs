@@ -1,0 +1,1613 @@
+//! Checkpoints against real git repositories in temporary folders.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use goat2_contracts::{DiffListState, DiffScope, RunId, ThreadId};
+
+use super::diff::{CHECKPOINT_DIFF_TRUNCATED_MARKER, capped_patch, checkpoint_ref};
+use super::*;
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn write(cwd: &Path, path: &str, text: &str) {
+    let path = cwd.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    data: PathBuf,
+    repo: PathBuf,
+    thread: ThreadId,
+    svc: Arc<CheckpointService>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let thread = ThreadId::new("thread-1");
+        std::fs::create_dir_all(data.join("threads").join(thread.as_str())).unwrap();
+        git(&repo, &["init", "-q"]);
+        write(&repo, "a.txt", "one\ntwo\nthree\n");
+        write(&repo, "b.txt", "bee\n");
+        write(&repo, "gone.txt", "bye\n");
+        write(&repo, ".gitignore", "ignored/\n*.log\n");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let svc = CheckpointService::new(&data);
+        Self {
+            _dir: dir,
+            data,
+            repo,
+            thread,
+            svc,
+        }
+    }
+
+    fn cwd(&self) -> &str {
+        self.repo.to_str().unwrap()
+    }
+
+    /// Waits for a turn-end capture that after_run queued.
+    async fn settle(&self) {
+        self.svc.settled(&self.thread).await;
+    }
+
+    async fn run_turn(&self, run: &str, edit: impl FnOnce(&Path)) {
+        self.svc
+            .before_run(&self.thread, self.cwd(), &RunId::new(run))
+            .await;
+        edit(&self.repo);
+        self.svc
+            .after_run(&self.thread, self.cwd(), &RunId::new(run));
+        self.settle().await;
+    }
+
+    async fn list(&self, scope: DiffScope) -> DiffList {
+        self.svc
+            .diff_list(&self.thread, self.cwd(), &scope, None, false, None)
+            .await
+    }
+}
+
+fn paths(list: &DiffList) -> Vec<(String, String)> {
+    list.files
+        .iter()
+        .map(|f| (f.path.clone(), f.change_type.clone().unwrap_or_default()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_turn_that_changes_three_files_lists_exactly_those_three() {
+    let fx = Fixture::new();
+    let status_before = git(&fx.repo, &["status", "--porcelain"]);
+    fx.run_turn("run-1", |repo| {
+        write(repo, "a.txt", "one\nTWO\nthree\nfour\n");
+        write(repo, "src/new.rs", "fn main() {}\n");
+        std::fs::remove_file(repo.join("gone.txt")).unwrap();
+        // Ignored output never counts.
+        write(repo, "ignored/out.bin", "x");
+        write(repo, "debug.log", "x");
+    })
+    .await;
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
+    assert_eq!(list.turn, Some(1));
+    assert_eq!(list.run_id, Some(RunId::new("run-1")));
+    assert_eq!(
+        paths(&list),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("gone.txt".into(), "deleted".into()),
+            ("src/new.rs".into(), "new".into()),
+        ]
+    );
+    let a = &list.files[0];
+    assert_eq!((a.additions, a.deletions), (2, 1));
+    assert_eq!(
+        (
+            list.totals.count,
+            list.totals.additions,
+            list.totals.deletions
+        ),
+        (3, 3, 2)
+    );
+    // Refs are v1's layout; turn 0 is the folder before the run.
+    let refs = git(
+        &fx.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert_eq!(
+        refs.lines().collect::<Vec<_>>(),
+        vec![checkpoint_ref("thread-1", 0), checkpoint_ref("thread-1", 1)]
+    );
+    // The person's index and status are untouched (git status shows the edits, nothing staged).
+    let status_after = git(&fx.repo, &["status", "--porcelain"]);
+    assert_eq!(status_before, "");
+    assert!(
+        status_after
+            .lines()
+            .all(|l| !l.starts_with(['A', 'M', 'D'])),
+        "{status_after}"
+    );
+    // The index file was written and holds the list (first paint needs no git).
+    let index: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fx.data.join("threads/thread-1/checkpoints/index.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(index["turns"][1]["files"].as_array().unwrap().len(), 3);
+
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["a.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!patch.truncated);
+    assert!(
+        patch.patch.starts_with("diff --git a/a.txt b/a.txt\n"),
+        "{}",
+        patch.patch
+    );
+    assert!(patch.patch.contains("-two\n+TWO\n"));
+    assert!(!patch.patch.contains("gone.txt"));
+}
+
+#[tokio::test]
+async fn second_turn_shows_only_its_own_changes_and_thread_shows_all() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "changed\n"))
+        .await;
+    fx.run_turn("run-2", |repo| write(repo, "b.txt", "bee 2\n"))
+        .await;
+    let turn = fx.list(DiffScope::Turn).await;
+    assert_eq!(turn.turn, Some(2));
+    assert_eq!(paths(&turn), vec![("b.txt".into(), "change".into())]);
+    // An older turn by its run.
+    let first = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-1")),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(paths(&first), vec![("a.txt".into(), "change".into())]);
+    // Thread: turn 0 to the folder now, including an edit made after the last turn.
+    write(&fx.repo, "late.txt", "late\n");
+    let thread = fx.list(DiffScope::Thread).await;
+    assert_eq!(thread.state, DiffListState::Ready, "{:?}", thread.message);
+    assert_eq!(
+        paths(&thread),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("b.txt".into(), "change".into()),
+            ("late.txt".into(), "new".into())
+        ]
+    );
+    // Snapshots publish no ref.
+    let refs = git(
+        &fx.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert_eq!(refs.lines().count(), 3);
+    assert_eq!(
+        turn.turns.iter().map(|t| t.turn).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+}
+
+#[tokio::test]
+async fn a_running_turn_waits_for_its_checkpoint() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "changed\n"))
+        .await;
+    let active = RunId::new("run-2");
+    let waiting = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            None,
+            false,
+            Some(&active),
+        )
+        .await;
+    assert_eq!(waiting.state, DiffListState::WaitingForCheckpoint);
+    assert!(waiting.files.is_empty());
+    let asked = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&active),
+            false,
+            Some(&active),
+        )
+        .await;
+    assert_eq!(asked.state, DiffListState::WaitingForCheckpoint);
+    // An earlier turn stays readable while the next runs.
+    let earlier = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-1")),
+            false,
+            Some(&active),
+        )
+        .await;
+    assert_eq!(earlier.state, DiffListState::Ready);
+}
+
+#[tokio::test]
+async fn uncommitted_lists_tracked_edits_and_untracked_files() {
+    let fx = Fixture::new();
+    let empty = fx.list(DiffScope::Uncommitted).await;
+    assert_eq!(empty.state, DiffListState::Ready);
+    assert!(empty.files.is_empty());
+    write(&fx.repo, "a.txt", "x\n");
+    write(&fx.repo, "untracked.txt", "u\n");
+    write(&fx.repo, "debug.log", "ignored\n");
+    git(&fx.repo, &["mv", "b.txt", "c.txt"]);
+    let list = fx.list(DiffScope::Uncommitted).await;
+    assert_eq!(
+        paths(&list),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("c.txt".into(), "rename-pure".into()),
+            ("untracked.txt".into(), "new".into()),
+        ]
+    );
+    assert_eq!(list.files[1].previous_path.as_deref(), Some("b.txt"));
+    // A staged file that ignore rules match still belongs to the snapshot (v1 :1230-1273).
+    write(&fx.repo, "forced.log", "f\n");
+    git(&fx.repo, &["add", "-f", "forced.log"]);
+    let list = fx.list(DiffScope::Uncommitted).await;
+    assert!(
+        paths(&list).iter().any(|(p, _)| p == "forced.log"),
+        "{:?}",
+        paths(&list)
+    );
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["untracked.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+u\n"), "{}", patch.patch);
+}
+
+#[tokio::test]
+async fn a_branch_switch_during_a_turn_is_not_the_turns_change() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["checkout", "-q", "-b", "other"]);
+    write(&fx.repo, "other.txt", "from the other branch\n");
+    write(&fx.repo, "b.txt", "bee on other\n");
+    git(&fx.repo, &["add", "-A"]);
+    git(&fx.repo, &["commit", "-q", "-m", "other"]);
+    git(&fx.repo, &["checkout", "-q", "main"]);
+    // Make sure the reflog second of the switch differs from the baseline's.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fx.run_turn("run-1", |repo| {
+        write(repo, "a.txt", "agent edit\n");
+        git(repo, &["checkout", "-q", "other"]);
+    })
+    .await;
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(list.state, DiffListState::Ready, "{:?}", list.message);
+    assert_eq!(paths(&list), vec![("a.txt".into(), "change".into())]);
+    // The checkpoint after the switch carries the turn start (v1 buildTurnStart) as second parent,
+    // so the patch starts from the other branch's files too.
+    let parents = git(
+        &fx.repo,
+        &[
+            "rev-list",
+            "--parents",
+            "-n",
+            "1",
+            &checkpoint_ref("thread-1", 1),
+        ],
+    );
+    assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["a.txt".into()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        patch.patch.contains(
+            "+agent edit
+"
+        ),
+        "{}",
+        patch.patch
+    );
+    assert!(!patch.patch.contains("other.txt") && !patch.patch.contains("b.txt"));
+}
+
+#[tokio::test]
+async fn the_index_is_rebuilt_from_refs() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "changed\n"))
+        .await;
+    std::fs::remove_file(fx.data.join("threads/thread-1/checkpoints/index.json")).unwrap();
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(list.run_id, Some(RunId::new("run-1")));
+    assert_eq!(paths(&list), vec![("a.txt".into(), "change".into())]);
+    // The next turn continues the numbering instead of overwriting turn 1.
+    fx.run_turn("run-2", |repo| write(repo, "b.txt", "b2\n"))
+        .await;
+    assert_eq!(fx.list(DiffScope::Turn).await.turn, Some(2));
+}
+
+#[tokio::test]
+async fn folders_outside_git_and_threads_without_turns() {
+    let fx = Fixture::new();
+    let plain = tempfile::tempdir().unwrap();
+    let list = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            plain.path().to_str().unwrap(),
+            &DiffScope::Turn,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(list.state, DiffListState::NotRepository);
+    // No checkpoint is attempted outside git.
+    fx.svc
+        .before_run(
+            &fx.thread,
+            plain.path().to_str().unwrap(),
+            &RunId::new("plain"),
+        )
+        .await;
+    assert!(
+        !fx.data
+            .join("threads/thread-1/checkpoints/index.json")
+            .exists()
+    );
+    assert_eq!(
+        fx.list(DiffScope::Turn).await.state,
+        DiffListState::NoCheckpoint
+    );
+    assert_eq!(
+        fx.list(DiffScope::Thread).await.state,
+        DiffListState::NoCheckpoint
+    );
+    assert_eq!(
+        fx.list(DiffScope::Pr).await.state,
+        DiffListState::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn an_unborn_branch_is_checkpointed_and_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let data = dir.path().join("data");
+    let thread = ThreadId::new("t");
+    std::fs::create_dir_all(data.join("threads/t")).unwrap();
+    let svc = CheckpointService::new(&data);
+    let cwd = repo.to_str().unwrap();
+    svc.before_run(&thread, cwd, &RunId::new("r1")).await;
+    write(&repo, "first.txt", "hello\n");
+    svc.after_run(&thread, cwd, &RunId::new("r1"));
+    svc.settled(&thread).await;
+    let list = svc
+        .diff_list(&thread, cwd, &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(paths(&list), vec![("first.txt".into(), "new".into())]);
+    let unc = svc
+        .diff_list(&thread, cwd, &DiffScope::Uncommitted, None, false, None)
+        .await;
+    assert_eq!(paths(&unc), vec![("first.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn patches_are_cut_at_the_cap_with_v1_marker() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| {
+        write(repo, "big.txt", &"line of text\n".repeat(2000))
+    })
+    .await;
+    let list = fx.list(DiffScope::Turn).await;
+    let (from, to) = (list.from.unwrap(), list.to.unwrap());
+    let (patch, truncated) = capped_patch(&fx.repo, &from, &to, false, &[None], 1000)
+        .await
+        .unwrap();
+    assert!(truncated);
+    assert_eq!(patch.len(), 1000);
+    assert!(patch.ends_with(CHECKPOINT_DIFF_TRUNCATED_MARKER));
+    let (whole, truncated) = capped_patch(&fx.repo, &from, &to, false, &[None], 10_000_000)
+        .await
+        .unwrap();
+    assert!(!truncated);
+    assert!(whole.len() > 20_000);
+    // Bad input is refused before git runs.
+    assert!(matches!(
+        fx.svc
+            .patch(&fx.thread, fx.cwd(), "HEAD", &to, &["a".into()], false)
+            .await,
+        Err(PatchError::Invalid(_))
+    ));
+    assert!(matches!(
+        fx.svc
+            .patch(&fx.thread, fx.cwd(), &from, &to, &[], false)
+            .await,
+        Err(PatchError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_stale_index_after_a_restart_never_overwrites_a_published_turn() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+    let after_one = std::fs::read(&index_path).unwrap();
+    fx.run_turn("run-2", |repo| write(repo, "b.txt", "two\n"))
+        .await;
+    let turn2 = git(&fx.repo, &["rev-parse", &checkpoint_ref("thread-1", 2)]);
+    // The host died after publishing turn 2 but before saving the index: the file still says turn 1.
+    std::fs::write(&index_path, after_one).unwrap();
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    restarted
+        .run_turn("run-3", |repo| write(repo, "c.txt", "three\n"))
+        .await;
+    assert_eq!(
+        git(
+            &restarted.repo,
+            &["rev-parse", &checkpoint_ref("thread-1", 2)]
+        ),
+        turn2
+    );
+    let turn = restarted.list(DiffScope::Turn).await;
+    assert_eq!(turn.turn, Some(3));
+    assert_eq!(paths(&turn), vec![("c.txt".into(), "new".into())]);
+    let second = restarted
+        .svc
+        .diff_list(
+            &restarted.thread,
+            restarted.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-2")),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(paths(&second), vec![("b.txt".into(), "change".into())]);
+}
+
+#[tokio::test]
+async fn a_finished_run_reads_as_waiting_until_its_capture_is_done() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    fx.svc
+        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+        .await;
+    write(&fx.repo, "b.txt", "two\n");
+    // Another capture holds the folder: the end capture of run-2 stays queued, and after_run does
+    // not wait for it.
+    let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
+    let started = std::time::Instant::now();
+    fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+    assert!(started.elapsed() < std::time::Duration::from_millis(50));
+    for asked in [None, Some(RunId::new("run-2"))] {
+        let list = fx
+            .svc
+            .diff_list(
+                &fx.thread,
+                fx.cwd(),
+                &DiffScope::Turn,
+                asked.as_ref(),
+                false,
+                None,
+            )
+            .await;
+        assert_eq!(list.state, DiffListState::WaitingForCheckpoint, "{asked:?}");
+        assert_eq!(list.run_id, Some(RunId::new("run-2")));
+    }
+    drop(held);
+    fx.settle().await;
+    let list = fx.list(DiffScope::Turn).await;
+    assert_eq!(list.run_id, Some(RunId::new("run-2")));
+    assert_eq!(paths(&list), vec![("b.txt".into(), "change".into())]);
+}
+
+#[tokio::test]
+async fn a_baseline_behind_a_busy_folder_gives_up_within_its_budget() {
+    let fx = Fixture::new();
+    let svc =
+        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
+    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    let started = std::time::Instant::now();
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+        .await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    drop(held);
+    let refs = git(
+        &fx.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert_eq!(refs, "");
+}
+
+#[tokio::test]
+async fn patches_are_served_only_for_listed_ranges_and_paths() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "changed\n"))
+        .await;
+    let list = fx.list(DiffScope::Turn).await;
+    let (from, to) = (list.from.clone().unwrap(), list.to.clone().unwrap());
+    assert!(
+        fx.svc
+            .patch(&fx.thread, fx.cwd(), &from, &to, &["a.txt".into()], false)
+            .await
+            .is_ok()
+    );
+    let unlisted = fx
+        .svc
+        .patch(&fx.thread, fx.cwd(), &from, &to, &["b.txt".into()], false)
+        .await;
+    assert!(matches!(unlisted, Err(PatchError::Invalid(_))));
+    let other_thread = fx
+        .svc
+        .patch(
+            &ThreadId::new("thread-2"),
+            fx.cwd(),
+            &from,
+            &to,
+            &["a.txt".into()],
+            false,
+        )
+        .await;
+    assert!(matches!(other_thread, Err(PatchError::Invalid(_))));
+    let reversed = fx
+        .svc
+        .patch(&fx.thread, fx.cwd(), &to, &from, &["a.txt".into()], false)
+        .await;
+    assert!(matches!(reversed, Err(PatchError::Invalid(_))));
+}
+
+#[tokio::test]
+async fn an_unborn_branch_keeps_a_force_staged_ignored_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    write(&repo, ".gitignore", "*.log\n");
+    write(&repo, "keep.log", "kept\n");
+    git(&repo, &["add", "-f", "keep.log"]);
+    let svc = CheckpointService::new(dir.path().join("data"));
+    let list = svc
+        .diff_list(
+            &ThreadId::new("t"),
+            repo.to_str().unwrap(),
+            &DiffScope::Uncommitted,
+            None,
+            false,
+            None,
+        )
+        .await;
+    let names: Vec<&str> = list.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, vec![".gitignore", "keep.log"]);
+}
+
+#[tokio::test]
+async fn a_seal_still_running_at_the_next_start_is_cancelled_not_fed_the_next_runs_edits() {
+    let fx = Fixture::new();
+    // run-1's baseline (turn 0) must succeed: v1's budget, also on a loaded machine.
+    let svc = CheckpointService::new(&fx.data);
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+        .await;
+    write(&fx.repo, "a.txt", "run one\n");
+    // The folder is busy, so run-1's seal cannot start before run-2 does; run-2's start gives up on
+    // it after a short budget (the held lock makes that wait a timeout every time).
+    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.set_baseline_budget(std::time::Duration::from_millis(300));
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+        .await;
+    // run-2 edits after its start; then the folder frees up.
+    write(&fx.repo, "b.txt", "run two\n");
+    drop(held);
+    svc.settled(&fx.thread).await;
+    let refs = git(
+        &fx.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert_eq!(
+        refs.lines().collect::<Vec<_>>(),
+        vec![checkpoint_ref("thread-1", 0)],
+        "{refs}"
+    );
+    let first = svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-1")),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(first.state, DiffListState::Unavailable, "{first:?}");
+    assert_eq!(first.turns[1].status, "cancelled");
+    assert_eq!(first.turn, Some(1));
+    // The next run gets the next number and its own folder.
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+    svc.settled(&fx.thread).await;
+    let second = svc
+        .diff_list(&fx.thread, fx.cwd(), &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(second.turn, Some(2));
+    assert_eq!(second.run_id, Some(RunId::new("run-2")));
+}
+
+#[tokio::test]
+async fn list_reads_racing_a_seal_never_show_the_previous_turn() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    fx.svc
+        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+        .await;
+    write(&fx.repo, "b.txt", "two\n");
+    fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+    let reads: Vec<_> = (0..24)
+        .map(|_| {
+            let svc = fx.svc.clone();
+            let (thread, cwd) = (fx.thread.clone(), fx.cwd().to_owned());
+            tokio::spawn(async move {
+                svc.diff_list(&thread, &cwd, &DiffScope::Turn, None, false, None)
+                    .await
+            })
+        })
+        .collect();
+    for read in reads {
+        let list = read.await.unwrap();
+        assert!(
+            list.state == DiffListState::WaitingForCheckpoint
+                || list.run_id == Some(RunId::new("run-2")),
+            "{list:?}"
+        );
+    }
+    fx.settle().await;
+}
+
+#[tokio::test]
+async fn a_seal_is_settled_before_the_next_start_even_when_baselines_are_skipped() {
+    let fx = Fixture::new();
+    let svc =
+        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
+    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    // Two baseline timeouts in a row: baselines on this folder are skipped from now on.
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t1"))
+        .await;
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
+        .await;
+    write(&fx.repo, "a.txt", "run one\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+        .await;
+    write(&fx.repo, "b.txt", "run two\n");
+    drop(held);
+    svc.settled(&fx.thread).await;
+    let refs = git(
+        &fx.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert_eq!(refs, "", "the cancelled seal published nothing");
+    let first = svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-1")),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(first.state, DiffListState::Unavailable, "{first:?}");
+}
+
+#[tokio::test]
+async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_turn() {
+    let fx = Fixture::new();
+    let svc = CheckpointService::new(&fx.data);
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+        .await;
+    write(&fx.repo, "a.txt", "one\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.settled(&fx.thread).await;
+    svc.set_baseline_budget(std::time::Duration::from_millis(200));
+    // run-2's seal and then its cancellation record wait for the thread lock the test holds.
+    let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
+    write(&fx.repo, "b.txt", "two\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+    let starting = {
+        let (svc, thread, cwd) = (svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.before_run(&thread, &cwd, &RunId::new("run-3")).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    // run-3's run.started is on disk while its start settles run-2 (the store's active run).
+    let run3 = RunId::new("run-3");
+    let latest = svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            None,
+            false,
+            Some(&run3),
+        )
+        .await;
+    assert_eq!(
+        latest.state,
+        DiffListState::WaitingForCheckpoint,
+        "{latest:?}"
+    );
+    assert_eq!(latest.run_id, Some(run3.clone()));
+    for asked in [Some(RunId::new("run-2"))] {
+        let list = svc
+            .diff_list(
+                &fx.thread,
+                fx.cwd(),
+                &DiffScope::Turn,
+                asked.as_ref(),
+                false,
+                Some(&run3),
+            )
+            .await;
+        // The cancellation is recorded (a file write) before the run starts: the turn reads as
+        // run-2's, never as run-1's.
+        assert_eq!(list.run_id, Some(RunId::new("run-2")), "{asked:?} {list:?}");
+        assert!(
+            matches!(
+                list.state,
+                DiffListState::WaitingForCheckpoint | DiffListState::Unavailable
+            ),
+            "{asked:?} {list:?}"
+        );
+    }
+    drop(thread_lock);
+    starting.await.unwrap();
+    let list = svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-2")),
+            false,
+            Some(&run3),
+        )
+        .await;
+    assert_eq!(list.state, DiffListState::Unavailable, "{list:?}");
+    assert_eq!(list.run_id, Some(RunId::new("run-2")));
+}
+
+#[tokio::test]
+async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier_turn() {
+    let fx = Fixture::new();
+    let svc = CheckpointService::new(&fx.data);
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+        .await;
+    write(&fx.repo, "a.txt", "one\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.settled(&fx.thread).await;
+    svc.set_baseline_budget(std::time::Duration::from_millis(300));
+    let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
+    write(&fx.repo, "b.txt", "two\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+    let starting = {
+        let (svc, thread, cwd) = (svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.before_run(&thread, &cwd, &RunId::new("run-3")).await })
+    };
+    // run-3 is active (its run.started is written before its baseline settles run-2).
+    let run3 = RunId::new("run-3");
+    let run2 = RunId::new("run-2");
+    let during = svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&run2),
+            false,
+            Some(&run3),
+        )
+        .await;
+    assert_eq!(
+        during.state,
+        DiffListState::WaitingForCheckpoint,
+        "{during:?}"
+    );
+    assert_eq!(during.run_id, Some(run2.clone()));
+    starting.await.unwrap();
+    drop(thread_lock);
+    let after = svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&run2),
+            false,
+            Some(&run3),
+        )
+        .await;
+    assert_eq!(after.state, DiffListState::Unavailable, "{after:?}");
+    assert_eq!(after.run_id, Some(run2.clone()));
+    // A restart keeps the cancelled turn and its number.
+    let restarted = CheckpointService::new(&fx.data);
+    let again = restarted
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&run2),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(again.state, DiffListState::Unavailable, "{again:?}");
+    assert_eq!(again.turn, Some(2));
+    write(&fx.repo, "c.txt", "three\n");
+    restarted.after_run(&fx.thread, fx.cwd(), &run3);
+    restarted.settled(&fx.thread).await;
+    let third = restarted
+        .diff_list(&fx.thread, fx.cwd(), &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(third.turn, Some(3));
+    assert_eq!(third.run_id, Some(run3));
+}
+
+#[tokio::test]
+async fn a_reservation_left_by_a_stopped_host_reads_unavailable_and_keeps_its_number() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    // The host stopped right after run-2 ended: its reservation is on disk, its seal never ran.
+    let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+    index["turns"].as_array_mut().unwrap().push(serde_json::json!({
+        "turn": 2, "runId": "run-2", "status": "pending", "commit": null, "capturedAt": "2026-11-29T00:00:00Z", "reservedAt": chrono::Utc::now().to_rfc3339()
+    }));
+    std::fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    // The thread log has run-2's start.
+    let log = fx.data.join("threads/thread-1/test-runs.log");
+    let runs = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, format!("{runs}run-2\n")).unwrap();
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    let latest = restarted.list(DiffScope::Turn).await;
+    assert_eq!(latest.state, DiffListState::Unavailable, "{latest:?}");
+    assert_eq!(latest.run_id, Some(RunId::new("run-2")));
+    restarted
+        .run_turn("run-3", |repo| write(repo, "c.txt", "c\n"))
+        .await;
+    // The dead reservation keeps turn 2; the next run's start takes a baseline as turn 3, so run-3
+    // (turn 4) still shows exactly its own change.
+    let third = restarted.list(DiffScope::Turn).await;
+    assert_eq!(
+        (third.turn, third.run_id.clone()),
+        (Some(4), Some(RunId::new("run-3")))
+    );
+    assert_eq!(paths(&third), vec![("c.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn an_index_behind_the_refs_never_puts_a_new_run_below_an_older_one() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "1\n"))
+        .await;
+    let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+    let after_one = std::fs::read(&index_path).unwrap();
+    fx.run_turn("run-2", |repo| write(repo, "b.txt", "2\n"))
+        .await;
+    fx.run_turn("run-3", |repo| write(repo, "c.txt", "3\n"))
+        .await;
+    // The file stopped at turn 1, turn 3 is published, turn 2 is not (a gap below the highest ref).
+    std::fs::write(&index_path, after_one).unwrap();
+    git(
+        &fx.repo,
+        &["update-ref", "-d", &checkpoint_ref("thread-1", 2)],
+    );
+    let turn3 = git(&fx.repo, &["rev-parse", &checkpoint_ref("thread-1", 3)]);
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    restarted
+        .run_turn("run-4", |repo| write(repo, "d.txt", "4\n"))
+        .await;
+    let latest = restarted.list(DiffScope::Turn).await;
+    assert_eq!(latest.state, DiffListState::Ready, "{latest:?}");
+    assert_eq!(
+        (latest.turn, latest.run_id.clone()),
+        (Some(4), Some(RunId::new("run-4")))
+    );
+    assert_eq!(paths(&latest), vec![("d.txt".into(), "new".into())]);
+    assert_eq!(
+        git(
+            &restarted.repo,
+            &["rev-parse", &checkpoint_ref("thread-1", 3)]
+        ),
+        turn3
+    );
+    let refs = git(
+        &restarted.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            &checkpoint_ref("thread-1", 2),
+        ],
+    );
+    assert_eq!(refs, "");
+}
+
+#[tokio::test]
+async fn a_reservation_cancelled_on_a_taken_number_stays_its_runs_and_the_next_run_comes_after() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "1\n"))
+        .await;
+    let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+    let after_one = std::fs::read(&index_path).unwrap();
+    fx.run_turn("run-y", |repo| write(repo, "y.txt", "y\n"))
+        .await;
+    // The file does not know turn 2 (run-y's ref).
+    std::fs::write(&index_path, after_one).unwrap();
+    let svc =
+        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
+    let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
+    write(&fx.repo, "x.txt", "x\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-x"));
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-next"))
+        .await;
+    drop(thread_lock);
+    svc.settled(&fx.thread).await;
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    // The newest run is run-next (it started and the host stopped): unavailable, its own.
+    let latest = restarted.list(DiffScope::Turn).await;
+    assert_eq!(latest.state, DiffListState::Unavailable, "{latest:?}");
+    assert_eq!(latest.run_id, Some(RunId::new("run-next")));
+    let y = restarted
+        .svc
+        .diff_list(
+            &restarted.thread,
+            restarted.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-y")),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (y.state.clone(), y.turn),
+        (DiffListState::Ready, Some(2)),
+        "{y:?}"
+    );
+    restarted
+        .run_turn("run-z", |repo| write(repo, "z.txt", "z\n"))
+        .await;
+    let z = restarted.list(DiffScope::Turn).await;
+    assert_eq!(
+        (z.state.clone(), z.turn, z.run_id.clone()),
+        (DiffListState::Ready, Some(5), Some(RunId::new("run-z"))),
+        "{z:?}"
+    );
+    assert_eq!(paths(&z), vec![("z.txt".into(), "new".into())]);
+    let x = restarted
+        .svc
+        .diff_list(
+            &restarted.thread,
+            restarted.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-x")),
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(x.state, DiffListState::Unavailable, "{x:?}");
+}
+
+#[tokio::test]
+async fn thread_scope_without_the_first_baseline_is_unavailable_never_short() {
+    let fx = Fixture::new();
+    let svc =
+        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
+    // The first baseline times out (the folder is busy), the end checkpoint succeeds.
+    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+        .await;
+    drop(held);
+    write(&fx.repo, "new.txt", "added by run 1\n");
+    svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.settled(&fx.thread).await;
+    let refs = git(
+        &fx.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert_eq!(
+        refs.lines().collect::<Vec<_>>(),
+        vec![checkpoint_ref("thread-1", 1)]
+    );
+    let thread = svc
+        .diff_list(&fx.thread, fx.cwd(), &DiffScope::Thread, None, false, None)
+        .await;
+    assert_eq!(thread.state, DiffListState::Unavailable, "{thread:?}");
+    assert!(thread.files.is_empty());
+}
+
+#[tokio::test]
+async fn a_started_run_the_host_never_ended_reads_unavailable_after_a_restart() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    // run-2 starts, edits, and the host stops before its end (the store settles it at startup).
+    fx.svc
+        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+        .await;
+    write(&fx.repo, "b.txt", "two\n");
+    let restarted = Fixture {
+        svc: CheckpointService::new(&fx.data),
+        ..fx
+    };
+    for asked in [None, Some(RunId::new("run-2"))] {
+        let list = restarted
+            .svc
+            .diff_list(
+                &restarted.thread,
+                restarted.cwd(),
+                &DiffScope::Turn,
+                asked.as_ref(),
+                false,
+                None,
+            )
+            .await;
+        assert_eq!(list.state, DiffListState::Unavailable, "{asked:?} {list:?}");
+        assert_eq!(list.run_id, Some(RunId::new("run-2")), "{asked:?} {list:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_latest_run_in_the_log_without_a_turn_reads_unavailable_as_itself() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    // run-2 is in the thread log (run.started) but the host stopped before reserving its turn.
+    let run2 = RunId::new("run-2");
+    for asked in [None, Some(run2.clone())] {
+        let list = fx
+            .svc
+            .diff_list_with(
+                &fx.thread,
+                fx.cwd(),
+                &DiffScope::Turn,
+                asked.as_ref(),
+                false,
+                None,
+                Some(&run2),
+                None,
+            )
+            .await;
+        assert_eq!(list.state, DiffListState::Unavailable, "{asked:?} {list:?}");
+        assert_eq!(list.run_id, Some(run2.clone()), "{asked:?} {list:?}");
+    }
+    // An earlier run asked by name still reads as itself.
+    let first = fx
+        .svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            Some(&RunId::new("run-1")),
+            false,
+            None,
+            Some(&run2),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (first.state, first.run_id),
+        (DiffListState::Ready, Some(RunId::new("run-1")))
+    );
+}
+
+#[tokio::test]
+async fn a_folder_that_became_a_repository_after_the_first_run_has_no_thread_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let data = dir.path().join("data");
+    let thread = ThreadId::new("t");
+    std::fs::create_dir_all(data.join("threads/t")).unwrap();
+    let svc = CheckpointService::new(&data);
+    let cwd = repo.to_str().unwrap();
+    // Run 1 starts outside git and makes the folder a repository.
+    svc.before_run_with(&thread, cwd, &RunId::new("run-1"), PreviousRun::None)
+        .await;
+    git(&repo, &["init", "-q"]);
+    write(&repo, "first-turn.txt", "made by run 1\n");
+    svc.after_run(&thread, cwd, &RunId::new("run-1"));
+    svc.settled(&thread).await;
+    // Run 2 is not the first run: its baseline is turn 1, never turn 0.
+    svc.before_run_with(
+        &thread,
+        cwd,
+        &RunId::new("run-2"),
+        PreviousRun::Run(RunId::new("run-1")),
+    )
+    .await;
+    write(&repo, "second.txt", "made by run 2\n");
+    svc.after_run(&thread, cwd, &RunId::new("run-2"));
+    svc.settled(&thread).await;
+    let refs = git(
+        &repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/goat/checkpoints",
+        ],
+    );
+    assert!(!refs.contains("/turn/0"), "{refs}");
+    let whole = svc
+        .diff_list(&thread, cwd, &DiffScope::Thread, None, false, None)
+        .await;
+    assert_eq!(whole.state, DiffListState::Unavailable, "{whole:?}");
+    let turn = svc
+        .diff_list(&thread, cwd, &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(turn.run_id, Some(RunId::new("run-2")));
+    assert_eq!(paths(&turn), vec![("second.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn a_run_the_host_never_ended_on_a_stale_number_is_never_the_next_runs_edits() {
+    // A normal baseline budget, and one every baseline overruns (the start is then unknown: never
+    // the stopped run's edits; final review r4).
+    let short = std::time::Duration::from_millis(1);
+    for (collided, budget) in [
+        (false, None),
+        (true, None),
+        (false, Some(short)),
+        (true, Some(short)),
+    ] {
+        let case = format!("collided {collided}, budget {budget:?}");
+        let service = |data: &Path| match budget {
+            Some(b) => CheckpointService::with_baseline_budget(data, b),
+            None => CheckpointService::new(data),
+        };
+        let fx = Fixture::new();
+        fx.run_turn("run-1", |repo| write(repo, "one.txt", "1\n"))
+            .await;
+        let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+        let after_one = std::fs::read(&index_path).unwrap();
+        fx.run_turn("run-2", |repo| write(repo, "two.txt", "2\n"))
+            .await;
+        // The file stopped at turn 1; run-2's ref is turn 2.
+        std::fs::write(&index_path, &after_one).unwrap();
+        let fx = Fixture {
+            svc: service(&fx.data),
+            ..fx
+        };
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-3"))
+            .await;
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+        let turns = index["turns"].as_array_mut().unwrap();
+        let three = turns
+            .iter_mut()
+            .find(|t| t["runId"] == "run-3")
+            .expect("run-3 reserved");
+        if budget.is_none() {
+            assert!(three["turn"].as_u64().unwrap() > 2, "{three}");
+        }
+        if collided {
+            // What an older host left: run-3's reservation on run-2's number, run-2 not in the file.
+            three["turn"] = 2.into();
+            turns.retain(|t| t["runId"] != "run-2");
+            std::fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+        }
+        // run-3 edits and the host stops before its end.
+        write(&fx.repo, "three.txt", "3\n");
+        let restarted = Fixture {
+            svc: service(&fx.data),
+            ..fx
+        };
+        restarted
+            .run_turn("run-4", |repo| write(repo, "four.txt", "4\n"))
+            .await;
+        let four = restarted.list(DiffScope::Turn).await;
+        assert_eq!(four.run_id, Some(RunId::new("run-4")), "{case}");
+        if budget.is_none() {
+            assert_eq!(four.state, DiffListState::Ready, "{case} {four:?}");
+            assert_eq!(
+                paths(&four),
+                vec![("four.txt".into(), "new".into())],
+                "{case}"
+            );
+        } else {
+            // No baseline: run-4 started from a folder no checkpoint holds (after run-3's edits).
+            assert_eq!(four.state, DiffListState::Unavailable, "{case} {four:?}");
+            assert!(four.files.is_empty(), "{case} {four:?}");
+        }
+        for (run, state) in [
+            ("run-2", DiffListState::Ready),
+            ("run-3", DiffListState::Unavailable),
+        ] {
+            let list = restarted
+                .svc
+                .diff_list(
+                    &restarted.thread,
+                    restarted.cwd(),
+                    &DiffScope::Turn,
+                    Some(&RunId::new(run)),
+                    false,
+                    None,
+                )
+                .await;
+            assert_eq!(list.state, state, "{case} {run} {list:?}");
+            assert_eq!(list.run_id, Some(RunId::new(run)), "{case} {run}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_run_the_index_lost_is_never_the_next_runs_edits() {
+    let short = std::time::Duration::from_millis(1);
+    for (rollback, budget) in [
+        (false, None),
+        (true, None),
+        (false, Some(short)),
+        (true, Some(short)),
+    ] {
+        let case = format!("rollback {rollback}, budget {budget:?}");
+        let fx = Fixture::new();
+        fx.run_turn("run-1", |repo| write(repo, "one.txt", "1\n"))
+            .await;
+        fx.run_turn("run-2", |repo| write(repo, "two.txt", "2\n"))
+            .await;
+        let index_path = fx.data.join("threads/thread-1/checkpoints/index.json");
+        let after_two = std::fs::read(&index_path).unwrap();
+        // run-3 starts, edits, and the host stops; its reservation is then lost with the index.
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-3"))
+            .await;
+        write(&fx.repo, "three.txt", "3\n");
+        if rollback {
+            std::fs::write(&index_path, &after_two).unwrap();
+        } else {
+            std::fs::remove_file(&index_path).unwrap();
+        }
+        let restarted = Fixture {
+            svc: match budget {
+                Some(b) => CheckpointService::with_baseline_budget(&fx.data, b),
+                None => CheckpointService::new(&fx.data),
+            },
+            ..fx
+        };
+        restarted
+            .run_turn("run-4", |repo| write(repo, "four.txt", "4\n"))
+            .await;
+        let four = restarted.list(DiffScope::Turn).await;
+        assert_eq!(four.run_id, Some(RunId::new("run-4")), "{case}");
+        if budget.is_none() {
+            assert_eq!(four.state, DiffListState::Ready, "{case} {four:?}");
+            assert_eq!(
+                paths(&four),
+                vec![("four.txt".into(), "new".into())],
+                "{case}"
+            );
+        } else {
+            assert_eq!(four.state, DiffListState::Unavailable, "{case} {four:?}");
+            assert!(four.files.is_empty(), "{case} {four:?}");
+        }
+        // The start is in run-4's checkpoint too: losing the index again changes nothing.
+        std::fs::remove_file(&index_path).unwrap();
+        let again = Fixture {
+            svc: CheckpointService::new(&restarted.data),
+            ..restarted
+        };
+        let four_again = again.list(DiffScope::Turn).await;
+        assert_eq!(
+            (four_again.state.clone(), paths(&four_again)),
+            (four.state.clone(), paths(&four)),
+            "{case} {four_again:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_run_started_while_the_folder_read_as_no_repository_is_never_the_next_runs_edits() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "one.txt", "1\n"))
+        .await;
+    fx.run_turn("run-2", |repo| write(repo, "two.txt", "2\n"))
+        .await;
+    let away = fx.repo.with_file_name("git-away");
+    std::fs::rename(fx.repo.join(".git"), &away).unwrap();
+    fx.svc
+        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-3"))
+        .await;
+    std::fs::rename(&away, fx.repo.join(".git")).unwrap();
+    write(&fx.repo, "three.txt", "3\n");
+    fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-3"));
+    fx.settle().await;
+    fx.run_turn("run-4", |repo| write(repo, "four.txt", "4\n"))
+        .await;
+    let four = fx.list(DiffScope::Turn).await;
+    assert_eq!(four.state, DiffListState::Ready, "{four:?}");
+    assert_eq!(four.run_id, Some(RunId::new("run-4")));
+    assert_eq!(paths(&four), vec![("four.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_runs_checkpoint() {
+    let fx = Fixture::new();
+    let svc =
+        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
+    // Two baseline timeouts in a row on this folder (another capture holds it).
+    let held = svc.lock_for(&fx.repo).lock_owned().await;
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t1"))
+        .await;
+    svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
+        .await;
+    drop(held);
+    // The runs that follow must find their start: v1's budget, also on a loaded machine.
+    svc.set_baseline_budget(super::BASELINE_CAPTURE_BUDGET);
+    let fx = Fixture { svc, ..fx };
+    for (run, file) in [
+        ("run-3", "three.txt"),
+        ("run-4", "four.txt"),
+        ("run-5", "five.txt"),
+    ] {
+        fx.run_turn(run, |repo| write(repo, file, "x\n")).await;
+    }
+    // run-3 started with no baseline (skipped): unavailable. run-4 and run-5 start from the run
+    // before them, and the seal of run-3 ended the timeout streak.
+    for (run, file) in [("run-4", "four.txt"), ("run-5", "five.txt")] {
+        let list = fx
+            .svc
+            .diff_list(
+                &fx.thread,
+                fx.cwd(),
+                &DiffScope::Turn,
+                Some(&RunId::new(run)),
+                false,
+                None,
+            )
+            .await;
+        assert_eq!(list.state, DiffListState::Ready, "{run} {list:?}");
+        assert_eq!(list.run_id, Some(RunId::new(run)));
+        assert_eq!(paths(&list), vec![(file.into(), "new".into())], "{run}");
+    }
+    assert!(
+        fx.svc
+            .baseline_timeouts
+            .lock()
+            .unwrap()
+            .get(&fx.repo)
+            .is_none()
+    );
+}
+
+async fn branch_list(fx: &Fixture, base: Option<&str>) -> DiffList {
+    fx.svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Branch,
+            None,
+            false,
+            None,
+            None,
+            base,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn branch_scope_lists_the_branch_since_its_base_with_working_tree_changes() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["switch", "-q", "-c", "feature"]);
+    write(&fx.repo, "a.txt", "one\ntwo\nthree\nfour\n");
+    git(&fx.repo, &["commit", "-q", "-am", "feature work"]);
+    write(&fx.repo, "b.txt", "bee\nmore\n");
+    write(&fx.repo, "new.txt", "untracked\n");
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref.as_deref(), Some("main"));
+    assert_eq!(list.head_ref.as_deref(), Some("feature"));
+    assert_eq!(
+        paths(&list),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("b.txt".into(), "change".into()),
+            ("new.txt".into(), "new".into()),
+        ]
+    );
+    // The listed range serves its patches.
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["a.txt".to_owned()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+four"), "{}", patch.patch);
+    // An explicit base reads the same.
+    let explicit = branch_list(&fx, Some("main")).await;
+    assert_eq!(explicit.base_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&explicit), paths(&list));
+}
+
+#[tokio::test]
+async fn branch_scope_prefers_the_remote_default_branch() {
+    let fx = Fixture::new();
+    let main = git(&fx.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(
+        &fx.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ],
+    );
+    git(&fx.repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &fx.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(&fx.repo, &["switch", "-q", "-c", "topic"]);
+    write(&fx.repo, "c.txt", "topic\n");
+    git(&fx.repo, &["add", "c.txt"]);
+    git(&fx.repo, &["commit", "-q", "-m", "topic"]);
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref.as_deref(), Some("origin/main"));
+    assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn branch_scope_without_a_base_compares_with_head_and_refuses_a_bad_base() {
+    let fx = Fixture::new();
+    // On main with no remote and no other branch: no base, so HEAD (v1).
+    write(&fx.repo, "b.txt", "bee\nedited\n");
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref, None);
+    assert_eq!(list.head_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&list), vec![("b.txt".into(), "change".into())]);
+    // A base with no common commit, and one that would read as an option.
+    let none = branch_list(&fx, Some("no-such-branch")).await;
+    assert_eq!(none.state, DiffListState::Unavailable, "{none:?}");
+    assert_eq!(
+        none.message.as_deref(),
+        Some("Could not find a common commit between 'no-such-branch' and HEAD.")
+    );
+    let option = branch_list(&fx, Some("--output=/tmp/x")).await;
+    assert_eq!(option.state, DiffListState::Unavailable, "{option:?}");
+    assert!(option.files.is_empty());
+}
+
+#[tokio::test]
+async fn branch_scope_finds_the_base_when_a_tag_shares_the_branch_name() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["switch", "-q", "-c", "v1.2"]);
+    write(&fx.repo, "c.txt", "release\n");
+    git(&fx.repo, &["add", "c.txt"]);
+    git(&fx.repo, &["commit", "-q", "-m", "release"]);
+    // A tag with the branch's name: "symbolic-ref --short" would print heads/v1.2.
+    git(&fx.repo, &["tag", "v1.2"]);
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.head_ref.as_deref(), Some("v1.2"));
+    assert_eq!(list.base_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
+}

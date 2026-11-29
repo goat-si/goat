@@ -27,10 +27,13 @@ export interface EngineSession {
   /** The engine's own session id (Cursor agent id, OpenCode session id, Muse thread id). */
   readonly engineRef: string;
   /**
-   * True when an accepted steer this session has not settled yet is taken back from the engine if
-   * the helper dies (OpenCode 2 cancels GOAT steers left in its durable inbox on resume). The Rust
-   * driver then reports such steers SteerUpdated Cancelled before Exited, so the host requeues
-   * them. Otherwise an accepted steer without steer_updated counts as read.
+   * True when the engine takes back, on its next start, accepted steers still waiting in its inbox
+   * (OpenCode 2 cancels GOAT steers left in its durable inbox on resume). If the helper dies, the
+   * Rust driver reports every accepted steer without steer_updated as SteerUpdated Cancelled
+   * before Exited, so the host requeues it. That includes a steer the engine delivered just before
+   * the helper died, whose steer_updated was not yet written: it is in the session history and a
+   * requeue can repeat it, so engines write steer_updated as soon as they see a delivery.
+   * Otherwise an accepted steer without steer_updated counts as read.
    */
   readonly unreadSteersCancelledOnExit?: boolean;
   startTurn(inputs: ReadonlyArray<EngineInput>, settings: TurnSettings): Promise<TurnStartResult>;
