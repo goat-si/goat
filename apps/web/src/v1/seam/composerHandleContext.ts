@@ -7,6 +7,8 @@ export interface ComposerHandle {
   readonly focusAtEnd: () => void;
 }
 
+export type ComposerHandleRef = { readonly current: ComposerHandle | null };
+
 export const ComposerHandleContext = createContext<{ readonly current: ComposerHandle | null } | null>(null);
 
 export function useComposerHandleContext() {

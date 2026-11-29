@@ -29,3 +29,8 @@ export function useEnvironmentSessionState(environmentId: EnvironmentId) {
     isPending: false,
   };
 }
+
+/** wp7: no v1 prepared connection in GOAT 2 (the host WebSocket is GOAT 2's own). */
+export function readPreparedConnection(_environmentId: EnvironmentId): { readonly target: { readonly label: string }; readonly httpBaseUrl: string } | null {
+  return null;
+}
