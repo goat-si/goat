@@ -955,6 +955,8 @@ Tags are snake_case like every GOAT 2 persisted tag; v1 encoded them as ProjectW
 
 A retained key is replayable only with identical normalized arguments, tool and project ID; other reuse is refused (v1 `packages/contracts/src/agentSurface/entries/lifecycle.ts:24` and `ProjectService.ts:331-335`, pinned 916b5ccc1b2). V1 re-plans accepted retries against their effects (`ProjectService.ts:336-337`); GOAT 2 persists the exact success result instead, including `commitError`, and replays it. Rejected receipts must not contain a result. The host prunes receipts older than 24 hours and retains at most 200.
 
+Project input model selections adapt v1 `packages/contracts/src/project.ts:194-206`, `modelSelection.ts:9-12`, `model.ts:47-52`, and `baseSchemas.ts:29` at 916b5ccc1b2: model, option IDs and string values are trimmed and nonempty before hashing. The input schema also requires options, when present, to be an array. This is local to project inputs; the shared persisted wire type remains unchanged.
+
 ## goat2-host side chats (lane P3-T), from goat-si/goat `916b5ccc1b2` (MIT)
 
 | GOAT 2 path | GOAT v1 source | How |

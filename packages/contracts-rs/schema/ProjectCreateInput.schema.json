@@ -7,16 +7,15 @@
           "$ref": "#/$defs/ProviderInstanceId"
         },
         "model": {
+          "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
         "options": {
           "items": {
             "$ref": "#/$defs/ClosedProviderOptionSelection"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         }
       },
       "required": [
@@ -24,6 +23,18 @@
         "model"
       ],
       "type": "object"
+    },
+    "ClosedOptionValue": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
     },
     "ClosedProjectScript": {
       "additionalProperties": false,
@@ -88,10 +99,12 @@
       "additionalProperties": false,
       "properties": {
         "id": {
+          "minLength": 1,
+          "pattern": "\\S",
           "type": "string"
         },
         "value": {
-          "$ref": "#/$defs/ProviderOptionSelectionValue"
+          "$ref": "#/$defs/ClosedOptionValue"
         }
       },
       "required": [
@@ -121,17 +134,6 @@
     "ProviderInstanceId": {
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
-    },
-    "ProviderOptionSelectionValue": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "boolean"
-        }
-      ],
-      "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

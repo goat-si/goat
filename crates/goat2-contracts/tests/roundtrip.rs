@@ -562,6 +562,45 @@ fn project_receipts_require_digest_and_accepted_result() {
 }
 
 #[test]
+fn project_model_options_null_is_rejected() {
+    let value = serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"p","model":"m","options":null}});
+    assert!(decode("project_create_input", value.clone()).is_err());
+    assert!(!validator("project_create_input").is_valid(&value));
+}
+
+#[test]
+fn project_model_selection_normalizes_digest() {
+    let padded = serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"p","model":" m ","options":[{"id":" i ","value":" v "}]}});
+    let clean = serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"p","model":"m","options":[{"id":"i","value":"v"}]}});
+    let a: ProjectCreateInput = serde_json::from_value(padded).unwrap();
+    let b: ProjectCreateInput = serde_json::from_value(clean).unwrap();
+    assert_eq!(
+        project_args_digest(&a).unwrap(),
+        project_args_digest(&b).unwrap()
+    );
+}
+
+#[test]
+fn project_model_selection_rejects_blank_without_echo() {
+    for selection in [
+        serde_json::json!({"instanceId":"p","model":" \u{feff} "}),
+        serde_json::json!({"instanceId":"p","model":"m","options":[{"id":" \u{feff} ","value":true}]}),
+        serde_json::json!({"instanceId":"p","model":"m","options":[{"id":"i","value":" \u{feff} "}]}),
+    ] {
+        for (kind, base) in [
+            ("project_create_input", serde_json::json!({"title":"x"})),
+            ("project_update_input", serde_json::json!({"projectId":"p"})),
+        ] {
+            let mut value = base;
+            value["defaultModelSelection"] = selection.clone();
+            let error = decode(kind, value.clone()).unwrap_err().to_string();
+            assert!(!error.contains('\u{feff}'));
+            assert!(!validator(kind).is_valid(&value));
+        }
+    }
+}
+
+#[test]
 fn project_args_digest_is_canonical_and_normalized() {
     let a: ProjectCreateInput =
         serde_json::from_value(serde_json::json!({"title":" goat ","clientRequestId":"first"}))

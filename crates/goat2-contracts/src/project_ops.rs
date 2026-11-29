@@ -17,7 +17,7 @@ use ts_rs::TS;
 
 use crate::card::ThreadEnvModeKnown;
 use crate::ids::{ProjectId, ProviderInstanceId};
-use crate::model::{ModelSelection, ProviderOptionSelectionValue};
+use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
 use crate::project::{
     KnownProjectIcon, Project, ProjectScript, ProjectText, SourceControlProviderKind, text_type,
 };
@@ -26,21 +26,54 @@ use crate::project::{
 };
 
 // Input-only schema companions: persisted project records remain forward compatible.
-#[allow(dead_code)]
-#[derive(JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum ClosedOptionValue {
+    Text(ProjectText),
+    Flag(bool),
+}
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedProviderOptionSelection {
-    pub id: String,
-    pub value: ProviderOptionSelectionValue,
+    pub id: ProjectText,
+    pub value: ClosedOptionValue,
 }
-#[allow(dead_code)]
-#[derive(JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedModelSelection {
     pub instance_id: ProviderInstanceId,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: ProjectText,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<ClosedProviderOptionSelection>")]
     pub options: Option<Vec<ClosedProviderOptionSelection>>,
+}
+impl From<ClosedModelSelection> for ModelSelection {
+    fn from(value: ClosedModelSelection) -> Self {
+        Self {
+            instance_id: value.instance_id,
+            model: value.model.as_str().to_owned(),
+            options: value.options.map(|options| {
+                options
+                    .into_iter()
+                    .map(|option| ProviderOptionSelection {
+                        id: option.id.as_str().to_owned(),
+                        value: match option.value {
+                            ClosedOptionValue::Text(text) => {
+                                ProviderOptionSelectionValue::Text(text.as_str().to_owned())
+                            }
+                            ClosedOptionValue::Flag(flag) => {
+                                ProviderOptionSelectionValue::Flag(flag)
+                            }
+                        },
+                    })
+                    .collect()
+            }),
+        }
+    }
 }
 #[allow(dead_code)]
 #[derive(JsonSchema)]
@@ -610,7 +643,7 @@ impl<'de> Deserialize<'de> for ProjectCreateInput {
             pub create_workspace_root_if_missing: Option<bool>,
             /// Absent or null: no default model.
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub default_model_selection: Option<ModelSelection>,
+            pub default_model_selection: Option<ClosedModelSelection>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -634,7 +667,7 @@ impl<'de> Deserialize<'de> for ProjectCreateInput {
             title: raw.title,
             workspace_root: raw.workspace_root,
             create_workspace_root_if_missing: raw.create_workspace_root_if_missing,
-            default_model_selection: raw.default_model_selection,
+            default_model_selection: raw.default_model_selection.map(Into::into),
             scripts: raw.scripts,
             client_request_id: raw.client_request_id,
         })
@@ -664,7 +697,7 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
                 skip_serializing_if = "Option::is_none",
                 deserialize_with = "crate::serde_util::present_nullable"
             )]
-            pub default_model_selection: Option<Option<ModelSelection>>,
+            pub default_model_selection: Option<Option<ClosedModelSelection>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -721,7 +754,7 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
             project_id: raw.project_id,
             title: raw.title,
             workspace_root: raw.workspace_root,
-            default_model_selection: raw.default_model_selection,
+            default_model_selection: raw.default_model_selection.map(|v| v.map(Into::into)),
             auto_pull: raw.auto_pull,
             project_icon: raw.project_icon,
             favicon_path: raw.favicon_path,
