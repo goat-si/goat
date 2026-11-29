@@ -379,6 +379,7 @@ fn invalid_contract_metadata_is_rejected() {
     check(e, "missing reconcile");
     let mut e = original.clone();
     e[2]["operation"] = json!("project_clone");
+    e.retain(|entry| entry["path"] != "operation.read");
     check(e, "operation has no read path");
     let mut e = original.clone();
     e[2]["capability"] = json!("made.up");
@@ -413,33 +414,11 @@ fn invalid_contract_metadata_is_rejected() {
 #[test]
 fn named_domain_store_requires_its_own_key_and_reconcile_read() {
     let mut entries = registry().clone();
-    let mut operation_read = entries
-        .iter()
-        .find(|e| e["path"] == "thread.read")
-        .unwrap()
-        .clone();
-    operation_read["path"] = json!("operation.read");
-    operation_read["name"] = json!("goat_operation_read");
-    entries.push(operation_read);
-    let mut cancel = entries
-        .iter()
-        .find(|e| e["path"] == "thread.start")
-        .unwrap()
-        .clone();
-    cancel["path"] = json!("operation.cancel");
-    cancel["name"] = json!("goat_operation_cancel");
-    cancel["idempotency"] = json!("domain");
-    cancel["keyRequired"] = json!(true);
-    cancel["inputSchema"]["required"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("clientRequestId"));
-    cancel["reconcile"] = json!("operation.read");
-    cancel["idempotencyReason"] =
-        json!("The operation_cancel durable store rereads current state.");
-    entries.push(cancel);
     assert!(validate(&entries).is_ok());
-    let index = entries.len() - 1;
+    let index = entries
+        .iter()
+        .position(|e| e["path"] == "operation.cancel")
+        .unwrap();
     entries[index]["operation"] = json!("unknown_kind");
     assert!(
         validate(&entries)

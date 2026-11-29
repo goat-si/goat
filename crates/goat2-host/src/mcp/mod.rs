@@ -190,6 +190,8 @@ fn describe(args: &Value) -> SurfaceResult {
 }
 
 mod failure_classes;
+mod key_domains;
+mod operations;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 #[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
@@ -205,6 +207,9 @@ struct Service {
     /// Keyed outcomes kept across restarts, for a host that has no store of its own (tests);
     /// otherwise each keyed call asks the host, so a store that opens later is used (review P2).
     own_keys: Keys,
+    operations: operations::OperationRegistry,
+    #[cfg(test)]
+    producer_entry: Option<&'static Value>,
 }
 
 /// v1 `settlementOf` (envelope.ts:393-408 @916b5ccc1b2): what happens to a keyed call's key.
@@ -306,7 +311,13 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
             Some(_) => Keys::Memory,
             None => keys::open_handle(host.data_dir()).0,
         },
+        operations: operations::OperationRegistry::new(host.data_dir()),
+        #[cfg(test)]
+        producer_entry: None,
     };
+    router_with_service(host, server)
+}
+fn router_with_service(host: Arc<dyn McpHost>, server: Service) -> Router {
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -347,13 +358,36 @@ macro_rules! decode {
     };
 }
 async fn dispatch(
-    host: &dyn McpHost,
+    service: &Service,
     caller: &api::Caller,
     path: &str,
     args: Value,
     e: &Value,
 ) -> SurfaceResult {
+    let host = service.host.as_ref();
     match path {
+        "operation.read" => {
+            let a = decode!(args, e, operations::ReadArgs);
+            service
+                .operations
+                .read(caller.thread_id.as_str(), &a.operation_id)
+                .await
+        }
+        "operation.wait" => {
+            let a = decode!(args, e, operations::WaitArgs);
+            service
+                .operations
+                .wait(caller.thread_id.as_str(), &a.operation_id, a.timeout_ms)
+                .await
+        }
+        "operation.cancel" => {
+            let a = decode!(args, e, operations::CancelArgs);
+            let keys = service.keys();
+            service
+                .operations
+                .cancel(&keys, caller.thread_id.as_str(), &a)
+                .await
+        }
         "thread.start" => {
             let a = decode!(args, e, api::ThreadStartArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
@@ -443,8 +477,46 @@ impl Service {
         }
     }
 
+    async fn execute(
+        &self,
+        caller: api::Caller,
+        path: &str,
+        args: Value,
+        e: &'static Value,
+    ) -> SurfaceResult {
+        if let Some(kind) = e.get("operation") {
+            if !matches!(self.keys(), Keys::Durable(_)) {
+                return storage_failed();
+            }
+            let Ok(kind) = serde_json::from_value::<operations::Kind>(kind.clone()) else {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "invalid_operation_kind",
+                    "Invalid operation kind",
+                    false,
+                );
+            };
+            let svc = self.clone();
+            let path = path.to_owned();
+            let principal = caller.thread_id.to_string();
+            return self
+                .operations
+                .start(kind, &principal, async move {
+                    dispatch(&svc, &caller, &path, args, e).await
+                })
+                .await;
+        }
+        dispatch(self, &caller, path, args, e).await
+    }
     async fn call(&self, grant: McpGrant, path: &str, args: Value) -> SurfaceResult {
-        let Some(e) = entry(path) else {
+        #[cfg(test)]
+        let selected = self
+            .producer_entry
+            .filter(|e| e["path"] == path || e["name"] == path)
+            .or_else(|| entry(path));
+        #[cfg(not(test))]
+        let selected = entry(path);
+        let Some(e) = selected else {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "unknown_path",
@@ -483,6 +555,15 @@ impl Service {
             "html.render" => {
                 serde_json::from_value::<api::HtmlRenderArgs>(args.clone()).map(|_| ())
             }
+            "operation.read" => {
+                serde_json::from_value::<operations::ReadArgs>(args.clone()).map(|_| ())
+            }
+            "operation.wait" => {
+                serde_json::from_value::<operations::WaitArgs>(args.clone()).map(|_| ())
+            }
+            "operation.cancel" => {
+                serde_json::from_value::<operations::CancelArgs>(args.clone()).map(|_| ())
+            }
             _ => Ok(()),
         };
         if let Err(err) = valid {
@@ -495,6 +576,30 @@ impl Service {
                 .and_then(|a| a.check())
         {
             return invalid(e, message);
+        }
+        if path.starts_with("operation.") {
+            if !args
+                .get("operationId")
+                .and_then(Value::as_str)
+                .is_some_and(operations::valid_id)
+            {
+                return invalid(e, "operationId must contain 1..=4096 bytes".into());
+            }
+            if path == "operation.wait"
+                && args.get("timeoutMs").is_some_and(|timeout| {
+                    timeout.as_u64().is_none_or(|n| !(1..=300_000).contains(&n))
+                })
+            {
+                return invalid(e, "timeoutMs must be between 1 and 300000".into());
+            }
+            if path == "operation.cancel"
+                && args
+                    .get("clientRequestId")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return invalid(e, "clientRequestId is required".into());
+            }
         }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
@@ -535,6 +640,14 @@ impl Service {
                 .is_none_or(Vec::is_empty)
         {
             return invalid(e, "decision requires options".into());
+        }
+        if e.get("operation").is_some() {
+            if !matches!(self.keys(), Keys::Durable(_)) {
+                return storage_failed();
+            }
+            if let Err(error) = self.operations.ready().await {
+                return error;
+            }
         }
         if e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
@@ -603,7 +716,7 @@ impl Service {
                     return;
                 }
                 let held_args = args.clone();
-                let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
+                let result = svc.execute(caller, &path, args, e).await;
                 let settle = settlement(&result);
                 let release = settle == Settle::Release;
                 // A domain that settles its own key does so in its own transaction with its
@@ -698,7 +811,7 @@ impl Service {
                 }
             }
         }
-        dispatch(self.host.as_ref(), &caller, path, args, e).await
+        self.execute(caller, path, args, e).await
     }
 }
 fn listed_tools(entries: &[Value]) -> Vec<Tool> {

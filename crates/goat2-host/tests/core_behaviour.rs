@@ -297,7 +297,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
 }
 
 fn child_id(result: &SurfaceResult) -> ThreadId {
-    let SurfaceResult::Ok { value } = result else {
+    let SurfaceResult::Ok { value, .. } = result else {
         panic!("not ok: {result:?}")
     };
     ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
@@ -587,7 +587,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     assert!(running(&t, &async_child), "async child keeps running");
     let released = wait_call.await.unwrap();
     assert!(
-        matches!(&released, SurfaceResult::Ok { value } if value["released"] == "cancelled"),
+        matches!(&released, SurfaceResult::Ok { value, .. } if value["released"] == "cancelled"),
         "{released:?}"
     );
     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -643,7 +643,7 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
     t.fake.finish_turn(&child, "the answer");
     let result = call.await.unwrap();
     assert!(
-        matches!(&result, SurfaceResult::Ok { value } if value["result"]["summary"] == "the answer"),
+        matches!(&result, SurfaceResult::Ok { value, .. } if value["result"]["summary"] == "the answer"),
         "{result:?}"
     );
     eventually("reported", || count(&t, &bot, "child.reported") == 1).await;
@@ -1206,7 +1206,7 @@ async fn four_parents_waiting_on_children_do_not_starve_them() {
     for call in calls {
         let result = call.await.unwrap();
         assert!(
-            matches!(&result, SurfaceResult::Ok { value } if value["released"] == "completed"),
+            matches!(&result, SurfaceResult::Ok { value, .. } if value["released"] == "completed"),
             "{result:?}"
         );
     }
@@ -1399,7 +1399,7 @@ async fn mcp_keys_survive_a_restart() {
                     },
                 )
                 .await;
-            let SurfaceResult::Ok { value } = sent else {
+            let SurfaceResult::Ok { value, .. } = sent else {
                 panic!("{sent:?}")
             };
             (bot, child, value["inputId"].as_str().unwrap().to_owned())
@@ -1442,7 +1442,7 @@ async fn mcp_keys_survive_a_restart() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = resent else {
+    let SurfaceResult::Ok { value, .. } = resent else {
         panic!("{resent:?}")
     };
     assert_eq!(value["inputId"], first_input.as_str());
@@ -1495,7 +1495,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = &retry else {
+    let SurfaceResult::Ok { value, .. } = &retry else {
         panic!("{retry:?}")
     };
     assert_eq!(
@@ -1602,7 +1602,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value: first } = first else {
+    let SurfaceResult::Ok { value: first, .. } = first else {
         panic!("{first:?}")
     };
     for _ in 0..600 {
@@ -1623,7 +1623,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = again else {
+    let SurfaceResult::Ok { value, .. } = again else {
         panic!("{again:?}")
     };
     assert_eq!(value["inputId"], first["inputId"]);
@@ -1751,7 +1751,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     assert!(!retry.is_finished(), "the retry waits");
     t.fake.finish_turn(&child, "done now");
     let result = retry.await.unwrap();
-    let SurfaceResult::Ok { value } = &result else {
+    let SurfaceResult::Ok { value, .. } = &result else {
         panic!("{result:?}")
     };
     assert_eq!(value["deduplicated"], true);
