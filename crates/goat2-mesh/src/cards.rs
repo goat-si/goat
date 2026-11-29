@@ -217,6 +217,8 @@ impl MachineCards {
     }
 
     /// The host resubscribes to the machine without a cursor: its cards are staged and compared at `caught_up`.
+    /// Call it only once frames of the previous subscription can no longer arrive (a new link, or frames filtered
+    /// by `sub_id`): anything that arrives after it counts as part of the replay (review of 4171b1f63b3, P3 2).
     pub fn begin_replay(&mut self) {
         self.stage(None);
     }
@@ -304,6 +306,10 @@ impl MachineCards {
             return Vec::new();
         }
         self.fences = st.fences;
+        // The replay covers everything up to its caught_up cursor: a thread it doesn't hold was gone by then, so a
+        // late card at or below that cursor (published before the snapshot, delivered after it) is stale (review
+        // of 4171b1f63b3, P2 1).
+        self.fences.floor = self.fences.floor.max(remote_seq);
         self.remote = Some((epoch, remote_seq));
         let out = self.commit(st.cards);
         // the replay picked the best set: nothing is left to refill (review of 9a996bac840, P2 3)

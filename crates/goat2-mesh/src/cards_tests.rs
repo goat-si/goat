@@ -421,3 +421,27 @@ fn a_link_owner_checking_after_every_frame_starts_exactly_one_replay() {
     assert_eq!(replays, 1);
     assert_eq!(p.cards()[0].id, ThreadId::new("b"));
 }
+
+#[test]
+fn a_late_card_of_a_thread_the_replay_no_longer_has_stays_out() {
+    // through begin_replay
+    let mut p = MachineCards::new(machine(), cap(100));
+    live(&mut p, &[("x", 9), ("y", 10)]);
+    p.begin_replay();
+    p.changed(card("y", 10, "t", T));
+    assert_eq!(ids(&p.caught_up(Epoch::new("remote-1"), 11)), ["-x@3"]);
+    assert!(
+        p.changed(card("x", 8, "t", T)).is_empty(),
+        "x was gone at the replay's cursor"
+    );
+    assert_eq!(p.len(), 1);
+    // through reset, on a fresh projection
+    let mut q = MachineCards::new(machine(), cap(100));
+    q.reset(Epoch::new("e"));
+    q.changed(card("y", 10, "t", T));
+    q.caught_up(Epoch::new("e"), 11);
+    assert!(q.changed(card("x", 5, "t", T)).is_empty());
+    assert_eq!(q.len(), 1);
+    // a card past the cursor is new and applies
+    assert_eq!(ids(&q.changed(card("x", 12, "t", T))).len(), 1);
+}
