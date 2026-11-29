@@ -1685,6 +1685,8 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     assert_eq!(value["wait"]["result"]["summary"], "done now");
 }
 
+// Unix: the log is made unreadable with a file mode.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unreadable_log_refuses_a_keyed_write() {
     let t = setup(manual()).await;
@@ -1703,8 +1705,12 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
             )
             .await,
     );
+    eventually("child running", || running(&t, &child)).await;
     let before = count(&t, &child, "input.accepted");
-    // The child's log cannot be read: the host cannot tell whether the key was used.
+    // The child's log cannot be read: the host cannot tell whether the key was used. Made
+    // unreadable in place (mode 0): removing and rewriting it raced the store's open append fd
+    // (the child's run start could append to the removed file, leaving the restored log
+    // shorter than the store wrote, so a later read failed with UnexpectedEof under load).
     let log = t
         ._dir
         .as_ref()
@@ -1713,8 +1719,9 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         .join("threads")
         .join(child.as_str())
         .join("goat.jsonl");
-    let saved = std::fs::read(&log).unwrap();
-    std::fs::remove_file(&log).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sent = t
         .host
         .thread_send(
@@ -1734,7 +1741,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         }
         other => panic!("expected log_unreadable, got {other:?}"),
     }
-    std::fs::write(&log, saved).unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(mode)).unwrap();
     assert_eq!(
         count(&t, &child, "input.accepted"),
         before,
