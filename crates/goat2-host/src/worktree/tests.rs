@@ -1,0 +1,607 @@
+//! Worktree module tests on real temporary git repositories.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use super::create::{
+    CreateWorktreeInput, branch_base_config_key, create_worktree, fetch_worktree_base_commit,
+    release_worktree, resolve_worktree_base_remote,
+};
+use super::directory::*;
+use super::git::{Git, GitFailureReason};
+use super::list::list_worktrees;
+use super::names::*;
+use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
+use super::prep_log::{PreparationLog, redact_log_text};
+use super::remove::remove_worktree;
+use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
+
+fn sh(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=GOAT Test",
+            "-c",
+            "user.email=test@goat.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repository with one commit on `main`.
+fn repo(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    sh(&path, &["init", "-q", "-b", "main"]);
+    std::fs::write(path.join("README.md"), "hello\n").unwrap();
+    sh(&path, &["add", "."]);
+    sh(&path, &["commit", "-q", "-m", "init"]);
+    path
+}
+
+fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
+    CreateWorktreeInput {
+        cwd: cwd.to_path_buf(),
+        ref_name: "main".into(),
+        new_branch: Some(branch.into()),
+        base_ref_name: Some("main".into()),
+        path: None,
+        worktrees_directory: String::new(),
+        default_dir: data.join("worktrees"),
+        home: None,
+        submodules: None,
+        skip_setup_hook: false,
+    }
+}
+
+fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
+    let log = Arc::new(Mutex::new(PreparationLog::new()));
+    let sink = {
+        let log = log.clone();
+        move |l: &str| log.lock().unwrap().append(l)
+    };
+    (log, sink)
+}
+
+#[test]
+fn folder_names_follow_v1() {
+    assert_eq!(folder_name_for("feature/login", false), "feature-login");
+    assert_eq!(folder_name_for("a<b>|c.", true), "a-b--c");
+    assert_eq!(folder_name_for("con", true), "con-branch");
+    assert_eq!(folder_name_for("...", true), "worktree");
+    let name = generated_worktree_name("feature/a-very-long-branch-name-here", "/r/.git");
+    let (prefix, hash) = name.rsplit_once('-').unwrap();
+    assert!(prefix.len() <= 23, "{prefix}");
+    assert_eq!(hash.len(), 16);
+    assert_eq!(
+        name,
+        generated_worktree_name("feature/a-very-long-branch-name-here", "/r/.git")
+    );
+    assert_ne!(
+        name,
+        generated_worktree_name("feature/a-very-long-branch-name-here", "/s/.git")
+    );
+    // multi-byte names are cut on a character boundary
+    let korean = generated_worktree_name("결제-기능-추가-작업", "/r");
+    assert!(korean.rsplit_once('-').unwrap().0.len() <= 23);
+}
+
+#[test]
+fn available_path_adds_a_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("wt");
+    assert_eq!(available_worktree_path(&base).unwrap(), base);
+    std::fs::create_dir(&base).unwrap();
+    std::fs::create_dir(dir.path().join("wt-2")).unwrap();
+    assert_eq!(
+        available_worktree_path(&base).unwrap(),
+        dir.path().join("wt-3")
+    );
+    assert!(is_same_worktree_path("/a/b/", "/a/b"));
+    assert!(refuse_option_like_ref("t", dir.path(), Some("--force")).is_err());
+    assert!(refuse_option_like_ref("t", dir.path(), Some("-")).is_ok());
+}
+
+#[test]
+fn managed_folder_setting_and_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let default = dir.path().join("data/worktrees");
+    let home = dir.path().join("home");
+    assert_eq!(
+        resolve_worktrees_directory("", &default, None),
+        Some(default.clone())
+    );
+    assert_eq!(resolve_worktrees_directory("rel/dir", &default, None), None);
+    assert_eq!(resolve_worktrees_directory("/", &default, None), None);
+    assert_eq!(
+        resolve_worktrees_directory("~/wt/../trees", &default, Some(&home)),
+        Some(home.join("trees"))
+    );
+    // a missing folder whose parent exists is fine; git creates it
+    assert_eq!(check_worktrees_directory(&dir.path().join("new")), None);
+    assert_eq!(
+        check_worktrees_directory(&dir.path().join("no/such/parent")),
+        Some(UnavailableReason::Missing)
+    );
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    assert_eq!(
+        check_worktrees_directory(&dir.path().join("file")),
+        Some(UnavailableReason::NotADirectory)
+    );
+    assert_eq!(
+        check_worktrees_directory(Path::new("/Volumes/goat-no-such-drive/worktrees")),
+        Some(UnavailableReason::Unmounted)
+    );
+    assert_eq!(
+        check_worktrees_directory(Path::new("/Volumes/goat-no-such-drive")),
+        Some(UnavailableReason::Unmounted)
+    );
+    // an unusable setting falls back to the default with the reason
+    let s = resolve_available_worktrees_directory("/Volumes/goat-no-such-drive/wt", &default, None);
+    assert_eq!(s.directory, default);
+    assert_eq!(s.unavailable.unwrap().reason, UnavailableReason::Unmounted);
+    let s = resolve_available_worktrees_directory("relative", &default, None);
+    assert_eq!(s.unavailable.unwrap().reason, UnavailableReason::Invalid);
+    let good = dir.path().join("mine");
+    let s = resolve_available_worktrees_directory(good.to_str().unwrap(), &default, None);
+    assert_eq!((s.directory, s.unavailable), (good.clone(), None));
+    let json =
+        serde_json::to_value(resolve_available_worktrees_directory("x", &default, None)).unwrap();
+    assert_eq!(json["unavailable"]["reason"], "invalid");
+    // managed = exactly <root>/<repo>/<name>
+    let roots = managed_worktrees_directories(good.to_str().unwrap(), &[], &default, None);
+    assert_eq!(roots, vec![default.clone(), good.clone()]);
+    assert!(is_managed_worktree_location(
+        &default,
+        &default.join("repo/name")
+    ));
+    assert!(!is_managed_worktree_location(
+        &default,
+        &default.join("repo")
+    ));
+    assert!(!is_managed_worktree_location(
+        &default,
+        &default.join("repo/name/deeper")
+    ));
+    assert!(is_managed_worktree_path(&good.join("repo/name"), &roots));
+    assert!(!is_managed_worktree_path(
+        &good.join("repo/../repo/name"),
+        &roots
+    ));
+    assert!(!is_managed_worktree_path(
+        &dir.path().join("elsewhere/repo/name"),
+        &roots
+    ));
+}
+
+#[test]
+fn temp_folders_are_refused_unless_the_data_dir_is_there() {
+    let default = PathBuf::from("/Users/nobody/.goat2/worktrees");
+    let s = resolve_available_worktrees_directory("/tmp/goat-worktrees", &default, None);
+    assert_eq!(s.directory, default);
+    assert_eq!(s.unavailable.unwrap().reason, UnavailableReason::Invalid);
+    let temp_default = PathBuf::from("/tmp/goat2-test/worktrees");
+    let s = resolve_available_worktrees_directory("/tmp", &temp_default, None);
+    assert_ne!(
+        s.unavailable.map(|u| u.reason),
+        Some(UnavailableReason::Invalid)
+    );
+}
+
+#[test]
+fn preparation_log_is_bounded_and_redacted() {
+    let mut log = PreparationLog::new();
+    log.append("Receiving objects:  10% (1/10)");
+    log.append("Receiving objects:  90% (9/10)");
+    log.append("   ");
+    assert_eq!(log.lines(), ["Receiving objects:  90% (9/10)"]);
+    log.append("Resolving deltas: 100% (3/3)");
+    assert_eq!(log.lines().len(), 2);
+    for i in 0..50 {
+        log.append(&format!("line {i}"));
+    }
+    assert_eq!(log.lines().len(), 40);
+    assert_eq!(log.lines()[39], "line 49");
+    log.append(&"x".repeat(400));
+    assert_eq!(log.lines()[39].chars().count(), 300);
+    assert!(log.lines()[39].ends_with('…'));
+    let mut big = PreparationLog::new();
+    for _ in 0..40 {
+        big.append(&"y".repeat(299));
+    }
+    let text = big.render().unwrap();
+    assert!(
+        text.starts_with("…\n") && text.chars().count() <= 6_000,
+        "{}",
+        text.len()
+    );
+    assert_eq!(PreparationLog::new().render(), None);
+
+    assert_eq!(
+        redact_log_text("fatal: unable to access 'https://jun:ghp_secret@github.com/x.git/'"),
+        "fatal: unable to access 'https://***@github.com/x.git/'"
+    );
+    assert_eq!(
+        redact_log_text("Authorization: Bearer abc"),
+        "Authorization: ***"
+    );
+    assert_eq!(
+        redact_log_text("API_TOKEN=abc123 npm i"),
+        "API_TOKEN=*** npm i"
+    );
+    assert_eq!(
+        redact_log_text("using ghp_0123456789abcdefghij now"),
+        "using *** now"
+    );
+    assert_eq!(
+        redact_log_text("Cloning into 'x'..."),
+        "Cloning into 'x'..."
+    );
+}
+
+#[tokio::test]
+async fn creates_a_locked_worktree_and_releases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let created = create_worktree(&git, &input(&root, dir.path(), "feature/one"), &sink)
+        .await
+        .unwrap();
+    let parent = created.path.parent().unwrap();
+    assert_eq!(parent, dir.path().join("worktrees/project"));
+    assert!(
+        created
+            .path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("feature-one-")
+    );
+    assert!(created.path.join("README.md").exists());
+    assert_eq!(
+        sh(&created.path, &["branch", "--show-current"]),
+        "feature/one"
+    );
+    assert_eq!(
+        sh(
+            &root,
+            &["config", "--get", &branch_base_config_key("feature/one")]
+        ),
+        "main"
+    );
+    // no upstream for a local start point (branch.autoSetupMerge=false)
+    assert!(
+        Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "feature/one@{upstream}"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let rec = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some("feature/one"))
+        .unwrap();
+    assert_eq!(rec.locked.as_deref(), created.lock_reason.as_deref());
+    assert!(rec.locked.as_deref().unwrap().starts_with("goat-create-"));
+    release_worktree(&git, &root, &created).await;
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let rec = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some("feature/one"))
+        .unwrap();
+    assert_eq!(rec.locked, None);
+}
+
+#[tokio::test]
+async fn three_threads_get_separate_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let inputs: Vec<_> = ["t/a", "t/b", "t/c"]
+        .iter()
+        .map(|b| input(&root, dir.path(), b))
+        .collect();
+    let (a, b, c) = tokio::join!(
+        create_worktree(&git, &inputs[0], &sink),
+        create_worktree(&git, &inputs[1], &sink),
+        create_worktree(&git, &inputs[2], &sink),
+    );
+    let paths = [a.unwrap().path, b.unwrap().path, c.unwrap().path];
+    for (i, p) in paths.iter().enumerate() {
+        std::fs::write(p.join("README.md"), format!("thread {i}\n")).unwrap();
+    }
+    for (i, p) in paths.iter().enumerate() {
+        assert_eq!(
+            std::fs::read_to_string(p.join("README.md")).unwrap(),
+            format!("thread {i}\n")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        "hello\n"
+    );
+    // same branch again in another folder: the folder gets a suffix, the branch is refused
+    let again = create_worktree(&git, &inputs[0], &sink).await.unwrap_err();
+    assert_eq!(
+        again.reason,
+        GitFailureReason::BranchAlreadyExists,
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
+async fn fetches_the_base_from_origin_and_fails_without_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = repo(dir.path(), "upstream");
+    let remote = dir.path().join("remote.git");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            upstream.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    let clone = dir.path().join("clone");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    // a new commit lands on the remote after the clone
+    let pusher = dir.path().join("pusher");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            pusher.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(pusher.join("NEW.md"), "new\n").unwrap();
+    sh(&pusher, &["add", "."]);
+    sh(&pusher, &["commit", "-q", "-m", "remote work"]);
+    sh(&pusher, &["push", "-q", "origin", "main"]);
+    let remote_head = sh(&pusher, &["rev-parse", "HEAD"]);
+
+    let git = Git::default();
+    let target = resolve_worktree_base_remote(&git, &clone, "main")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (target.remote_name.as_str(), target.branch_name.as_str()),
+        ("origin", "main")
+    );
+    let (log, sink) = collect();
+    let fetched = fetch_worktree_base_commit(&git, &clone, &target, Some(&sink))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.commit_sha, remote_head);
+    assert_eq!(fetched.remote_ref_name, "origin/main");
+
+    // the worktree starts from the fetched commit and tracks the remote base
+    let mut inp = input(&clone, dir.path(), "from-origin");
+    inp.ref_name = "origin/main".into();
+    inp.base_ref_name = Some("origin/main".into());
+    let created = create_worktree(&git, &inp, &sink).await.unwrap();
+    assert!(created.path.join("NEW.md").exists());
+    assert_eq!(
+        sh(
+            &clone,
+            &["config", "--get", "branch.from-origin.t3-merge-base"]
+        ),
+        "main"
+    );
+    assert_eq!(
+        sh(
+            &clone,
+            &["config", "--get", "branch.from-origin.t3-merge-base-ref"]
+        ),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(
+        sh(
+            &clone,
+            &["rev-parse", "--abbrev-ref", "from-origin@{upstream}"]
+        ),
+        "origin/main"
+    );
+
+    // a branch the remote does not have is not an error: the local base is used
+    let missing = super::create::RemoteBranch {
+        remote_name: "origin".into(),
+        branch_name: "no-such-branch".into(),
+    };
+    assert_eq!(
+        fetch_worktree_base_commit(&git, &clone, &missing, None)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // an unreachable remote (no network) is a preparation failure with the git output logged
+    std::fs::rename(&remote, dir.path().join("gone.git")).unwrap();
+    let err = fetch_worktree_base_commit(&git, &clone, &target, Some(&sink))
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, GitFailureReason::NonZeroExit);
+    assert!(
+        err.detail.contains("remote.git") || err.detail.to_lowercase().contains("repository"),
+        "{}",
+        err.detail
+    );
+    assert!(log.lock().unwrap().render().is_some());
+}
+
+#[tokio::test]
+async fn removes_worktrees_as_v1() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let created = create_worktree(&git, &input(&root, dir.path(), "rm/me"), &sink)
+        .await
+        .unwrap();
+    release_worktree(&git, &root, &created).await;
+    std::fs::write(created.path.join("untracked.txt"), "x").unwrap();
+    let refused = remove_worktree(&git, &root, &created.path, false)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.detail.contains("git worktree remove failed"),
+        "{}",
+        refused.detail
+    );
+    assert!(created.path.exists());
+    remove_worktree(&git, &root, &created.path, true)
+        .await
+        .unwrap();
+    assert!(!created.path.exists());
+    // the branch stays
+    assert_eq!(sh(&root, &["branch", "--list", "rm/me"]), "rm/me");
+    // removing again (already gone) is a no-op
+    remove_worktree(&git, &root, &created.path, false)
+        .await
+        .unwrap();
+    // removed outside GOAT: prune
+    let other = create_worktree(&git, &input(&root, dir.path(), "rm/two"), &sink)
+        .await
+        .unwrap();
+    release_worktree(&git, &root, &other).await;
+    std::fs::remove_dir_all(&other.path).unwrap();
+    remove_worktree(&git, &root, &other.path, false)
+        .await
+        .unwrap();
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    assert!(
+        records
+            .iter()
+            .all(|r| r.branch.as_deref() != Some("rm/two"))
+    );
+}
+
+#[tokio::test]
+async fn setup_script_runs_in_the_worktree_with_v1_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let wt = dir.path().join("wt");
+    std::fs::create_dir(&wt).unwrap();
+    let scripts: Vec<ProjectScriptSpec> = serde_json::from_value(serde_json::json!([
+        {"id": "dev", "name": "Dev", "command": "echo dev", "runOnWorktreeCreate": false},
+        {"id": "setup", "name": "Setup", "command": "printf '%s|%s\\n' \"$GOAT_WORKTREE_PATH\" \"$T3CODE_PROJECT_ROOT\" > out.txt; echo done; echo oops >&2; exit 3", "runOnWorktreeCreate": true, "async": false}
+    ]))
+    .unwrap();
+    let script = setup_project_script(&scripts).unwrap();
+    assert_eq!(script.id, "setup");
+    assert!(!script.is_async());
+    assert!(scripts[0].is_async());
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = {
+        let lines = lines.clone();
+        Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()))
+    };
+    let done = run_setup_script(Path::new("/bin/sh"), script, &root, &wt, sink)
+        .await
+        .unwrap();
+    assert_eq!(done.exit_code, Some(3));
+    assert_eq!(
+        std::fs::read_to_string(wt.join("out.txt")).unwrap(),
+        format!("{}|{}\n", wt.display(), root.display())
+    );
+    let mut got = lines.lock().unwrap().clone();
+    got.sort();
+    assert_eq!(got, ["done", "oops"]);
+}
+
+#[tokio::test]
+async fn preflight_refuses_what_v1_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    sh(&root, &["branch", "feat"]);
+    let git = Git::default();
+    let launch = |base: &'static str, branch: Option<&'static str>| WorktreeLaunch {
+        project_title: "Project",
+        workspace_root: Box::leak(root.clone().into_boxed_path()),
+        base_ref: base,
+        branch,
+        start_from_origin: false,
+    };
+    check_worktree_base(&git, &launch("main", Some("new/one")))
+        .await
+        .unwrap();
+    let e = check_worktree_base(&git, &launch("nope", None))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, PreflightError::BaseRef { .. }), "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "Base ref \"nope\" does not resolve to a commit in project \"Project\" ({}).",
+            root.display()
+        )
+    );
+    let e = check_worktree_base(&git, &launch("main", Some("feat/x")))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, PreflightError::BranchConflict { .. }), "{e}");
+    let e = check_worktree_base(&git, &launch("main", Some("main")))
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("is the project's main checkout"),
+        "{e}"
+    );
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let e = check_worktree_base(
+        &git,
+        &WorktreeLaunch {
+            project_title: "Plain",
+            workspace_root: &plain,
+            base_ref: "main",
+            branch: None,
+            start_from_origin: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PreflightError::NotRepository {
+                check_failed: None,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}

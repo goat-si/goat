@@ -15,4 +15,5 @@ pub mod server;
 pub mod stall;
 pub mod store;
 pub mod util;
+pub mod worktree;
 pub mod ws;
