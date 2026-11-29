@@ -57,8 +57,22 @@ function fromTurnItem(item: TurnItem): Encoded {
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 
+/** The log lines' part of a projection: computed once per new line, reused by every streamed delta. */
+export interface ProjectedLines extends ProjectedThread {
+  readonly nextOrdinal: number;
+}
+
+/** A whole thread: its lines, then the items still streaming. */
 export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  const { threadId } = input;
+  return withStreaming(projectGoat2Lines(input.threadId, input.lines), input);
+}
+
+/**
+ * The log lines only. Its items keep their identity while text streams, so v1's incremental timeline entries
+ * (useIncrementalTimelineEntries) and timelineStreamingRows rebuild only the streaming row.
+ */
+export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine>): ProjectedLines {
+  const input = { lines };
   const order: Encoded[] = [];
   const accepted = new Map<string, { text: string; at: string; from: string }>();
   const shown = new Set<string>();
@@ -198,7 +212,21 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
         break;
     }
   }
-  for (const [itemId, text] of Object.entries(input.streaming)) {
+  const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
+  const undecodable: { itemId: string; message: string }[] = [];
+  decodeInto(threadId, order, 0, visibleTurnItems, undecodable);
+  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, nextOrdinal: ordinal };
+}
+
+/** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
+export function withStreaming(projected: ProjectedLines, input: Pick<Goat2ThreadInput, "threadId" | "streaming" | "streamKinds">): ProjectedThread {
+  const entries = Object.entries(input.streaming);
+  if (entries.length === 0) return projected;
+  const { threadId } = input;
+  const { activeRunId, activeRunStartedAt } = projected;
+  let ordinal = projected.nextOrdinal;
+  const order: Encoded[] = [];
+  for (const [itemId, text] of entries) {
     const at = activeRunStartedAt ?? new Date(0).toISOString();
     const head = base(threadId, itemId, activeRunId, at, "running", ordinal++);
     switch (input.streamKinds?.[itemId] ?? "assistant_text") {
@@ -218,12 +246,22 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
     }
   }
 
-  const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
-  const undecodable: { itemId: string; message: string }[] = [];
-  order.forEach((item, position) => {
-    const exit = decode({ position, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
+  const visibleTurnItems = [...projected.visibleTurnItems];
+  const undecodable = [...projected.undecodable];
+  decodeInto(threadId, order, projected.visibleTurnItems.length + projected.undecodable.length, visibleTurnItems, undecodable);
+  return { ...projected, visibleTurnItems, undecodable };
+}
+
+function decodeInto(
+  threadId: string,
+  order: ReadonlyArray<Encoded>,
+  firstPosition: number,
+  visibleTurnItems: OrchestrationV2ProjectedTurnItem[],
+  undecodable: { itemId: string; message: string }[],
+) {
+  order.forEach((item, i) => {
+    const exit = decode({ position: firstPosition + i, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
     if (exit._tag === "Success") visibleTurnItems.push(exit.value);
     else undecodable.push({ itemId: item.id, message: String(exit.cause) });
   });
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable };
 }

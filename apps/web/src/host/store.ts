@@ -149,8 +149,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, usage: { usage: frame.usage, updatedAt: frame.updatedAt } })));
     }
+    case "terminal_output":
+    case "terminal_exited":
     case "providers":
-      // Provider instances belong to the providers UI (goat2_providers_ui); the thread store ignores them.
+      // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);
     case "inbox":
     case "attention":
@@ -351,13 +353,20 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     queue = [...fold.queuedInputs];
   }
   // Streaming text for unfinished items goes last, as a live bot entry.
-  for (const [itemId, text] of Object.entries(view.streaming)) {
-    // Only answer text is the bot speaking; reasoning, plans and command output are work.
-    if ((view.streamKinds[itemId] ?? "assistant_text") !== "assistant_text") continue;
-    out.entries.push({ kind: "bot", key: `stream-${itemId}`, text, at: "", streaming: true });
-  }
+  out.entries.push(...streamingEntries(view));
   out.openRequests = [...requests.values()];
   out.queued = queue.filter((q) => !delivered.has(q.inputId));
+  return out;
+}
+
+/** Live bot entries for unfinished answer text (deriveThread puts them last). Only answer text is the bot speaking;
+ * reasoning, plans and command output are work. */
+export function streamingEntries(view: Pick<ThreadView, "streaming" | "streamKinds">): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
+  for (const [itemId, text] of Object.entries(view.streaming)) {
+    if ((view.streamKinds[itemId] ?? "assistant_text") !== "assistant_text") continue;
+    out.push({ kind: "bot", key: "stream-" + itemId, text, at: "", streaming: true });
+  }
   return out;
 }
 

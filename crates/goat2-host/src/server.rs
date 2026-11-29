@@ -258,6 +258,7 @@ pub async fn start_with_engine(
     let generation = stored.max(previous.as_ref().map_or(0, |p| p.generation)) + 1;
     std::fs::write(&generation_path, format!("{generation}\n"))
         .map_err(|e| format!("generation file: {e}"))?;
+    let real_engine = engine.is_none() && matches!(cfg.engine, EngineChoice::Codex);
     let factories = match engine {
         Some(engine) => std::collections::BTreeMap::from([("codex".to_owned(), engine)]),
         None => built_in_factories(&cfg, &data_dir),
@@ -266,6 +267,15 @@ pub async fn start_with_engine(
     let opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
+    // under the data dir. The fake engine stands in for Codex alone and has none.
+    if real_engine {
+        match crate::engine::acp::RegistrySource::new(&data_dir) {
+            Ok(registry) => host.set_acp_registry(registry),
+            // A fixed message from the HTTPS client builder: no path.
+            Err(why) => tracing::warn!(%why, "ACP registry not available"),
+        }
+    }
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
         .await

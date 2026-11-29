@@ -108,25 +108,25 @@ export declare const BotModelSettings: ComponentType<{
   error?: string | null;
 }>;
 
-/** One message row of the v1 timeline, drawn by GOAT 2 until v1 MessagesTimeline is lifted (wp7). */
-export interface V1TimelineMessage {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly text: string;
-  readonly streaming: boolean;
-  readonly createdAt: string;
-}
 /**
- * A GOAT 2 thread drawn with v1's timeline (lane F, wp6): the thread's log lines and streaming text become v1 rows;
- * work log, working and fold rows are v1's components, message rows come back through renderMessage.
+ * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
+ * projected turn items; every row, markdown included, is v1's.
  */
+export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
-  renderMessage: (message: V1TimelineMessage) => import("react").ReactNode;
   onOpenThread: (threadId: string) => void;
+  /** Rows after the last entry (GOAT 2's outbox). */
+  footer?: import("react").ReactNode;
+  /** Older log pages (v1 TimelineHistoryControl). */
+  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
+  cwd?: string | undefined;
+  awaitingUser?: "approval" | "input" | null;
+  /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
+  pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

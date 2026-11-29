@@ -1,6 +1,6 @@
 // Worker thread in the right panel (25D-0): replaces the Overview; Go to thread opens it in thread mode.
 import * as P from "../paper/parts.tsx";
-import { useHost, useHostContext, useThread } from "../host/HostProvider.tsx";
+import { useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { duration } from "../lib/format.ts";
 import { WorkFold } from "../threads/ThreadMode.tsx";
 
@@ -9,9 +9,8 @@ const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
 });
 
 export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; onBack: () => void; onOpen: () => void }) {
-  const snap = useHost();
+  const card = useHostSelector((s) => s.state.cards[threadId], Object.is);
   const { now } = useHostContext();
-  const card = snap.state.cards[threadId];
   const t = useThread(threadId);
   const nowIso = now().toISOString();
   const run = t.lastRun;

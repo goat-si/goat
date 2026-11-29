@@ -22,6 +22,19 @@ export function v1Aliases(webRoot: string): Plugin {
   return {
     name: "goat2-v1-aliases",
     enforce: "pre",
+    // Dependencies only lifted v1 code reaches (through the aliases above, so the dev-server scan finds them late) and
+    // that pull in CommonJS (use-sync-external-store): pre-bundle them so the dev server serves ES modules. The
+    // production build converts CommonJS itself.
+    config: () => ({
+      optimizeDeps: {
+        include: [
+          "@legendapp/list/react",
+          "zustand/traditional",
+          "use-sync-external-store/shim",
+          "use-sync-external-store/shim/with-selector",
+        ],
+      },
+    }),
     configureServer(server) {
       server.watcher.add([mapFile, npmFile]);
       server.watcher.on("change", (f) => { if ([mapFile, npmFile].includes(path.resolve(f))) load(); });

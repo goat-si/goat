@@ -13,6 +13,8 @@ import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
+import type { TerminalCursor } from "./TerminalCursor.ts";
+import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -25,4 +27,4 @@ export type HostFrame = { "type": "providers", subId: string, providers: Array<S
 /**
  * Omitted for assistant_text, which is the default.
  */
-streamKind?: ContentStreamKind, text: string, } | { "type": "page", reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, };
+streamKind?: ContentStreamKind, text: string, } | { "type": "page", reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, };

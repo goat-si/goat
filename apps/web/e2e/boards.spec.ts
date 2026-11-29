@@ -173,6 +173,72 @@ test("1NEM-1 thread view", async ({ page }) => {
   await sideBySide(page, "1NEM-1");
 });
 
+test("answers render v1 markdown: table, fenced code with language, bold/italic, nested list; a streaming partial table does not throw", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await open(page, "1NEM-1");
+  const md = [
+    "Rows were keyed by **array index** and *never* by id.",
+    "",
+    "| File | Change |",
+    "| --- | --- |",
+    "| Sidebar.tsx | Key rows by \`thread.id\` |",
+    "",
+    "\`\`\`tsx",
+    "const a = 1;",
+    "\`\`\`",
+    "",
+    "- outer",
+    "  - inner",
+  ].join("\n");
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-md", T0, { type: "assistant_message", messageId: "m-md", text: md, streaming: false }) });
+  const tl = page.locator("[data-timeline=t-billing]");
+  await expect(tl.locator("table th").first()).toHaveText("File");
+  await expect(tl.locator("table td code")).toHaveText("thread.id");
+  await expect(tl.locator("strong", { hasText: "array index" })).toBeVisible();
+  await expect(tl.locator("em", { hasText: "never" })).toBeVisible();
+  await expect(tl.locator("pre")).toContainText("const a = 1;");
+  // v1 MarkdownCodeBlock: the block carries its language; the label is a file-type icon named "Language: tsx".
+  await expect(tl.locator("[data-language=tsx]").first()).toBeVisible();
+  await expect(tl.getByLabel("Language: tsx").first()).toBeAttached();
+  await expect(tl.locator("ul ul li", { hasText: "inner" })).toBeVisible();
+  // Stream a table in pieces (text_append), cut mid-row, then complete it.
+  const stream = (offset: number, text: string) => page.evaluate(([o, t]) => {
+    const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const subId = [...fake.threadSubs].find(([, id]) => id === "t-billing")![0];
+    fake.emit({ type: "text_append", subId, threadId: "t-billing", itemId: "it-live", offset: o, text: t });
+  }, [offset, text] as const);
+  const parts = ["Partial:\n\n| a | b |\n", "| --- | --- |\n| 1 |", " 2 |\n"];
+  let offset = 0;
+  for (const part of parts) { await stream(offset, part); offset += part.length; await page.waitForTimeout(50); }
+  await expect(tl.locator("table", { hasText: "a" }).last()).toContainText("2");
+  expect(errors).toEqual([]);
+});
+
+test("a message the host has not logged yet is a v1 user row with the outbox status under it", async ({ page }) => {
+  await open(page, "1N65-1");
+  await page.locator("[data-thread-row=t-billing]").click();
+  await page.getByLabel("Message", { exact: true }).fill("sent while offline");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  const tl = page.locator("[data-timeline=t-billing]");
+  await expect(tl.locator("[data-message-role=user]", { hasText: "sent while offline" })).toBeVisible();
+  await expect(tl.locator("[data-outbox]")).toContainText("Sent · starts when the host connects");
+});
+
+test("bot chat shows a streaming answer growing with each delta (no new log line)", async ({ page }) => {
+  await open(page, "2R-1");
+  const emit = (offset: number, text: string) => page.evaluate(([o, t]) => {
+    const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const subId = [...fake.threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    fake.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset: o, text: t });
+  }, [offset, text] as const);
+  await emit(0, "Checking the ");
+  await expect(page.getByText("Checking the", { exact: false }).last()).toBeVisible();
+  await emit(13, "fallback now.");
+  await expect(page.getByText("Checking the fallback now.")).toBeVisible();
+});
+
 test("1N65-1 thread mode first entry", async ({ page }) => {
   await open(page, "1N65-1");
   await expect(page.getByText("Priority (2)")).toBeVisible();

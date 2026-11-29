@@ -29,6 +29,12 @@ pub struct DedupeEntry {
     pub reply: CommandReply,
 }
 
+/// A command running without the command lock: its arguments and, once it answered, its reply.
+pub(crate) struct InFlight {
+    args: Value,
+    reply: tokio::sync::watch::Receiver<Option<CommandReply>>,
+}
+
 const DEDUPE_KEEP: usize = 4096;
 
 fn refusal(r: Refusal) -> crate::api::CommandError {
@@ -206,7 +212,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             "clientRequestId is empty",
         ));
     }
-    let _guard = host.inner.command_lock.lock().await;
+    let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
     if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
@@ -220,19 +226,111 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    let reply = execute(host, frame).await;
-    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    if dedupe.len() >= DEDUPE_KEEP {
-        dedupe.clear();
+    // The same key still running without the lock: its reply, once it has one (it is recorded
+    // before the lock was let go, so a repeat never runs the command again).
+    let running = host
+        .inner
+        .in_flight
+        .lock()
+        .expect("in flight")
+        .get(&key)
+        .map(|f| (f.args.clone(), f.reply.clone()));
+    if let Some((running_args, mut reply)) = running {
+        if running_args != args {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ));
+        }
+        drop(guard);
+        let reply = match reply.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::Internal,
+                "the command did not answer",
+            )),
+        };
+        return reply.map(|mut v| {
+            v.deduped = Some(true);
+            v
+        });
     }
-    dedupe.insert(
-        key,
-        DedupeEntry {
-            args: Some(args),
-            reply: reply.clone(),
-        },
+    // A registry search or install can take minutes (index fetch, npm, a download): it runs
+    // without the lock, so other commands are not held behind it.
+    let unlocked = matches!(
+        frame,
+        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
     );
+    let (guard, answered) = if unlocked {
+        let (answered, reply) = tokio::sync::watch::channel(None);
+        host.inner.in_flight.lock().expect("in flight").insert(
+            key.clone(),
+            InFlight {
+                args: args.clone(),
+                reply,
+            },
+        );
+        drop(guard);
+        (None, Some(answered))
+    } else {
+        (Some(guard), None)
+    };
+    // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
+    let mut finish = FinishInFlight {
+        host,
+        key: &key,
+        answered,
+    };
+    let reply = execute(host, frame).await;
+    let _guard = match guard {
+        Some(guard) => guard,
+        None => host.inner.command_lock.lock().await,
+    };
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        if dedupe.len() >= DEDUPE_KEEP {
+            dedupe.clear();
+        }
+        dedupe.insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args),
+                reply: reply.clone(),
+            },
+        );
+    }
+    finish.answer(reply.clone());
     reply
+}
+
+/// Ends an in-flight entry: with the reply, or (dropped unanswered) with an error for waiters.
+struct FinishInFlight<'a> {
+    host: &'a Host,
+    key: &'a str,
+    answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+}
+
+impl FinishInFlight<'_> {
+    fn answer(&mut self, reply: CommandReply) {
+        if let Some(answered) = self.answered.take() {
+            self.host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .remove(self.key);
+            let _ = answered.send(Some(reply));
+        }
+    }
+}
+
+impl Drop for FinishInFlight<'_> {
+    fn drop(&mut self) {
+        self.answer(Err(command_error(
+            Reason::Internal,
+            "the command stopped before it answered",
+        )));
+    }
 }
 
 async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> CommandReply {
@@ -717,10 +815,35 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..Default::default()
             })
         }
-        Command::AcceptAcpRegistryUrlAuth { .. }
-        | Command::SearchAcpRegistry { .. }
-        | Command::PrepareAcpRegistryAgent { .. }
-        | Command::UpdateBot { .. }
+        Command::SearchAcpRegistry { query, limit, .. } => {
+            let found = acp_registry(host)?
+                .search(query, limit)
+                .await
+                .map_err(registry_refusal)?;
+            Ok(CommandValue {
+                registry_search: Some(found),
+                ..Default::default()
+            })
+        }
+        Command::PrepareAcpRegistryAgent { agent_id, .. } => {
+            let prepared = acp_registry(host)?
+                .prepare(agent_id)
+                .await
+                .map_err(registry_refusal)?;
+            Ok(CommandValue {
+                registry_prepare: Some(prepared),
+                ..Default::default()
+            })
+        }
+        Command::AcceptAcpRegistryUrlAuth {
+            instance_id,
+            elicitation_id,
+            ..
+        } => Ok(CommandValue {
+            accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
+            ..Default::default()
+        }),
+        Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
@@ -746,6 +869,77 @@ fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::C
         R::Invalid(m) => command_error(Reason::InvalidRequest, m),
         R::Internal(m) => command_error(Reason::Internal, m),
     }
+}
+
+// ---------------------------------------------------------------- ACP registry
+
+#[allow(clippy::result_large_err)]
+fn acp_registry(
+    host: &Host,
+) -> Result<&crate::engine::acp::RegistrySource, crate::api::CommandError> {
+    host.inner.acp_registry.get().ok_or_else(|| {
+        command_error(
+            Reason::NotAvailable,
+            "this command is not available in this host build yet",
+        )
+    })
+}
+
+/// v1 `AcpRegistryOperationError` (its message is the catalog's detail) as a command refusal.
+fn registry_refusal(refusal: crate::engine::acp::RegistryRefusal) -> crate::api::CommandError {
+    use crate::engine::acp::RegistryRefusal as R;
+    use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason as Why;
+    match refusal {
+        R::Invalid(m) => command_error(Reason::InvalidRequest, m),
+        R::Failed(e) => command_error(
+            match e.reason {
+                Why::AgentNotFound => Reason::ProviderNotFound,
+                Why::RegistryUnavailable => Reason::NotAvailable,
+                _ => Reason::DriverUnavailable,
+            },
+            e.detail,
+        ),
+    }
+}
+
+/// v1 `server.acceptAcpRegistryUrlAuth`: true when the person's consent reached the agent. A
+/// registry probe's sign-in waits in the coordinator (v1 `acceptUrlAuthentication`); a session's
+/// is the thread's open `signin` request, whose id the provider row shows as its elicitation id,
+/// and is accepted as that request. Anything else (answered, expired, another instance) is false.
+async fn accept_url_auth(
+    host: &Host,
+    instance_id: &ProviderInstanceId,
+    elicitation_id: &str,
+) -> bool {
+    if host
+        .inner
+        .acp_registry
+        .get()
+        .is_some_and(|r| r.accept_url_auth(instance_id.as_str(), elicitation_id))
+    {
+        return true;
+    }
+    let link = host.signin_links().into_iter().find(|link| {
+        link.request_id.as_str() == elicitation_id
+            && host
+                .inner
+                .store
+                .card(&link.thread_id)
+                .is_some_and(|c| &c.engine.provider_instance_id == instance_id)
+    });
+    let Some(link) = link else {
+        return false;
+    };
+    let resolution = Resolution {
+        request_id: link.request_id,
+        outcome: goat2_contracts::RequestOutcome::Accept,
+        option_id: None,
+        text: None,
+        answers: None,
+    };
+    ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
+        .await
+        .is_ok()
 }
 
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
@@ -957,6 +1151,10 @@ impl WsHost for Host {
 
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
+    }
+
+    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+        Some(self.inner.terminals.clone())
     }
 }
 

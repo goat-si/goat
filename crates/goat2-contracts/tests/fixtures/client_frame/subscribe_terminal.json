@@ -1,0 +1,11 @@
+{
+  "after": {
+    "epoch": 1795914998315000,
+    "position": 4096
+  },
+  "cols": 120,
+  "rows": 30,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "subscribe_terminal"
+}

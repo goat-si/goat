@@ -1,0 +1,13 @@
+{
+  "clientRequestId": "example",
+  "cols": 120,
+  "cwd": "/work",
+  "reqId": "example",
+  "rows": 30,
+  "shell": [
+    "/bin/zsh",
+    "-l"
+  ],
+  "threadId": "example",
+  "type": "terminal_open"
+}

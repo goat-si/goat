@@ -319,7 +319,15 @@ pub async fn check_fx_provider_status(
                     .to_owned(),
             ),
         ),
-        ServerProviderAuthStatus::Authenticated => (ServerProviderState::Ready, None),
+        // v1 hides full access when fx reports no such mode (status.ts:39-44, 254-255); GOAT 2
+        // runs full access in `ask` then, and says so on the entry.
+        ServerProviderAuthStatus::Authenticated => (
+            ServerProviderState::Ready,
+            status
+                .as_ref()
+                .is_none_or(|s| !fx_offers_full_access(s))
+                .then(|| fx_full_access_note().to_owned()),
+        ),
     };
     snapshot(
         true,
@@ -349,6 +357,12 @@ pub fn fx_offers_full_access(status: &FxStatus) -> bool {
         .modes
         .as_ref()
         .is_some_and(|modes| modes.iter().any(|m| m == FX_FULL_ACCESS_MODE_ID))
+}
+
+/// The note a ready fx entry shows when fx reports no full-access mode (the
+/// [crate::agents::fx::Fx] mode write runs full access in `ask` then).
+pub fn fx_full_access_note() -> &'static str {
+    "fx reports no full-access mode. Full access runs it in its \"ask\" mode, and GOAT approves the permission requests fx sends."
 }
 
 #[cfg(test)]
