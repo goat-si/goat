@@ -24,13 +24,17 @@ struct T {
 }
 
 async fn open(data: &Path) -> T {
+    open_with(data, FakeScript::default()).await
+}
+
+async fn open_with(data: &Path, script: FakeScript) -> T {
     let (store, report) = LaneAStore::open(data).unwrap();
     let settled: Vec<ThreadId> = report
         .settled
         .iter()
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
-    let fake = FakeEngine::new(FakeScript::default());
+    let fake = FakeEngine::new(script);
     let stall = StallRecorder::open(data).unwrap();
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
@@ -421,4 +425,228 @@ fn initial_workspaces_by_strategy() {
     );
     assert_eq!(root_ws.preparation, None);
     assert_eq!(root_ws.root, dir.path().to_string_lossy());
+}
+
+// MCP thread.start (P5-W for P5-M): workspace, topLevel and the runtime mode ceiling.
+
+/// A thread whose turn stays open, so it can call MCP; and its caller.
+async fn mcp_parent(
+    t: &T,
+    root: &Path,
+    mode: Option<goat2_contracts::RuntimeMode>,
+) -> (ThreadId, goat2_host::api::Caller) {
+    use goat2_host::api::McpHost;
+    let id = t
+        .host
+        .command(ClientFrame::StartThread {
+            req_id: "r-parent".into(),
+            client_request_id: "parent".into(),
+            kind: ThreadKind::User,
+            title: Some("parent".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: mode,
+            cwd: Some(root.to_string_lossy().into_owned()),
+            text: Some("parent work".into()),
+            mode: None,
+            workspace_strategy: None,
+            machine: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("the parent runs", 30, || !turns(t, &id).is_empty()).await;
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let grant = t.host.grant(&token).unwrap();
+    let start = Instant::now();
+    loop {
+        match t.host.caller(&grant).await {
+            Ok(caller) => return (id, caller),
+            Err(e) => {
+                assert!(start.elapsed() < Duration::from_secs(5), "{e:?}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+}
+
+fn started_id(r: &goat2_host::api::SurfaceResult) -> ThreadId {
+    let goat2_host::api::SurfaceResult::Ok { value } = r else {
+        panic!("not ok: {r:?}")
+    };
+    ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
+}
+
+fn refused(r: &goat2_host::api::SurfaceResult) -> String {
+    let goat2_host::api::SurfaceResult::Error { error } = r else {
+        panic!("not refused: {r:?}")
+    };
+    error.reason.clone()
+}
+
+fn manual() -> FakeScript {
+    FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    }
+}
+
+#[tokio::test]
+async fn mcp_thread_start_prepares_a_worktree_before_the_task_and_a_retry_reuses_it() {
+    use goat2_host::api::{McpHost, ThreadStartArgs};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open_with(&data, manual()).await;
+    let (parent, me) = mcp_parent(&t, &root, None).await;
+    let args = || ThreadStartArgs {
+        task: "child work".into(),
+        client_request_id: Some("k1".into()),
+        workspace: Some(strategy(
+            serde_json::json!({"type": "worktree", "baseRef": "main", "startFromOrigin": false}),
+        )),
+        ..Default::default()
+    };
+    let child = started_id(&t.host.thread_start(&me, args()).await);
+    eventually("the child runs", 60, || !turns(&t, &child).is_empty()).await;
+    assert_eq!(preparation(&t, &child), Some(WorktreePreparation::Ready));
+    let card = t.host.store().card(&child).unwrap();
+    let worktree = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
+    assert!(
+        worktree.starts_with(data.join("worktrees")),
+        "{}",
+        worktree.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(".setup-done")).unwrap(),
+        "prepared\n"
+    );
+    // ready before the task was sent
+    let evs = events(&t, &child);
+    let ready = evs.iter().position(|e| matches!(e, LogEvent::ThreadChanged(c)
+        if c.workspace.as_ref().and_then(|w| w.as_ref()).and_then(|w| w.preparation.clone()) == Some(WorktreePreparation::Ready)));
+    let run = evs
+        .iter()
+        .position(|e| matches!(e, LogEvent::RunStarted(_)));
+    assert!(ready.unwrap() < run.unwrap());
+    assert_eq!(card.parent.unwrap().thread_id, parent);
+    // the same key again: the same child, no second worktree
+    let again = t.host.thread_start(&me, args()).await;
+    assert_eq!(started_id(&again), child);
+    let goat2_host::api::SurfaceResult::Ok { value } = &again else {
+        unreachable!()
+    };
+    assert_eq!(value["deduplicated"], true);
+    assert_eq!(value["started"]["workspace"]["preparation"], "ready");
+    let worktrees = git(&root, &["worktree", "list", "--porcelain"]);
+    assert_eq!(worktrees.matches("worktree ").count(), 2, "{worktrees}");
+}
+
+#[tokio::test]
+async fn mcp_thread_start_top_level_and_the_runtime_mode_ceiling() {
+    use goat2_contracts::RuntimeMode;
+    use goat2_contracts::StartMode;
+    use goat2_host::api::{McpHost, ThreadStartArgs};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open_with(&data, manual()).await;
+    let (parent, me) = mcp_parent(&t, &root, Some(RuntimeMode::AutoAcceptEdits)).await;
+    let start = |a: ThreadStartArgs| {
+        let me = me.clone();
+        let host = t.host.clone();
+        async move { host.thread_start(&me, a).await }
+    };
+    // above the ceiling, or a mode this build does not know: refused before anything is written
+    for mode in [
+        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
+        RuntimeMode::Unknown("root".into()),
+    ] {
+        let r = start(ThreadStartArgs {
+            task: "x".into(),
+            top_level: Some(true),
+            runtime_mode: Some(mode),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(refused(&r), "runtime_mode_ceiling");
+    }
+    // a top-level thread cannot be waited on
+    let r = start(ThreadStartArgs {
+        task: "x".into(),
+        top_level: Some(true),
+        mode: Some(StartMode::Wait),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(refused(&r), "invalid_params");
+    // omitted: the caller's own mode; no parent edge
+    let top = started_id(
+        &start(ThreadStartArgs {
+            task: "on its own".into(),
+            top_level: Some(true),
+            client_request_id: Some("top".into()),
+            ..Default::default()
+        })
+        .await,
+    );
+    let card = t.host.store().card(&top).unwrap();
+    assert!(card.parent.is_none());
+    assert_eq!(card.kind, ThreadKind::User);
+    assert_eq!(card.engine.runtime_mode, RuntimeMode::AutoAcceptEdits);
+    assert!(
+        !events(&t, &parent)
+            .iter()
+            .any(|e| matches!(e, LogEvent::ChildStarted(c) if c.child_thread_id == top))
+    );
+    eventually("the top-level thread runs", 30, || {
+        !turns(&t, &top).is_empty()
+    })
+    .await;
+    // a retry of the top-level start finds it and adds no parent edge
+    let again = start(ThreadStartArgs {
+        task: "on its own".into(),
+        top_level: Some(true),
+        client_request_id: Some("top".into()),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(started_id(&again), top);
+    assert!(
+        !events(&t, &parent)
+            .iter()
+            .any(|e| matches!(e, LogEvent::ChildStarted(c) if c.child_thread_id == top))
+    );
+    // a child at or below the ceiling
+    let child = started_id(
+        &start(ThreadStartArgs {
+            task: "child".into(),
+            runtime_mode: Some(RuntimeMode::ApprovalRequired),
+            ..Default::default()
+        })
+        .await,
+    );
+    let card = t.host.store().card(&child).unwrap();
+    assert_eq!(card.engine.runtime_mode, RuntimeMode::ApprovalRequired);
+    assert_eq!(card.parent.unwrap().thread_id, parent);
 }

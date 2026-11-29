@@ -268,6 +268,34 @@ impl McpHost for Host {
                 "task is larger than 64 KB",
             );
         }
+        let top_level = args.top_level == Some(true);
+        if top_level && args.mode == Some(StartMode::Wait) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "a top-level thread is not this thread's child, so it cannot be waited on; start it async",
+            );
+        }
+        // An agent never starts a thread above its own runtime mode (P5-M).
+        if let Some(chosen) = &args.runtime_mode {
+            let Some(caller_card) = self.inner.store.card(&caller.thread_id) else {
+                return internal("caller thread missing");
+            };
+            if !crate::core::commands::within_runtime_ceiling(
+                chosen,
+                &caller_card.engine.runtime_mode,
+            ) {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "runtime_mode_ceiling",
+                    format!(
+                        "runtimeMode {} is above this thread's own mode ({}); omit it to use this thread's mode",
+                        chosen.as_str(),
+                        caller_card.engine.runtime_mode.as_str()
+                    ),
+                );
+            }
+        }
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -296,7 +324,8 @@ impl McpHost for Host {
                 Err(e) => return *e,
             };
             let mut completed = Vec::new();
-            if !recorded {
+            // A top-level thread has no parent edge to repair.
+            if !recorded && existing.parent.is_some() {
                 let by_item_id = existing
                     .parent
                     .as_ref()
@@ -314,14 +343,28 @@ impl McpHost for Host {
                 }
                 completed.push("child.started");
             }
+            // The workspace goes in before the first input, or the task would run in the root.
+            if let (Some(strategy), None) = (&args.workspace, &existing.workspace) {
+                if let Err(e) =
+                    crate::worktree::wiring::record_workspace(self, &existing, strategy.clone())
+                {
+                    return internal(e);
+                }
+                completed.push("workspace");
+            }
             if input.is_none() {
-                let Some(_reservation) = self.reserve_child(&caller.thread_id) else {
-                    return SurfaceResult::err(
-                        ErrorCode::ResourceExhausted,
-                        "child_budget",
-                        "this thread already runs 4 children; wait for one to finish",
-                        true,
-                    );
+                let _reservation = if existing.parent.is_some() {
+                    let Some(reservation) = self.reserve_child(&caller.thread_id) else {
+                        return SurfaceResult::err(
+                            ErrorCode::ResourceExhausted,
+                            "child_budget",
+                            "this thread already runs 4 children; wait for one to finish",
+                            true,
+                        );
+                    };
+                    Some(reservation)
+                } else {
+                    None
                 };
                 let first = NewInput {
                     from: InputSource::System,
@@ -335,10 +378,14 @@ impl McpHost for Host {
                 }
                 completed.push("first input");
             }
+            // A failed or ongoing preparation is reported as it is; a retry never starts a second
+            // one (Retry is the person's, `retry_thread`).
+            let existing = self.inner.store.card(&existing.id).unwrap_or(existing);
             let started = json!({
                 "childThreadId": existing.id,
                 "title": existing.title,
                 "link": format!("[{}](goat-thread://v1/{})", existing.title, existing.id),
+                "workspace": existing.workspace,
             });
             if args.mode != Some(StartMode::Wait) {
                 return SurfaceResult::ok(json!({
@@ -380,16 +427,22 @@ impl McpHost for Host {
                 );
             }
         }
-        let Some(reservation) = self.reserve_child(&caller.thread_id) else {
-            return SurfaceResult::err(
-                ErrorCode::ResourceExhausted,
-                "child_budget",
-                format!(
-                    "this thread already runs {} children; wait for one to finish",
-                    self.inner.opts.max_children
-                ),
-                true,
-            );
+        // A top-level thread is not one of this thread's children: it takes no child slot.
+        let reservation = if top_level {
+            None
+        } else {
+            let Some(reservation) = self.reserve_child(&caller.thread_id) else {
+                return SurfaceResult::err(
+                    ErrorCode::ResourceExhausted,
+                    "child_budget",
+                    format!(
+                        "this thread already runs {} children; wait for one to finish",
+                        self.inner.opts.max_children
+                    ),
+                    true,
+                );
+            };
+            Some(reservation)
         };
         let Some(parent) = self.inner.store.card(&caller.thread_id) else {
             return internal("caller thread missing");
@@ -409,11 +462,15 @@ impl McpHost for Host {
             self,
             child_id,
             NewThread {
-                kind: ThreadKind::Worker,
+                kind: if top_level {
+                    ThreadKind::User
+                } else {
+                    ThreadKind::Worker
+                },
                 side_chat_of: None,
                 title,
                 bot_id: parent.bot_id.clone(),
-                parent: Some(ParentRef {
+                parent: (!top_level).then(|| ParentRef {
                     thread_id: caller.thread_id.clone(),
                     by_item_id: by_item_id.clone(),
                 }),
@@ -427,7 +484,7 @@ impl McpHost for Host {
                         ..parent.engine.model_selection.clone()
                     },
                     runtime_mode: crate::core::commands::start_runtime_mode(
-                        None,
+                        args.runtime_mode.clone(),
                         Some(&parent.engine.runtime_mode),
                     ),
                     cwd: args
@@ -440,14 +497,22 @@ impl McpHost for Host {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
-        if let Err(e) = self.append(
-            &caller.thread_id,
-            vec![LogEvent::ChildStarted(ChildStarted {
-                child_thread_id: child.id.clone(),
-                task: args.task.clone(),
-                by_item_id,
-            })],
-        ) {
+        // Before the first input, so the actor prepares the folder before the task runs.
+        if let Some(strategy) = args.workspace.clone()
+            && let Err(e) = crate::worktree::wiring::record_workspace(self, &child, strategy)
+        {
+            return internal(e);
+        }
+        if !top_level
+            && let Err(e) = self.append(
+                &caller.thread_id,
+                vec![LogEvent::ChildStarted(ChildStarted {
+                    child_thread_id: child.id.clone(),
+                    task: args.task.clone(),
+                    by_item_id,
+                })],
+            )
+        {
             return internal(e);
         }
         let wait = args.mode == Some(StartMode::Wait);
@@ -469,11 +534,14 @@ impl McpHost for Host {
         }
         drop(reservation);
         drop(fenced);
+        let child = self.inner.store.card(&child.id).unwrap_or(child);
         let started = json!({
             "childThreadId": child.id,
             "title": child.title,
             "mode": if wait { "wait" } else { "async" },
             "link": format!("[{}](goat-thread://v1/{})", child.title, child.id),
+            "topLevel": top_level,
+            "workspace": child.workspace,
         });
         let Some(rx) = rx else {
             return SurfaceResult::ok(json!({

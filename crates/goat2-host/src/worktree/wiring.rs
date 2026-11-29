@@ -33,6 +33,27 @@ pub fn workspace_changed(workspace: ThreadWorkspace) -> LogEvent {
     }))
 }
 
+/// Records a new thread's workspace before its first input, so the actor prepares it before the
+/// first run (`start_thread` and MCP `thread.start`). The strategy is kept first: a card seen
+/// `preparing` without one was interrupted by a host stop.
+pub(crate) fn record_workspace(
+    host: &crate::core::Host,
+    card: &ThreadCard,
+    strategy: WorkspaceStrategy,
+) -> crate::store::StoreResult<()> {
+    let workspace =
+        super::prepare::initial_workspace(std::path::Path::new(&card.engine.cwd), &strategy);
+    if workspace.preparation.is_some() {
+        host.inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .insert(card.id.clone(), strategy);
+    }
+    host.append(&card.id, vec![workspace_changed(workspace)])?;
+    Ok(())
+}
+
 /// The preparation request for a thread's stored workspace. The strategy kept at
 /// `start_thread` is used when there is one; after a restart the card's fields stand for it.
 pub fn request(

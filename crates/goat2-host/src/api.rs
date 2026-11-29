@@ -217,6 +217,16 @@ pub struct ThreadStartArgs {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// P5-W: the new thread's folder (PRD part5/worktree, v1 `thread.start` workspace): the
+    /// root, a new worktree, or an existing one. Prepared before the task is sent.
+    #[serde(default)]
+    pub workspace: Option<goat2_contracts::WorkspaceStrategy>,
+    /// A thread of its own (no parent edge; v1 `thread.launch`) instead of this thread's child.
+    #[serde(default)]
+    pub top_level: Option<bool>,
+    /// At most the starting thread's own mode; omitted = that mode.
+    #[serde(default)]
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
 }
 
 /// `thread.send`.

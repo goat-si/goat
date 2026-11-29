@@ -128,6 +128,24 @@ pub(crate) fn start_runtime_mode(
         (None, None) => DEFAULT_RUNTIME_MODE,
     }
 }
+
+/// How much a runtime mode allows, lowest first; a mode this build does not know counts as
+/// approval-required.
+fn runtime_mode_rank(mode: &RuntimeMode) -> u8 {
+    match mode {
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => 0,
+        RuntimeMode::AutoAcceptEdits => 1,
+        RuntimeMode::Auto => 2,
+        RuntimeMode::FullAccess => 3,
+    }
+}
+
+/// Whether an agent may start a thread in `chosen`: never above the starting thread's own mode
+/// (P5-M, MCP `thread.start`), and never a mode this build does not know.
+pub(crate) fn within_runtime_ceiling(chosen: &RuntimeMode, ceiling: &RuntimeMode) -> bool {
+    !matches!(chosen, RuntimeMode::Unknown(_))
+        && runtime_mode_rank(chosen) <= runtime_mode_rank(ceiling)
+}
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
@@ -771,25 +789,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             )
             .map_err(store_error)?;
             // P5-W: the workspace is recorded before the first input, so the actor prepares it
-            // before its first run. The strategy is kept first: a card seen `preparing` without
-            // one was interrupted by a host stop.
+            // before its first run.
             if let Some(strategy) = workspace_strategy {
-                let workspace = crate::worktree::prepare::initial_workspace(
-                    std::path::Path::new(&card.engine.cwd),
-                    &strategy,
-                );
-                if workspace.preparation.is_some() {
-                    host.inner
-                        .workspace_strategies
-                        .lock()
-                        .unwrap()
-                        .insert(card.id.clone(), strategy);
-                }
-                host.append(
-                    &card.id,
-                    vec![crate::worktree::wiring::workspace_changed(workspace)],
-                )
-                .map_err(store_error)?;
+                crate::worktree::wiring::record_workspace(host, &card, strategy)
+                    .map_err(store_error)?;
             }
             if let Some(parent) = &parent_ref {
                 host.append(
