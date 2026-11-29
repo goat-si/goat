@@ -588,8 +588,9 @@ impl Actor {
             return;
         }
         self.tui_wait_armed = true;
-        // A weak sender: the waiter must not keep the actor (and through it the host and its
-        // store lock) alive for up to [TUI_RECHECK] after the host shuts down.
+        // The waiter holds only a weak mailbox sender, never the actor or the host. The actor
+        // keeps its own strong sender, so this does not decide when the actor ends (shutdown
+        // aborts it); once the actor is dropped the upgrade fails and the waiter just ends.
         let tx = self.tx.downgrade();
         tokio::spawn(async move {
             let finished = async {

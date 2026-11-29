@@ -67,3 +67,17 @@ it("keeps a side chat archived on its own in the same millisecond as its main th
   expect(host.world.threads[cascaded]!.card.archivedAt).toBeNull();
   expect(host.world.threads[alone]!.card.archivedAt).toBe("2026-11-29T07:00:00.000Z");
 });
+
+it("gives a cascade a nanosecond stamp even when the clock's stamp has no milliseconds", async () => {
+  const { host, command } = await setup(() => "2026-11-29T07:00:00Z");
+  const mainId = "t-copy";
+  const cascaded = (await command({ type: "start_thread", kind: "user", sideChatOf: mainId })).value!.threadId!;
+  const alone = (await command({ type: "start_thread", kind: "user", sideChatOf: mainId })).value!.threadId!;
+  await command({ type: "archive_thread", threadId: alone, archived: true });
+  await command({ type: "archive_thread", threadId: mainId, archived: true });
+  expect(host.world.threads[mainId]!.card.archivedAt).toBe("2026-11-29T07:00:00.000000000Z");
+  expect(host.world.threads[cascaded]!.card.archivedAt).toBe("2026-11-29T07:00:00.000000000Z");
+  await command({ type: "archive_thread", threadId: mainId, archived: false });
+  expect(host.world.threads[cascaded]!.card.archivedAt).toBeNull();
+  expect(host.world.threads[alone]!.card.archivedAt).toBe("2026-11-29T07:00:00Z");
+});

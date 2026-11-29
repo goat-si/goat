@@ -156,6 +156,30 @@ test("/side q asks in a new tab (Side 3) and nothing reaches the main timeline; 
   await expectNoForkText(page);
 });
 
+test("/side q is asked once even when another thread is shown before its side chat arrives", async ({ page }) => {
+  await openThread(page);
+  await page.evaluate(() => { (window as SideChatTestWindow).__goat2Fake!.opts.latency = 800; });
+  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  await mainInput.fill("/side asked while away");
+  await mainInput.press("Enter");
+  await expect(mainInput).toHaveValue("");
+  // Leave before the host answers: the new Side 1 tab opens on t-copy's panel, which is not on screen.
+  await page.locator('[data-sidebar-row="goat2-local:t-billing"]').click();
+  await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible();
+  expect(await sendInputs(page)).toEqual([]);
+  await expect.poll(async () => (await sideChats(page, "t-copy")).length).toBe(1);
+  const side1 = (await sideChats(page, "t-copy"))[0]!;
+  const asked = async () => (await sendInputs(page)).filter((input) => input.text === "asked while away");
+  await expect.poll(asked, { timeout: 5_000 }).toEqual([{ threadId: side1.id, text: "asked while away", mode: "steer" }]);
+  expect(await page.locator(panel).count()).toBe(0);
+
+  // Coming back shows the question in Side 1 and does not ask it again.
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  await expect(tab(page, "Side 1")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(panel + " [data-timeline]")).toContainText("asked while away");
+  expect(await asked()).toHaveLength(1);
+});
+
 test("closing Side 1 archives it (asking first, Don't ask again), Side 2 keeps its name and the next one is Side 3", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -271,7 +295,8 @@ test("side chats made by another client get tabs in number order", async ({ page
   await expect.poll(async () => (await sideChats(page, "t-copy")).length).toBe(2);
   await page.getByRole("button", { name: "Toggle side chat" }).click();
   await expect(page.locator(panel)).toBeVisible();
-  expect(await tabNames(page)).toEqual(["Side 1", "Side 3"]);
+  // The second side chat's tab can land a render after the panel shows.
+  await expect.poll(() => tabNames(page)).toEqual(["Side 1", "Side 3"]);
   await newSideChat(page, "Side 4");
 });
 

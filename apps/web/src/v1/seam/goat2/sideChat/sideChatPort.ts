@@ -22,6 +22,7 @@ import { create } from "zustand";
 import { useStore } from "zustand";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
+import { followUpModeOf } from "../../../../host/followUpMode.ts";
 import { formatShortcutLabel, resolveShortcutCommand, shortcutLabelForCommand } from "../../../keybindings";
 import { getKeyboardLayoutMap } from "../../../keyboardLayout";
 import { isTerminalFocused } from "../../../lib/terminalFocus";
@@ -56,7 +57,9 @@ type Cards = Readonly<Record<string, ThreadCard>>;
 const refOf = (threadId: string): ScopedThreadRef => rightPanelThreadRef(threadId);
 const sideKey = (threadId: string) => scopedThreadKey(refOf(threadId));
 
-// Side chats this client archived by closing their tab, until their card says so (closing never waits for the card).
+// Side chats this client archived by closing their tab, until their card says so (closing never waits for the card). An
+// id is added only while its card still looks live and dropped by the first pass that sees the card archived, so the
+// order of the archive reply and the archived card does not matter.
 const retired = new Set<string>();
 
 function sideChatShells(cards: Cards, parentId: string): EnvironmentThreadShell[] {
@@ -91,7 +94,10 @@ export function newSideChat(client: Client, parentId: string, options: { readonl
     const created = await client.command({ type: "start_thread", kind: "user", title, sideChatOf: parentId });
     const threadId = created.ok ? created.value?.threadId : undefined;
     if (!threadId) return { ok: false, message: created.error?.message ?? "Could not start the side chat." };
-    if (options.prompt) useSideChatStore.getState().setPendingPrompt(sideKey(threadId), options.prompt);
+    if (options.prompt) {
+      asking.add(threadId);
+      useSideChatStore.getState().setPendingPrompt(sideKey(threadId), options.prompt);
+    }
     if (options.focus) focusRequests.add(threadId);
     useRightPanelStore.getState().openSideChat(refOf(parentId), { threadId, title });
     return { ok: true, threadId };
@@ -141,7 +147,8 @@ function retire(client: Client, parentId: string, threadIds: readonly string[]):
         useSideChatClose.setState({ error: { parentId, message: result.error?.message ?? "Could not close the side chat." } });
         return;
       }
-      retired.add(threadId);
+      // An archived card that came before this reply already took the side chat out of the live list.
+      if (client.getSnapshot().state.cards[threadId]?.archivedAt == null) retired.add(threadId);
       clearSideChatDrafts([threadId]);
       useRightPanelStore.getState().closeSurface(refOf(parentId), sideChatSurfaceId(threadId));
     });
@@ -189,15 +196,44 @@ export function takeComposerFocus(threadId: string): boolean {
   return focusRequests.delete(threadId);
 }
 
+// Side chats started with a "/side" question that is not asked yet (the question waits in v1 sideChatStore pendingPrompts
+// under the side thread's key).
+const asking = new Set<string>();
+
+/**
+ * Asks each waiting "/side" question once its side chat's card is here, under the side thread's follow-up rule
+ * (host/followUpMode.ts). Runs on any client or store change, so it does not wait for the side chat's tab to be on
+ * screen (only the active tab of the shown thread is mounted).
+ */
+function askWaitingQuestions(client: Pick<HostClient, "getSnapshot" | "sendMessage">): void {
+  if (asking.size === 0) return;
+  const { cards } = client.getSnapshot().state;
+  for (const threadId of [...asking]) {
+    const card = cards[threadId];
+    if (!card) continue;
+    asking.delete(threadId);
+    const prompt = useSideChatStore.getState().takePendingPrompt(sideKey(threadId));
+    if (prompt !== null) client.sendMessage({ threadId }, prompt, followUpModeOf(card));
+  }
+}
+
 /**
  * The main thread's side chats for its view (ThreadMode): keeps one tab per live side chat (reload brings the live
  * ones back with the same names; archived ones lose their tab, archiving the main thread archives them all), and binds
- * the actions to the host client. A refused start or close is the notice, until dismissed.
+ * the actions to the host client, and asks "/side" questions as their side chats arrive, for any main thread. A refused
+ * start or close is the notice, until dismissed.
  */
 export function useSideChats(parentId: string | null, cards: Cards) {
   const client = useClient();
   useEffect(() => {
     boundClient = client;
+  }, [client]);
+  useEffect(() => {
+    const ask = () => askWaitingQuestions(client);
+    ask();
+    const offClient = client.subscribe(ask);
+    const offStore = useSideChatStore.subscribe(ask);
+    return () => { offClient(); offStore(); };
   }, [client]);
   // Only side chat cards matter: a key of their ids, titles and live state, so other card frames do nothing here.
   const key = useMemo(() => {
