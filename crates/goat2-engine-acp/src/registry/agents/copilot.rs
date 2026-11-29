@@ -425,7 +425,7 @@ pub fn extract_copilot_subagent(tool: &ToolState) -> Option<SubagentUpdate> {
             .get("model")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        status,
+        status: status.clone(),
         result: if status != TurnItemStatus::Running {
             output.map(str::to_owned)
         } else {

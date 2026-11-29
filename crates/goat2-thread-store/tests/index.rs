@@ -209,7 +209,7 @@ fn a_clean_start_opens_no_logs_and_a_crash_opens_only_dirty_or_active_ones() {
     let mut settled: Vec<_> = report
         .settled
         .iter()
-        .map(|s| (s.thread_id.clone(), s.outcome))
+        .map(|s| (s.thread_id.clone(), s.outcome.clone()))
         .collect();
     settled.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(

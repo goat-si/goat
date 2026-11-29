@@ -279,7 +279,7 @@ fn fenced_refusal() -> Refusal {
 fn input_mode_for(mode: FollowUpMode) -> InputMode {
     match mode {
         FollowUpMode::Steer => InputMode::Steer,
-        FollowUpMode::Followup => InputMode::Followup,
+        FollowUpMode::Followup | FollowUpMode::Unknown(_) => InputMode::Followup,
         FollowUpMode::Collect => InputMode::Collect,
     }
 }
@@ -503,7 +503,7 @@ impl Actor {
         let accepted = InputAccepted {
             input_id: input_id.clone(),
             from: input.from.clone(),
-            mode,
+            mode: mode.clone(),
             text: input.text.clone(),
             attachments: input.attachments.clone(),
             client_request_id: input.client_request_id,
@@ -515,7 +515,7 @@ impl Actor {
         let queued = QueuedInput {
             input_id: input_id.clone(),
             text: input.text,
-            mode,
+            mode: mode.clone(),
             source: input.from.clone(),
             attachments: input.attachments,
         };
@@ -535,7 +535,7 @@ impl Actor {
                 self.not_before = Some(Instant::now() + self.host.inner.opts.collect_window);
                 self.arm_tick();
             }
-            InputMode::Followup => {}
+            InputMode::Followup | InputMode::Unknown(_) => {}
         }
         if matches!(input.from, InputSource::Child { .. }) && matches!(self.phase, Phase::Idle) {
             let until = Instant::now() + self.host.inner.opts.child_coalesce;
@@ -561,7 +561,7 @@ impl Actor {
         let Some(session) = self.session.as_ref().map(|s| s.session.clone()) else {
             return Ok(None);
         };
-        let delivered = |outcome| {
+        let delivered = |outcome: DeliveryOutcome| {
             LogEvent::InputDelivered(InputDelivered {
                 input_id: q.input_id.clone(),
                 run_id: run_id.clone(),
@@ -593,7 +593,7 @@ impl Actor {
             SteerResult::Unknown { .. } => {
                 // Maybe delivered: held for a person to resend or drop, never re-sent by itself.
                 let request_id = crate::store::resend_request_id(&run_id);
-                let mut events = vec![delivered(DeliveryOutcome::Unknown)];
+                let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
                         request_id,
@@ -1140,7 +1140,7 @@ impl Actor {
             runtime_mode: card.engine.runtime_mode,
         };
         let inputs: Vec<EngineInput> = batch.iter().map(to_engine).collect();
-        let delivered = |outcome| {
+        let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
                 .map(|id| {
@@ -1148,7 +1148,7 @@ impl Actor {
                         input_id: id.clone(),
                         run_id: run_id.clone(),
                         delivered_as: DeliveredAs::Turn,
-                        outcome,
+                        outcome: outcome.clone(),
                     })
                 })
                 .collect::<Vec<_>>()
@@ -1254,7 +1254,8 @@ impl Actor {
                     usage: None,
                     steered: Vec::new(),
                 });
-                self.finish_run(RunOutcome::Unknown, Some(reason)).await;
+                self.finish_run(RunOutcome::KnownUnknown, Some(reason))
+                    .await;
                 // A continuation is never resent: a resend would go out as a fresh prompt (the
                 // engine's key is spent). Its resend request is dropped at once.
                 if let Some(run_id) = dropped_continuation {
@@ -1304,7 +1305,7 @@ impl Actor {
                 // A subagent's finished item ends its hold on its turn and on the engine, also
                 // when the item itself cannot be filed.
                 if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
-                    && is_terminal(item.status)
+                    && is_terminal(item.status.clone())
                     && self.live_subagents.remove(subagent_id).is_some()
                     && matches!(self.phase, Phase::Idle)
                     // The others (if any) only wait for their items: the idle check runs again.
@@ -1859,11 +1860,11 @@ impl Actor {
         events.extend(self.close_signins(&run.signins, "the run ended"));
         events.push(LogEvent::RunFinished(RunFinished {
             run_id: run.run_id.clone(),
-            outcome,
+            outcome: outcome.clone(),
             reason,
             token_usage: run.usage.clone(),
         }));
-        if outcome == RunOutcome::Unknown {
+        if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
                 request_id: crate::store::resend_request_id(&run.run_id),
                 run_id: Some(run.run_id.clone()),
@@ -1885,7 +1886,7 @@ impl Actor {
         drop(fenced);
         if matches!(
             outcome,
-            RunOutcome::Interrupted | RunOutcome::Failed | RunOutcome::Unknown
+            RunOutcome::Interrupted | RunOutcome::Failed | RunOutcome::KnownUnknown
         ) {
             self.stop_wait_children(&run.run_id);
         }
@@ -1897,7 +1898,7 @@ impl Actor {
             RunOutcome::Completed => ChildResultStatus::Completed,
             RunOutcome::Failed => ChildResultStatus::Failed,
             RunOutcome::Interrupted => ChildResultStatus::Interrupted,
-            RunOutcome::Unknown => ChildResultStatus::Unknown,
+            RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => ChildResultStatus::KnownUnknown,
         };
         self.after_run(Some(run_id), status).await;
         self.arm_idle();
@@ -1960,7 +1961,7 @@ impl Actor {
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),
             child_run_id: outcome.child_run_id.clone(),
-            status: outcome.status,
+            status: outcome.status.clone(),
             summary: outcome.summary.clone(),
             child_cursor: outcome.cursor.clone(),
         };
@@ -2048,7 +2049,7 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
-        let allowed = match request.kind {
+        let allowed = match &request.kind {
             RequestKind::Resend => {
                 matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
             }
@@ -2071,6 +2072,7 @@ impl Actor {
                     | RequestOutcome::Cancel
                     | RequestOutcome::Decline
             ),
+            RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
             RequestKind::Question => {
                 matches!(
                     r.outcome,
@@ -2158,7 +2160,7 @@ impl Actor {
                 .answer_request(
                     key,
                     RequestAnswer {
-                        outcome: r.outcome,
+                        outcome: r.outcome.clone(),
                         text: r.text.clone(),
                         answers: r.answers.clone(),
                     },
@@ -2187,7 +2189,7 @@ impl Actor {
         }
         self.write(vec![LogEvent::RequestResolved(RequestResolved {
             request_id: r.request_id.clone(),
-            outcome: r.outcome,
+            outcome: r.outcome.clone(),
             option_id: r.option_id.clone(),
             text: r.text.clone(),
             answers: r.answers.clone(),
@@ -2496,7 +2498,7 @@ fn is_terminal(status: goat2_contracts::TurnItemStatus) -> bool {
 
 /// The parent's wake input for a child result. The clientRequestId names (child, child run).
 pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput {
-    let status = serde_json::to_value(outcome.status)
+    let status = serde_json::to_value(&outcome.status)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
@@ -2531,7 +2533,7 @@ fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     let Some(head) = pending.first() else {
         return Vec::new();
     };
-    let same: fn(&QueuedInput, &QueuedInput) -> bool = match (&head.source, head.mode) {
+    let same: fn(&QueuedInput, &QueuedInput) -> bool = match (&head.source, &head.mode) {
         (InputSource::Child { .. }, _) => |_, q| matches!(q.source, InputSource::Child { .. }),
         (_, InputMode::Collect) => |_, q| q.mode == InputMode::Collect,
         _ => return vec![head.clone()],

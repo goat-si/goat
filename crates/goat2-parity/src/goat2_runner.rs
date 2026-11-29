@@ -224,7 +224,7 @@ pub mod drive {
                     }
                     if let Some(run) = self.runs.iter_mut().find(|(id, _)| id == e.run_id.as_str())
                     {
-                        run.1 = Some(e.outcome);
+                        run.1 = Some(e.outcome.clone());
                     }
                 }
                 _ => {}

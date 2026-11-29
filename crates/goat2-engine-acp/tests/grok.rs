@@ -55,7 +55,7 @@ async fn start_with(
         engine: EngineConfig {
             provider_instance_id: "grok".into(),
             model_selection: selection.clone(),
-            runtime_mode: mode,
+            runtime_mode: mode.clone(),
             cwd: dir.path().to_string_lossy().into_owned(),
         },
         resume: None,
@@ -344,7 +344,7 @@ fn subagent_items(events: &[EngineEvent]) -> Vec<(TurnItemStatus, String, Option
         .into_iter()
         .filter_map(|item| match &item.body {
             TurnItemBody::Subagent { prompt, result, .. } => {
-                Some((item.status, prompt.clone(), result.clone()))
+                Some((item.status.clone(), prompt.clone(), result.clone()))
             }
             _ => None,
         })
@@ -369,7 +369,7 @@ async fn spawn_ack_and_hydration_finish_the_subagent() {
             } => {
                 assert_eq!(subagent_id, "spawn-1");
                 assert_eq!(title.as_deref(), Some("File counter"));
-                Some(*status)
+                Some(status.clone())
             }
             _ => None,
         })

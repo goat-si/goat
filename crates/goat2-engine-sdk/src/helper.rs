@@ -195,7 +195,7 @@ impl HelperFactory {
             "cwd": spec.engine.cwd,
             "resume": resume,
             "modelSelection": spec.engine.model_selection,
-            "runtimeMode": spec.engine.runtime_mode,
+            "runtimeMode": safe_runtime_mode(&spec.engine.runtime_mode),
             "mcp": { "url": spec.mcp.url, "bearerToken": spec.mcp.bearer_token },
             "instructions": instructions,
             "launch": launch,
@@ -461,6 +461,26 @@ impl HelperSession {
 
 /// Inputs as the helper reads them: each attachment gains `path` (absolute, or null when the
 /// file cannot be found).
+fn safe_runtime_mode(mode: &goat2_contracts::RuntimeMode) -> &goat2_contracts::RuntimeMode {
+    match mode {
+        goat2_contracts::RuntimeMode::Unknown(_) => &goat2_contracts::RuntimeMode::ApprovalRequired,
+        mode => mode,
+    }
+}
+
+fn unsupported_attachment(inputs: &[EngineInput]) -> Option<String> {
+    inputs
+        .iter()
+        .flat_map(|input| &input.attachments)
+        .find_map(|attachment| {
+            if let goat2_contracts::ChatAttachmentType::Unknown(kind) = &attachment.kind {
+                Some(format!("Unsupported attachment type: {kind}"))
+            } else {
+                None
+            }
+        })
+}
+
 fn inputs_json(
     inputs: &[EngineInput],
     thread: &ThreadId,
@@ -497,7 +517,7 @@ fn inputs_json(
 fn settings_json(settings: &TurnSettings) -> Value {
     json!({
         "modelSelection": settings.model_selection,
-        "runtimeMode": settings.runtime_mode,
+        "runtimeMode": safe_runtime_mode(&settings.runtime_mode),
     })
 }
 
@@ -580,6 +600,9 @@ impl EngineSession for HelperSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
+        if let Some(reason) = unsupported_attachment(&inputs) {
+            return TurnStartResult::Declined { reason };
+        }
         let params = json!({ "inputs": inputs_json(&inputs, &self.thread_id, self.attachments.as_ref()), "settings": settings_json(settings) });
         turn_start_result(self.client.call("turn.start", params, CALL_TIMEOUT).await)
     }
@@ -591,6 +614,9 @@ impl EngineSession for HelperSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
+        if let Some(reason) = unsupported_attachment(&inputs) {
+            return TurnStartResult::Declined { reason };
+        }
         let params = json!({ "key": key, "inputs": inputs_json(&inputs, &self.thread_id, self.attachments.as_ref()), "settings": settings_json(settings) });
         turn_start_result(
             self.client
@@ -600,6 +626,9 @@ impl EngineSession for HelperSession {
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
+        if let Some(reason) = unsupported_attachment(&inputs) {
+            return SteerResult::Declined { reason };
+        }
         let params = json!({ "turnId": turn_id, "inputs": inputs_json(&inputs, &self.thread_id, self.attachments.as_ref()) });
         // Recorded before the request goes out: the reader hands the reply to this call and the
         // next events (an exited right behind it) to the translator at the same time, so a steer

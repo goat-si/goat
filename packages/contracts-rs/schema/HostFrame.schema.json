@@ -159,13 +159,19 @@
       "type": "object"
     },
     "Actor": {
-      "description": "v1 `OrchestrationV2Actor`.",
-      "enum": [
-        "user",
-        "agent",
-        "system"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "AgentSurfaceErrorCode": {
       "description": "Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in\n[CommandError::reason].",
@@ -223,15 +229,21 @@
       "type": "object"
     },
     "ApprovalDecision": {
-      "description": "v1 `ProviderApprovalDecision`.",
-      "enum": [
-        "accept",
-        "acceptForSession",
-        "acceptAlways",
-        "decline",
-        "cancel"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "accept",
+            "acceptForSession",
+            "acceptAlways",
+            "decline",
+            "cancel"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ApprovalOption": {
       "description": "v1 `ProviderApprovalOption`.",
@@ -256,20 +268,32 @@
       "type": "object"
     },
     "AssistantDelivery": {
-      "description": "v1 assistant `delivery: \"async\"`: sent mid-turn, apart from the turn's answer.",
-      "enum": [
-        "async"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "async"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "AssistantMessagePhase": {
-      "description": "v1 `AssistantMessagePhase`.",
-      "enum": [
-        "commentary",
-        "partial_answer",
-        "final_answer"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "commentary",
+            "partial_answer",
+            "final_answer"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
@@ -497,12 +521,18 @@
       "type": "object"
     },
     "ChatAttachmentType": {
-      "description": "v1 `ChatAttachment` kinds Part 1 accepts.",
-      "enum": [
-        "image",
-        "file"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "Checkpoint": {
       "description": "`checkpoint`: card and fold as of this line, written at the end of every run.\nReplay after a reset starts from the latest checkpoint.",
@@ -608,20 +638,18 @@
       "type": "object"
     },
     "ChildResultStatus": {
-      "description": "Result status carried to the parent.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "completed",
             "failed",
             "interrupted",
-            "unknown"
+            "unknown",
+            "interrupted_by_restart"
           ],
           "type": "string"
         },
         {
-          "const": "interrupted_by_restart",
-          "description": "The host restarted while the child ran.",
           "type": "string"
         }
       ]
@@ -945,15 +973,21 @@
       "type": "object"
     },
     "CreationSource": {
-      "description": "v1 `OrchestrationV2CreationSource`.",
-      "enum": [
-        "web",
-        "mobile",
-        "mcp",
-        "provider",
-        "server"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "web",
+            "mobile",
+            "mcp",
+            "provider",
+            "server"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "CredentialOwner": {
       "description": "v1 `ProviderAuthState.credentialOwner`.",
@@ -985,42 +1019,31 @@
       "type": "object"
     },
     "DeliveredAs": {
-      "description": "How an input was handed to the engine.",
-      "oneOf": [
+      "anyOf": [
         {
-          "const": "steer",
-          "description": "Into the running turn (Codex `turn/steer`).",
+          "enum": [
+            "steer",
+            "turn"
+          ],
           "type": "string"
         },
         {
-          "const": "turn",
-          "description": "As a new turn (Codex `turn/start`).",
           "type": "string"
         }
       ]
     },
     "DeliveryOutcome": {
-      "description": "What the engine answered for a delivery.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
-            "accepted"
+            "accepted",
+            "declined",
+            "unknown",
+            "refused"
           ],
           "type": "string"
         },
         {
-          "const": "declined",
-          "description": "A declined steer stays queued and is later delivered as a turn with the same inputId.",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "description": "No answer (transport failure, restart).",
-          "type": "string"
-        },
-        {
-          "const": "refused",
-          "description": "Refused because GOAT never owned the native turn. Fails closed: the input leaves the queue\nand is never retried.",
           "type": "string"
         }
       ]
@@ -1184,7 +1207,7 @@
       "type": "object"
     },
     "Fold": {
-      "description": "Fold state beyond the card: what a reader (or the store after a crash) needs to continue\nfolding from a checkpoint without reading earlier lines.\n\nFold rules (lane A store): `input.accepted` queues; `input.delivered` accepted leaves the\nqueue, declined stays queued and leaves `activeRunInputIds`, unknown moves into the active\nrun's hold. At `run.finished`, run inputs still queued are delivered if\n`activeRunReachedEngine`, held if the outcome is `unknown`, else stay queued; an `unknown`\noutcome opens request `resend:<runId>` (kind `resend`) holding them.\n\nSteers: `input.delivered {as: steer, outcome: accepted}` moves the input from\n`queuedInputs` to `steeredInputs`. A later `{as: steer, outcome: declined}` for an input in\n`steeredInputs` (the engine dropped an accepted steer, `EngineEvent::SteerUpdated` Cancelled)\nmoves it back to the END of `queuedInputs` with mode `followup`, same inputId, text, source\nand attachments (v1 re-dispatches through the normal queue). A declined steer still queued is\nunchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as\nthe turn ends still requeues.",
+      "description": "Fold state beyond the card: what a reader (or the store after a crash) needs to continue\nfolding from a checkpoint without reading earlier lines.\n\nFold rules (lane A store): `input.accepted` queues; `input.delivered` accepted leaves the\nqueue, declined stays queued and leaves `activeRunInputIds`, unknown moves into the active\nrun's hold. At `run.finished`, run inputs still queued are delivered if\n`activeRunReachedEngine`, held if the outcome is `unknown`, else stay queued; an `unknown`\noutcome opens request `resend:<runId>` (kind `resend`) holding them.\n\nSteers: `input.delivered {as: steer, outcome: accepted}` moves the input from\n`queuedInputs` to `steeredInputs`. A later `{as: steer, outcome: declined}` for an input in\n`steeredInputs` (the engine dropped an accepted steer, `EngineEvent::SteerUpdated` Cancelled)\nmoves it back to the END of `queuedInputs` with mode `followup`, same inputId, text, source\nand attachments (v1 re-dispatches through the normal queue). A declined steer still queued is\nunchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as\nthe turn ends still requeues.\n\nSteer send boundary: `input.steering` (the input must be queued and `runId` the active run)\nmoves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,\n`input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`\nputs it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,\n`unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the\nstore's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,\nopening that request if needed: a host that dies between `input.steering` and the engine's\nanswer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending\nthe card status follows the usual precedence (`running` unless a request is open); the input\nis in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as\nsending.",
       "properties": {
         "activeRunId": {
           "anyOf": [
@@ -1233,6 +1256,13 @@
           "description": "Requests still open (including `resend`), so the inbox renders without earlier lines.",
           "items": {
             "$ref": "#/$defs/RequestOpened"
+          },
+          "type": "array"
+        },
+        "pendingSteers": {
+          "description": "Steers between their `input.steering` and the engine's answer (see the send-boundary rules\nabove). Omitted when empty; checkpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/QueuedInput"
           },
           "type": "array"
         },
@@ -1299,21 +1329,16 @@
       "type": "object"
     },
     "FollowUpMode": {
-      "description": "How a message sent while a run is active is handled by default.",
-      "oneOf": [
+      "anyOf": [
         {
-          "const": "steer",
-          "description": "Mix into the current run at the next tool/model boundary (human and worker threads).",
+          "enum": [
+            "steer",
+            "followup",
+            "collect"
+          ],
           "type": "string"
         },
         {
-          "const": "followup",
-          "description": "Start a new run after the current one, one by one (bot threads).",
-          "type": "string"
-        },
-        {
-          "const": "collect",
-          "description": "Merge inputs that arrive within [crate::limits::COLLECT_WINDOW_MS] into the next run.",
           "type": "string"
         }
       ]
@@ -1495,19 +1520,17 @@
       "type": "string"
     },
     "InputMode": {
-      "description": "How an input is admitted while a run may be active.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "steer",
             "followup",
-            "collect"
+            "collect",
+            "interrupt"
           ],
           "type": "string"
         },
         {
-          "const": "interrupt",
-          "description": "Only from the explicit \"stop and send\" button.",
           "type": "string"
         }
       ]
@@ -1557,6 +1580,23 @@
           "type": "object"
         }
       ]
+    },
+    "InputSteering": {
+      "description": "`input.steering`: a steer's send boundary, written to disk before the host calls\n`session.steer` with this queued input (as `run.started` is before a turn start). The input\nmoves from `Fold.queuedInputs` to `Fold.pendingSteers` until `input.delivered {as: steer}`\nsettles it; a run that ends first (including restart settlement) holds it for resend or drop,\nso a crash in the send window never leads to a second automatic delivery. GOAT 2-only (v1 has\nno durable steer boundary).",
+      "properties": {
+        "inputId": {
+          "$ref": "#/$defs/InputId"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The active run the steer goes into."
+        }
+      },
+      "required": [
+        "inputId",
+        "runId"
+      ],
+      "type": "object"
     },
     "ItemCompleted": {
       "description": "`item.completed`: a finished item. User messages and final assistant text are copied;\ntool calls keep name, summary and engine locator only.",
@@ -1660,6 +1700,19 @@
           "properties": {
             "type": {
               "const": "input.delivered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/InputSteering",
+          "properties": {
+            "type": {
+              "const": "input.steering",
               "type": "string"
             }
           },
@@ -1939,13 +1992,19 @@
       "type": "object"
     },
     "NativeRefStrength": {
-      "description": "v1 `OrchestrationV2NativeRefStrength`.",
-      "enum": [
-        "strong",
-        "weak",
-        "none"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "strong",
+            "weak",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "NeedsYou": {
       "description": "The open human request summarised on the card.",
@@ -1965,28 +2024,47 @@
       "type": "object"
     },
     "NoticeSeverity": {
-      "description": "v1 `OrchestrationV2NoticeSeverity`.",
-      "enum": [
-        "info",
-        "warning"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "info",
+            "warning"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "NotificationSource": {
-      "enum": [
-        "session",
-        "fallback",
-        "fixed"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "session",
+            "fallback",
+            "fixed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "NotifyKind": {
-      "description": "`user.notified` kind (MCP `send_to_user`).",
-      "enum": [
-        "ack",
-        "result"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "ack",
+            "result"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ParentRef": {
       "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).",
@@ -2045,13 +2123,19 @@
       "type": "object"
     },
     "PlanStepStatus": {
-      "description": "v1 `OrchestrationV2PlanStep` status.",
-      "enum": [
-        "pending",
-        "running",
-        "completed"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "running",
+            "completed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "PlanningCapabilities": {
       "description": "v1 `OrchestrationV2PlanningCapabilities`.",
@@ -2474,16 +2558,22 @@
       "type": "object"
     },
     "ProviderFailureClass": {
-      "description": "v1 `OrchestrationV2ProviderFailureClass`.",
-      "enum": [
-        "usage_limit",
-        "provider_error",
-        "transport_error",
-        "permission_error",
-        "validation_error",
-        "unknown"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "usage_limit",
+            "provider_error",
+            "transport_error",
+            "permission_error",
+            "validation_error",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderInstallPhase": {
       "description": "v1 `ProviderInstallState.phase`.",
@@ -2817,15 +2907,21 @@
       "type": "object"
     },
     "ProviderRequestKind": {
-      "description": "v1 `ProviderRequestKind`.",
-      "enum": [
-        "command",
-        "file-read",
-        "file-change",
-        "mcp-elicitation",
-        "permission"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "command",
+            "file-read",
+            "file-change",
+            "mcp-elicitation",
+            "permission"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderRetry": {
       "description": "v1 `OrchestrationV2ProviderRetry`.",
@@ -2919,24 +3015,18 @@
       "type": "string"
     },
     "RequestKind": {
-      "description": "What kind of human step a request needs.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "approval",
             "question",
-            "signin"
+            "signin",
+            "resend",
+            "decision"
           ],
           "type": "string"
         },
         {
-          "const": "resend",
-          "description": "A run settled as `unknown` waits for a person to choose resend or drop.",
-          "type": "string"
-        },
-        {
-          "const": "decision",
-          "description": "A choice among options (v1 `goat_decision_request`). Silence never approves.",
           "type": "string"
         }
       ]
@@ -3020,36 +3110,22 @@
       "type": "object"
     },
     "RequestOutcome": {
-      "description": "How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals\n(`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "accept",
             "acceptForSession",
             "acceptAlways",
             "decline",
-            "answered"
+            "cancel",
+            "answered",
+            "decided",
+            "resend",
+            "dropped"
           ],
           "type": "string"
         },
         {
-          "const": "cancel",
-          "description": "Approval cancelled, or a question/decision withdrawn.",
-          "type": "string"
-        },
-        {
-          "const": "decided",
-          "description": "`decision` request: the person picked `optionId`.",
-          "type": "string"
-        },
-        {
-          "const": "resend",
-          "description": "`resend` request: send the unknown run again.",
-          "type": "string"
-        },
-        {
-          "const": "dropped",
-          "description": "`resend` request: drop the unknown run.",
           "type": "string"
         }
       ]
@@ -3171,23 +3247,17 @@
       "type": "string"
     },
     "RunOutcome": {
-      "description": "How a run ended.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
+            "completed",
             "failed",
-            "interrupted"
+            "interrupted",
+            "unknown"
           ],
           "type": "string"
         },
         {
-          "const": "completed",
-          "description": "v1 run status `completed`.",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "description": "Sent but not known to have reached the engine. Never re-sent automatically.",
           "type": "string"
         }
       ]
@@ -3230,14 +3300,20 @@
       "type": "object"
     },
     "RuntimeMode": {
-      "description": "v1 `RuntimeMode` (`providerPolicy.ts`).",
-      "enum": [
-        "approval-required",
-        "auto-accept-edits",
-        "auto",
-        "full-access"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "RuntimePolicyCapabilities": {
       "description": "v1 `OrchestrationV2RuntimePolicyCapabilities`.",
@@ -3641,12 +3717,18 @@
       "type": "object"
     },
     "SubagentOrigin": {
-      "description": "v1 subagent `origin`.",
-      "enum": [
-        "provider_native",
-        "app_owned"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "provider_native",
+            "app_owned"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "TerminalStatusQuality": {
       "description": "v1 turn `terminalStatusQuality`.",
@@ -3982,35 +4064,36 @@
       "type": "string"
     },
     "ThreadKind": {
-      "description": "Who created the thread.",
-      "oneOf": [
+      "anyOf": [
         {
-          "const": "bot",
-          "description": "One per bot, forever.",
+          "enum": [
+            "bot",
+            "worker",
+            "user"
+          ],
           "type": "string"
         },
         {
-          "const": "worker",
-          "description": "Started by a parent thread through MCP `thread.start`.",
-          "type": "string"
-        },
-        {
-          "const": "user",
-          "description": "Started by a person.",
           "type": "string"
         }
       ]
     },
     "ThreadStatus": {
-      "description": "Card status shown in lists and the inbox.",
-      "enum": [
-        "idle",
-        "queued",
-        "running",
-        "needs_you",
-        "failed"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "queued",
+            "running",
+            "needs_you",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ThreadTokenUsageSnapshot": {
       "properties": {
@@ -4955,18 +5038,24 @@
       "type": "object"
     },
     "TurnItemStatus": {
-      "description": "v1 `OrchestrationV2TurnItemStatus`.",
-      "enum": [
-        "idle",
-        "pending",
-        "running",
-        "waiting",
-        "completed",
-        "failed",
-        "cancelled",
-        "interrupted"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "pending",
+            "running",
+            "waiting",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "UserInputOption": {
       "description": "v1 `OrchestrationV2UserInputQuestion` option.",
@@ -5048,14 +5137,20 @@
       "type": "object"
     },
     "UserMessageInputIntent": {
-      "description": "v1 `OrchestrationV2UserMessageInputIntent`.",
-      "enum": [
-        "turn_start",
-        "queued_turn",
-        "steer",
-        "promoted_queued_to_steer"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "turn_start",
+            "queued_turn",
+            "steer",
+            "promoted_queued_to_steer"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "UserNotified": {
       "description": "`user.notified`.",

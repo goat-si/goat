@@ -1100,7 +1100,7 @@ impl Inner {
             self.emit(EngineEvent::SubagentUpdate {
                 turn_id: Some(subagent.turn_id.clone()),
                 subagent_id: tool_use_id.clone(),
-                status,
+                status: status.clone(),
                 title: None,
                 progress: None,
             });
@@ -1110,7 +1110,7 @@ impl Inner {
                 &subagent.turn_id,
                 &tool_use_id,
                 Some(&tool_use_id),
-                status,
+                status.clone(),
                 body,
             );
             self.complete(&mut state, &subagent.turn_id, item, Some(&tool_use_id));
@@ -1828,7 +1828,7 @@ impl Inner {
         self.emit(EngineEvent::SubagentUpdate {
             turn_id: turn_id.clone(),
             subagent_id: tool_use_id.clone(),
-            status,
+            status: status.clone(),
             title: if subtype == "task_started" {
                 description
             } else {
@@ -2276,7 +2276,7 @@ impl Inner {
             self.emit(EngineEvent::SubagentUpdate {
                 turn_id: Some(turn_id.clone()),
                 subagent_id: tool_id.to_string(),
-                status,
+                status: status.clone(),
                 title: None,
                 progress: None,
             });
@@ -2663,6 +2663,9 @@ impl Inner {
             let kind = match attachment.kind {
                 ChatAttachmentType::Image => "image",
                 ChatAttachmentType::File => "file",
+                ChatAttachmentType::Unknown(ref kind) => {
+                    return Err(format!("Unsupported attachment type: {kind}"));
+                }
             };
             let context = match resolve(attachment) {
                 Some(path) => format!(
@@ -2721,7 +2724,16 @@ impl Inner {
                 state.session_id.clone(),
             )
         };
-        let mode = pinned.unwrap_or(PermissionMode::for_runtime_mode(settings.runtime_mode));
+        let mode = if matches!(
+            settings.runtime_mode,
+            goat2_contracts::RuntimeMode::Unknown(_)
+        ) {
+            PermissionMode::Default
+        } else {
+            pinned.unwrap_or(PermissionMode::for_runtime_mode(
+                settings.runtime_mode.clone(),
+            ))
+        };
         let relaunch = mode != current_mode
             || model.effort != current_model.effort
             || model.settings != current_model.settings;
@@ -3394,7 +3406,16 @@ impl EngineSession for ClaudeSession {
                 "changing effort, thinking or fast mode needs a new Claude process".into(),
             ));
         }
-        let mode = pinned.unwrap_or(PermissionMode::for_runtime_mode(settings.runtime_mode));
+        let mode = if matches!(
+            settings.runtime_mode,
+            goat2_contracts::RuntimeMode::Unknown(_)
+        ) {
+            PermissionMode::Default
+        } else {
+            pinned.unwrap_or(PermissionMode::for_runtime_mode(
+                settings.runtime_mode.clone(),
+            ))
+        };
         // Every refusal comes before any change, so a refused request leaves the session as it was.
         if mode != current_mode
             && (mode == PermissionMode::BypassPermissions

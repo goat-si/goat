@@ -382,3 +382,36 @@ fn auth_response_lengths_count_utf16() {
     frame["response"]["values"]["key"] = "😀".repeat(8193).into();
     assert!(decode("client_frame", frame).is_err());
 }
+
+#[test]
+fn client_command_future_enums_are_rejected() {
+    let cases = [
+        ("start_thread", "kind"),
+        ("start_thread", "runtimeMode"),
+        ("change_thread", "runtimeMode"),
+        ("change_thread", "followUpMode"),
+        ("resolve_request", "outcome"),
+        ("send_input", "mode"),
+        ("send_input", "attachments"),
+    ];
+    for (fixture, field) in cases {
+        let path = format!(
+            "{}/tests/fixtures/client_frame/{fixture}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        value[field] = if field == "attachments" {
+            serde_json::json!([{ "type": "future", "id": "i", "name": "n", "mimeType": "text/plain", "sizeBytes": 1 }])
+        } else {
+            serde_json::json!("future")
+        };
+        assert!(
+            decode("client_frame", value.clone()).is_err(),
+            "serde accepted {fixture}.{field}"
+        );
+        assert!(
+            !validator("client_frame").is_valid(&value),
+            "schema accepted {fixture}.{field}"
+        );
+    }
+}

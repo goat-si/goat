@@ -1,0 +1,165 @@
+//! Reject future enum values on writes, while allowing them during replay.
+use crate::contract::*;
+
+macro_rules! require_known {
+    ($value:expr, $field:literal) => {
+        if !$value.is_known() {
+            return Some($field);
+        }
+    };
+}
+fn attachments(items: &[ChatAttachment]) -> Option<&'static str> {
+    for item in items {
+        require_known!(item.kind, "attachments.type");
+    }
+    None
+}
+fn item(item: &TurnItem) -> Option<&'static str> {
+    require_known!(item.status, "item.status");
+    if let Some(native) = &item.native_item_ref {
+        require_known!(native.strength, "item.nativeItemRef.strength");
+    }
+    match &item.body {
+        TurnItemBody::UserMessage {
+            created_by,
+            creation_source,
+            input_intent,
+            attachments: a,
+            ..
+        } => {
+            require_known!(created_by, "item.createdBy");
+            require_known!(creation_source, "item.creationSource");
+            require_known!(input_intent, "item.inputIntent");
+            if let Some(field) = attachments(a) {
+                return Some(field);
+            }
+        }
+        TurnItemBody::AssistantMessage {
+            phase,
+            delivery,
+            attachments: a,
+            ..
+        } => {
+            if let Some(v) = phase {
+                require_known!(v, "item.phase");
+            }
+            if let Some(v) = delivery {
+                require_known!(v, "item.delivery");
+            }
+            if let Some(a) = a
+                && let Some(field) = attachments(a)
+            {
+                return Some(field);
+            }
+        }
+        TurnItemBody::TodoList { steps, .. } => {
+            for step in steps {
+                require_known!(step.status, "item.steps.status");
+            }
+        }
+        TurnItemBody::ApprovalRequest {
+            request_kind,
+            options,
+            ..
+        } => {
+            require_known!(request_kind, "item.requestKind");
+            if let Some(options) = options {
+                for option in options {
+                    require_known!(option.decision, "item.options.decision");
+                }
+            }
+        }
+        TurnItemBody::SystemNotice {
+            severity: Some(v), ..
+        } => require_known!(v, "item.severity"),
+        TurnItemBody::Error { failure, .. } => require_known!(failure.class, "item.failure.class"),
+        TurnItemBody::Subagent { origin, .. } => require_known!(origin, "item.origin"),
+        _ => {}
+    }
+    None
+}
+fn request(r: &RequestOpened) -> Option<&'static str> {
+    require_known!(r.kind, "kind");
+    if let Some(i) = &r.item {
+        return item(i);
+    }
+    None
+}
+fn queued(q: &QueuedInput) -> Option<&'static str> {
+    require_known!(q.mode, "mode");
+    attachments(&q.attachments)
+}
+fn checkpoint(c: &Checkpoint) -> Option<&'static str> {
+    require_known!(c.card.kind, "card.kind");
+    require_known!(c.card.status, "card.status");
+    require_known!(c.card.follow_up_mode, "card.followUpMode");
+    require_known!(c.card.engine.runtime_mode, "card.engine.runtimeMode");
+    if let Some(n) = &c.card.needs_you {
+        require_known!(n.kind, "card.needsYou.kind");
+    }
+    for q in c
+        .fold
+        .queued_inputs
+        .iter()
+        .chain(&c.fold.steered_inputs)
+        .chain(&c.fold.pending_steers)
+        .chain(c.fold.held_inputs.iter().flat_map(|h| &h.inputs))
+    {
+        if let Some(field) = queued(q) {
+            return Some(field);
+        }
+    }
+    for r in &c.fold.open_requests {
+        if let Some(field) = request(r) {
+            return Some(field);
+        }
+    }
+    if let Some(v) = &c.fold.last_run_outcome {
+        require_known!(v, "fold.lastRunOutcome");
+    }
+    None
+}
+pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
+    match e {
+        LogEvent::ThreadCreated(e) => {
+            require_known!(e.kind, "kind");
+            require_known!(e.follow_up_mode, "followUpMode");
+            require_known!(e.engine.runtime_mode, "engine.runtimeMode");
+        }
+        LogEvent::ThreadChanged(e) => {
+            if let Some(v) = &e.runtime_mode {
+                require_known!(v, "runtimeMode");
+            }
+            if let Some(v) = &e.follow_up_mode {
+                require_known!(v, "followUpMode");
+            }
+        }
+        LogEvent::InputAccepted(e) => {
+            require_known!(e.mode, "mode");
+            return attachments(&e.attachments);
+        }
+        LogEvent::InputChanged(e) => {
+            if let Some(v) = &e.mode {
+                require_known!(v, "mode");
+            }
+        }
+        LogEvent::InputDelivered(e) => {
+            require_known!(e.delivered_as, "as");
+            require_known!(e.outcome, "outcome");
+        }
+        LogEvent::ItemCompleted(e) => return item(&e.item),
+        LogEvent::RequestOpened(e) => return request(e),
+        LogEvent::RequestResolved(e) => require_known!(e.outcome, "outcome"),
+        LogEvent::RunFinished(e) => require_known!(e.outcome, "outcome"),
+        LogEvent::ChildReported(e) => require_known!(e.status, "status"),
+        LogEvent::UserNotified(e) => {
+            require_known!(e.kind, "kind");
+            if let Some(v) = &e.source {
+                require_known!(v, "source");
+            }
+        }
+        LogEvent::Checkpoint(e) => return checkpoint(e),
+        _ => {}
+    }
+    None
+}

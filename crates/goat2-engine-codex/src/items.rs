@@ -370,7 +370,7 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
         }),
         parent_item_id: None,
         ordinal: ctx.ordinal,
-        status,
+        status: status.clone(),
         title,
         started_at: ctx.started_at_ms.map(rfc3339_ms),
         completed_at: (status != TurnItemStatus::Running).then(|| timestamp.clone()),

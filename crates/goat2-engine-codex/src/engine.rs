@@ -1244,7 +1244,7 @@ impl Actor {
             self.allowance = SessionAllowance::default();
             self.allowance_epoch += 1;
         }
-        self.runtime_mode = settings.runtime_mode;
+        self.runtime_mode = settings.runtime_mode.clone();
         self.next_attempt += 1;
         self.dispatch = Some(Dispatch {
             attempt: self.next_attempt,
@@ -1382,7 +1382,7 @@ impl Actor {
         dispatch.phase = DispatchPhase::Sending;
         let settings = &dispatch.settings;
         let selection = &settings.model_selection;
-        let defaults = runtime::runtime_defaults(settings.runtime_mode);
+        let defaults = runtime::runtime_defaults(settings.runtime_mode.clone());
         let effort = runtime::reasoning_effort(selection);
         let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
         let mut params = turn_start_params(
@@ -1553,16 +1553,17 @@ impl Actor {
             return Err(EngineError::Transport(format!("no open request {key}")));
         };
         let outcome = answer.outcome;
-        let mode = self.runtime_mode;
+        let mode = self.runtime_mode.clone();
         let body: Result<Value, String> = match &pending.kind {
-            PendingKind::Command => approvals::command_decision(outcome)
+            PendingKind::Command => approvals::command_decision(outcome.clone())
                 .map(|decision| json!({ "decision": decision.to_value() }))
                 .map_err(|e| e.to_string()),
-            PendingKind::FileChange => approvals::file_change_decision(outcome)
+            PendingKind::FileChange => approvals::file_change_decision(outcome.clone())
                 .map(|decision| json!({ "decision": decision }))
                 .map_err(|e| e.to_string()),
             PendingKind::Permissions { requested } => {
-                approvals::permissions_response(outcome, requested).map_err(|e| e.to_string())
+                approvals::permissions_response(outcome.clone(), requested)
+                    .map_err(|e| e.to_string())
             }
             PendingKind::UserInput { ids } => match outcome {
                 RequestOutcome::Answered => Ok(approvals::user_input_answers(
@@ -1570,10 +1571,10 @@ impl Actor {
                     ids,
                 )),
                 RequestOutcome::Cancel => Ok(approvals::user_input_answers(&Map::new(), ids)),
-                other => Err(format!("a question is answered, not {other:?}")),
+                ref other => Err(format!("a question is answered, not {other:?}")),
             },
             PendingKind::Elicitation { raw } => {
-                approvals::elicitation::response(raw, outcome).map_err(|e| e.to_string())
+                approvals::elicitation::response(raw, outcome.clone()).map_err(|e| e.to_string())
             }
         };
         let body = body.map_err(EngineError::Transport)?;
@@ -1902,14 +1903,14 @@ impl Actor {
             }
             return;
         };
-        let mode = self.runtime_mode;
+        let mode = self.runtime_mode.clone();
         let key = format!("codex:{}:{id}", self.process_generation);
         let request_id = RequestId::new(key.clone());
         let ordinal = self.owned.as_ref().map(|o| o.ordinal).unwrap_or(0);
         let now = now_ms();
         let (item, kind, pending_kind) = match request {
             ServerRequest::CommandApproval(p) => {
-                if approvals::full_access_accepts_command(mode, &p) {
+                if approvals::full_access_accepts_command(mode.clone(), &p) {
                     let _ = self.conn.respond(&id, json!({ "decision": "accept" }));
                     return;
                 }

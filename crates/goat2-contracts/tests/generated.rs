@@ -124,3 +124,32 @@ fn schemas_bound_u64_to_safe_integers() {
     assert!(line.contains("\"format\": \"uint64\""));
     assert!(line.contains("\"maximum\": 9007199254740991"));
 }
+
+#[test]
+fn command_typescript_uses_closed_enums() {
+    let files = codegen::render_typescript().unwrap();
+    let client = &files[&format!("{TS_DIR}/ClientFrame.ts")];
+    for name in [
+        "InputModeKnown",
+        "RuntimeModeKnown",
+        "ThreadKindKnown",
+        "FollowUpModeKnown",
+        "RequestOutcomeKnown",
+        "ChatAttachmentInput",
+    ] {
+        assert!(client.contains(name), "ClientFrame missing {name}");
+    }
+    let attachment = &files[&format!("{TS_DIR}/ChatAttachmentInput.ts")];
+    assert!(attachment.contains("ChatAttachmentTypeKnown"));
+    for name in [
+        "InputModeKnown",
+        "RuntimeModeKnown",
+        "ThreadKindKnown",
+        "FollowUpModeKnown",
+        "RequestOutcomeKnown",
+        "ChatAttachmentTypeKnown",
+    ] {
+        let ts = &files[&format!("{TS_DIR}/{name}.ts")];
+        assert!(!ts.contains("string & {}"), "{name} is open: {ts}");
+    }
+}

@@ -154,7 +154,7 @@ fn subagent_updates(events: &[EngineEvent]) -> Vec<(String, TurnItemStatus, Opti
                 status,
                 progress,
                 ..
-            } => Some((subagent_id.clone(), *status, progress.clone())),
+            } => Some((subagent_id.clone(), status.clone(), progress.clone())),
             _ => None,
         })
         .collect()

@@ -158,15 +158,21 @@
       "type": "string"
     },
     "ProviderRequestKind": {
-      "description": "v1 `ProviderRequestKind`.",
-      "enum": [
-        "command",
-        "file-read",
-        "file-change",
-        "mcp-elicitation",
-        "permission"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "command",
+            "file-read",
+            "file-change",
+            "mcp-elicitation",
+            "permission"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",

@@ -63,7 +63,7 @@ impl std::fmt::Debug for Grok {
 /// Grok asking. GOAT 2's runtime policy has no such overrides, so the thread's mode is the launch
 /// mode.
 pub fn grok_launch_runtime_mode(policy: &RuntimePolicy) -> RuntimeMode {
-    policy.runtime_mode
+    policy.runtime_mode.clone()
 }
 
 /// v1 `grokAcpSpawnArgs` (acpSupport.ts:125-144): argv overrides Grok's config so Supervised cannot
@@ -72,7 +72,7 @@ pub fn grok_spawn_args(mode: RuntimeMode) -> Vec<&'static str> {
     match mode {
         RuntimeMode::Auto => vec!["--permission-mode", "auto", "agent", "stdio"],
         RuntimeMode::FullAccess => vec!["agent", "--always-approve", "stdio"],
-        RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits => {
+        RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits | RuntimeMode::Unknown(_) => {
             vec!["--permission-mode", "default", "agent", "stdio"]
         }
     }
@@ -187,7 +187,7 @@ impl AcpFlavor for Grok {
     /// (adapter.ts:400-416).
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mode = grok_launch_runtime_mode(&RuntimePolicy {
-            runtime_mode: spec.engine.runtime_mode,
+            runtime_mode: spec.engine.runtime_mode.clone(),
             cwd: None,
             extra_roots: Vec::new(),
         });

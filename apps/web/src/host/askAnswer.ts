@@ -22,5 +22,8 @@ export function askAnswer(opened: RequestOpened | undefined, resolved: LineOf<"r
       const text = values.length > 0 ? values.join(", ") : (resolved.text?.trim() ?? "");
       return text ? `Answered: ${text}` : "Answered";
     }
+    default:
+      // An outcome from a newer host (contracts read it as an open string): record it neutrally, never as approved.
+      return "Closed";
   }
 }

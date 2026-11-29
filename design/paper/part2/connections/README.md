@@ -3,7 +3,7 @@
 > **Moved 2026-11-29 (owner):** these boards now live in the Paper file "GOAT 2 · Part 4 기기 그물·원격"
 > (`01M8J7ND26Y5SZHT62RK4X71JG`, page "Machines (moved from Part 2)"); the SSOT file's "Part 2 · 머신 연결" page keeps only a pointer.
 > Node ids changed: M1 `1RMD-2`→`1-0`, M2 `1RWE-2`→`BY-0`, M3 `1S8H-2`→`PX-0`, M4 `1SHN-2`→`10Z-0`, M5 `1T69-2`→`1BX-0`,
-> M6 `1TLF-2`→`1SZ-0`, M7 `1U8U-2`→`255-0`, rule board `2O2I-3`→`2HW-0`. The exports in this folder are unchanged; re-export from the new ids.
+> M6 `1TLF-2`→`1SZ-0`, M7 `1U8U-2`→`4RW-0` (redrawn 2026-11-29: tabs `Table | Analysis`, GOAT v1 graph on top in Table; Analysis = full-pane Jarvis view `5JS-0` dark, `66V-0` light), rule board `2O2I-3`→`2HW-0`. The exports in this folder are unchanged; re-export from the new ids.
 > Home and join boards J1–J6 (Part 4) are on page "Home · Join (Part 4)" of the same file.
 
 
