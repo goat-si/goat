@@ -172,9 +172,20 @@ struct Profile {
     /// The running check is the run of a queued refresh that has not ended: a sign-in taking it
     /// over queues that refresh again (the superseded run stops before it records anything).
     rerun_live: bool,
-    /// The claim whose live refresh run a sign-in queued again (0: none). If that run still
-    /// ends (it finished before it saw the takeover), the refresh ran and is not queued twice.
+    /// The claim whose live refresh run a sign-in queued again (0: none), owed apart from
+    /// `rerun`: if that run still ends (it finished before it saw the takeover), its refresh ran
+    /// and only this copy is dropped; a refresh asked for since stays in `rerun`.
     requeued_by: u64,
+}
+
+impl Profile {
+    /// Take the queued run: a refresh asked for meanwhile or one a takeover queued again.
+    fn take_queued(&mut self) -> bool {
+        let queued = self.rerun || self.requeued_by != 0;
+        self.rerun = false;
+        self.requeued_by = 0;
+        queued
+    }
 }
 
 /// Called with the instance id whose row changed outside a probe (a catalog check ended).
@@ -359,14 +370,13 @@ impl AntigravityAccounts {
         self.with(profile, |p| {
             if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
                 // A superseded refresh run that still ended: its refresh ran, so the copy the
-                // takeover queued is dropped (exactly one run per refresh).
+                // takeover queued is dropped (exactly one run per refresh); newer ones stay.
                 if p.requeued_by == claim.0 {
-                    p.rerun = false;
                     p.requeued_by = 0;
                 }
                 return None;
             }
-            if std::mem::take(&mut p.rerun) {
+            if p.take_queued() {
                 return Some(self.claim_rerun(p));
             }
             p.catalog = match outcome {
@@ -396,7 +406,7 @@ impl AntigravityAccounts {
             if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
                 return None;
             }
-            if std::mem::take(&mut p.rerun) && can_rerun {
+            if p.take_queued() && can_rerun {
                 return Some(Some(self.claim_rerun(p)));
             }
             p.catalog = CatalogCheck::Idle;
@@ -425,10 +435,9 @@ impl AntigravityAccounts {
     pub fn recheck(&self, profile: &Path) -> Option<CatalogClaim> {
         let claim = self.with(profile, |p| {
             let live = p.catalog == CatalogCheck::Running && p.rerun_live;
-            let requeued_by = if live && !p.rerun { p.owner } else { 0 };
             *p = Profile {
-                rerun: p.rerun || live,
-                requeued_by,
+                rerun: p.rerun,
+                requeued_by: if live { p.owner } else { p.requeued_by },
                 ..Profile::default()
             };
             self.claim(p)
@@ -509,6 +518,7 @@ impl AntigravityAccounts {
                 catalog: std::mem::take(&mut p.catalog),
                 owner: p.owner,
                 rerun: p.rerun,
+                requeued_by: p.requeued_by,
                 ..Profile::default()
             };
         });
@@ -983,6 +993,32 @@ mod tests {
         assert!(run.start_run().await);
         run.end(Ok(()));
         assert!(again.lock().unwrap().is_empty(), "exactly one run");
+        assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// Pool review of 1500c128bc (P2, finding 1): a sign-in takes over a queued refresh's live
+    /// run, so that refresh is queued again; a new refresh arrives; then the superseded run
+    /// ends. Its end drops only its own requeued copy: the new refresh still runs once.
+    #[test]
+    fn a_refresh_after_a_takeover_survives_the_stale_run_end() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let live = accounts
+            .end_catalog(p, background, Ok(()))
+            .expect("its run");
+        let sign_in = accounts.recheck(p).expect("kept"); // takes the live run over
+        assert_eq!(accounts.request_catalog(p), None); // a newer refresh
+        assert_eq!(accounts.end_catalog(p, live, Ok(())), None); // the stale run still ends
+        let next = accounts
+            .end_catalog(p, sign_in, Ok(()))
+            .expect("the newer refresh was lost");
+        assert_eq!(
+            accounts.end_catalog(p, next, Ok(())),
+            None,
+            "exactly one run"
+        );
         assert_eq!(accounts.catalog(p), CatalogCheck::Done);
     }
 

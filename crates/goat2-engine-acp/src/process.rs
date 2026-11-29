@@ -289,17 +289,17 @@ impl std::fmt::Display for ExitSummary {
 /// The shortest time a group gets between TERM and KILL on an ordinary stop.
 const TERM_MIN: Duration = Duration::from_millis(100);
 
-/// What is known about the group, shared with its [GroupKiller]s. The leader is reaped only
-/// while this lock is held or while `reaping` is set, so a holder of the lock knows whether
-/// the group's id may already belong to someone else.
+/// What is known about the group, shared with its [GroupKiller]s. On unix the leader is reaped
+/// only while this lock is held (a wait sees it exit without reaping it), so a holder of the lock
+/// that finds it unreaped may signal the group: an exited, unreaped leader keeps its pid, the
+/// group's id, reserved.
 #[derive(Default)]
 struct GroupState {
     reaped: Option<ExitStatus>,
     /// The group is empty with its leader reaped: never signal this pgid again (it could be reused).
     gone: bool,
-    /// An owner's `wait` that may reap the leader is in flight.
-    reaping: bool,
-    /// A [GroupKiller] asked for a kill while a reap was in flight; that wait does it.
+    /// Not unix: a [GroupKiller] asked for a kill; the owner's next or current wait does it.
+    #[cfg(not(unix))]
     kill_requested: bool,
 }
 
@@ -309,27 +309,28 @@ struct GroupState {
 pub struct GroupKiller {
     pid: u32,
     state: Arc<Mutex<GroupState>>,
+    #[cfg_attr(unix, allow(dead_code))]
     wake: Arc<tokio::sync::Notify>,
 }
 
 impl GroupKiller {
     /// KILL the whole group now. Nothing is sent once the leader was reaped (its id may belong to
-    /// a new group); while a wait that may reap it is in flight, that wait sends the KILL.
+    /// a new group). Not unix: the owner's wait sends it.
     pub fn kill(&self) {
         let mut state = self.state.lock().expect("group state");
         if state.gone || state.reaped.is_some() {
             return;
         }
         #[cfg(unix)]
-        if !state.reaping {
-            if !unix::signal_group(self.pid, Signal::Kill) {
-                state.gone = true;
-            }
-            return;
+        if !unix::signal_group(self.pid, Signal::Kill) {
+            state.gone = true;
         }
-        state.kill_requested = true;
-        drop(state);
-        self.wake.notify_one();
+        #[cfg(not(unix))]
+        {
+            state.kill_requested = true;
+            drop(state);
+            self.wake.notify_one();
+        }
     }
 }
 
@@ -485,59 +486,64 @@ impl ChildProcess {
         }
     }
 
-    /// Wait for the leader to exit (and reap it), at most until `until`; a [GroupKiller]'s kill
-    /// asked meanwhile is sent here, before the leader can have been reaped.
+    /// Wait for the leader to exit (and reap it), at most until `until`. Cancellation-safe: on
+    /// unix nothing is reaped outside the state lock, so a dropped wait leaves nothing pending.
     async fn wait_leader(
         &mut self,
         until: Option<tokio::time::Instant>,
     ) -> io::Result<Option<ExitStatus>> {
-        enum Woke {
-            Exited(io::Result<ExitStatus>),
-            Killed,
-            Expired,
-        }
+        let expired = async {
+            match until {
+                Some(until) => tokio::time::sleep_until(until).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(expired);
         loop {
             {
+                #[cfg_attr(unix, allow(unused_mut))]
                 let mut state = self.group.lock().expect("group state");
                 if let Some(status) = state.reaped {
                     return Ok(Some(status));
                 }
-                state.reaping = true;
-            }
-            let killed = self.kill_wake.notified();
-            let expired = async {
-                match until {
-                    Some(until) => tokio::time::sleep_until(until).await,
-                    None => std::future::pending().await,
+                #[cfg(not(unix))]
+                if std::mem::take(&mut state.kill_requested) {
+                    let _ = self.child.start_kill();
                 }
-            };
-            // Biased: a poll of `wait` that reaps returns at once, so another branch winning
-            // means the leader is not reaped.
-            let woke = tokio::select! {
-                biased;
-                status = self.child.wait() => Woke::Exited(status),
-                () = killed => Woke::Killed,
-                () = expired => Woke::Expired,
-            };
-            let mut state = self.group.lock().expect("group state");
-            state.reaping = false;
-            match woke {
-                Woke::Exited(Ok(status)) => {
+            }
+            #[cfg(unix)]
+            {
+                tokio::select! {
+                    biased;
+                    exited = unix::exited(self.pid) => exited?,
+                    () = &mut expired => return Ok(None),
+                }
+                // Reaped under the lock: a GroupKiller either signalled the group before (the
+                // zombie leader still reserved its id) or sees it reaped and sends nothing.
+                let mut state = self.group.lock().expect("group state");
+                if let Some(status) = self.child.try_wait()? {
                     state.reaped = Some(status);
-                    return Ok(Some(status));
                 }
-                Woke::Exited(Err(error)) => return Err(error),
-                Woke::Killed | Woke::Expired => {}
             }
-            if std::mem::take(&mut state.kill_requested) && !state.gone {
-                #[cfg(unix)]
-                if !unix::signal_group(self.pid, Signal::Kill) {
-                    state.gone = true;
+            #[cfg(not(unix))]
+            {
+                // A handle keeps the process (and its id) until it is dropped, so a reap
+                // outside the lock cannot free the id a later kill would use.
+                let killed = self.kill_wake.notified();
+                tokio::select! {
+                    biased;
+                    status = self.child.wait() => {
+                        let status = status?;
+                        self.group.lock().expect("group state").reaped = Some(status);
+                    }
+                    () = killed => {}
+                    () = &mut expired => {
+                        if std::mem::take(&mut self.group.lock().expect("group state").kill_requested) {
+                            let _ = self.child.start_kill();
+                        }
+                        return Ok(None);
+                    }
                 }
-                let _ = self.child.start_kill();
-            }
-            if matches!(woke, Woke::Expired) {
-                return Ok(None);
             }
         }
     }
@@ -760,6 +766,38 @@ mod unix {
         rc == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 
+    /// Returns once the child `pid` has exited, without reaping it: until it is reaped its pid,
+    /// and so its group's id, cannot be given to another process.
+    pub async fn exited(pid: u32) -> io::Result<()> {
+        use tokio::signal::unix::{SignalKind, signal};
+        // Listening before each check: an exit after the check still wakes the wait.
+        let mut child_signals = signal(SignalKind::child())?;
+        while !has_exited(pid)? {
+            if child_signals.recv().await.is_none() {
+                return Err(io::Error::other("the runtime stopped delivering SIGCHLD"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the child `pid` has exited, leaving it unreaped (WNOWAIT).
+    fn has_exited(pid: u32) -> io::Result<bool> {
+        loop {
+            // SAFETY: a zeroed siginfo is a valid output buffer for waitid.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+            let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+            if rc == 0 {
+                // SAFETY: waitid filled `info`; si_pid stays 0 while the child runs (WNOHANG).
+                return Ok(unsafe { info.si_pid() } != 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
     pub fn group_alive(pgid: u32) -> bool {
         // SAFETY: signal 0 only checks existence.
         let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
@@ -865,6 +903,78 @@ mod tests {
             child.group.lock().unwrap().gone,
             "a killed, reaped group must be marked gone"
         );
+    }
+
+    /// `sh` starting a background `sleep` that keeps the stdout pipe open, then `leader`;
+    /// returns once the descendant runs. Its stdout ends only when every member is dead.
+    async fn group_with_descendant(
+        leader: &str,
+    ) -> (ChildProcess, tokio::io::BufReader<ChildStdout>) {
+        let script = format!("sleep 1000 & echo ready; {leader}");
+        let mut child = ChildProcess::spawn(&Launch::new("/bin/sh").arg("-c").arg(script)).unwrap();
+        let mut stdout = tokio::io::BufReader::new(child.take_stdout().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "ready\n");
+        (child, stdout)
+    }
+
+    /// Whether every member of the group closed its stdout (is dead) within a bound.
+    async fn group_dies(mut stdout: tokio::io::BufReader<ChildStdout>) -> bool {
+        let mut rest = Vec::new();
+        let ended = tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut rest);
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .is_ok()
+    }
+
+    /// Pool review of 1500c128bc (P2, finding 2): a kill asked while a wait was in flight, with
+    /// the leader already exited, was dropped when that wait reaped the leader, and the
+    /// descendants survived. The leader exits (a zombie, not reaped), then the kill comes, then
+    /// the wait ends: the descendant must be dead.
+    #[tokio::test]
+    async fn a_kill_while_the_leader_exits_still_kills_the_group() {
+        let (mut child, stdout) = group_with_descendant("read _; exit 0").await;
+        let pid = child.pid();
+        let killer = child.killer();
+        let stdin = child.take_stdin();
+        let wait = child.wait();
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("the leader still runs"),
+            () = std::future::ready(()) => {}
+        }
+        drop(stdin); // the leader's read ends: it exits
+        // SAFETY: a blocking wait for the leader's exit that leaves it unreaped (WNOWAIT).
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+        killer.kill();
+        assert!(wait.await.unwrap().success());
+        assert!(group_dies(stdout).await, "the descendant survived the kill");
+    }
+
+    /// Pool review of 1500c128bc (P2, finding 3): a cancelled wait left the group marked as
+    /// being reaped, so a later kill only recorded itself for a wait that no longer existed.
+    #[tokio::test]
+    async fn a_kill_after_a_cancelled_wait_kills_the_group() {
+        let (mut child, stdout) = group_with_descendant("wait").await;
+        tokio::select! {
+            biased;
+            _ = child.wait() => panic!("the leader still runs"),
+            () = std::future::ready(()) => {} // the pending wait is dropped here
+        }
+        child.killer().kill();
+        assert!(group_dies(stdout).await, "the group survived the kill");
+        assert!(!child.wait().await.unwrap().success());
     }
 
     /// execvp's search: a file this process may not execute is skipped, a later runnable one
