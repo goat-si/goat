@@ -271,3 +271,10 @@ Max (18 cores, macOS, APFS), 41 lines per thread (19.2 MB of logs), 50 threads l
 | unclean (50 open runs settled: 25 interrupted, 25 unknown) | 236 ms | 50 |
 
 The unclean case is dominated by one F_FULLFSYNC per settled run (send-boundary durability).
+
+## Provider changes before start (G9)
+
+A `thread.changed` may carry `providerInstanceId` only with `modelSelection` and while
+`fold.counters.inputs == 0`, `fold.counters.runs == 0`, and `card.engine_ref` is absent.
+An accepted input counts even while queued. The fold applies the instance to the card;
+replay and checkpoints use the same rule. The host derives the driver from the instance.

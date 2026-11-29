@@ -1826,6 +1826,17 @@ impl Store {
                 }
             }
             LogEvent::ThreadChanged(e) => {
+                if e.provider_instance_id.is_some() {
+                    if fold.counters.inputs != 0
+                        || fold.counters.runs != 0
+                        || card.engine_ref.is_some()
+                    {
+                        return invalid("providerInstanceId: the engine instance can change only before the thread's first input".into());
+                    }
+                    if e.model_selection.is_none() {
+                        return invalid("providerInstanceId requires modelSelection".into());
+                    }
+                }
                 if e.last_snooze_wake_at
                     .as_ref()
                     .and_then(|v| v.as_ref())
