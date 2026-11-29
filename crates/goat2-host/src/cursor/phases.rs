@@ -11,7 +11,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{AgentCursorOwner, AgentCursorPhase, AgentCursorSnapshot, RunId};
+use goat2_contracts::{
+    AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot, RunId,
+};
 
 /// v1 `ScreenTargetRef.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,6 +96,10 @@ struct State {
     /// The phase of the last event built for this target, delivered or not (for re-enable and
     /// the cursor state).
     last_phase: Option<AgentCursorPhase>,
+    /// Where the cursor stands on this target (PRD part3/cursor.md 3-5: the host owns the point).
+    /// Every event carries it, so a surface that dropped the cursor (a hide) draws it again where it
+    /// was on the next show.
+    point: Option<AgentCursorPoint>,
 }
 
 /// v1 `key(ref)`: environment, run, turn, target id.
@@ -137,6 +143,7 @@ fn fresh(r: &ScreenTargetRef, ended: bool) -> State {
         pending: HashMap::new(),
         ended,
         last_phase: None,
+        point: None,
     }
 }
 
@@ -220,7 +227,7 @@ fn next_event(
                 sequence: state.sequence,
             },
             phase,
-            point: None,
+            point: state.point,
             label: None,
             needs_you: None,
         },
@@ -471,6 +478,41 @@ impl PhaseState {
         }
     }
 
+    /// The agent acted at a point on a live target: `moving` (or `acting` for a press) at that point.
+    /// Refused for an ended, stale or unknown target: the host only places a cursor it already shows.
+    fn pointed(
+        &mut self,
+        r: &ScreenTargetRef,
+        point: AgentCursorPoint,
+        acting: bool,
+    ) -> Option<CursorPhaseEvent> {
+        let state = self.targets.get_mut(&target_key(r))?;
+        if state.ended || state.ref_generation != r.generation {
+            return None;
+        }
+        state.point = Some(point);
+        let phase = if acting {
+            AgentCursorPhase::Acting
+        } else {
+            AgentCursorPhase::Moving
+        };
+        Some(next_event(state, phase, None))
+    }
+
+    /// Forget a run that ended: its cursor-off flag and anything left of its targets.
+    fn finish_run(&mut self, run_id: &str) {
+        self.disabled_runs.remove(run_id);
+        self.targets.retain(|(_, run, _, _), _| run != run_id);
+        self.terminal_generations
+            .retain(|(_, run, _, _), _| run != run_id);
+        self.turn_generations
+            .retain(|(_, run, _, _), _| run != run_id);
+        self.call_tokens
+            .retain(|((_, run, _, _), _), _| run != run_id);
+        self.published_floor
+            .retain(|(_, run, _, _), _| run != run_id);
+    }
+
     /// v1 `finishTurn` (`ScreenCursorPhases.ts:161-168`).
     fn finish_turn(&mut self, run_id: &str, turn_id: &str) {
         let same = |run: &str, turn: &str| run == run_id && turn == turn_id;
@@ -570,6 +612,17 @@ impl ScreenCursorPhases {
             }
         }
         self.inner.dispatch.drain();
+    }
+
+    /// The agent acted at `point` (a fraction of the target) on a live target: delivered as `moving`,
+    /// or `acting` for a press, with the point. The surfaces glide there (P3-S / P3-U call this).
+    pub fn pointed(&self, r: &ScreenTargetRef, point: AgentCursorPoint, acting: bool) {
+        self.apply(|s| s.pointed(r, point, acting));
+    }
+
+    /// The run ended: drop its cursor-off flag and any state left for it.
+    pub fn finish_run(&self, run_id: &str) {
+        self.state().finish_run(run_id);
     }
 
     /// The agent cursor of a run (`screen.cursor.state()`): enabled, and visible on a surface now.
@@ -1225,6 +1278,47 @@ mod tests {
             shown.identity.generation > 2,
             "generation {}",
             shown.identity.generation
+        );
+    }
+    #[test]
+    fn turning_the_cursor_back_on_shows_it_where_it_was() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let r = target("target", 1);
+        let point = AgentCursorPoint { fx: 0.25, fy: 0.75 };
+        let _call = p.track(&r, 1.into());
+        p.pointed(&r, point, false);
+        p.set_enabled("run", false);
+        p.set_enabled("run", true);
+        let shown = replay(&events.lock().unwrap());
+        assert_eq!(shown.phase, AgentCursorPhase::Moving);
+        // The surfaces dropped the cursor on the hide; the show must carry the point to draw it again.
+        assert_eq!(shown.point, Some(point));
+        assert_eq!(
+            p.view("run"),
+            CursorView {
+                enabled: true,
+                visible: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_point_on_an_ended_or_unknown_target_is_refused_and_finish_run_forgets_the_off_flag() {
+        let (p, events) = recorder(phase);
+        let r = target("target", 1);
+        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, true); // nothing shown there yet
+        p.host_call_started(&r, 1.into());
+        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, true);
+        p.ended(&r, CursorHideReason::Ended);
+        p.pointed(&r, AgentCursorPoint { fx: 0.1, fy: 0.1 }, false);
+        assert_eq!(*events.lock().unwrap(), ["thinking", "acting", "hidden"]);
+        p.set_enabled("run", false);
+        p.finish_run("run");
+        assert!(
+            p.view("run").enabled,
+            "a new run with the same id starts with the cursor on"
         );
     }
 }
