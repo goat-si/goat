@@ -31,6 +31,15 @@ use super::sched::{Priority, RunPermit};
 use super::side_chat::engine_inputs;
 use super::{ChildOutcome, Host};
 use crate::api::{Reason, ReportOutcome};
+
+/// Settles an admitted engine start when dropped (`Host::settle_start`; idempotent).
+struct SettleStart(Host, u64);
+
+impl Drop for SettleStart {
+    fn drop(&mut self) {
+        self.0.settle_start(self.1);
+    }
+}
 use crate::engine::{
     EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec, SteerResult,
     TurnOutcome, TurnSettings, TurnStartResult,
@@ -109,6 +118,8 @@ pub enum Msg {
     Permit(RunPermit),
     Started {
         pgen: u64,
+        /// The host's record of this start (`Host::admit_start`), settled when it is handled.
+        start: u64,
         result: Result<EngineHandle, String>,
     },
     Engine {
@@ -375,6 +386,11 @@ impl Actor {
         };
         let alive = self.session.is_some();
         let pgen = self.pgen;
+        let live_subagents = self
+            .live_subagents
+            .values()
+            .filter(|s| s.ended.is_none())
+            .count();
         self.host.runtime_update(&self.id, |rt| {
             rt.busy = busy;
             if rt.active_run != active {
@@ -386,6 +402,7 @@ impl Actor {
             rt.run_slot = run_slot;
             rt.session_alive = alive;
             rt.process_generation = pgen;
+            rt.live_subagents = live_subagents;
         });
     }
 
@@ -421,7 +438,11 @@ impl Actor {
                 delivered_in_wait,
             } => self.child_result(outcome, delivered_in_wait).await,
             Msg::Permit(permit) => self.on_permit(permit).await,
-            Msg::Started { pgen, result } => self.on_started(pgen, result).await,
+            Msg::Started {
+                pgen,
+                start,
+                result,
+            } => self.on_started(pgen, start, result).await,
             Msg::Engine { pgen, event } => {
                 if pgen == self.pgen {
                     self.on_engine(event).await;
@@ -964,6 +985,12 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // Nothing starts once the host is shutting down; an admitted start is tracked by the
+        // host until it is registered or its engine is shut down.
+        let Some(start) = self.host.admit_start() else {
+            self.phase = Phase::Idle;
+            return;
+        };
         self.pgen += 1;
         let pgen = self.pgen;
         let token = self.host.issue_token(&self.id, pgen);
@@ -986,22 +1013,55 @@ impl Actor {
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _slot = host.inner.sched.start_slot().await;
+            if host.is_shutting_down() {
+                // Waited for a slot past the fence: the engine is never launched.
+                host.settle_start(start);
+                let _ = tx.send(Msg::Started {
+                    pgen,
+                    start,
+                    result: Err("the host is shutting down".to_owned()),
+                });
+                return;
+            }
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target)) => {
                     let mut spec = spec;
                     spec.instance = Some(target);
-                    factory.start(spec).await.map_err(|e| e.to_string())
+                    factory.start(spec).await.map_err(|e| start_failure(&e))
                 }
-                Err(reason) => Err(reason),
+                Err(reason) => Err(format!("engine start failed: {reason}")),
             };
-            let _ = tx.send(Msg::Started { pgen, result });
+            if let Ok(handle) = &result
+                && host.start_produced(start, handle.session.process_group_id())
+            {
+                // Shutdown began while it launched: stop it here, inside the shutdown budget
+                // (past it, the host kills this group).
+                if let Ok(handle) = result {
+                    handle.session.shutdown().await;
+                }
+                host.settle_start(start);
+                let _ = tx.send(Msg::Started {
+                    pgen,
+                    start,
+                    result: Err("the host is shutting down".to_owned()),
+                });
+                return;
+            }
+            let _ = tx.send(Msg::Started {
+                pgen,
+                start,
+                result,
+            });
         });
+        self.host.start_task(start, task.abort_handle());
     }
 
-    async fn on_started(&mut self, pgen: u64, result: Result<EngineHandle, String>) {
+    async fn on_started(&mut self, pgen: u64, start: u64, result: Result<EngineHandle, String>) {
+        // Every way out settles the start, after any engine shutdown below has finished.
+        let _settle = SettleStart(self.host.clone(), start);
         if pgen != self.pgen {
             if let Ok(handle) = result {
                 handle.session.shutdown().await;
@@ -1025,12 +1085,15 @@ impl Actor {
         match result {
             Ok(handle) => {
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);
-                self.host
-                    .inner
-                    .sessions
-                    .lock()
-                    .expect("sessions")
-                    .insert(self.id.clone(), (pgen, session.clone()));
+                if !self
+                    .host
+                    .register_session(&self.id, start, pgen, session.clone())
+                {
+                    // The host is shutting down: this engine is not registered, it stops.
+                    session.shutdown().await;
+                    drop(permit);
+                    return;
+                }
                 self.host.engine_groups_changed();
                 self.session = Some(Session {
                     pgen,
@@ -1060,7 +1123,7 @@ impl Actor {
             }
             Err(reason) => {
                 self.host.revoke_tokens(&self.id);
-                self.fail_before_send(permit, &format!("engine start failed: {reason}"));
+                self.fail_before_send(permit, &reason);
             }
         }
     }
@@ -2548,6 +2611,15 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
                 .as_ref()
                 .map_or("restart", |r| r.as_str())
         ),
+    }
+}
+
+/// The reason a failed engine start records: one "engine start failed:" prefix whatever the
+/// error (a StartFailed error already names it in its Display).
+fn start_failure(error: &crate::engine::EngineError) -> String {
+    match error {
+        crate::engine::EngineError::StartFailed(reason) => format!("engine start failed: {reason}"),
+        other => format!("engine start failed: {other}"),
     }
 }
 

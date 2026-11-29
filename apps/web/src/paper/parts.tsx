@@ -884,7 +884,7 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
 }
 
 /** 2PU-1 0.0.0 */
-export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, toggleFace, toggle, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; toggleFace: ReactNode; toggle: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
+export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
     <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', boxShadow: '#00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', paddingBottom: '4px', paddingInline: '24px', paddingTop: '20px' }}>
@@ -934,20 +934,6 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
           </div>
         </div>
       </div>
-      <div style={{ alignItems: 'center', borderColor: '#ECECEE', borderRadius: '10px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', marginBottom: '8px', marginLeft: '24px', marginRight: '24px', paddingBlock: '12px', paddingInline: '14px' }}>
-        <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '12px' }}>
-          {toggleFace}
-          <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '1px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#111113', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '18px' }}>
-              GOAT horns and snout
-            </div>
-            <div style={{ boxSizing: 'border-box', color: '#8A8A90', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
-              Turn off for a plain face
-            </div>
-          </div>
-        </div>
-        {toggle}
-      </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '16px', paddingInline: '24px', paddingTop: '4px' }}>
         <div style={{ boxSizing: 'border-box', color: '#5E5E64', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
           Shape
@@ -973,15 +959,6 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** 2PU-1 0.0.0.2.1 */
-export function NewBotToggleOn({ root }: { root: El }) {
-  return (
-    <div {...root} style={{ alignItems: 'center', backgroundColor: '#111113', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '20px', justifyContent: 'end', padding: '2px', width: '36px' }}>
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: 0, height: '16px', width: '16px' }} />
     </div>
   );
 }

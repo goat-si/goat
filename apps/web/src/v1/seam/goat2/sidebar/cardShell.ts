@@ -10,6 +10,8 @@
 //   updatedAt.
 // - launcher: card.parent -> launchedBy {kind: launch, via: thread_launch}, lineage parent / root (folds under it).
 // - pin: card.pinnedAt / pinOrderKey (lane C step 3i).
+// - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
+//   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
 // - The card carries no run start or creation time: both are the card's updatedAt.
 import * as Schema from "effect/Schema";
 import { OrchestrationV2ThreadShell, ThreadId } from "@goat/contracts";
@@ -23,6 +25,7 @@ export interface Goat2SidebarCard {
   readonly title: string;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
+  readonly sideChatOf?: string | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
@@ -81,7 +84,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
       ? { launchedBy: { kind: "launch", threadId: card.parent.threadId, environmentId: null, environmentLabel: null, threadTitle: parent?.title ?? null, via: "thread_launch" } }
       : {}),
     ...(card.latestAnswerExcerpt.length > 0 ? { latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160) } : {}),
-    sideChatOf: null,
+    sideChatOf: card.sideChatOf ?? null,
     forkedFrom: null,
     activeProviderThreadId: null,
     latestRunId,

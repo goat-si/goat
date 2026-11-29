@@ -15,7 +15,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
-import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, type ScopedThreadRef } from "@goat/contracts";
+import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
@@ -48,6 +48,7 @@ import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { InThreadSidebar } from "./inThreadSidebar.ts";
 import "./sidebar.css";
 
 // v1 Sidebar.tsx:289-290.
@@ -146,7 +147,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const cardByKey = new Map<string, Goat2SidebarCard>();
   for (const card of cardList) {
     const shell = cardShell(card, cards);
-    if (!shell) continue;
+    // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
+    if (!shell || isSideChatThread(shell)) continue;
     shells.push(shell);
     cardByKey.set(keyOf(shell), card);
   }
@@ -354,6 +356,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
     .join("\n");
   return (
+    <InThreadSidebar value={true}>
     <DndContext>
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       <SortableContext items={[]}>
@@ -414,6 +417,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         />
       ) : null}
     </DndContext>
+    </InThreadSidebar>
   );
 }
 

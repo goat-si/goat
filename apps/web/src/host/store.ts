@@ -218,7 +218,9 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
-  const requests = new Map<string, RequestOpened>();
+  // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
+  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, structure/71 §4).
+  const requests = new Map<string, RequestOpened & { readonly at?: string }>();
   const asks = new Map<string, TranscriptAsk>();
   const ask = (r: RequestOpened, at: string) => {
     if (asks.has(r.requestId)) return;
@@ -249,7 +251,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
       }
       for (const q of line.fold.steeredInputs ?? []) delivered.add(q.inputId);
-      for (const r of line.fold.openRequests) { requests.set(r.requestId, r); ask(r, line.at); ownItem(r); }
+      for (const r of line.fold.openRequests) { requests.set(r.requestId, { ...r, at: requests.get(r.requestId)?.at ?? line.at }); ask(r, line.at); ownItem(r); }
       out.activeRunId = line.fold.activeRunId;
       continue;
     }

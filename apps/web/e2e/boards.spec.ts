@@ -145,7 +145,9 @@ test("2PU-1 new bot: create_bot adds the bot", async ({ page }) => {
 
 test("2D0-1 faces", async ({ page }) => {
   await open(page, "2D0-1");
-  await expect(page.getByText("Every bot is a GOAT.")).toBeVisible();
+  await expect(page.getByText("One face engine for every bot.")).toBeVisible();
+  // Owner FACE FINAL: every face comes from v1's face engine (the GOAT bot's head, members' shapes), in all seven states.
+  for (const state of ["idle", "reading", "working", "waiting", "failed", "finished", "sleeping"]) await expect(page.locator(`[data-bot-face=${state}]`).first()).toBeVisible();
   await sideBySide(page, "2D0-1");
 });
 
@@ -888,22 +890,39 @@ test("launch groups follow v1 useLaunchGroups: a group on the open thread's path
 
 test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrderKey)", async ({ page }) => {
   await open(page, "1NEM-1");
+  // Two idle threads that never rank in Priority: t-copy and a copy of it without an answer (seen with none).
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const base = fake.world.threads["t-copy"]!;
+    const card = { ...base.card, id: "t-copy2", title: "Update onboarding copy (second pass)", latestAnswerExcerpt: "", cardSeq: 1 };
+    fake.world.threads["t-copy2"] = { ...base, card };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
-  for (const id of ["t-copy", "t-cron"]) {
+  // The rows under the Pinned header, in order (up to the next section header).
+  const pinnedRows = () => page.locator('[data-testid=sidebar-pinned-header], [data-testid=sidebar-priority-header], [data-testid=sidebar-settled-header], [data-sidebar-row][data-testid=sidebar-row-card]')
+    .evaluateAll((els) => {
+      const out: string[] = [];
+      let inPinned = false;
+      for (const el of els) {
+        const id = el.getAttribute("data-testid");
+        if (id === "sidebar-pinned-header") { inPinned = true; continue; }
+        if (id === "sidebar-priority-header" || id === "sidebar-settled-header") { inPinned = false; continue; }
+        if (inPinned) out.push(el.getAttribute("data-sidebar-row") ?? "");
+      }
+      return out;
+    });
+  for (const id of ["t-copy", "t-copy2"]) {
     await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
-    await expect.poll(async () => (await received(page, "pin_thread")).map((f) => f.threadId)).toContain(id);
-    await expect.poll(() => page.evaluate((i) => Boolean((window as unknown as { __goat2Fake: { world: { threads: Record<string, { card: { pinnedAt?: string } }> } } }).__goat2Fake.world.threads[i]?.card.pinnedAt), id)).toBe(true);
-    await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+    // The next pin reads the shown pins (v1 does too), so wait for this one to be shown.
+    await expect.poll(pinnedRows).toContain(`goat2-local:${id}`);
   }
   const keys = (await received(page, "pin_thread")).map((f) => f.orderKey);
   expect(keys).toHaveLength(2);
   for (const k of keys) expect(k).toMatch(/^[a-z]+$/);
   expect(String(keys[1]) < String(keys[0])).toBe(true);
-  await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
-  const order = await page.locator('[data-testid=sidebar-pinned-header], [data-sidebar-row][data-testid=sidebar-row-card]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
-  const at = order.indexOf("sidebar-pinned-header");
-  expect(order.slice(at + 1, at + 3)).toEqual(["goat2-local:t-cron", "goat2-local:t-copy"]);
+  expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
 });
 
 test("thread composer is v1's footer: one model control, one effort control, attachments Planned, runtime mode changes the thread", async ({ page }) => {
@@ -928,4 +947,56 @@ test("thread composer is v1's footer: one model control, one effort control, att
   await page.getByLabel("Message", { exact: true }).fill("Count the TODOs");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toEqual([expect.objectContaining({ runtimeMode: "auto" })]);
+});
+
+test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const railInbox = page.locator("[data-rail-inbox]");
+  // 1NEM-1's open requests (structure/71 §5: one count per request): the Reviewer bot's decision, t-auth's approval and
+  // t-csv's question. (Browser Hand's card waits on a sign-in but its demo log has no request line, so nothing is listed.)
+  await expect(railInbox).toContainText("3");
+  await expect(railInbox.getByRole("button", { name: "Inbox, 3 waiting on you" })).toBeVisible();
+  await railInbox.getByRole("button").click();
+  const inbox = page.locator("[data-goat2-inbox]");
+  await expect(inbox.getByRole("heading", { name: "Decisions" })).toBeVisible();
+  const items = inbox.getByRole("list", { name: "Waiting on you" }).getByRole("button");
+  await expect(items).toHaveCount(3);
+  // v1 order: oldest first (the Reviewer's decision, then t-csv, then t-auth).
+  expect(await items.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")?.split(":")[0]))).toEqual(["Reviewer", "Add CSV export to reports", "Fix flaky auth redirect test"]);
+  // The inbox never answers (structure/71): no answer controls on the page.
+  await expect(inbox.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await page.screenshot({ path: "e2e/out/inbox.png" });
+  // The bridge watches each waiting thread; answering one must not re-watch the others.
+  const subscribes = async (threadId: string) => (await received(page, "subscribe_thread")).filter((f) => f.threadId === threadId).length;
+  const before = { csv: await subscribes("t-csv"), reviewer: await subscribes("t-reviewer") };
+  // An item opens its thread with the needs-you dock; answering there takes it out of the inbox.
+  await items.nth(2).click();
+  await expect(drawer(page)).toBeVisible();
+  await drawer(page).getByRole("button", { name: "Approve", exact: true }).click();
+  await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ threadId: "t-auth", requestId: "req-e2e", outcome: "accept" })]);
+  await expect(railInbox).toContainText("2");
+  expect({ csv: await subscribes("t-csv"), reviewer: await subscribes("t-reviewer") }).toEqual(before);
+  // The thread sidebar's row (v1 DecisionInboxSidebarRow) says how many wait and opens the inbox.
+  const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "2 decisions waiting" });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(items).toHaveCount(2);
+  // A bot's own ask opens in bot home, where its chat docks it.
+  await items.first().click();
+  await expect(page.getByRole("button", { name: "Inbox, 2 waiting on you" })).not.toHaveAttribute("aria-current", "page");
+  await expect(page.locator("[data-goat2-inbox]")).toHaveCount(0);
+  await expect(page.getByText("Merge PR #7712 into main?").first()).toBeVisible();
+});
+
+test("an archived thread's open request stays in the inbox until it is answered (structure/71 §7)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await expect(page.locator("[data-rail-inbox]")).toContainText("3");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads["t-csv"]!.card, archivedAt: "2026-11-28T15:40:00Z", cardSeq: 9500 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await page.locator("[data-rail-inbox]").getByRole("button").click();
+  await expect(page.locator("[data-goat2-inbox]").getByRole("button", { name: /^Add CSV export to reports: Question/ })).toBeVisible();
+  await expect(page.locator("[data-rail-inbox]")).toContainText("3");
 });

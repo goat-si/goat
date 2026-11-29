@@ -16,6 +16,9 @@ Merge locally into `goat2`, force-with-lease push.
 Separate: GOAT v1 startup-stall root fix + Nightly release, on mac-studio, thread
 `mcp:0ff09b33-5f46-43e3-bcf5-24a070c1ca90` (branch `perf/startup-stall-root-fix` on `dev`).
 
+
+> **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
+
 ## Part 2 lanes (wave 1, launched 2026-11-28 ~23:20 KST; rules: docs/lanes/PART2.md)
 
 | Lane | Branch / worktree | GOAT thread |

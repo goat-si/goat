@@ -1014,12 +1014,13 @@ fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandR
         .filter(|side| side.side_chat_of.as_ref() == Some(thread_id));
     if archived {
         // A direct side-chat archive uses milliseconds, so it cannot share this stamp.
+        // Side chats go first: if a write fails, the parent stays open and a retry runs the whole
+        // cascade again, restamping side chats an earlier failed attempt already archived.
         let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        let reply = set_archived(thread_id, Some(at.clone()))?;
-        for side in sides.filter(|side| side.archived_at.is_none()) {
+        for side in sides.filter(|side| side.archived_at.as_deref().is_none_or(cascade_stamp)) {
             set_archived(&side.id, Some(at.clone()))?;
         }
-        Ok(reply)
+        set_archived(thread_id, Some(at))
     } else {
         // Release the cascade's side chats before clearing the timestamp needed to retry it.
         if let Some(at) = card.archived_at {
@@ -1029,6 +1030,12 @@ fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandR
         }
         set_archived(thread_id, None)
     }
+}
+
+/// A parent cascade stamps nanoseconds; a direct archive (`now_rfc3339`) stamps milliseconds.
+fn cascade_stamp(at: &str) -> bool {
+    at.split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9)
 }
 
 async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> CommandReply {
