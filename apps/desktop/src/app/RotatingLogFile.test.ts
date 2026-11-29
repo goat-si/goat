@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   linkSync,
@@ -9,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -203,6 +205,47 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     assert.equal(lstatSync(`${filePath}.1`).isDirectory(), true);
     assert.equal(existsSync(`${filePath}.2`), false, "the folder was moved by rotation");
     assert.ok(!existsSync(filePath) || statSync(filePath).size <= 100);
+  });
+
+
+  it("a FIFO at the live name blocks the writer instead of hanging it", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    execFileSync("mkfifo", [filePath]);
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    const started = Date.now();
+    log.writeBytes(Buffer.from("line\n")); // would block forever opening a FIFO with no reader
+    assert.ok(Date.now() - started < 2_000);
+    assert.equal(lstatSync(filePath).isFIFO(), true, "the FIFO was touched");
+  });
+
+  it("a symlink put at the live name after startup is removed at the next check and logging resumes", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    const target = join(directory, "elsewhere.txt");
+    writeFileSync(target, "keep");
+    let now = 0;
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1, now: () => now });
+    log.writeBytes(Buffer.from("first\n"));
+    rmSync(filePath);
+    symlinkSync(target, filePath);
+    log.writeBytes(Buffer.from("refused\n"));
+    now += 10_000;
+    log.writeBytes(Buffer.from("resumed\n"));
+    assert.equal(readFileSync(target, "utf8"), "keep");
+    assert.equal(lstatSync(filePath).isSymbolicLink(), false);
+    assert.equal(readFileSync(filePath, "utf8"), "resumed\n");
+  });
+
+  it("a live file that grew outside the writer is rotated by its real size, not the cached one", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    log.writeBytes(Buffer.from("first\n"));
+    appendFileSync(filePath, "x".repeat(990)); // someone else filled it to the cap
+    log.writeBytes(Buffer.from("second line\n"));
+    assert.ok(statSync(filePath).size <= 1000, `live log is ${statSync(filePath).size} bytes`);
+    assert.equal(readFileSync(filePath, "utf8"), "second line\n");
   });
 
 

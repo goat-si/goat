@@ -50,18 +50,27 @@ const exists = (path: string): boolean => {
   }
 };
 
+type AppendResult = { readonly kind: "ok" | "unsafe" } | { readonly kind: "full"; readonly size: number };
+
 /**
- * Appends to the live file only when it is a regular file with exactly one link (checked on the open
- * fd, never through a symlink); creates it owner-only. False when it refused or failed.
+ * Appends to the live file only when the open fd is a regular file with exactly one link and room
+ * for the data under maxBytes (its real size, not a cached one). Opened never through a symlink and
+ * non-blocking (a FIFO swapped in cannot hang the app), owner-only when created. Throws when the open
+ * fails (a symlink, a FIFO with no reader, no permission).
  */
-function appendIfSafe(path: string, data: Uint8Array): boolean {
-  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+function appendIfSafe(path: string, data: Uint8Array, maxBytes: number): AppendResult {
+  const fd = openSync(
+    path,
+    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    0o600,
+  );
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) return false;
+    if (!stat.isFile() || stat.nlink !== 1) return { kind: "unsafe" };
+    if (stat.size > 0 && stat.size + data.byteLength > maxBytes) return { kind: "full", size: stat.size };
     let written = 0;
     while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written);
-    return true;
+    return { kind: "ok" };
   } finally {
     closeSync(fd);
   }
@@ -69,8 +78,8 @@ function appendIfSafe(path: string, data: Uint8Array): boolean {
 
 /**
  * Brings one managed name within the rules: over the cap, a symlink or a shared hard link -> the name
- * is unlinked (a link's target is untouched). False when the name is a folder or could not be
- * unlinked: the writer is then blocked.
+ * is unlinked (a link's target is untouched). False when the name is a folder, a FIFO, socket or
+ * device (left untouched), or could not be unlinked: the writer is then blocked.
  */
 export function enforceCap(path: string, maxBytes: number): boolean {
   let stat;
@@ -80,6 +89,7 @@ export function enforceCap(path: string, maxBytes: number): boolean {
     return true;
   }
   if (stat.isDirectory()) return false;
+  if (!stat.isFile() && !stat.isSymbolicLink()) return false;
   if (!stat.isSymbolicLink() && stat.nlink <= 1 && stat.size <= maxBytes) return true;
   try {
     rmSync(path, { force: true });
@@ -146,17 +156,32 @@ export class RotatingLogFile extends Writable {
       if (this.#size > 0 && this.#size + bytes.byteLength > this.#maxBytes) this.#rotate();
       // Rotation failed or the writer is blocked: the line is dropped rather than passing the cap.
       if (this.#blocked || this.#size + bytes.byteLength > this.#maxBytes) return;
-      if (!appendIfSafe(this.#path, bytes)) {
-        // The live name became a link (or something else) after startup: stop until a check fixes it.
-        this.#blocked = true;
-        this.#checkedAt = this.#now();
+      let result = appendIfSafe(this.#path, bytes, this.#maxBytes);
+      if (result.kind === "full") {
+        // The file grew outside this writer: rotate by its real size, then try once more.
+        this.#size = result.size;
+        this.#rotate();
+        if (this.#blocked || this.#size + bytes.byteLength > this.#maxBytes) return;
+        result = appendIfSafe(this.#path, bytes, this.#maxBytes);
+      }
+      if (result.kind !== "ok") {
+        // The live name became a link or something else after startup: stop until a check fixes it.
+        this.#block();
         return;
       }
       this.#size += bytes.byteLength;
       if (this.#size > this.#maxBytes) this.#rotate();
     } catch {
-      this.#size = fileSize(this.#path);
+      // The open failed (a symlink or FIFO put at the live name, no permission): block, so the next
+      // check can unlink a symlink instead of every write retrying the same failing open.
+      this.#block();
     }
+  }
+
+  #block(): void {
+    this.#blocked = true;
+    this.#checkedAt = this.#now();
+    this.#size = fileSize(this.#path);
   }
 
   override _write(chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
