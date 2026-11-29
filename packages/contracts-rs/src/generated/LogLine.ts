@@ -5,6 +5,7 @@ import type { ChildStarted } from "./ChildStarted.ts";
 import type { InputAccepted } from "./InputAccepted.ts";
 import type { InputChanged } from "./InputChanged.ts";
 import type { InputDelivered } from "./InputDelivered.ts";
+import type { InputSteering } from "./InputSteering.ts";
 import type { ItemCompleted } from "./ItemCompleted.ts";
 import type { RequestOpened } from "./RequestOpened.ts";
 import type { RequestResolved } from "./RequestResolved.ts";
@@ -30,4 +31,4 @@ seq: number,
 /**
  * RFC 3339 UTC timestamp.
  */
-at: string, } & ({ "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint);
+at: string, } & ({ "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint);

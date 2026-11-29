@@ -368,7 +368,7 @@
       "type": "object"
     },
     "Fold": {
-      "description": "Fold state beyond the card: what a reader (or the store after a crash) needs to continue\nfolding from a checkpoint without reading earlier lines.\n\nFold rules (lane A store): `input.accepted` queues; `input.delivered` accepted leaves the\nqueue, declined stays queued and leaves `activeRunInputIds`, unknown moves into the active\nrun's hold. At `run.finished`, run inputs still queued are delivered if\n`activeRunReachedEngine`, held if the outcome is `unknown`, else stay queued; an `unknown`\noutcome opens request `resend:<runId>` (kind `resend`) holding them.\n\nSteers: `input.delivered {as: steer, outcome: accepted}` moves the input from\n`queuedInputs` to `steeredInputs`. A later `{as: steer, outcome: declined}` for an input in\n`steeredInputs` (the engine dropped an accepted steer, `EngineEvent::SteerUpdated` Cancelled)\nmoves it back to the END of `queuedInputs` with mode `followup`, same inputId, text, source\nand attachments (v1 re-dispatches through the normal queue). A declined steer still queued is\nunchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as\nthe turn ends still requeues.",
+      "description": "Fold state beyond the card: what a reader (or the store after a crash) needs to continue\nfolding from a checkpoint without reading earlier lines.\n\nFold rules (lane A store): `input.accepted` queues; `input.delivered` accepted leaves the\nqueue, declined stays queued and leaves `activeRunInputIds`, unknown moves into the active\nrun's hold. At `run.finished`, run inputs still queued are delivered if\n`activeRunReachedEngine`, held if the outcome is `unknown`, else stay queued; an `unknown`\noutcome opens request `resend:<runId>` (kind `resend`) holding them.\n\nSteers: `input.delivered {as: steer, outcome: accepted}` moves the input from\n`queuedInputs` to `steeredInputs`. A later `{as: steer, outcome: declined}` for an input in\n`steeredInputs` (the engine dropped an accepted steer, `EngineEvent::SteerUpdated` Cancelled)\nmoves it back to the END of `queuedInputs` with mode `followup`, same inputId, text, source\nand attachments (v1 re-dispatches through the normal queue). A declined steer still queued is\nunchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as\nthe turn ends still requeues.\n\nSteer send boundary: `input.steering` (the input must be queued and `runId` the active run)\nmoves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,\n`input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`\nputs it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,\n`unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the\nstore's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,\nopening that request if needed: a host that dies between `input.steering` and the engine's\nanswer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending\nthe card status follows the usual precedence (`running` unless a request is open); the input\nis in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as\nsending.",
       "properties": {
         "activeRunId": {
           "anyOf": [
@@ -417,6 +417,13 @@
           "description": "Requests still open (including `resend`), so the inbox renders without earlier lines.",
           "items": {
             "$ref": "#/$defs/RequestOpened"
+          },
+          "type": "array"
+        },
+        "pendingSteers": {
+          "description": "Steers between their `input.steering` and the engine's answer (see the send-boundary rules\nabove). Omitted when empty; checkpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/QueuedInput"
           },
           "type": "array"
         },

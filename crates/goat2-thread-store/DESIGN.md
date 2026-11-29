@@ -81,6 +81,14 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    it is not one of the fold keys a checkpoint must have, so older checkpoints stay usable.
    `run.finished.tokenUsage` of the active run sets the card's `contextUsage`; a run that finishes
    without it (including runs settled at a restart) keeps the last value.
+   A steer has its own send boundary: `input.steering {inputId, runId}` (only for a queued input,
+   only into the active run) is synced before the host calls `session.steer` and moves the input to
+   `pendingSteers`. `input.delivered {as: steer}` settles it: accepted -> `steeredInputs`, declined
+   -> front of `queuedInputs` with its original mode, refused -> dropped, unknown -> held behind
+   `resend:<runId>`; a turn delivery for it is refused. `run.finished` (any outcome, so also the
+   restart settlement) moves every pending steer into `resend:<runId>`: a host that dies in the send
+   window gets resend-or-drop, never a second automatic delivery. The status stays `running` in the
+   window; `pendingSteers` is not a required checkpoint fold key.
 3. Not in a run, or when the status changes, or when a run ends, the card is published, card.json and
    the index row are written through, and then thread subscribers are notified. A failed log sync returns the
    error and poisons the thread: nothing is published, and the outcome stays uncertain until a reopen

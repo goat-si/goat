@@ -1508,6 +1508,21 @@ impl Store {
     ) -> Result<Option<String>> {
         let invalid = |msg: String| Err(StoreError::InvalidEvent(msg));
         match event {
+            // The steer send boundary: only a queued input, only into the active run.
+            LogEvent::InputSteering(e) => {
+                if fold.active_run_id.as_ref() != Some(&e.run_id) {
+                    return invalid(format!(
+                        "input.steering into {} which is not the active run",
+                        e.run_id
+                    ));
+                }
+                if !fold.queued_inputs.iter().any(|q| q.input_id == e.input_id) {
+                    return invalid(format!(
+                        "input.steering for {} which is not queued",
+                        e.input_id
+                    ));
+                }
+            }
             LogEvent::ThreadChanged(e) => {
                 if let Some(title) = &mut e.title {
                     *title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
@@ -1556,14 +1571,36 @@ impl Store {
                     ));
                 }
             }
+            // A pending steer belongs to the active run: an outcome naming another run (a stale or
+            // stray answer) must not settle it, or a declined one could queue it for a second send.
+            LogEvent::InputDelivered(e)
+                if fold.pending_steers.iter().any(|q| q.input_id == e.input_id)
+                    && fold.active_run_id.as_ref() != Some(&e.run_id) =>
+            {
+                return invalid(format!(
+                    "input {} is a pending steer of the active run; an outcome for run {} cannot settle it",
+                    e.input_id, e.run_id
+                ));
+            }
             LogEvent::InputDelivered(e)
                 if e.delivered_as == DeliveredAs::Steer
                     && e.outcome == DeliveryOutcome::Declined
                     && !fold.queued_inputs.iter().any(|q| q.input_id == e.input_id)
-                    && !fold.steered_inputs.iter().any(|q| q.input_id == e.input_id) =>
+                    && !fold.steered_inputs.iter().any(|q| q.input_id == e.input_id)
+                    && !fold.pending_steers.iter().any(|q| q.input_id == e.input_id) =>
             {
                 return invalid(format!(
-                    "declined steer {} is neither queued nor an accepted steer",
+                    "declined steer {} is neither queued, pending nor an accepted steer",
+                    e.input_id
+                ));
+            }
+            // A steer in its send window is settled by a steer outcome, never by a turn.
+            LogEvent::InputDelivered(e)
+                if e.delivered_as == DeliveredAs::Turn
+                    && fold.pending_steers.iter().any(|q| q.input_id == e.input_id) =>
+            {
+                return invalid(format!(
+                    "input {} is a pending steer; a turn delivery cannot settle it",
                     e.input_id
                 ));
             }

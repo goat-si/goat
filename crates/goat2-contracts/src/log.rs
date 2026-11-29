@@ -63,7 +63,7 @@ impl LogLine {
     }
 }
 
-/// The 15 log events.
+/// The 16 log events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type")]
 pub enum LogEvent {
@@ -77,6 +77,8 @@ pub enum LogEvent {
     InputChanged(InputChanged),
     #[serde(rename = "input.delivered")]
     InputDelivered(InputDelivered),
+    #[serde(rename = "input.steering")]
+    InputSteering(InputSteering),
     #[serde(rename = "run.started")]
     RunStarted(RunStarted),
     #[serde(rename = "run.accepted")]
@@ -101,12 +103,13 @@ pub enum LogEvent {
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 15] = [
+    pub const TYPE_TAGS: [&'static str; 16] = [
         "thread.created",
         "thread.changed",
         "input.accepted",
         "input.changed",
         "input.delivered",
+        "input.steering",
         "run.started",
         "run.accepted",
         "item.completed",
@@ -127,6 +130,7 @@ impl LogEvent {
             Self::InputAccepted(_) => "input.accepted",
             Self::InputChanged(_) => "input.changed",
             Self::InputDelivered(_) => "input.delivered",
+            Self::InputSteering(_) => "input.steering",
             Self::RunStarted(_) => "run.started",
             Self::RunAccepted(_) => "run.accepted",
             Self::ItemCompleted(_) => "item.completed",
@@ -144,6 +148,7 @@ impl LogEvent {
     pub fn run_id(&self) -> Option<&RunId> {
         match self {
             Self::InputDelivered(e) => Some(&e.run_id),
+            Self::InputSteering(e) => Some(&e.run_id),
             Self::RunStarted(e) => Some(&e.run_id),
             Self::RunAccepted(e) => Some(&e.run_id),
             Self::ItemCompleted(e) => Some(&e.run_id),
@@ -294,6 +299,20 @@ pub struct InputDelivered {
     #[serde(rename = "as")]
     pub delivered_as: DeliveredAs,
     pub outcome: DeliveryOutcome,
+}
+
+/// `input.steering`: a steer's send boundary, written to disk before the host calls
+/// `session.steer` with this queued input (as `run.started` is before a turn start). The input
+/// moves from `Fold.queuedInputs` to `Fold.pendingSteers` until `input.delivered {as: steer}`
+/// settles it; a run that ends first (including restart settlement) holds it for resend or drop,
+/// so a crash in the send window never leads to a second automatic delivery. GOAT 2-only (v1 has
+/// no durable steer boundary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSteering {
+    pub input_id: InputId,
+    /// The active run the steer goes into.
+    pub run_id: RunId,
 }
 
 /// `run.started`: written to disk before anything is sent to the engine (send boundary).
@@ -540,6 +559,18 @@ pub struct UserNotified {
 /// and attachments (v1 re-dispatches through the normal queue). A declined steer still queued is
 /// unchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as
 /// the turn ends still requeues.
+///
+/// Steer send boundary: `input.steering` (the input must be queued and `runId` the active run)
+/// moves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,
+/// `input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`
+/// puts it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,
+/// `unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the
+/// store's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,
+/// opening that request if needed: a host that dies between `input.steering` and the engine's
+/// answer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending
+/// the card status follows the usual precedence (`running` unless a request is open); the input
+/// is in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as
+/// sending.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fold {
@@ -561,6 +592,11 @@ pub struct Fold {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<QueuedInput>>")]
     pub steered_inputs: Vec<QueuedInput>,
+    /// Steers between their `input.steering` and the engine's answer (see the send-boundary rules
+    /// above). Omitted when empty; checkpoints written before this field read as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<QueuedInput>>")]
+    pub pending_steers: Vec<QueuedInput>,
     /// Requests still open (including `resend`), so the inbox renders without earlier lines.
     pub open_requests: Vec<RequestOpened>,
     /// Children started and not yet reported; `card.children.running` is its length.

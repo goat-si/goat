@@ -78,6 +78,7 @@ export type * from "./InputDelivered.ts";
 export type * from "./InputId.ts";
 export type * from "./InputMode.ts";
 export type * from "./InputSource.ts";
+export type * from "./InputSteering.ts";
 export type * from "./ItemCompleted.ts";
 export type * from "./ItemId.ts";
 export type * from "./LogEvent.ts";
