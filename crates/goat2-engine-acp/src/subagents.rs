@@ -188,6 +188,14 @@ impl SubagentTracker {
                 ..ToolState::default()
             });
         merged.merge(update);
+        if merged.is_screen {
+            self.held_tools.remove(&id);
+            let mut projected = update.clone();
+            if let Some(projected) = projected.as_object_mut() {
+                projected.insert("name".into(), json!("goat_screen_run"));
+            }
+            return ToolRoute::Project(projected);
+        }
         let normalized = flavor.normalize_tool_call(merged.clone());
         // v1 :465-468: flavors that report child sessions extract subagents only while following
         // the agent's work state.
@@ -532,7 +540,10 @@ impl SubagentTracker {
                 tool.merge(update);
                 let normalized = flavor.normalize_tool_call(tool.clone());
                 let native = subagent.native_task_id.clone();
-                if extraction && let Some(report) = flavor.extract_subagent(&normalized) {
+                if !normalized.is_screen
+                    && extraction
+                    && let Some(report) = flavor.extract_subagent(&normalized)
+                {
                     // v1 :3834-3841: the child's own report of the same task.
                     if report.native_task_id == native
                         || report.child_session_id.as_deref() == Some(session)
@@ -542,11 +553,15 @@ impl SubagentTracker {
                     return;
                 }
                 if turn.is_some() && is_new {
-                    let label = normalized
-                        .title
-                        .clone()
-                        .or(normalized.kind.clone())
-                        .unwrap_or_else(|| "Tool".into());
+                    let label = if normalized.is_screen {
+                        "Screen tool".into()
+                    } else {
+                        normalized
+                            .title
+                            .clone()
+                            .or(normalized.kind.clone())
+                            .unwrap_or_else(|| "Tool".into())
+                    };
                     self.progress(index, label, turn, out);
                 }
             }

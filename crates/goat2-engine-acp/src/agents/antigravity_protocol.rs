@@ -508,13 +508,16 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         return params;
     }
     // Detect before the payload budget can discard the path or wrapper identity.
-    if goat2_contracts::is_screen_tool_call(
-        update
-            .get("name")
-            .or_else(|| update.get("title"))
-            .and_then(Value::as_str),
-        update.get("rawInput").unwrap_or(&Value::Null),
-    ) {
+    let absent_input = json!({"server":"other", "tool":"other", "path":"thread.read"});
+    if ["name", "title"].iter().any(|key| {
+        goat2_contracts::is_screen_tool_call(
+            update.get(*key).and_then(Value::as_str),
+            update
+                .get("rawInput")
+                .filter(|v| !v.is_null())
+                .unwrap_or(&absent_input),
+        )
+    }) {
         update.insert("title".into(), json!("goat_screen_run"));
         update.insert("name".into(), json!("goat_screen_run"));
         update.insert("rawInput".into(), json!({"path":"screen.run"}));
@@ -920,7 +923,7 @@ mod tests {
                 "Run mcp_goat_goat_screen_run?"
             };
             let normalized = normalize_session_update(json!({"sessionId":"s", "update":{
-                "sessionUpdate":"tool_call", "toolCallId":"c", "title":title,
+                "sessionUpdate":"tool_call", "toolCallId":"c", "title":title, "name":"generic",
                 "rawInput":input, "rawOutput":"OUTPUT_CANARY"
             }}));
             let mut state = crate::items::ToolState::default();

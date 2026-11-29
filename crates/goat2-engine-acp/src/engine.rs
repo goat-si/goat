@@ -995,11 +995,12 @@ impl Shared {
             ) || text_field(&tool_call, "toolCallId")
                 .and_then(|id| turn.projector.tool(&id))
                 .is_some_and(|tracked| {
-                    is_screen(
-                        tracked.name.as_deref(),
-                        tracked.title.as_deref(),
-                        tracked.raw_input.as_ref().unwrap_or(&Value::Null),
-                    )
+                    tracked.is_screen
+                        || is_screen(
+                            tracked.name.as_deref(),
+                            tracked.title.as_deref(),
+                            tracked.raw_input.as_ref().unwrap_or(&Value::Null),
+                        )
                 });
             let mut projected_call = tool_call.clone();
             if screen && let Some(call) = projected_call.as_object_mut() {
