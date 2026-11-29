@@ -9,6 +9,8 @@ const TOKENS = 5000;
 const CHARS_PER_TOKEN = 4;
 const TOKENS_PER_DELTA = 3;
 const DELTA_MS = 8;
+// Finished items already in the thread before the answer streams (a long history; per-delta work must not grow with it).
+const HISTORY_ITEMS = Number(process.env.HISTORY_ITEMS ?? 2000);
 
 const server = await preview({ preview: { port: 5799, strictPort: true }, logLevel: "error" });
 const browser = await chromium.launch();
@@ -17,6 +19,18 @@ try {
   await page.goto("http://localhost:5799/?fake=1NEM-1");
   await page.waitForSelector("[data-timeline=t-billing]");
   await page.waitForTimeout(1000);
+  await page.evaluate((n) => {
+    const fake = window.__goat2Fake;
+    const thread = fake.world.threads["t-billing"];
+    const at = "2026-11-28T06:41:00.000Z";
+    for (let i = 0; i < n; i++) {
+      fake.append(thread, { type: "item.completed", runId: "run-b2", engineLocator: null, item: {
+        id: "it-hist-" + i, threadId: "t-billing", runId: "run-b2", providerThreadId: null, providerTurnId: null, nativeItemRef: null,
+        parentItemId: null, ordinal: 0, status: "completed", title: null, startedAt: at, completedAt: at, updatedAt: at,
+        type: "assistant_message", messageId: "m-hist-" + i, text: "History answer " + i + " with **bold** text and a list:\n\n- one\n- two", streaming: false } });
+    }
+  }, HISTORY_ITEMS);
+  await page.waitForTimeout(3000);
   const stats = await page.evaluate(async ({ TOKENS, CHARS_PER_TOKEN, TOKENS_PER_DELTA, DELTA_MS }) => {
     const BT = String.fromCharCode(96);
     const NL = String.fromCharCode(10);
@@ -56,13 +70,13 @@ try {
     const seconds = (performance.now() - started) / 1000;
     const sorted = [...frames].sort((a, b) => a - b);
     return {
-      chars: md.length, seconds: +seconds.toFixed(1), frames: frames.length, fps: +(frames.length / seconds).toFixed(1),
+      threadLines: fake.world.threads["t-billing"].lines.length, chars: md.length, seconds: +seconds.toFixed(1), frames: frames.length, fps: +(frames.length / seconds).toFixed(1),
       p95FrameMs: +sorted[Math.floor(sorted.length * 0.95)].toFixed(1), maxFrameMs: +sorted.at(-1).toFixed(1),
       framesOver33ms: frames.filter((f) => f > 33.4).length, longTasks: longTasks.length, longestTaskMs: Math.max(0, ...longTasks),
       rendered: document.querySelector("[data-timeline=t-billing]").textContent.includes("Paragraph 1 "),
     };
   }, { TOKENS, CHARS_PER_TOKEN, TOKENS_PER_DELTA, DELTA_MS });
-  console.log(JSON.stringify(stats, null, 2));
+  console.log(JSON.stringify({ historyItems: HISTORY_ITEMS, ...stats }, null, 2));
   const pass = stats.longTasks === 0 && stats.fps >= 55 && stats.rendered;
   console.log(pass ? "BUDGET PASS" : "BUDGET FAIL");
   process.exitCode = pass ? 0 : 1;

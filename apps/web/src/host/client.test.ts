@@ -49,6 +49,15 @@ describe("client + fake host", () => {
     expect(client.getSnapshot().state.threads["t-auth"]).toBeDefined();
     stop();
   });
+  it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
+    const world = demoWorld();
+    const ids = Object.keys(world.threads).slice(0, 7);
+    const cards = Object.fromEntries(ids.map((id, i) => [id, { ...world.threads[id]!.card, updatedAt: "2026-11-29T00:0" + i + ":00Z" }]));
+    const lines = Object.fromEntries(ids.map((id) => [id, world.threads[id]!.lines]));
+    const fake = new FakeHost(world, { connect: "never" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {}, lines }), save: () => {} }, demo: "test" });
+    expect(Object.keys(client.getSnapshot().state.threads).sort()).toEqual(ids.slice(-CLOSED_THREADS_KEPT).sort());
+  });
   it("send-first: holds the message while offline", async () => {
     const { client, fake } = setup("never");
     client.sendMessage({ botId: "main" }, "hello", "followup");

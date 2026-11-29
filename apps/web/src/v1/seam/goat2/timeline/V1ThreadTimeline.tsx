@@ -8,7 +8,7 @@
 // and shown as a visible line in the list footer.
 import { useMemo, useRef, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { RunId, ThreadId, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { MessageId, RunId, ThreadId, type OrchestrationV2RunStatus } from "@goat/contracts";
 import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
@@ -27,6 +27,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly cwd?: string | undefined;
   /** The thread waits on the person (the needs-you dock is open): v1 stops the Working line. */
   readonly awaitingUser?: "approval" | "input" | null;
+  /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
+  readonly pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -53,7 +55,7 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null } = props;
+  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
@@ -70,9 +72,17 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   }
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
+  // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
+  const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
+    () =>
+      pending && pending.length > 0
+        ? pending.map((m) => ({ id: MessageId.make(m.id), role: "user", text: m.text, runId: null, streaming: false, createdAt: m.createdAt, updatedAt: m.createdAt }))
+        : NO_OPTIMISTIC_MESSAGES,
+    [pending],
+  );
   const entries = useIncrementalTimelineEntries(threadKey, {
     visibleTurnItems: projected.visibleTurnItems,
-    optimisticMessages: NO_OPTIMISTIC_MESSAGES,
+    optimisticMessages,
   });
   const latestRun = latestRunOf(projected.runs);
   const isWorking = projected.activeRunId !== null;

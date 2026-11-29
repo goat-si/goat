@@ -1,7 +1,7 @@
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport } from "./transport.ts";
@@ -90,26 +90,39 @@ export function shallowEqual(a: unknown, b: unknown): boolean {
  */
 export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
   const { client } = useHostContext();
-  const last = useRef<{ snap: HostSnapshot; value: T } | null>(null);
+  const last = useRef<{ value: T } | null>(null);
+  // The selection is recomputed on every read (cheap), so a selector whose inputs changed (another threadId) never
+  // returns the previous one's value; an equal result keeps the previous object, so nothing re-renders for it.
   const read = () => {
-    const snap = client.getSnapshot();
+    const value = select(client.getSnapshot());
     const prev = last.current;
-    if (prev && prev.snap === snap) return prev.value;
-    const value = select(snap);
-    if (prev && equal(prev.value, value)) { last.current = { snap, value: prev.value }; return prev.value; }
-    last.current = { snap, value };
+    if (prev && equal(prev.value, value)) return prev.value;
+    last.current = { value };
     return value;
   };
   return useSyncExternalStore(client.subscribe, read);
 }
 export function useClient(): HostClient { return useHostContext().client; }
 
+// deriveThread folds the finished log lines (and the checkpoint fold); streamed text is not part of it. The store keeps a
+// thread's lines array while text streams, so the fold is computed once per new line, not once per delta.
+const derivedByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; derived: DerivedThread }>();
+const derivedEmpty = deriveThread(undefined);
+function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
+  if (!view) return derivedEmpty;
+  const hit = derivedByLines.get(view.lines);
+  if (hit && hit.fold === view.checkpointFold) return hit.derived;
+  const derived = deriveThread(view);
+  derivedByLines.set(view.lines, { fold: view.checkpointFold, derived });
+  return derived;
+}
+
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null): DerivedThread & { caughtUp: boolean; hasOlder: boolean } {
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   const view = useThreadView(threadId);
-  const derived = useMemo(() => deriveThread(view), [view]);
+  const derived = deriveThreadCached(view);
   return { ...derived, caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
 }
 

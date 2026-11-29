@@ -2,7 +2,7 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
@@ -153,7 +153,8 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
-  const outbox = card ? snap.outbox.filter((o) => o.target.threadId === card.id) : [];
+  const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
+  const pending = useMemo(() => outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })), [outbox]);
   const run = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
@@ -236,17 +237,17 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
           <div className="relative flex min-h-0 flex-1 flex-col bg-background">
           <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
-            history={{ hasOlder: thread.hasOlder, loading: false, onLoadOlder: () => client.readOlder(card.id) }}
-            footer={outbox.length > 0 ? <div className="mx-auto w-full max-w-3xl px-5">{outbox.map((o) => (
-              <div key={o.clientRequestId} data-outbox={o.status}>
-                <P.TlUser text={o.text} />
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: -12, paddingBottom: 12, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px" }}>
-                  <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
-                  {(o.status === "unconfirmed" || o.status === "failed") && <>
-                    <span {...(btn("Resend", () => client.resend(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Resend</span>
-                    <span {...(btn("Delete", () => client.discard(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Delete</span>
-                  </>}
-                </div>
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
+            pending={pending}
+            // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
+            footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
+              <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">
+                <span className="max-w-60 truncate">{o.text}</span>
+                <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
+                {(o.status === "unconfirmed" || o.status === "failed") && <>
+                  <button type="button" className="underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
+                  <button type="button" className="underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
+                </>}
               </div>
             ))}</div> : null} />
           </div>

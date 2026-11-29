@@ -124,6 +124,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
   awaitingUser?: "approval" | "input" | null;
+  /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
+  pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

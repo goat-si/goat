@@ -216,6 +216,16 @@ test("answers render v1 markdown: table, fenced code with language, bold/italic,
   expect(errors).toEqual([]);
 });
 
+test("a message the host has not logged yet is a v1 user row with the outbox status under it", async ({ page }) => {
+  await open(page, "1N65-1");
+  await page.locator("[data-thread-row=t-billing]").click();
+  await page.getByLabel("Message", { exact: true }).fill("sent while offline");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  const tl = page.locator("[data-timeline=t-billing]");
+  await expect(tl.locator("[data-message-role=user]", { hasText: "sent while offline" })).toBeVisible();
+  await expect(tl.locator("[data-outbox]")).toContainText("Sent · starts when the host connects");
+});
+
 test("1N65-1 thread mode first entry", async ({ page }) => {
   await open(page, "1N65-1");
   await expect(page.getByText("Priority (2)")).toBeVisible();

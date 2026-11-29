@@ -67,6 +67,10 @@ export class HostClient {
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null };
       }
+      // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
+      const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
+      for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
+      this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
     this.snapshot = { state, connection: transport.state, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
