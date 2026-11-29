@@ -139,6 +139,11 @@ struct Shared {
     /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
     /// ([FakeEngine::hold_probes]).
     probe_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// While set, auth_logout waits for its [ProbeHold] and then fails ([FakeEngine::hold_logout]);
+    /// unset, it is unsupported (the trait default).
+    logout_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// How many auth_logout calls arrived.
+    logouts: usize,
     /// How many probes ran.
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
@@ -297,6 +302,18 @@ impl FakeEngine {
         let (open, held) = tokio::sync::watch::channel(false);
         self.shared.lock().expect("fake").probe_hold = Some(held);
         ProbeHold(open)
+    }
+
+    /// From now on auth_logout waits until the returned hold is released, then fails.
+    pub fn hold_logout(&self) -> ProbeHold {
+        let (open, held) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").logout_hold = Some(held);
+        ProbeHold(open)
+    }
+
+    /// How many auth_logout calls arrived.
+    pub fn logouts(&self) -> usize {
+        self.shared.lock().expect("fake").logouts
     }
 
     /// Make start_continuation answer Declined (the engine no longer holds the key).
@@ -558,6 +575,23 @@ struct FakeSession {
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    async fn auth_logout(
+        &self,
+        target: &crate::engine::ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        let _ = target;
+        let hold = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.logouts += 1;
+            shared.logout_hold.clone()
+        };
+        let Some(hold) = hold else {
+            return Err(EngineError::Unsupported("auth_logout".into()));
+        };
+        wait_for_release(Some(hold)).await;
+        Err(EngineError::Transport("the agent's sign-out failed".into()))
+    }
+
     /// The fake stands in for Codex, so it reports v1's Codex capabilities.
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
         super::codex::codex_capabilities()

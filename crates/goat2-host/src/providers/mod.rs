@@ -130,6 +130,9 @@ struct State {
     usage: HashMap<(String, Option<String>), (u64, goat2_contracts::ProviderUsageSnapshot)>,
     /// Bumped by every recorded usage snapshot.
     usage_seq: u64,
+    /// Per instance, bumped whenever its rate limits are dropped (settings write, finished
+    /// sign-in, sign-out): a session started before reports for the old account and is ignored.
+    usage_epochs: HashMap<String, u64>,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     gens: HashMap<String, u64>,
@@ -237,6 +240,7 @@ impl Providers {
                 installs: HashMap::new(),
                 usage: HashMap::new(),
                 usage_seq: 0,
+                usage_epochs: HashMap::new(),
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -1298,6 +1302,7 @@ impl Providers {
         &self,
         host: &Host,
         session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
+        session_epoch: u64,
         usage: goat2_contracts::ProviderUsageSnapshot,
     ) {
         if session_instance != Some(&usage.provider_instance_id) {
@@ -1310,11 +1315,33 @@ impl Providers {
         );
         {
             let mut state = self.state.lock().expect("providers");
+            let current = state
+                .usage_epochs
+                .get(usage.provider_instance_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if session_epoch != current {
+                tracing::debug!(
+                    "rate limits from a session older than the instance's account dropped"
+                );
+                return;
+            }
             state.usage_seq += 1;
             let seq = state.usage_seq;
             state.usage.insert(key, (seq, usage));
         }
         self.publish(host);
+    }
+
+    /// The instance's usage epoch now: a session takes it before reading its settings.
+    pub fn usage_epoch(&self, instance_id: &str) -> u64 {
+        self.state
+            .lock()
+            .expect("providers")
+            .usage_epochs
+            .get(instance_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The rate limits recorded last for this instance (any account), account id cleared: what
@@ -1494,6 +1521,10 @@ fn forget_usage(state: &mut State, instance_id: &str) {
     state
         .usage
         .retain(|(instance, _), _| instance != instance_id);
+    *state
+        .usage_epochs
+        .entry(instance_id.to_owned())
+        .or_default() += 1;
 }
 
 /// The rate limits recorded last for this instance (any account), account id cleared.
@@ -2335,7 +2366,12 @@ mod usage_tests {
         };
         assert_eq!(shown(&host), None, "absent until an engine reports");
 
-        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:01Z"));
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            snapshot("2026-11-30T00:00:01Z"),
+        );
         let usage = shown(&host).expect("on the list");
         assert_eq!(usage.checked_at, "2026-11-30T00:00:01Z");
         let wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
@@ -2350,14 +2386,24 @@ mod usage_tests {
             .unwrap();
         assert_eq!(shown(&host), None, "a sign-in environment write");
 
-        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:02Z"));
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            snapshot("2026-11-30T00:00:02Z"),
+        );
         assert!(shown(&host).is_some());
         providers
             .forget_sign_in_environment(&host, "codex")
             .unwrap();
         assert_eq!(shown(&host), None, "a sign-in environment removal");
 
-        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:03Z"));
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            snapshot("2026-11-30T00:00:03Z"),
+        );
         assert!(shown(&host).is_some());
         let signed_in: ProviderAuthState = serde_json::from_value(serde_json::json!({
             "instanceId": "codex",
@@ -2372,13 +2418,119 @@ mod usage_tests {
         providers.record_auth(&host, "codex", signed_in).unwrap();
         assert_eq!(shown(&host), None, "a finished sign-in");
 
-        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:04Z"));
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            snapshot("2026-11-30T00:00:04Z"),
+        );
         assert!(shown(&host).is_some());
-        let _ = providers.auth_logout(&host, "codex").await;
+        // Sign-out: the row is cleared and published before the agent answers, and stays
+        // cleared when the agent's own sign-out fails.
+        let hold = fake.hold_logout();
+        let logging_out = {
+            let host = host.clone();
+            tokio::spawn(async move { host.inner.providers.auth_logout(&host, "codex").await })
+        };
+        let start = Instant::now();
+        while fake.logouts() == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "logout never reached the agent"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(shown(&host), None, "cleared before the agent answers");
+        hold.release();
+        assert!(
+            logging_out.await.unwrap().is_err(),
+            "the agent's failure is the answer"
+        );
+        assert_eq!(shown(&host), None, "still cleared after a failed sign-out");
+    }
+
+    /// A session started before the account could change keeps reporting the old account's
+    /// limits: those are dropped; a session started after is taken (review r1 P2).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_older_than_the_account_change_is_ignored() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex".to_owned());
+        let shown = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .usage
+        };
+        let old_session = providers.usage_epoch("codex");
+        for change in ["environment", "sign-in", "sign-out", "home"] {
+            match change {
+                "environment" => providers
+                    .store_sign_in_environment(
+                        &host,
+                        "codex",
+                        [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
+                    )
+                    .unwrap(),
+                "sign-in" => {
+                    let done: ProviderAuthState = serde_json::from_value(serde_json::json!({
+                        "instanceId": "codex", "phase": "succeeded", "flowId": null,
+                        "authorizationUrl": null, "expiresAt": null, "message": null,
+                    }))
+                    .unwrap();
+                    providers.record_auth(&host, "codex", done).unwrap();
+                }
+                "sign-out" => {
+                    let _ = providers.auth_logout(&host, "codex").await;
+                }
+                _ => {
+                    providers
+                        .forget_sign_in_environment(&host, "codex")
+                        .unwrap();
+                }
+            }
+            providers.record_usage(
+                &host,
+                Some(&codex),
+                old_session,
+                snapshot("2026-11-30T00:00:09Z"),
+            );
+            assert_eq!(
+                shown(&host),
+                None,
+                "{change}: a session from before it is ignored"
+            );
+        }
+        let new_session = providers.usage_epoch("codex");
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            new_session,
+            snapshot("2026-11-30T00:00:10Z"),
+        );
         assert_eq!(
-            shown(&host),
-            None,
-            "a sign-out, whatever the agent answered"
+            shown(&host).map(|u| u.checked_at),
+            Some("2026-11-30T00:00:10Z".to_owned()),
+            "a session started after it is taken"
         );
     }
 }
