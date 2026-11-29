@@ -300,14 +300,19 @@ pub enum EngineEvent {
     },
     /// The turn GOAT started for `run_id` is running in the engine. Sent once per such turn by a
     /// driver whose [EngineSession::reports_turn_started] is true, for a `start_turn` that
-    /// carried a `run_id`, as soon as the driver knows the turn is GOAT's and running, and before
-    /// any other event of that turn (item, request, delta), also before a request the driver
-    /// answers itself. It can arrive before `start_turn` returns. Never sent for a turn the
-    /// driver did not start for GOAT (a turn it waited on before starting, a native or foreign
-    /// turn) or for a turn GOAT is stopping (also one stopped before the engine answered its
-    /// start). The agent's GOAT calls travel to the host on their own connection, so one can
-    /// reach the host just before this event: a host binding calls to the run it names must hold
-    /// a call that arrives while a start is in flight until this event or the start's answer.
+    /// carried a `run_id`, as soon as the driver knows the turn is GOAT's and running. It comes
+    /// before that turn's first item, request (also one the driver answers itself), delta or
+    /// subagent update. It can arrive before `start_turn` returns. A turn that ends without
+    /// having run (stopped first, or failed before it started) can get its `TurnFinished` with
+    /// no `TurnStarted`. Never sent for a turn the driver did not start for GOAT (a turn it
+    /// waited on before starting, a native or foreign turn) or for a turn GOAT is stopping (also
+    /// one stopped before the engine answered its start).
+    ///
+    /// The agent's GOAT calls travel to the host on their own connection, so one can reach the
+    /// host just before this event. A host that binds calls to the run named here holds a call
+    /// that arrives while a start is in flight: an `Accepted` answer alone is no permission to
+    /// bind (keep holding, bounded, until this event or the turn's `TurnFinished`); a
+    /// `Declined`, `RefusedUnowned` or `Unknown` answer means refuse.
     TurnStarted { run_id: RunId, turn: EngineTurnRef },
     TurnFinished {
         turn_id: String,
