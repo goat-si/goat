@@ -1315,13 +1315,18 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         // structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
-            goat_bot_alerts, ..
+            goat_bot_alerts,
+            new_worktrees_start_from_origin,
+            ..
         } => {
             host.inner
                 .settings
                 .update(|s| {
                     if let Some(mode) = goat_bot_alerts {
                         s.goat_bot_alerts = mode.into();
+                    }
+                    if let Some(on) = new_worktrees_start_from_origin {
+                        s.new_worktrees_start_from_origin = on;
                     }
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;

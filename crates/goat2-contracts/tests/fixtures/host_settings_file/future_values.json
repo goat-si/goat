@@ -1,6 +1,7 @@
 {
   "version": 1,
   "settings": {
-    "goatBotAlerts": "digest_only"
+    "goatBotAlerts": "digest_only",
+    "newWorktreesStartFromOrigin": false
   }
 }

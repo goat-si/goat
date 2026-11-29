@@ -19,16 +19,28 @@ pub struct HostSettings {
     /// goatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5).
     #[serde(default = "default_goat_bot_alerts")]
     pub goat_bot_alerts: GoatBotAlerts,
+    /// Default for new worktrees whose strategy leaves `startFromOrigin` out (v1
+    /// `newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):
+    /// true creates them from the remote-tracking base ref. Default true, so a settings.json
+    /// written before this field reads as true. An older build that rewrites the file drops it,
+    /// and it then reads back as true. A per-project override is not in this contract yet.
+    #[serde(default = "default_true")]
+    pub new_worktrees_start_from_origin: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
     GoatBotAlerts::NeedsYou
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for HostSettings {
     fn default() -> Self {
         Self {
             goat_bot_alerts: default_goat_bot_alerts(),
+            new_worktrees_start_from_origin: true,
         }
     }
 }

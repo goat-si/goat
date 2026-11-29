@@ -9,4 +9,12 @@ export type HostSettings = {
  * Which bot attention events reach the person (v1 `goatBotAlerts`,
  * goatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5).
  */
-goatBotAlerts: GoatBotAlerts, };
+goatBotAlerts: GoatBotAlerts,
+/**
+ * Default for new worktrees whose strategy leaves `startFromOrigin` out (v1
+ * `newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):
+ * true creates them from the remote-tracking base ref. Default true, so a settings.json
+ * written before this field reads as true. An older build that rewrites the file drops it,
+ * and it then reads back as true. A per-project override is not in this contract yet.
+ */
+newWorktreesStartFromOrigin: boolean, };

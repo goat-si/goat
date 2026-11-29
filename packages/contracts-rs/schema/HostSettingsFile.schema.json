@@ -22,6 +22,11 @@
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
           "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
+        },
+        "newWorktreesStartFromOrigin": {
+          "default": true,
+          "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
+          "type": "boolean"
         }
       },
       "type": "object"

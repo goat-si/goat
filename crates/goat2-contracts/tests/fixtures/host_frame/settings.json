@@ -2,6 +2,7 @@
   "type": "settings",
   "subId": "s",
   "settings": {
-    "goatBotAlerts": "needs_you"
+    "goatBotAlerts": "needs_you",
+    "newWorktreesStartFromOrigin": true
   }
 }

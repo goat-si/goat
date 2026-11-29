@@ -195,6 +195,16 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+        /// Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
+        /// null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        new_worktrees_start_from_origin: Option<bool>,
     },
     /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking

@@ -1087,6 +1087,7 @@ export const client_frame__update_bot = {
 export const client_frame__update_settings = {
   "clientRequestId": "c",
   "goatBotAlerts": "needs_you_and_results",
+  "newWorktreesStartFromOrigin": false,
   "reqId": "r",
   "type": "update_settings"
 } satisfies ClientFrame;
@@ -2412,7 +2413,8 @@ export const host_frame__providers = {
 
 export const host_frame__settings = {
   "settings": {
-    "goatBotAlerts": "needs_you"
+    "goatBotAlerts": "needs_you",
+    "newWorktreesStartFromOrigin": true
   },
   "subId": "s",
   "type": "settings"
@@ -2732,14 +2734,16 @@ export const host_sample__example = {
 
 export const host_settings_file__example = {
   "settings": {
-    "goatBotAlerts": "off"
+    "goatBotAlerts": "off",
+    "newWorktreesStartFromOrigin": false
   },
   "version": 1
 } satisfies HostSettingsFile;
 
 export const host_settings_file__future_values = {
   "settings": {
-    "goatBotAlerts": "digest_only"
+    "goatBotAlerts": "digest_only",
+    "newWorktreesStartFromOrigin": false
   },
   "version": 1
 } satisfies HostSettingsFile;
