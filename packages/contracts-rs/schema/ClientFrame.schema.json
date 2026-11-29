@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "AbsoluteWorktreePath": {
+      "description": "Absolute, NUL-free worktree path in a guarded client request.",
+      "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+      "type": "string"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -122,6 +127,11 @@
         "followup",
         "collect"
       ],
+      "type": "string"
+    },
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
     },
     "GoatBotAlertsKnown": {
@@ -569,6 +579,84 @@
         "bot",
         "worker",
         "user"
+      ],
+      "type": "string"
+    },
+    "WorkspaceStrategy": {
+      "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "root",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseRef": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "startFromOrigin": {
+              "description": "Absent: use newWorktreesStartFromOrigin.",
+              "type": "boolean"
+            },
+            "submodules": {
+              "$ref": "#/$defs/WorktreeSubmodulesKnown",
+              "description": "Absent: use goat.json, then recursive."
+            },
+            "type": {
+              "const": "worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "existing_worktree",
+              "type": "string"
+            },
+            "worktreePath": {
+              "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "worktreePath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeSubmodulesKnown": {
+      "enum": [
+        "recursive",
+        "top-level",
+        "none"
       ],
       "type": "string"
     }
@@ -1704,6 +1792,9 @@
         "type": {
           "const": "send_input",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
@@ -1810,6 +1901,9 @@
         "type": {
           "const": "start_thread",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
@@ -1920,6 +2014,32 @@
         "threadId",
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Retry a workspace_preparation failure without sending a new message. When supported,\na thread outside that state is refused as failed_precondition / not_retryable.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "retry_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -2290,6 +2410,101 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Workspace-specific change from v1 thread.metadata.update; stale guards refuse with\nconflict / stale_workspace. Kept separate so the existing change_thread remains unchanged.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "expectedBranch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitRefName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedWorktreePath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsoluteWorktreePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "change_thread_workspace",
+          "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "workspaceStrategy"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Move a thread into a worktree; result is worktreeHandoff.",
+      "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "branch": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "continuationPrompt": {
+          "maxLength": 120000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runSetupScript": {
+          "type": "boolean"
+        },
+        "startFromOrigin": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_worktree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "branch"
       ],
       "type": "object"
     },

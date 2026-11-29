@@ -1416,6 +1416,7 @@ impl Actor {
             }),
             start_failed_hold(&run_id),
             LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 token_usage: None,
                 run_id,
                 outcome: RunOutcome::Failed,
@@ -1560,6 +1561,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Refused);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
@@ -1578,6 +1580,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
@@ -1620,6 +1623,7 @@ impl Actor {
                         vec![start_failed_hold(&run_id)]
                     };
                     events.push(LogEvent::RunFinished(RunFinished {
+                        stopped_by: None,
                         token_usage: None,
                         run_id,
                         outcome: RunOutcome::Failed,
@@ -2315,6 +2319,7 @@ impl Actor {
         self.retry_undeclined_signin_keys().await;
         events.extend(self.close_signins(&run.signins, "the run ended"));
         events.push(LogEvent::RunFinished(RunFinished {
+            stopped_by: None,
             run_id: run.run_id.clone(),
             outcome: outcome.clone(),
             reason,

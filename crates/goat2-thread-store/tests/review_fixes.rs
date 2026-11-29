@@ -1177,3 +1177,86 @@ fn only_finished_items_are_appended() {
     store.append(&t, vec![answer("r1", "c", "done")]).unwrap();
     assert_eq!(store.card(&t).unwrap().unwrap().applied_seq, 4);
 }
+
+#[test]
+fn a_waiting_approval_or_question_card_is_appended_with_its_request() {
+    // Lane D parity P1: the engine's approval/question card stays `waiting` while its request is
+    // open; the host logs it just before request.opened. The card is final content (the open or
+    // answered state lives in request.opened / request.resolved), so the store accepts it. Other
+    // bodies still have to be finished.
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    store
+        .append(
+            &t,
+            vec![input("i1", "x"), started("r1", &["i1"]), accepted("r1")],
+        )
+        .unwrap();
+    let approval = item(
+        "r1",
+        "ap",
+        serde_json::json!({"type": "approval_request", "requestId": "req-1", "requestKind": "command", "status": "waiting"}),
+    );
+    store
+        .append(
+            &t,
+            vec![
+                approval,
+                request("req-1", Some("r1"), RequestKind::Approval),
+            ],
+        )
+        .unwrap();
+    let question = item(
+        "r1",
+        "q",
+        serde_json::json!({"type": "user_input_request", "requestId": "req-2", "questions": [], "status": "waiting"}),
+    );
+    store
+        .append(
+            &t,
+            vec![
+                question,
+                request("req-2", Some("r1"), RequestKind::Question),
+            ],
+        )
+        .unwrap();
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(card.open_asks, 2);
+    // A waiting body of any other kind is still refused.
+    let waiting_command = item(
+        "r1",
+        "c",
+        serde_json::json!({"type": "command_execution", "input": "ls", "outputOmitted": true, "status": "waiting"}),
+    );
+    let out = store.append(&t, vec![waiting_command]);
+    assert!(matches!(out, Err(StoreError::InvalidEvent(_))), "{out:?}");
+    // An approval card still running (not yet shown to a person) is refused too.
+    let running_approval = item(
+        "r1",
+        "ap2",
+        serde_json::json!({"type": "approval_request", "requestId": "req-3", "requestKind": "command", "status": "running"}),
+    );
+    let out = store.append(&t, vec![running_approval]);
+    assert!(matches!(out, Err(StoreError::InvalidEvent(_))), "{out:?}");
+    // Answer both and finish the run, so restart settlement has nothing to settle.
+    store
+        .append(
+            &t,
+            vec![
+                resolved("req-1", RequestOutcome::Accept),
+                resolved("req-2", RequestOutcome::Answered),
+                finished("r1", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(card.open_asks, 0);
+    drop(store);
+    let (store, _) = open(dir.path());
+    assert!(same_card(&card, &store.card(&t).unwrap().unwrap()));
+    assert!(same_card(&card, &replay(dir.path(), "t").0));
+}

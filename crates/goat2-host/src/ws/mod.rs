@@ -1679,6 +1679,7 @@ mod tests {
             .append(
                 &id,
                 vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    stopped_by: None,
                     run_id: run,
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,

@@ -158,3 +158,10 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
   together with model selection. The no-switch-after-start behavior follows v1
   `apps/web/src/components/ChatView.logic.ts:910-935` at `916b5ccc1b2`:
   `deriveLockedProvider` leaves the provider unlocked until the thread has started.
+
+
+## Latest run outcome (v1 916b5ccc1b2)
+
+- v1 run status includes `interrupted` and `cancelled` (`packages/contracts/src/orchestrationV2RunStatus.ts:3-14`); its notification cursor skips all interrupted and cancelled runs (`apps/server/src/orchestration-v2/ProjectionRunNotification.ts:109-119`).
+- A v1 Stop uses `run.interrupt.holdQueue` (`packages/contracts/src/orchestrationV2.ts:3232-3242`) and is recorded as `run_interrupt_request.holdsQueue` (`apps/server/src/orchestration-v2/Orchestrator.ts:9639-9691`; item shape `packages/contracts/src/orchestrationV2.ts:1590-1597`).
+- GOAT 2 adds `run.finished.stoppedBy` to record a person's Stop explicitly and folds `ThreadCard.latestRunOutcome` to `stopped_by_person`. The person, host, and engine values and the card outcome are GOAT 2 additions, not v1 enum names. An absent card value is unknown, including in older caches and checkpoints; old logs without `stoppedBy` remain readable.

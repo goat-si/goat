@@ -42,6 +42,7 @@ pub mod text;
 pub mod turn_item;
 pub mod usage;
 pub mod vcs;
+pub mod workspace;
 pub mod worktrees_directory;
 
 pub use attention::*;
@@ -71,4 +72,5 @@ pub use terminal::*;
 pub use turn_item::*;
 pub use usage::*;
 pub use vcs::*;
+pub use workspace::*;
 pub use worktrees_directory::*;
