@@ -6369,3 +6369,22 @@ async fn an_engine_launched_during_shutdown_that_does_not_stop_is_killed() {
     assert!(shut_down(&t, &id), "the late engine was asked to stop");
     assert!(reaped_by_signal(group).await, "and its group was killed");
 }
+
+#[tokio::test]
+async fn a_failed_engine_start_records_its_reason_once() {
+    let t = setup(FakeScript {
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "reason-once", Some("hi")).await;
+    eventually("the run finished", || count(&t, &id, "run.finished") == 1).await;
+    let reason = events(&t, &id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::RunFinished(f) => f.reason,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(reason, "engine start failed: transport down");
+}

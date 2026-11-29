@@ -47,6 +47,9 @@
       "@goat/client-runtime/errors": [
         "./src/v1/packages/client-runtime/src/errors/index.ts"
       ],
+      "@goat/client-runtime/goatBot": [
+        "./src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
+      ],
       "@goat/client-runtime/goatToolSummary": [
         "./src/v1/packages/client-runtime/src/goatToolSummary.ts"
       ],

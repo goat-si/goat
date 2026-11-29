@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 65] = [
+pub const ROOTS: [&str; 67] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -64,6 +64,8 @@ pub const ROOTS: [&str; 65] = [
     "ProviderUsageSnapshot",
     "PullRequestDetailTab",
     "PullRequestSummary",
+    "RequestSecretInput",
+    "RequestSecretResult",
     "RightPanelKind",
     "ScreenRunResult",
     "SecretRequest",
@@ -229,6 +231,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<OrchestratorMcpThreadSearchInput>(&cfg)?;
         export::<OrchestratorMcpThreadSearchMatch>(&cfg)?;
         export::<OrchestratorMcpThreadSearchResult>(&cfg)?;
+        export::<RequestSecretInput>(&cfg)?;
+        export::<RequestSecretResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -298,37 +302,35 @@ pub fn render_limits() -> String {
 }
 
 /// Bound every `uint64` to `maximum: 2^53-1` and every `int64` to `+/-(2^53-1)`, matching serde_util.
-/// A field that declares a tighter bound (e.g. `extend("maximum" = 100)`) keeps it.
+/// A tighter bound a type declares (`#[schemars(range(..))]`) is kept.
 fn safe_integer(schema: &mut Schema) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
-    let cap_max = |obj: &mut serde_json::Map<String, serde_json::Value>, cap: i128| {
-        let keep = obj
-            .get("maximum")
-            .and_then(|m| {
-                m.as_i64()
-                    .map(i128::from)
-                    .or_else(|| m.as_u64().map(i128::from))
-            })
-            .is_some_and(|m| m <= cap);
-        if !keep {
-            obj.insert("maximum".into(), serde_json::Value::from(cap as i64));
-        }
-    };
+    fn tighten(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str, bound: i128) {
+        let keep = obj.get(key).and_then(|v| {
+            v.as_i64()
+                .map(i128::from)
+                .or_else(|| v.as_u64().map(i128::from))
+                .or_else(|| v.as_f64().map(|f| f as i128))
+        });
+        let tighter = match keep {
+            Some(existing) if key == "maximum" => existing.min(bound),
+            Some(existing) => existing.max(bound),
+            None => bound,
+        };
+        obj.insert(key.into(), serde_json::Value::from(tighter as i64));
+    }
     match obj.get("format").and_then(|f| f.as_str()) {
-        Some("uint64") => cap_max(obj, limits::MAX_SAFE_WIRE_INTEGER as i128),
-        Some("uint32") => cap_max(obj, u32::MAX as i128),
+        Some("uint64") => {
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+        }
+        Some("uint32") => {
+            tighten(obj, "maximum", u32::MAX as i128);
+        }
         Some("int64") => {
-            cap_max(obj, limits::MAX_SAFE_WIRE_INTEGER as i128);
-            let floor = -(limits::MAX_SAFE_WIRE_INTEGER as i64);
-            let keep = obj
-                .get("minimum")
-                .and_then(|m| m.as_i64())
-                .is_some_and(|m| m >= floor);
-            if !keep {
-                obj.insert("minimum".into(), floor.into());
-            }
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+            tighten(obj, "minimum", -(limits::MAX_SAFE_WIRE_INTEGER as i128));
         }
         _ => {}
     }
@@ -433,6 +435,8 @@ pub fn render_json_schemas() -> Files {
         &mut files,
         "OrchestratorMcpThreadSearchResult",
     );
+    schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
+    schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
     files
 }
 
@@ -521,6 +525,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "orchestrator_mcp_thread_search_input",
         "orchestrator_mcp_thread_search_match",
         "orchestrator_mcp_thread_search_result",
+        "request_secret_input",
+        "request_secret_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

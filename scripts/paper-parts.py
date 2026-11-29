@@ -342,11 +342,11 @@ P("AsleepCard", "U8-1", PANEL + ".2", "asleep", "wake: object; other: object", a
 # 2PU-1: new bot dialog (live: create_bot).
 NB = "0.0.0"
 P("NewBotBackdrop", "2PU-1", "0.0", "#F2F2F3", "children: ReactNode; root: object", slots={"0": "{children}"}, attrs={"": "{...root}"})
-P("NewBotDialog", "2PU-1", NB, "New bot", "preview: ReactNode; shuffle: object; upload: object; close: object; nameInput: ReactNode; purposeInput: ReactNode; toggleFace: ReactNode; toggle: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: object; create: object; error: ReactNode",
-  slots={"1.0.0.0": "{preview}", "1.1.0.1.0": "{nameInput}", "1.1.1.1.0": "{purposeInput}", "2.0.0": "{toggleFace}", "2.1": "{toggle}", "3.1": "{shapes}", "4.1": "{colors}"},
+# The board's "GOAT horns and snout" row (node 2) is dropped: member bots never wear horns (owner FACE FINAL, PRD b794ff3).
+P("NewBotDialog", "2PU-1", NB, "New bot", "preview: ReactNode; shuffle: object; upload: object; close: object; nameInput: ReactNode; purposeInput: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: object; create: object; error: ReactNode",
+  slots={"1.0.0.0": "{preview}", "1.1.0.1.0": "{nameInput}", "1.1.1.1.0": "{purposeInput}", "3.1": "{shapes}", "4.1": "{colors}"}, drop=["2"],
   attrs={"0.1": "{...close}", "1.0.1.0": "{...shuffle}", "1.0.1.1": "{...upload}", "5.0": "{...cancel}", "5.1": "{...create}", "": 'role="dialog" aria-modal="true" aria-label="New bot"'},
   before={"5.0": "{error}"})
-P("NewBotToggleOn", "2PU-1", NB + ".2.1", "justifyContent: 'end'", "root: object", attrs={"": "{...root}"})
 P("ShapeGrid", "2PU-1", NB + ".3.1", "flexWrap", "children: ReactNode", slots={"0": "{children}"}, drop=[str(i) for i in range(1, 12)])
 P("ShapeOption", "2PU-1", NB + ".3.1.0", "#F7F7F8", "face: ReactNode; root: object", slots={"0": "{face}"}, attrs={"": "{...root}"})
 P("ShapeOptionSelected", "2PU-1", NB + ".3.1.1", "1.5px inset", "face: ReactNode; root: object", slots={"0": "{face}"}, attrs={"": "{...root}"})

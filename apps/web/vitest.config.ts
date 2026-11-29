@@ -32,7 +32,7 @@ export default defineConfig({
       },
       {
         extends: true,
-        plugins: [react()],
+        plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
         test: {
           name: "browser",
           include: [`${ghostty}/*.browser.test.ts`, "src/v1/seam/**/*.browser.test.tsx"],

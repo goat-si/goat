@@ -138,7 +138,8 @@ AUTO_LIFT = [r"^packages/shared/src/[^/]+\.ts$", r"^packages/client-runtime/src/
              # bot-work and source-control logic the model picker reaches (modelTraits -> threadExecution -> state/models)
              r"^packages/client-runtime/src/goatBot/[^/]+\.ts$",
              r"^packages/source-control-[a-z-]+/src/(shared/)?[^/]+\.ts$"]
-AUTO_DENY = [r"/state/", r"Store\.ts$", r"environment", r"^packages/contracts/", r"\.(test|testkit|browser\.test)\.tsx?$"]
+# goatBot/index.ts is a barrel over the whole bot runtime; lifted files that import it get the seam barrel (face modules only).
+AUTO_DENY = [r"/state/", r"Store\.ts$", r"environment", r"^packages/contracts/", r"\.(test|testkit|browser\.test)\.tsx?$", r"^packages/client-runtime/src/goatBot/index\.ts$"]
 def auto_lift(p):
     return any(re.search(a, p) for a in AUTO_LIFT) and not any(re.search(d, p) for d in AUTO_DENY)
 
