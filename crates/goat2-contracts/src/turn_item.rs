@@ -370,6 +370,18 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// GOAT 2 preparation failure classification; unknown values are preserved on replay.
+    pub enum PreparationFailureReason {
+        Fetch => "fetch",
+        Add => "add",
+        SetupScript => "setup_script",
+        DiskSpace => "disk_space",
+        BranchConflict => "branch_conflict",
+        InvalidInput => "invalid_input",
+    }
+}
+
 /// A finished item, as `item.completed` stores it and the chat renderer draws it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -594,6 +606,27 @@ pub enum TurnItemBody {
         progress: Option<String>,
         result: Option<String>,
     },
+    /// A redacted rendered preparation log, bounded in UTF-16 units like v1.
+    WorkspacePreparation {
+        #[serde(with = "preparation_error")]
+        #[ts(as = "String")]
+        #[schemars(with = "String", length(max = 2000))]
+        error: String,
+        /// False only for invalid input; a retry does not send a new message.
+        can_retry: bool,
+        #[serde(with = "preparation_log")]
+        #[ts(as = "Option<String>")]
+        #[schemars(schema_with = "preparation_log_schema")]
+        log: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "PreparationFailureReason")]
+        reason: Option<PreparationFailureReason>,
+    },
     /// An item from a newer host, preserved as the same JSON value (key order may change).
     /// Retained for replay, never admitted on append.
     #[serde(untagged)]
@@ -616,7 +649,7 @@ pub struct TurnItemBodyUnknown {
 
 fn unknown_item_schema(schema: &mut schemars::Schema) {
     if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
-        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent"]}}));
+        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent", "workspace_preparation"]}}));
     }
 }
 
@@ -647,6 +680,7 @@ impl<'de> Deserialize<'de> for TurnItemBodyUnknown {
                 | "system_notice"
                 | "error"
                 | "subagent"
+                | "workspace_preparation"
         ) {
             return Err(serde::de::Error::custom("invalid item body"));
         }
@@ -679,7 +713,56 @@ impl TurnItemBody {
             Self::SystemNotice { .. } => "system_notice",
             Self::Error { .. } => "error",
             Self::Subagent { .. } => "subagent",
+            Self::WorkspacePreparation { .. } => "workspace_preparation",
             Self::Unknown(value) => &value.kind,
         }
+    }
+}
+
+mod preparation_error {
+    use serde::{Deserialize, Deserializer, Serializer};
+    fn valid(value: &str) -> bool {
+        value.encode_utf16().count() <= 2000
+    }
+    pub fn serialize<S: Serializer>(value: &str, s: S) -> Result<S::Ok, S::Error> {
+        if !valid(value) {
+            return Err(serde::ser::Error::custom("invalid preparation error"));
+        }
+        s.serialize_str(value)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        let value = String::deserialize(d)?;
+        if !valid(&value) {
+            return Err(serde::de::Error::custom("invalid preparation error"));
+        }
+        Ok(value)
+    }
+}
+
+fn preparation_log_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"anyOf":[{"type":"null"},{"type":"string","maxLength":6000,"description":"Rust also enforces at most 40 lines of 300 UTF-16 units each; JSON Schema counts Unicode code points."}]})
+}
+
+mod preparation_log {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    fn valid(value: &str) -> bool {
+        value.encode_utf16().count() <= 6000
+            && value.split('\n').count() <= 40
+            && value
+                .split('\n')
+                .all(|line| line.encode_utf16().count() <= 300)
+    }
+    pub fn serialize<S: Serializer>(value: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        if value.as_deref().is_some_and(|v| !valid(v)) {
+            return Err(serde::ser::Error::custom("invalid preparation log"));
+        }
+        value.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        let value = Option::<String>::deserialize(d)?;
+        if value.as_deref().is_some_and(|v| !valid(v)) {
+            return Err(serde::de::Error::custom("invalid preparation log"));
+        }
+        Ok(value)
     }
 }

@@ -144,6 +144,7 @@ export type * from "./PlanId.ts";
 export type * from "./PlanStep.ts";
 export type * from "./PlanStepStatus.ts";
 export type * from "./PlanningCapabilities.ts";
+export type * from "./PreparationFailureReason.ts";
 export type * from "./Project.ts";
 export type * from "./ProjectCloneInput.ts";
 export type * from "./ProjectCloneResult.ts";

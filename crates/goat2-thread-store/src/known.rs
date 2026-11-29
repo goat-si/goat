@@ -21,6 +21,10 @@ fn item(item: &TurnItem) -> Option<&'static str> {
     }
     match &item.body {
         TurnItemBody::Unknown(_) => return Some("item.type"),
+        TurnItemBody::WorkspacePreparation {
+            reason: Some(reason),
+            ..
+        } => require_known!(reason, "item.reason"),
         TurnItemBody::UserMessage {
             created_by,
             creation_source,

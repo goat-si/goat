@@ -950,6 +950,24 @@
         }
       ]
     },
+    "PreparationFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "fetch",
+            "add",
+            "setup_script",
+            "disk_space",
+            "branch_conflict",
+            "invalid_input"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
@@ -2659,6 +2677,45 @@
           "type": "object"
         },
         {
+          "description": "A redacted rendered preparation log, bounded in UTF-16 units like v1.",
+          "properties": {
+            "canRetry": {
+              "description": "False only for invalid input; a retry does not send a new message.",
+              "type": "boolean"
+            },
+            "error": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "log": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "description": "Rust also enforces at most 40 lines of 300 UTF-16 units each; JSON Schema counts Unicode code points.",
+                  "maxLength": 6000,
+                  "type": "string"
+                }
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/PreparationFailureReason"
+            },
+            "type": {
+              "const": "workspace_preparation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "error",
+            "canRetry",
+            "log"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/TurnItemBodyUnknown",
           "description": "An item from a newer host, preserved as the same JSON value (key order may change).\nRetained for replay, never admitted on append."
         }
@@ -2777,7 +2834,8 @@
               "compaction",
               "system_notice",
               "error",
-              "subagent"
+              "subagent",
+              "workspace_preparation"
             ]
           },
           "type": "string"

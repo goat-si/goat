@@ -34,7 +34,9 @@ fn workspace_strategy_is_closed_and_normalized() {
     }
     let mut extra = start(json!({"type":"root"}));
     extra["SECRET_SENTINEL"] = json!("do not echo");
-    let error = serde_json::from_value::<ClientFrame>(extra.clone()).unwrap_err().to_string();
+    let error = serde_json::from_value::<ClientFrame>(extra.clone())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("invalid client frame") && !error.contains("SECRET_SENTINEL"));
     assert!(!schema.is_valid(&extra));
 }

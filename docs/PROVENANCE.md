@@ -1062,6 +1062,7 @@ Project input model selections adapt v1 `packages/contracts/src/project.ts:194-2
 
 - `TurnItemBody::Unknown` is a GOAT 2 forward-compatibility addition to the v1 item union (`packages/contracts/src/orchestrationV2.ts` @ 916b5ccc1b2). Unknown items are preserved as the same JSON value (key order may change); new appends refuse them. The UI displays a generic item.
 - `WorkspaceStrategy`: adapted from `packages/contracts/src/orchestrationV2Launch.ts:14-30,44` and `orchestrationV2.ts:3131-3176` @ 916b5ccc1b2. The additional `submodules` choice uses `environment.ts:68` and GOAT 2 P5-W defaults. Existing worktrees map to `mode=worktree`, `managed=false`; `engine.cwd = worktreePath ?? root`. The host refuses strategy requests until P5-W wires them.
+- `workspace_preparation`: adapted from `apps/server/src/mcp/threadStatus.ts:105`, `launchWatch.ts:861-925`, and `orchestration-v2/preparationLog.ts:12-13,32-39` @ 916b5ccc1b2. The redacted log is bounded to 40 lines, 300 UTF-16 units per line and 6,000 overall; `reason` is an open GOAT 2 addition. The bounded error (2,000 units) and log fit within 64 KB even if JSON escapes every unit, but unrelated oversized item fields still make the store refuse the line. JSON Schema counts code points and records the tighter UTF-16/line checks in its description.
 
 ## R-0 relay measure (v1 pin `916b5ccc1b2`)
 
