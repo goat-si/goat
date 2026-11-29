@@ -89,6 +89,9 @@
       "@goat/client-runtime/state/context-window": [
         "./src/v1/packages/client-runtime/src/state/contextWindow.ts"
       ],
+      "@goat/client-runtime/state/decision-inbox": [
+        "./src/v1/packages/client-runtime/src/state/decisionInbox.ts"
+      ],
       "@goat/client-runtime/state/environment-hue": [
         "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
       ],
@@ -149,8 +152,14 @@
       "@goat/client-runtime/state/thread-workflows": [
         "./src/v1/packages/client-runtime/src/state/threadWorkflows.ts"
       ],
+      "@goat/client-runtime/state/threads": [
+        "./src/v1/seam/packages/client-runtime/src/state/threads.ts"
+      ],
       "@goat/client-runtime/state/turn-item-presentation": [
         "./src/v1/packages/client-runtime/src/state/turnItemPresentation.ts"
+      ],
+      "@goat/client-runtime/state/unsent-question-answers": [
+        "./src/v1/packages/client-runtime/src/state/unsentQuestionAnswers.ts"
       ],
       "@goat/client-runtime/state/user-input-draft": [
         "./src/v1/packages/client-runtime/src/state/userInputDraft.ts"

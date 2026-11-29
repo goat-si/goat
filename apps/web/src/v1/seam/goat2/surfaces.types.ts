@@ -198,3 +198,28 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
   readonly attachments: { readonly title: string };
 }>;
+
+/** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
+export declare const V1InboxScreen: ComponentType;
+export declare const V1InboxSidebarRow: ComponentType;
+export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
+/** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
+export declare function setGoat2InboxSource(source: {
+  readonly connected: boolean;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly threads: Readonly<Record<string, {
+    readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
+    readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+    readonly caughtUp: boolean;
+  }>>;
+}): void;
+/** A resolve_request body the inbox sends (the composer dock's bodies). */
+export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
+  | { readonly outcome: string }
+  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "decided"; readonly optionId: string }
+);
+/** Installs how the inbox's answers reach the host (resolve_request); returns the uninstall. */
+export declare function installGoat2InboxPort(port: {
+  resolve(body: V1InboxResolve): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
+} | null): () => void;

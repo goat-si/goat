@@ -929,3 +929,30 @@ test("thread composer is v1's footer: one model control, one effort control, att
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toEqual([expect.objectContaining({ runtimeMode: "auto" })]);
 });
+
+test("rail Inbox is v1's decision inbox: waiting requests count on the rail, list in the inbox, leave once answered (gap G6)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const railInbox = page.locator("[data-rail-inbox]");
+  // 1NEM-1 waits on the person in four threads (structure/71: bot decisions and sign-in asks count too): the GOAT bot's
+  // decision, Browser Hand's sign-in code, t-auth's approval and t-csv's question.
+  await expect(railInbox).toContainText("4");
+  await railInbox.getByRole("button", { name: /^Inbox/ }).click();
+  const inbox = page.locator("[data-goat2-inbox]");
+  await expect(inbox.getByRole("heading", { name: "Decisions" })).toBeVisible();
+  await page.screenshot({ path: "e2e/out/inbox.png" });
+  // One request at a time, oldest first (v1 orderDecisionQueue); Skip moves to the next.
+  for (let i = 0; i < 4 && !(await inbox.getByRole("button", { name: "Approve", exact: true }).isVisible()); i++) {
+    await inbox.getByRole("button", { name: "Skip", exact: true }).click();
+  }
+  await expect(inbox).toContainText("bun run test:e2e");
+  await inbox.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ threadId: "t-auth", requestId: "req-e2e", outcome: "accept" })]);
+  await expect(railInbox).toContainText("3");
+  await expect(inbox).not.toContainText("bun run test:e2e");
+  // The thread sidebar's row (v1 DecisionInboxSidebarRow) says how many wait and opens the inbox.
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "3 decisions waiting" });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.locator("[data-goat2-inbox]")).toBeVisible();
+});

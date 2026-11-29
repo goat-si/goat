@@ -1,14 +1,15 @@
 // Seam for v1 apps/web/src/state/entities.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. The provider screens read
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
 // v1 projects, and P2-M does not wire thread shells: both lists are empty.
-// Lane F: the timeline uses useThreadShell only to title and link a "read thread" row; with no v1 shell for other
-// threads it returns null and the row shows its unlinked label (v1's own fallback). Planned: GOAT 2 thread cards.
+// Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { useHostSelector } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { cardShell } from "../goat2/sidebar/cardShell";
+import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 
 export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
   const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
@@ -37,8 +38,14 @@ export function useThreadShells(): ReadonlyArray<Goat2ThreadShell> {
   return [];
 }
 
-export function useThreadShell(_ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
-  return null;
+// Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
+// thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).
+export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
+  const inSidebar = useContext(InThreadSidebar);
+  const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
+  if (inSidebar || ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
+  const card = cards[ref.threadId];
+  return card ? cardShell(card, cards) : null;
 }
 
 // wp7 (MessagesTimeline): the shells the lifted rows read. GOAT 2 has no v1 thread/project shells, so they are null;
