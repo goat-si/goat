@@ -813,7 +813,6 @@ fn from_snapshot(
     };
     ProviderProbeResult {
         installed: true,
-        program: None,
         version: snapshot.version,
         installed_version: None,
         cli: Some(ServerProviderCli::Present),
@@ -1630,7 +1629,6 @@ fn failed(
 ) -> ProviderProbeResult {
     ProviderProbeResult {
         installed,
-        program: None,
         version,
         installed_version: None,
         cli,
