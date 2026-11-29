@@ -9,6 +9,7 @@ import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
 
@@ -19,4 +20,12 @@ export type CommandValue = { installState?: ProviderInstallState, authState?: Pr
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned.
  */
-deduped?: boolean, };
+deduped?: boolean,
+/**
+ * `terminal_open`: the terminal started.
+ */
+terminal?: TerminalSummary,
+/**
+ * `terminal_list`: the thread's terminals.
+ */
+terminals?: Array<TerminalSummary>, };
