@@ -118,6 +118,21 @@
         },
         "clientRequestId": {
           "type": "string"
+        },
+        "workspace": {
+          "type": "object"
+        },
+        "topLevel": {
+          "type": "boolean"
+        },
+        "runtimeMode": {
+          "type": "string",
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ]
         }
       },
       "required": [

@@ -242,6 +242,24 @@ pub(crate) fn start_runtime_mode(
         (None, None) => DEFAULT_RUNTIME_MODE,
     }
 }
+
+/// How much a runtime mode allows, lowest first; a mode this build does not know counts as
+/// approval-required.
+fn runtime_mode_rank(mode: &RuntimeMode) -> u8 {
+    match mode {
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => 0,
+        RuntimeMode::AutoAcceptEdits => 1,
+        RuntimeMode::Auto => 2,
+        RuntimeMode::FullAccess => 3,
+    }
+}
+
+/// Whether an agent may start a thread in `chosen`: never above the starting thread's own mode
+/// (P5-M, MCP `thread.start`), and never a mode this build does not know.
+pub(crate) fn within_runtime_ceiling(chosen: &RuntimeMode, ceiling: &RuntimeMode) -> bool {
+    !matches!(chosen, RuntimeMode::Unknown(_))
+        && runtime_mode_rank(chosen) <= runtime_mode_rank(ceiling)
+}
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
