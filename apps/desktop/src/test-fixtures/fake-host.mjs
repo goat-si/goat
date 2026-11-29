@@ -10,9 +10,15 @@
 //   FAKE_HOST_HEALTH_UNTIL_MS    /health answers 200 only until this long after start, then 503
 //   mode health-redirect         /health answers 302 to /ok, which answers 200
 //   mode no-announce             never print the start line
+//   mode already-running         exit 75 at once (goat2-host: another host serves the data dir)
+//   GOAT2_DATA_DIR    when set, write <dir>/host.json as goat2-host does (pid, port, generation,
+//                     token, instance, owner from GOAT2_HOST_OWNER, version from FAKE_HOST_VERSION)
+//                     before the start line, answer /health with {pid, instance, generation}, and
+//                     remove host.json on SIGTERM
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { join } from "node:path";
 
 const modes = new Set((process.env.FAKE_HOST_MODE ?? "").split(",").filter(Boolean));
 const port = Number(process.env.GOAT2_HOST_PORT);
@@ -25,8 +31,20 @@ const record = (role, pid) => {
 };
 record("host", process.pid);
 if (modes.has("exit-now")) process.exit(3);
+if (modes.has("already-running")) process.exit(75);
 if (modes.has("exit-clean")) process.exit(0);
+const dataDir = process.env.GOAT2_DATA_DIR;
+const instance = `fake-${process.pid}-${Date.now()}`;
+const generation = Number(process.env.FAKE_HOST_GENERATION ?? 1);
+const hostJson = dataDir ? join(dataDir, "host.json") : null;
 if (modes.has("ignore-term")) process.on("SIGTERM", () => {});
+else if (hostJson)
+  process.on("SIGTERM", () => {
+    try {
+      if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+    } catch {}
+    process.exit(0);
+  });
 if (modes.has("grandchild")) {
   // Stands in for a codex app-server the host started: same group, ignores SIGTERM.
   const agent = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -41,11 +59,29 @@ const server = createServer((req, res) => {
   if (req.url !== "/health") return void res.writeHead(404).end();
   if (modes.has("health-redirect")) return void res.writeHead(302, { location: "/ok" }).end();
   const age = Date.now() - startedAt;
-  res.writeHead(age < healthDelay || age >= healthUntil ? 503 : healthStatus).end();
+  const status = age < healthDelay || age >= healthUntil ? 503 : healthStatus;
+  if (status === 200 && hostJson) {
+    res.writeHead(200, { "content-type": "application/json" });
+    return void res.end(JSON.stringify({ ok: true, pid: process.pid, instance, generation }));
+  }
+  res.writeHead(status).end();
 });
 server.listen(port, "127.0.0.1", () => {
   console.log("booting");
-  const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation: 1 }));
+  if (hostJson) {
+    const record = {
+      pid: process.pid,
+      pgid: process.pid,
+      port,
+      generation,
+      token: `fake-token-${process.pid}`,
+      instance,
+      owner: process.env.GOAT2_HOST_OWNER ?? "app",
+      version: process.env.FAKE_HOST_VERSION ?? "0.0.0",
+    };
+    writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
+  }
+  const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation }));
   if (!modes.has("no-announce")) setTimeout(announce, Number(process.env.FAKE_HOST_ANNOUNCE_DELAY_MS ?? 0));
   if (modes.has("crash-after-ready")) setTimeout(() => process.exit(1), 300);
   if (modes.has("crash-first-after-ready") && firstHost) setTimeout(() => process.exit(1), 300);

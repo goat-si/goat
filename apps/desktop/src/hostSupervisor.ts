@@ -1,10 +1,21 @@
 // Supervises the goat2-host process for the Electron shell. No Electron imports here so the
 // policy runs under plain `node --test` with fake hosts.
 //
+// - One server per machine (PRD /lifecycle, docs/DECISIONS.md 2026-11-29). With `dataDir` set,
+//   start() first reads <dataDir>/host.json (./hostAttach.ts): a live host that answers as itself is
+//   attached (mode "attached"), never killed and never started twice; only none / dead / silent
+//   records lead to a spawn. A live app-owned host of another version is replaced; a service host
+//   of another version is attached and shown as needing an update. A spawned host that finds the
+//   data dir already served exits 75 (ALREADY_RUNNING_EXIT) and the supervisor looks again
+//   (phase "blocked") instead of counting a crash. While attached, /health is checked every
+//   attachWatchMs (one timer); a host that stops answering is looked up again.
+// - The UI token is per server start: read from host.json (mode 0600) of the host that printed the
+//   start line (same pid and generation), or of the attached host.
 // - The host runs as its own process group (detached), so the agents it starts are in that group
 //   or below it and one signal to -pgid reaches the whole tree the host owns.
-// - Quitting ends the work (structure/10_processes.md): stop() sends SIGTERM to the group, then
-//   SIGKILL to whatever is left after the grace period.
+// - Quitting ends this machine's work when the app owns the host (structure/10_processes.md):
+//   stop() sends SIGTERM to the group, then SIGKILL to whatever is left after the grace period. An
+//   attached host is only disconnected.
 // - A host that exits on its own is a crash: its leftover group is killed, then it is restarted
 //   under GOAT v1's recovery policy, lifted verbatim in ./backend/DesktopBackendRecoveryPolicy.ts
 //   (jittered 1 s .. 30 s, at most 5 restarts per 10 minutes, then a crash-loop pause; delay index
@@ -24,11 +35,16 @@ import {
   restartDelayMs,
   type RecoveryRecord,
 } from "./backend/DesktopBackendRecoveryPolicy.ts";
+import { answersAs, probeHost, readHostRecord, type HostOwner, type HostRecord } from "./hostAttach.ts";
+
+/** goat2-host's exit code when another host already serves the data dir (server.rs ALREADY_RUNNING_EXIT). */
+export const ALREADY_RUNNING_EXIT = 75;
 
 export type HostPhase =
   | "starting"
   | "ready"
   | "restarting"
+  | "blocked"
   | "stuck"
   | "crash-loop"
   | "exited"
@@ -46,6 +62,13 @@ export interface HostState {
   readonly announce: HostAnnounce | null;
   /** Process group of an ended host that is still alive after SIGKILL; no new host starts meanwhile. */
   readonly stuckGroup: number | null;
+  /** "owned": this app started the host. "attached": it was already running (service or headless). */
+  readonly mode: "owned" | "attached" | null;
+  /** UI token of the current server start (from host.json); null until known. */
+  readonly token: string | null;
+  readonly owner: HostOwner | null;
+  /** The attached host runs another version than the one this app ships. */
+  readonly updateNeeded: boolean;
 }
 
 /** First JSON line the host prints on stdout (owner contract 2026-11-28). */
@@ -79,6 +102,14 @@ export interface HostSupervisorOptions {
   readonly args?: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
   readonly cwd?: string;
+  /** The host's data dir: enables attach-or-spawn and the token from host.json. */
+  readonly dataDir?: string;
+  /** Version of the host this app ships (`goat2-host version`); null/absent = do not compare. */
+  readonly expectedVersion?: string | null;
+  /** How often an attached host's /health is checked (default 5 s). */
+  readonly attachWatchMs?: number;
+  /** First wait before looking again after a spawned host found the data dir served (default 1 s). */
+  readonly blockedRetryMs?: number;
   /**
    * /health of the host that printed this start line. Polled only after the start line, so a 200
    * always comes from the announced host (no latched answer from whatever held the port earlier).
@@ -144,10 +175,27 @@ export class HostSupervisor {
   #childExited: Promise<void> = Promise.resolve();
   #restartTimer: ReturnType<typeof setTimeout> | null = null;
   #record: RecoveryRecord = emptyRecoveryRecord();
-  #state: HostState = { phase: "stopped", pid: null, restarts: 0, lastExit: null, announce: null, stuckGroup: null };
+  #state: HostState = {
+    phase: "stopped",
+    pid: null,
+    restarts: 0,
+    lastExit: null,
+    announce: null,
+    stuckGroup: null,
+    mode: null,
+    token: null,
+    owner: null,
+    updateNeeded: false,
+  };
   #stopping = false;
   #stopPromise: Promise<void> | null = null;
   #generation = 0;
+  /** Bumped by every look-up, stop and restart; a stale look-up acts on nothing. */
+  #lookup = 0;
+  #looking = false;
+  #attachTimer: ReturnType<typeof setTimeout> | null = null;
+  #blockedTimer: ReturnType<typeof setTimeout> | null = null;
+  #blockedTries = 0;
   /** Wakes every stuck-group wait (restart and crash recovery can each hold one). */
   readonly #stuckWakers = new Set<() => void>();
 
@@ -169,6 +217,7 @@ export class HostSupervisor {
   #startFresh(): void {
     // While a crashed host's group is still being cleaned, recovery owns the next spawn.
     if (this.#stopping || this.#child !== null || this.#recoveryActive) return;
+    if (this.#looking || this.#state.mode === "attached") return;
     if (this.#restartTimer !== null) {
       clearTimeout(this.#restartTimer);
       this.#restartTimer = null;
@@ -181,13 +230,108 @@ export class HostSupervisor {
       ...(notifiedKey === undefined ? {} : { notifiedKey }),
     };
     this.#set({ restarts: 0 });
-    this.#spawn();
+    this.#attachOrSpawn();
+  }
+
+  /** Attach to this data dir's live host, or start one (the only path to #spawn when dataDir is set). */
+  #attachOrSpawn(): void {
+    this.#clearBlocked();
+    const dataDir = this.#opts.dataDir;
+    if (dataDir === undefined) {
+      this.#spawn();
+      return;
+    }
+    const lookup = ++this.#lookup;
+    this.#looking = true;
+    this.#set({ phase: "starting", pid: null, announce: null, mode: null, token: null, owner: null, updateNeeded: false });
+    void (async () => {
+      try {
+        const probe = await probeHost(dataDir);
+        if (lookup !== this.#lookup || this.#stopping) return;
+        if (probe.kind === "live") {
+          const expected = this.#opts.expectedVersion ?? null;
+          const mismatch = expected !== null && probe.record.version !== expected;
+          if (mismatch && probe.record.owner === "app") {
+            // An app-owned host of another build: this app replaces it (PRD /lifecycle).
+            this.#log(`host ${probe.record.pid} runs ${probe.record.version || "an unknown version"}, this app ships ${expected}; replacing it`);
+            await (this.#opts.killGroup ?? killGroup)(probe.record.pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
+            if (lookup !== this.#lookup || this.#stopping) return;
+            this.#looking = false;
+            this.#spawn();
+            return;
+          }
+          this.#looking = false;
+          this.#attach(probe.record, mismatch);
+          return;
+        }
+        if (probe.kind === "silent") {
+          this.#log(`host.json names pid ${probe.record.pid}, which does not answer on port ${probe.record.port}; starting a host`);
+        }
+        this.#looking = false;
+        this.#spawn();
+      } finally {
+        if (lookup === this.#lookup) this.#looking = false;
+      }
+    })();
+  }
+
+  #attach(record: HostRecord, updateNeeded: boolean): void {
+    this.#log(`attached to running host pid=${record.pid} port=${record.port} owner=${record.owner}${updateNeeded ? ` version=${record.version} (update needed)` : ""}`);
+    this.#blockedTries = 0;
+    this.#set({
+      phase: "ready",
+      pid: record.pid,
+      mode: "attached",
+      token: record.token,
+      owner: record.owner,
+      updateNeeded,
+      announce: {
+        wsUrl: `ws://127.0.0.1:${record.port}/ws`,
+        mcpUrl: `http://127.0.0.1:${record.port}/mcp`,
+        port: record.port,
+        generation: record.generation,
+      },
+    });
+    this.#watchAttached(record, this.#lookup, 0);
+  }
+
+  /** One timer while attached: a host that fails /health twice in a row is looked up again. */
+  #watchAttached(record: HostRecord, lookup: number, misses: number): void {
+    this.#attachTimer = setTimeout(() => {
+      this.#attachTimer = null;
+      void answersAs(record).then((ok) => {
+        if (lookup !== this.#lookup || this.#stopping || this.#state.mode !== "attached") return;
+        if (ok) return this.#watchAttached(record, lookup, 0);
+        if (misses + 1 < 2) return this.#watchAttached(record, lookup, misses + 1);
+        this.#log(`attached host pid=${record.pid} stopped answering; looking again`);
+        this.#set({ mode: null, announce: null, token: null, pid: null });
+        this.#attachOrSpawn();
+      });
+    }, this.#opts.attachWatchMs ?? 5_000);
+  }
+
+  #clearBlocked(): void {
+    if (this.#blockedTimer !== null) {
+      clearTimeout(this.#blockedTimer);
+      this.#blockedTimer = null;
+    }
+  }
+
+  #endLookups(): void {
+    this.#lookup += 1;
+    this.#looking = false;
+    this.#clearBlocked();
+    if (this.#attachTimer !== null) {
+      clearTimeout(this.#attachTimer);
+      this.#attachTimer = null;
+    }
   }
 
   /** Ends the host and everything in its process group. Idempotent. */
   stop(): Promise<void> {
     if (this.#stopPromise !== null) return this.#stopPromise;
     this.#stopping = true;
+    this.#endLookups();
     for (const wake of this.#stuckWakers) wake();
     if (this.#restartTimer !== null) {
       clearTimeout(this.#restartTimer);
@@ -211,7 +355,8 @@ export class HostSupervisor {
       }
       // A crash cleanup that was already running finishes before we report stopped.
       await this.#recovering;
-      this.#set({ phase: "stopped", pid: null });
+      // An attached host was never ours: only disconnected.
+      this.#set({ phase: "stopped", pid: null, mode: null });
     })();
     return this.#stopPromise;
   }
@@ -225,8 +370,14 @@ export class HostSupervisor {
    */
   restart(): Promise<void> {
     if (this.#stopping) return Promise.resolve();
+    if (this.#state.mode === "attached") {
+      // Not ours to end (a service or a headless host); `goat2-host service` restarts a service.
+      this.#log("restart ignored: the host is attached, not started by this app");
+      return Promise.resolve();
+    }
     if (this.#restartInProgress !== null) return this.#restartInProgress;
     this.#restartInProgress = (async () => {
+      this.#endLookups();
       if (this.#restartTimer !== null) {
         clearTimeout(this.#restartTimer);
         this.#restartTimer = null;
@@ -292,7 +443,7 @@ export class HostSupervisor {
     const generation = ++this.#generation;
     this.#healthy = false;
     this.#reachedReady = false;
-    this.#set({ phase: "starting", pid: null, announce: null });
+    this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false });
     let child: ChildProcess;
     try {
       child = spawn(this.#opts.command, [...(this.#opts.args ?? [])], {
@@ -364,7 +515,8 @@ export class HostSupervisor {
         if (response.status === 200 && generation === this.#generation) {
           this.#healthy = true;
           this.#maybeReady(generation);
-          return;
+          // Still starting only while this process's host.json (and its token) is not readable yet.
+          if (this.#state.phase !== "starting") return;
         }
       } catch {
         // Not listening yet.
@@ -377,7 +529,18 @@ export class HostSupervisor {
   #maybeReady(generation: number): void {
     if (generation !== this.#generation || this.#state.phase !== "starting") return;
     if (!this.#healthy || this.#state.announce === null) return;
+    if (this.#opts.dataDir !== undefined && this.#state.token === null) {
+      // The token of this server start, from the host.json this very process wrote.
+      const record = readHostRecord(this.#opts.dataDir);
+      const child = this.#child;
+      if (record === null || child === null || record.pid !== child.pid || String(record.generation) !== String(this.#state.announce.generation)) {
+        this.#healthy = false;
+        return;
+      }
+      this.#set({ token: record.token, owner: record.owner });
+    }
     this.#reachedReady = true;
+    this.#blockedTries = 0;
     this.#log("host ready");
     this.#set({ phase: "ready" });
   }
@@ -389,6 +552,19 @@ export class HostSupervisor {
     this.#log(`host exited ${reason}`);
     if (this.#stopping) {
       this.#set({ lastExit: reason, pid: null });
+      return;
+    }
+    if (reason === `code=${ALREADY_RUNNING_EXIT}` && this.#opts.dataDir !== undefined) {
+      // Another host took the data dir between our look-up and this start: attach to it.
+      // Not a crash; the wait grows 1, 2, 4 ... 10 s while that host is not answering yet.
+      const delay = Math.min((this.#opts.blockedRetryMs ?? 1_000) * 2 ** this.#blockedTries, 10_000);
+      this.#blockedTries += 1;
+      this.#log(`another host serves this data dir; looking again in ${delay} ms`);
+      this.#set({ phase: "blocked", lastExit: reason, pid: null, mode: null, token: null });
+      this.#blockedTimer = setTimeout(() => {
+        this.#blockedTimer = null;
+        if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
+      }, delay);
       return;
     }
     if (reason === "code=0" && !wasUp) {
@@ -431,7 +607,8 @@ export class HostSupervisor {
     this.#set({ phase: "restarting", restarts: this.#record.attempts.length });
     this.#restartTimer = setTimeout(() => {
       this.#restartTimer = null;
-      if (!this.#stopping) this.#spawn();
+      // Look again first: a service that came up meanwhile is attached, not doubled.
+      if (!this.#stopping) this.#attachOrSpawn();
     }, delay);
   }
 

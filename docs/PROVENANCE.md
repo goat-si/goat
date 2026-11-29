@@ -734,3 +734,20 @@ Not lifted: account usage/limits, account pools, text generation, cloud, checkpo
 As directed by the lane owner, factory capabilities reflect the last successful probe and default to 1.x before a successful probe, as in v1 `driver.ts:176-240`; a factory shared across instances may advertise flags that differ from an individual session's selected generation. Unsupported 1.x runtime-mode changes return `Unsupported`. The lane-required v1 capability literals advertise snapshot, rollback, fork, live tool-start, subagent thread ID and version-gated native goals, while the current helper/engine seam does not expose all of those operations or events. A child spawned before a session restart cannot be filed to its old run by the current host and is dropped with a warning. External attach is unavailable because this helper protocol does not carry the server URL and password. A real OpenCode 2 probe and turn are not run.
 
 Accepted GOAT 2 limit: a stale session request can appear after a rejected takeover racing a reconnect, if an event queued before the disconnect is assigned the new stream generation while reconciliation is in flight (`opencode2/session.ts:169,243,334-348,744-758`). Answering a stale form closes it when the native reply returns `FormNotFoundError` (`request_closed`; `opencode2/session.ts:843-855`). V1 serializes stream handling and reconciles missing requests in `packages/provider-opencode/src/server/v2/adapter.ts:2509-2544,2610-2633`; the exact analogous v1 race was not established.
+
+## One server per machine (lane R-L, 2026-11-29)
+
+Source: GOAT v1 `~/Developer/goat` at `916b5ccc1b2` (`git show 916b5ccc1b2:<path>`).
+
+| GOAT 2 path | v1 source @ 916b5ccc1b2 | How |
+|---|---|---|
+| apps/desktop/src/hostAttach.ts (`probeHost`, `processAlive`) | packages/ssh/src/appServer.ts:80-99 (record pid/port, `kill -0`, loopback probe) | adapted to Node: `process.kill(pid, 0)` and `fetch` on 127.0.0.1; the Windows skip at appServer.ts:71-75 is deliberately not repeated |
+| apps/desktop/src/hostAttach.ts (`answersAs`) | apps/desktop/src/backend/DesktopHeadlessServer.ts:22-32 (use only "the listener that reports the runtime record's own server start") | adapted: `host.json` `instance` + pid must equal the `/health` answer |
+| apps/desktop/src/hostSupervisor.ts (attach-or-spawn, exit 75, attached watch) | structure/decisions/ADR-0024-one-host-server.md ("prefer the live server, attach-only; start one only when none can serve") | ported decision; GOAT 2 has one data dir per server, so no managed second store and no idle migration |
+| crates/goat2-host/src/server.rs (`bind_exclusive`, `StartError::AlreadyRunning`, `status`, `/health` identity, `host.json` instance/owner/version/token) | written new | v1 had no guard against 127.0.0.1 beside *:PORT (2026-11-18 401 incident, PRD /lifecycle) |
+| crates/goat2-host/src/config.rs (`serve`, `status`, `version`, `HostOwner`) | written new, after v1 `goat serve` / `goat service status` naming (docs/user/background-service.md:13-18) | |
+
+Performance: the attached host is watched by one `/health` request every 5 s (one timer, no
+per-thread work); v1's headless attach polled its descriptor every 5 s plus session issue/renew
+(DesktopHeadlessServer.ts:36-40). Replaced v1 hazard: two servers and two stores on one machine
+(double memory, a second event loop, split thread lists).

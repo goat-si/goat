@@ -20,12 +20,28 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 | `stall` | Stall recorder: `<dataDir>/logs/stalls.ndjson` (event loop and actor handlers) |
 | `server` | One 127.0.0.1 axum server: `/ws`, `/mcp`, `/health`; `host.json`; generation; ready line |
 
+## One server per machine (lane R-L, PRD /lifecycle)
+
+- `goat2-host` (the app starts it; owner `app`, exits when stdin closes), `goat2-host serve`
+  (headless or service; owner `service`, stdin ignored), `goat2-host status` (exit 0 only when
+  the `host.json` server answers as itself), `goat2-host version`.
+- The store lock refuses a second host for the same data dir before it signals or writes
+  anything; `goat2-host` then exits 75 and the app attaches to the running one.
+- The port is held on every local address: the host binds (never listens on) 0.0.0.0, [::] and
+  [::1] at its port, then listens on 127.0.0.1, so no other server can share the port (GOAT v1's
+  127.0.0.1 vs *:PORT takeover).
+- `host.json` (0600) = pid, pgid, port, generation, token (per server start), instance (random per
+  start), owner, version, engine groups. `/health` answers `{ok, generation, pid, instance, owner,
+  version}` so a client checks it reached that server.
+
 ## Launch contract (lane G)
 
 Env `GOAT2_DATA_DIR`, `GOAT2_HOST_PORT` (0 = free port; Dev app uses 3873), `GOAT2_HOST_TOKEN`
-(absent: generated and written to `host.json`, mode 0600). Ready = one JSON line on stdout
+(absent: generated per server start), `GOAT2_HOST_OWNER` (`app` | `service`). The token is always
+written to `host.json`, mode 0600. Ready = one JSON line on stdout
 `{wsUrl, mcpUrl, port, generation}` and `/health` returns 200. The host runs as its own process
-group, exits when stdin closes, and kills process groups a previous host left in `host.json`.
+group, exits when stdin closes (not under `serve`), and kills process groups a previous host left in
+`host.json`. `GOAT2_BUILD_COMMIT` at build time stamps the version.
 `GOAT2_ENGINE=fake` uses the scripted fake engine. `GOAT2_CLAUDE_BIN` overrides the Claude Code program. `GOAT2_GROK_BIN`,
 `GOAT2_FX_BIN` and `GOAT2_ANTIGRAVITY_BIN` override the Grok, fx and Antigravity programs (the Antigravity one is the
 `agy` CLI or a runtime with `localharness_external` beside it). `GOAT2_ACP_MCP_BRIDGE` overrides where ACP agents find

@@ -1,10 +1,31 @@
-//! `goat2-host`: started by GOAT 2's Electron main (lane G). See README.md.
+//! `goat2-host`: started by GOAT 2's Electron main (lane G), or `goat2-host serve` as this
+//! machine's service. See README.md.
 
 use std::io::Read;
 
-use goat2_host::config::HostConfig;
+use goat2_host::config::Command;
+use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
 fn main() {
+    let cfg = match Command::from_env_and_args(std::env::args().skip(1)) {
+        Ok(Command::Run(cfg)) => cfg,
+        Ok(Command::Version) => {
+            println!(
+                "{}",
+                serde_json::json!({ "version": goat2_host::server::version() })
+            );
+            return;
+        }
+        Ok(Command::Status { data_dir }) => {
+            let status = goat2_host::server::status(&data_dir);
+            println!("{status}");
+            std::process::exit(if status["running"] == true { 0 } else { 1 });
+        }
+        Err(err) => {
+            eprintln!("goat2-host: {err}");
+            std::process::exit(2);
+        }
+    };
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.
@@ -18,13 +39,6 @@ fn main() {
                 .unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let cfg = match HostConfig::from_env_and_args(std::env::args().skip(1)) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            eprintln!("goat2-host: {err}");
-            std::process::exit(2);
-        }
-    };
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -33,6 +47,11 @@ fn main() {
     runtime.block_on(async move {
         let running = match goat2_host::server::start(cfg).await {
             Ok(running) => running,
+            Err(err @ StartError::AlreadyRunning { .. }) => {
+                // One server per machine: the caller attaches to the running one.
+                eprintln!("goat2-host: {err}");
+                std::process::exit(ALREADY_RUNNING_EXIT);
+            }
             Err(err) => {
                 eprintln!("goat2-host: {err}");
                 std::process::exit(1);

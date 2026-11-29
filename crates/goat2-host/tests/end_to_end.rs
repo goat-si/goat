@@ -71,6 +71,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         fx_bin: None,
         antigravity_bin: None,
         exit_on_stdin_close: false,
+        owner: Default::default(),
     };
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
@@ -296,10 +297,13 @@ async fn ui_and_agent_paths_through_the_real_server() {
             fx_bin: None,
             antigravity_bin: None,
             exit_on_stdin_close: false,
+            owner: Default::default(),
         };
         match goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone()))).await {
             Ok(running) => break running,
-            Err(err) if err.contains("locked") && started.elapsed() < Duration::from_secs(5) => {
+            Err(goat2_host::server::StartError::AlreadyRunning { .. })
+                if started.elapsed() < Duration::from_secs(5) =>
+            {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(err) => panic!("{err}"),
@@ -340,6 +344,7 @@ async fn real_codex_turn_through_the_host() {
         fx_bin: None,
         antigravity_bin: None,
         exit_on_stdin_close: false,
+        owner: Default::default(),
     };
     let running = goat2_host::server::start_with_engine(cfg, None)
         .await
@@ -412,6 +417,7 @@ async fn real_codex_provider_row_through_the_host() {
         fx_bin: None,
         antigravity_bin: None,
         exit_on_stdin_close: false,
+        owner: Default::default(),
     };
     let running = goat2_host::server::start_with_engine(cfg, None)
         .await

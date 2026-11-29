@@ -1,5 +1,11 @@
 //! One 127.0.0.1 axum server (`/ws`, `/mcp`, `/health`), `host.json`, the ready line.
+//!
+//! One server per machine and data dir (PRD /lifecycle, docs/DECISIONS.md 2026-11-29): the store
+//! lock refuses a second host before it touches anything ([StartError::AlreadyRunning]), the port
+//! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
+//! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +14,7 @@ use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::config::{EngineChoice, HostConfig};
+use crate::config::{EngineChoice, HostConfig, HostOwner};
 use crate::core::{Host, HostOptions};
 use crate::engine::EngineFactory;
 use crate::engine::claude::claude_factory;
@@ -26,8 +32,20 @@ pub struct HostJson {
     pub pgid: i32,
     pub port: u16,
     pub generation: u64,
+    /// The UI token of this server start (always written; the file is mode 0600). An app that
+    /// attaches reads it here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Random per start. `/health` answers it, so a client can tell this server from anything
+    /// else listening on the port.
+    #[serde(default)]
+    pub instance: String,
+    /// `app` (the desktop app started it and stops it on quit) or `service`.
+    #[serde(default)]
+    pub owner: HostOwner,
+    /// [version] of the running binary; the app compares it with the host it ships.
+    #[serde(default)]
+    pub version: String,
     /// The host's own group identity (leader start time + executable), checked before a later
     /// start signals that group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,13 +120,125 @@ pub struct Ready {
     pub generation: u64,
 }
 
+/// Why a host did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// Another host holds this data dir's store lock. Nothing was signalled or written; the app
+    /// attaches to that host instead (`goat2-host` exits with [ALREADY_RUNNING_EXIT]).
+    #[error("another goat2-host serves {}{}", .data_dir.display(), holder_text(.holder))]
+    AlreadyRunning {
+        data_dir: PathBuf,
+        holder: Option<HostJson>,
+    },
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<String> for StartError {
+    fn from(value: String) -> Self {
+        Self::Failed(value)
+    }
+}
+
+fn holder_text(holder: &Option<HostJson>) -> String {
+    match holder {
+        Some(h) => format!(
+            " (pid {}, port {}, owner {})",
+            h.pid,
+            h.port,
+            serde_json::to_value(h.owner)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        ),
+        None => String::new(),
+    }
+}
+
+/// Exit code of `goat2-host` when another host already serves the data dir (EX_TEMPFAIL). The app
+/// supervisor reads it as "attach to that one", never as a crash.
+pub const ALREADY_RUNNING_EXIT: i32 = 75;
+
+/// This binary's version: the crate version, plus the build commit when the build set
+/// `GOAT2_BUILD_COMMIT` (scripts/build-dev-app.sh).
+pub fn version() -> String {
+    let base = env!("CARGO_PKG_VERSION");
+    match option_env!("GOAT2_BUILD_COMMIT") {
+        Some(commit) if !commit.is_empty() => {
+            format!("{base}+{}", &commit[..commit.len().min(12)])
+        }
+        _ => base.to_owned(),
+    }
+}
+
+/// Sockets that keep the host's port to itself; dropped with the server.
+pub struct PortGuard {
+    _sockets: Vec<tokio::net::TcpSocket>,
+}
+
+fn guard_socket(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    // Unix only: on Windows SO_REUSEADDR would let another socket take the port over.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    Ok(socket)
+}
+
+fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, PortGuard)> {
+    let any4 = guard_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    let port = any4.local_addr()?.port();
+    let mut sockets = vec![any4];
+    for ip in [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST] {
+        match guard_socket(SocketAddr::from((ip, port))) {
+            Ok(socket) => sockets.push(socket),
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return Err(err),
+            // No IPv6 on this machine: nothing can listen there either.
+            Err(_) => {}
+        }
+    }
+    let listener = guard_socket(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?.listen(1024)?;
+    Ok((listener, PortGuard { _sockets: sockets }))
+}
+
+/// Listen on 127.0.0.1:`port` (0 = a free port) so that no other server shares the port.
+///
+/// GOAT v1's "two servers on one port" (PRD /lifecycle, seen 2026-11-18): the app listened on
+/// *:3773, and a stray headless server binding 127.0.0.1:3773 with SO_REUSEADDR (Node and tokio
+/// set it) was let in beside it on macOS; loopback clients then talked to the stray server and got
+/// 401. Here the host first binds (never listens on) 0.0.0.0, [::] and [::1] at the port, then
+/// listens on 127.0.0.1. Binding the guards fails when any server already listens on the port, and
+/// while they are held no other process can bind it on any of those addresses.
+pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard), String> {
+    // A free port picked for 0.0.0.0 may be taken on [::]; pick again a few times.
+    let attempts = if port == 0 { 8 } else { 1 };
+    let mut last = None;
+    for _ in 0..attempts {
+        match try_bind_exclusive(port) {
+            Ok(bound) => return Ok(bound),
+            Err(err) => last = Some(err),
+        }
+    }
+    let err = last.expect("at least one attempt");
+    Err(if err.kind() == std::io::ErrorKind::AddrInUse {
+        format!("port {port} is already used by another server on this machine ({err})")
+    } else {
+        format!("bind 127.0.0.1:{port}: {err}")
+    })
+}
+
 pub struct Running {
     pub host: Host,
     pub ready: Ready,
     pub ui_token: String,
     pub data_dir: PathBuf,
+    pub instance: String,
     server: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
+    port_guard: PortGuard,
 }
 
 impl Running {
@@ -117,11 +247,20 @@ impl Running {
         self.host.shutdown().await;
         self.server.abort();
         self.ticker.abort();
-        let _ = std::fs::remove_file(self.data_dir.join("host.json"));
+        // The listener lives in the server task: wait until it is dropped, so the port is free
+        // when shutdown returns.
+        let _ = self.server.await;
+        drop(self.port_guard);
+        // Only our own record: never remove one a later host wrote.
+        let path = self.data_dir.join("host.json");
+        if read_host_json(&path).is_some_and(|h| h.instance == self.instance) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
-fn read_host_json(path: &Path) -> Option<HostJson> {
+/// `<dataDir>/host.json`, when present and readable.
+pub fn read_host_json(path: &Path) -> Option<HostJson> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
@@ -214,7 +353,7 @@ fn kill_leftovers(_previous: &HostJson) -> serde_json::Value {
 }
 
 /// Start the host: settle, serve, write `host.json`. The caller prints [Running::ready].
-pub async fn start(cfg: HostConfig) -> Result<Running, String> {
+pub async fn start(cfg: HostConfig) -> Result<Running, StartError> {
     start_with_engine(cfg, None).await
 }
 
@@ -222,19 +361,27 @@ pub async fn start(cfg: HostConfig) -> Result<Running, String> {
 pub async fn start_with_engine(
     cfg: HostConfig,
     engine: Option<Arc<dyn EngineFactory>>,
-) -> Result<Running, String> {
+) -> Result<Running, StartError> {
     let data_dir = cfg.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
     let host_json = data_dir.join("host.json");
     let previous = read_host_json(&host_json);
-    let generated_token = cfg.ui_token.is_none();
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
+    // The store lock comes first: a second host is refused here and signals or writes nothing.
+    let (store, report) = match LaneAStore::open(&data_dir) {
+        Ok(opened) => opened,
+        Err(crate::store::StoreError::Locked) => {
+            return Err(StartError::AlreadyRunning {
+                data_dir,
+                holder: previous,
+            });
+        }
+        Err(e) => return Err(format!("thread store: {e}").into()),
+    };
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker = stall.spawn_ticker();
-    // The store lock comes first: a second host is refused here and signals nothing.
-    let (store, report) = LaneAStore::open(&data_dir).map_err(|e| format!("thread store: {e}"))?;
     if let Some(previous) = &previous {
         stall.note("leftover_groups", kill_leftovers(previous));
     }
@@ -267,19 +414,21 @@ pub async fn start_with_engine(
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
-        .await
-        .map_err(|e| format!("bind 127.0.0.1:{}: {e}", cfg.port))?;
+    let (listener, port_guard) = bind_exclusive(cfg.port)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mcp_url = format!("http://127.0.0.1:{port}/mcp");
     host.set_mcp_url(mcp_url.clone());
 
+    let instance = uuid::Uuid::new_v4().simple().to_string();
     let base = HostJson {
         pid: std::process::id(),
         pgid: own_pgid(),
         port,
         generation,
-        token: generated_token.then(|| ui_token.clone()),
+        token: Some(ui_token.clone()),
+        instance: instance.clone(),
+        owner: cfg.owner,
+        version: version(),
         identity: process_identity(own_pgid()),
         engine_groups: Vec::new(),
     };
@@ -309,12 +458,20 @@ pub async fn start_with_engine(
         .await
         .map_err(|e| format!("startup: {e}"))?;
 
-    let health_generation = generation;
+    let health = json!({
+        "ok": true,
+        "generation": generation,
+        "pid": std::process::id(),
+        "instance": instance,
+        "owner": cfg.owner,
+        "version": version(),
+    });
     let app = Router::new()
         .route(
             "/health",
-            get(move || async move {
-                axum::Json(json!({ "ok": true, "generation": health_generation }))
+            get(move || {
+                let health = health.clone();
+                async move { axum::Json(health) }
             }),
         )
         .merge(crate::ws::router(Arc::new(host.clone())))
@@ -334,8 +491,51 @@ pub async fn start_with_engine(
         },
         ui_token,
         data_dir,
+        instance,
         server,
         ticker,
+        port_guard,
+    })
+}
+
+/// `GET http://127.0.0.1:<port>/health` body when it answers 200 (std only, 2 s timeouts).
+fn get_health(port: u16) -> Option<serde_json::Value> {
+    use std::io::{Read, Write};
+    let timeout = std::time::Duration::from_secs(2);
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream
+        .write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        .ok()?;
+    let mut response = Vec::new();
+    stream.take(64 * 1024).read_to_end(&mut response).ok()?;
+    let text = String::from_utf8_lossy(&response);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let status = head.lines().next()?.split_whitespace().nth(1)?;
+    (status == "200").then(|| serde_json::from_str(body).ok())?
+}
+
+/// What `goat2-host status` prints: the server `host.json` names and whether it answers as
+/// itself on its port (same pid and instance). `running` is true only then.
+pub fn status(data_dir: &Path) -> serde_json::Value {
+    let Some(record) = read_host_json(&data_dir.join("host.json")) else {
+        return json!({ "running": false, "dataDir": data_dir, "reason": "no host.json" });
+    };
+    let health = get_health(record.port);
+    let answering = health.as_ref().is_some_and(|h| {
+        h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(record.pid))
+    });
+    json!({
+        "running": answering,
+        "dataDir": data_dir,
+        "pid": record.pid,
+        "port": record.port,
+        "generation": record.generation,
+        "owner": record.owner,
+        "version": record.version,
+        "reason": if answering { "answering" } else if health.is_some() { "another server answers on the port" } else { "not answering" },
     })
 }
 
@@ -487,6 +687,7 @@ mod tests {
             fx_bin: None,
             antigravity_bin: None,
             exit_on_stdin_close: false,
+            owner: Default::default(),
         };
         let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
         // Codex, Claude, the ACP engines and the SDK engines that need no helper (Pi, OmO) always register;
@@ -535,7 +736,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_host_is_refused_before_it_signals_anything() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = || HostConfig {
+        let cfg = |owner| HostConfig {
             data_dir: dir.path().to_path_buf(),
             port: 0,
             ui_token: Some("t".into()),
@@ -546,8 +747,9 @@ mod tests {
             fx_bin: None,
             antigravity_bin: None,
             exit_on_stdin_close: false,
+            owner,
         };
-        let first = start(cfg()).await.unwrap();
+        let first = start(cfg(HostOwner::App)).await.unwrap();
         // The running host's engine group, as host.json would record it.
         let mut engine = group_named(dir.path(), "codex");
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -557,20 +759,148 @@ mod tests {
             identity: process_identity(engine.id() as i32).unwrap(),
         }];
         write_host_json(&dir.path().join("host.json"), &recorded).unwrap();
-        let second = start(cfg()).await;
+        // GOAT v1's thread store split (ADR-0024 "Before"): a headless `serve` beside the app's
+        // server started a second store. Here it is refused and changes nothing.
+        let second = start(cfg(HostOwner::Service)).await;
         // A SIGKILL lands asynchronously; give it time before looking.
         std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(
-            matches!(&second, Err(e) if e.contains("locked")),
-            "{:?}",
-            second.as_ref().err()
-        );
+        match &second {
+            Err(StartError::AlreadyRunning {
+                holder: Some(holder),
+                ..
+            }) => assert_eq!(holder.pid, std::process::id()),
+            other => panic!("expected AlreadyRunning, got {:?}", other.as_ref().err()),
+        }
         assert!(alive(&mut engine), "the running host's engine is untouched");
+        let on_disk = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(
+            on_disk.instance, first.instance,
+            "host.json still names the first host"
+        );
+        assert_eq!(on_disk.owner, HostOwner::App);
         let health = reqwest::get(format!("http://127.0.0.1:{}/health", first.ready.port))
             .await
             .unwrap();
         assert_eq!(health.status(), 200);
+        let health: serde_json::Value = health.json().await.unwrap();
+        assert_eq!(health["instance"], first.instance.as_str());
         let _ = engine.kill();
         first.shutdown().await;
+    }
+
+    fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
+        HostConfig {
+            data_dir: dir.to_path_buf(),
+            port,
+            ui_token: None,
+            engine: EngineChoice::Fake,
+            codex_bin: None,
+            claude_bin: None,
+            grok_bin: None,
+            fx_bin: None,
+            antigravity_bin: None,
+            exit_on_stdin_close: false,
+            owner: HostOwner::App,
+        }
+    }
+
+    /// A listener as Node or tokio opens it: SO_REUSEADDR on.
+    fn reuse_listen(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+        let socket = match addr {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+        };
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(16)
+    }
+
+    // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
+    // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
+    #[tokio::test]
+    async fn a_server_already_on_the_port_keeps_the_host_off_it() {
+        for wildcard in [
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+        ] {
+            let Ok(other) = reuse_listen(wildcard) else {
+                continue; // no IPv6 here
+            };
+            let port = other.local_addr().unwrap().port();
+            let dir = tempfile::tempdir().unwrap();
+            match start(fake_cfg(dir.path(), port)).await {
+                Err(StartError::Failed(e)) => assert!(e.contains("already used"), "{e}"),
+                Err(e) => panic!("{wildcard}: {e}"),
+                Ok(running) => {
+                    running.shutdown().await;
+                    panic!("{wildcard}: the host listened beside another server on port {port}");
+                }
+            }
+            assert!(
+                read_host_json(&dir.path().join("host.json")).is_none(),
+                "a host that did not serve writes no host.json"
+            );
+        }
+    }
+
+    // The other direction: while the host runs, a stray server cannot take its port on any address.
+    #[tokio::test]
+    async fn while_the_host_runs_no_other_server_listens_on_its_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let port = running.ready.port;
+        for ip in [
+            std::net::IpAddr::from(Ipv4Addr::LOCALHOST),
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv6Addr::UNSPECIFIED.into(),
+            Ipv6Addr::LOCALHOST.into(),
+        ] {
+            let addr = SocketAddr::new(ip, port);
+            match reuse_listen(addr) {
+                Ok(_) => panic!("a second server listened on {addr} beside the host"),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                // No IPv6 on this machine: nothing can listen there.
+                Err(e) => assert!(ip.is_ipv6(), "{addr}: {e}"),
+            }
+        }
+        running.shutdown().await;
+        // The port is free again once the host is gone.
+        drop(reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap());
+    }
+
+    #[tokio::test]
+    async fn status_is_running_only_when_the_host_json_server_answers_as_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(status(dir.path())["running"], false);
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let st = tokio::task::spawn_blocking({
+            let dir = dir.path().to_path_buf();
+            move || status(&dir)
+        })
+        .await
+        .unwrap();
+        assert_eq!(st["running"], true, "{st}");
+        assert_eq!(st["owner"], "app");
+        let record = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(record.token.as_deref(), Some(running.ui_token.as_str()));
+        assert_eq!(record.version, version());
+        // A record whose port is answered by a different server (another data dir's host).
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
+        let stale = HostJson {
+            port: other.ready.port,
+            ..record
+        };
+        write_host_json(&dir.path().join("host.json"), &stale).unwrap();
+        let st = tokio::task::spawn_blocking({
+            let dir = dir.path().to_path_buf();
+            move || status(&dir)
+        })
+        .await
+        .unwrap();
+        assert_eq!(st["running"], false, "{st}");
+        assert_eq!(st["reason"], "another server answers on the port");
+        other.shutdown().await;
+        running.shutdown().await;
     }
 }

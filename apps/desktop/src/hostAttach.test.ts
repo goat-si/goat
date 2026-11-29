@@ -1,0 +1,212 @@
+// One server per machine (PRD /lifecycle): the app attaches to this data dir's running host and
+// starts one only when none answers. Regression tests for GOAT v1's "two servers" problems
+// (thread store split, port takeover 401, Windows lookup skipped), against real fake-host processes.
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseHostRecord, probeHost, readHostRecord } from "./hostAttach.ts";
+import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+
+const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
+const cleanups: Array<() => Promise<void> | void> = [];
+after(async () => {
+  for (const cleanup of cleanups.reverse()) await cleanup();
+});
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
+    });
+  });
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const tempDir = () => mkdtempSync(join(tmpdir(), "goat2-attach-test-"));
+
+/** A host started outside the app (service or SSH), as goat2-host serve would run. */
+async function outsideHost(dataDir: string, env: Record<string, string> = {}): Promise<ChildProcess> {
+  const port = await freePort();
+  const child = spawn(process.execPath, [FAKE_HOST], {
+    env: { ...process.env, GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: String(port), GOAT2_HOST_OWNER: "service", ...env },
+    stdio: "ignore",
+    detached: true,
+  });
+  cleanups.push(() => {
+    if (child.pid !== undefined && alive(child.pid)) process.kill(child.pid, "SIGKILL");
+  });
+  await until(() => readHostRecord(dataDir)?.pid === child.pid);
+  return child;
+}
+
+async function supervised(dataDir: string, extra: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {}, fakeEnv: Record<string, string> = {}) {
+  const port = await freePort();
+  const pidsFile = join(dataDir, "app-pids");
+  const states: HostState[] = [];
+  const supervisor = new HostSupervisor({
+    command: process.execPath,
+    args: [FAKE_HOST],
+    env: { ...process.env, GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, ...fakeEnv },
+    dataDir,
+    healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? port}/health`,
+    healthIntervalMs: 20,
+    stopGraceMs: 300,
+    restartDelayMs: () => 50,
+    attachWatchMs: 50,
+    blockedRetryMs: 50,
+    onState: (state) => states.push(state),
+    ...extra,
+  });
+  cleanups.push(() => supervisor.stop());
+  const spawned = () =>
+    existsSync(pidsFile) ? readFileSync(pidsFile, "utf8").trim().split("\n").filter((l) => l.startsWith("host ")).length : 0;
+  return { supervisor, states, spawned };
+}
+
+test("host.json without an instance cannot prove which server answers and is not attached", () => {
+  assert.equal(parseHostRecord(JSON.stringify({ pid: 10, port: 3873, generation: 1 })), null);
+  assert.equal(parseHostRecord("not json"), null);
+  assert.deepEqual(parseHostRecord(JSON.stringify({ pid: 10, pgid: 10, port: 3873, generation: 2, token: "t", instance: "i", owner: "service", version: "0.0.0" })), {
+    pid: 10,
+    pgid: 10,
+    port: 3873,
+    generation: 2,
+    token: "t",
+    instance: "i",
+    owner: "service",
+    version: "0.0.0",
+  });
+});
+
+test("probe: no record, a dead pid, and a live host answering as itself", async () => {
+  const dir = tempDir();
+  assert.deepEqual(await probeHost(dir), { kind: "none" });
+  writeFileSync(join(dir, "host.json"), JSON.stringify({ pid: 2 ** 22 + 12_345, port: 1, generation: 1, instance: "gone" }));
+  assert.equal((await probeHost(dir, { isAlive: () => false })).kind, "dead");
+  const host = await outsideHost(dir);
+  const probe = await probeHost(dir);
+  assert.equal(probe.kind, "live");
+  assert.equal(probe.kind === "live" && probe.record.pid, host.pid);
+});
+
+// GOAT v1 2026-11-18: a stray server answered on the app's port and clients got 401. A server on the
+// recorded port that is not the recorded instance is never attached.
+test("port takeover: another server answering on the recorded port is not attached", async () => {
+  const dir = tempDir();
+  const stray = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, pid: process.pid, instance: "someone-else", generation: 1 }));
+  });
+  await new Promise<void>((resolve) => stray.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => new Promise<void>((resolve) => stray.close(() => resolve())));
+  const port = (stray.address() as { port: number }).port;
+  // host.json names a live pid (this test process) and the stray's port.
+  writeFileSync(join(dir, "host.json"), JSON.stringify({ pid: process.pid, port, generation: 1, token: "ours", instance: "ours" }));
+  assert.equal((await probeHost(dir)).kind, "silent");
+});
+
+// GOAT v1 skipped the app-server lookup on Windows (packages/ssh/src/appServer.ts:71), so a second
+// server started there. The lookup has no platform branch.
+test("the attach lookup does not depend on the platform (v1 skipped it on Windows)", async () => {
+  const dir = tempDir();
+  await outsideHost(dir);
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    assert.equal((await probeHost(dir)).kind, "live");
+  } finally {
+    Object.defineProperty(process, "platform", original);
+  }
+});
+
+// GOAT v1's thread store split (ADR-0024 "Before"): the app ran its own server beside a headless one.
+test("the app attaches to a running service host: no second host, its token, and quit leaves it running", async () => {
+  const dir = tempDir();
+  const service = await outsideHost(dir);
+  const { supervisor, spawned } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.mode, "attached");
+  assert.equal(supervisor.state.owner, "service");
+  assert.equal(supervisor.state.token, `fake-token-${service.pid}`);
+  assert.equal(supervisor.state.pid, service.pid);
+  assert.equal(spawned(), 0, "the app started no host of its own");
+  await supervisor.restart();
+  assert.equal(alive(service.pid!), true, "restart does not end a host the app did not start");
+  await supervisor.stop();
+  assert.equal(supervisor.state.phase, "stopped");
+  assert.equal(alive(service.pid!), true, "quitting only disconnects");
+});
+
+test("an attached host that goes away is replaced by one the app owns, with that server's token", async () => {
+  const dir = tempDir();
+  const service = await outsideHost(dir);
+  const { supervisor, spawned } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.mode === "attached" && supervisor.state.phase === "ready");
+  process.kill(service.pid!, "SIGTERM");
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(spawned(), 1);
+  const record = readHostRecord(dir)!;
+  assert.equal(record.pid, supervisor.state.pid);
+  assert.equal(supervisor.state.token, record.token, "token of this server start, from its host.json");
+  await supervisor.stop();
+  assert.equal(alive(record.pid), false, "an owned host ends on quit");
+});
+
+test("a spawned host that finds the data dir served waits and attaches instead of counting a crash", async () => {
+  const dir = tempDir();
+  const { supervisor, states, spawned } = await supervised(dir, {}, { FAKE_HOST_MODE: "already-running" });
+  supervisor.start();
+  await until(() => supervisor.state.phase === "blocked");
+  const service = await outsideHost(dir, { FAKE_HOST_MODE: "" });
+  await until(() => supervisor.state.mode === "attached" && supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.pid, service.pid);
+  assert.ok(spawned() >= 1);
+  assert.ok(!states.some((s) => s.phase === "restarting" || s.phase === "crash-loop"), "exit 75 is not a crash");
+  assert.equal(supervisor.state.restarts, 0);
+});
+
+test("version: a service host of another version is attached and marked; an app-owned one is replaced", async () => {
+  const serviceDir = tempDir();
+  await outsideHost(serviceDir, { FAKE_HOST_VERSION: "0.0.0+old" });
+  const marked = await supervised(serviceDir, { expectedVersion: "0.0.0+new" });
+  marked.supervisor.start();
+  await until(() => marked.supervisor.state.phase === "ready");
+  assert.equal(marked.supervisor.state.mode, "attached");
+  assert.equal(marked.supervisor.state.updateNeeded, true);
+
+  const appDir = tempDir();
+  const old = await outsideHost(appDir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" });
+  const replaced = await supervised(appDir, { expectedVersion: "0.0.0+new" }, { FAKE_HOST_VERSION: "0.0.0+new" });
+  replaced.supervisor.start();
+  await until(() => replaced.supervisor.state.mode === "owned" && replaced.supervisor.state.phase === "ready");
+  await until(() => !alive(old.pid!));
+  assert.equal(readHostRecord(appDir)!.version, "0.0.0+new");
+  assert.equal(replaced.spawned(), 1);
+});
