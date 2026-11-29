@@ -443,6 +443,13 @@ export class HostClient {
     return this.command({ type: "terminal_open", ...input });
   }
 
+  /** P3-T TUI hand-off: the thread's native session in its own CLI (`codex resume` / `claude --resume`), as a GOAT
+   * terminal of the thread. The host refuses while a run or queued work is active, without a native session, for other
+   * engines and while that session's TUI is already open; while the TUI is open it refuses the thread's sends. */
+  terminalOpenTui(input: Omit<CommandBody<"terminal_open_tui">, "type">) {
+    return this.command({ type: "terminal_open_tui", ...input });
+  }
+
   /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath). */
   workspaceListEntries(cwd: string, directoryPath: string) {
     return this.command({ type: "workspace_list_entries", cwd, directoryPath });

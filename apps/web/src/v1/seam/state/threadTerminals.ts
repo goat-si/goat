@@ -16,7 +16,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
-import type { TerminalSummary } from "../../../host/wire.ts";
+import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
 
 /** Where an open or close was asked from: each place shows only its own failures. */
@@ -221,12 +221,30 @@ export class ThreadTerminals {
     placeTerminal: (terminal: TerminalSummary) => void,
     grid: { cols: number; rows: number } = initialTerminalGrid,
   ): Promise<TerminalSummary | null> {
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }));
+  }
+
+  /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
+   * time; the host's refusal becomes place's error). The TUI terminal is an ordinary terminal of the thread. */
+  async launchTui(
+    place: TerminalPlace,
+    placeTerminal: (terminal: TerminalSummary) => void,
+    grid: { cols: number; rows: number } = initialTerminalGrid,
+  ): Promise<TerminalSummary | null> {
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpenTui({ threadId: this.threadId, ...grid }));
+  }
+
+  private async openWith(
+    place: TerminalPlace,
+    placeTerminal: (terminal: TerminalSummary) => void,
+    request: () => Promise<CommandResult>,
+  ): Promise<TerminalSummary | null> {
     if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return null;
     this.opening = true;
     this.update({ opening: true });
     this.setError(place, null);
     try {
-      const terminal = terminalCommandValue(await this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }))?.terminal;
+      const terminal = terminalCommandValue(await request())?.terminal;
       if (!terminal) throw new Error("The host returned no terminal.");
       if (this.users > 0) this.added(terminal);
       placeTerminal(terminal);

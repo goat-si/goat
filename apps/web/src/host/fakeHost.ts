@@ -42,6 +42,8 @@ export interface FakeOptions {
 }
 
 let cardSeqCounter = 1000;
+/** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
+const TUI_HOLDS = "This session is open in the terminal. Close it or send from there.";
 
 type AuthResponse = Extract<ClientFrame, { type: "provider_auth_respond" }>["response"];
 /** Credentials values and terminal data are secrets: keep the shape, never the values. */
@@ -107,6 +109,8 @@ export class FakeHost implements Transport {
   // rerun: a state-free command (handoff_take_over) reserves its key for conflict checks but is never replayed.
   private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId">; rerun?: boolean }>();
   private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
+  /** P3-T TUI hand-off: the TUI terminal holding each thread's session (released when it ends or is closed). */
+  private tuiTerminals = new Map<string, string>();
   private readonly opts: Required<FakeOptions>;
   private closed = false;
   readonly world: FakeWorld;
@@ -129,6 +133,12 @@ export class FakeHost implements Transport {
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
+  /** Tests: the thread's native engine session (the real host sets it when the engine starts a session). */
+  setEngineRef(threadId: string, engineRef: ThreadCard["engineRef"]) {
+    const t = this.world.threads[threadId];
+    if (!t) throw new Error(`No fake thread ${threadId}`);
+    this.touch(t, { engineRef });
+  }
   private setState(s: ConnectionState) {
     this.state = s;
     for (const cb of this.stateCbs) cb(s);
@@ -344,6 +354,35 @@ export class FakeHost implements Transport {
   }
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
+
+  /** Like goat2-host (core/actor.rs check_tui_free): the thread's session is held while its TUI terminal runs. */
+  private tuiHolds(threadId: string): boolean {
+    const terminalId = this.tuiTerminals.get(threadId);
+    if (terminalId === undefined) return false;
+    if (this.terminals.live(terminalId)) return true;
+    this.tuiTerminals.delete(threadId);
+    return false;
+  }
+
+  /** terminal_open_tui with goat2-host's refusals in its order and words (commands.rs grid check, actor.rs open_tui). */
+  private openTui(frame: Extract<ClientFrame, { type: "terminal_open_tui" }>): Omit<CommandResult, "reqId"> {
+    if (!frame.cols || !frame.rows) return this.fail("invalid_request", "cols and rows must be at least 1");
+    const t = this.world.threads[frame.threadId];
+    if (!t) return this.fail("thread_not_found", "No such thread.");
+    if (this.activeRun(t) || this.queued(t).length || this.openRequestIds(t).size) {
+      return this.fail("not_allowed", "Wait for the current run and queued or background work to finish before opening the session in the terminal.");
+    }
+    if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
+    const native = t.card.engineRef;
+    if (!native) return this.fail("not_allowed", "Send a message in this thread to create an engine session first.");
+    if (native.driver !== "codex" && native.driver !== "claudeAgent") return this.fail("not_available", "This engine has no terminal UI to resume");
+    const shell = native.driver === "codex" ? ["codex", "resume", native.id] : ["claude", "--resume", native.id];
+    const terminal = this.terminals.open({ threadId: t.card.id, cols: frame.cols, rows: frame.rows, shell }, t.card.engine.cwd, {
+      title: shell[0]!, banner: `GOAT demo terminal UI: ${shell.join(" ")}\r\n`,
+    });
+    this.tuiTerminals.set(t.card.id, terminal.terminalId);
+    return this.ok({ threadId: t.card.id, terminal });
+  }
   private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed" | "stale_run" | "not_available", message: string): Omit<CommandResult, "reqId"> {
     const code = reason === "not_available" ? "unavailable" as const : reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
@@ -353,7 +392,7 @@ export class FakeHost implements Transport {
     const now = this.opts.now();
     switch (frame.type) {
       case "terminal_open_tui":
-        return this.unavailable("not_available", "unavailable", "Session hand-off is not available in the demo host.");
+        return this.openTui(frame);
       case "terminal_list":
         return this.ok({ threadId: frame.threadId, terminals: this.terminals.list(frame.threadId) });
       case "terminal_close":
@@ -368,6 +407,7 @@ export class FakeHost implements Transport {
         if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         const inputId = `in-${frame.clientRequestId}`;
         this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
         if (!this.activeRun(t)) this.startDemoRun(t, [inputId]);
