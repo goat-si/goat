@@ -138,6 +138,33 @@ describe("thread notifications (P5-N)", () => {
     expect(h.shown).toHaveLength(3);
   });
 
+  it("a usage limit hiding the ask never hides its replacement nor repeats it when it clears (final review 2)", () => {
+    const h = harness();
+    const limited = (openedAt: string) => card("a", { ...ask("usage_limit", "Limit reached"), openAsks: 1, needsYouAt: openedAt });
+    const approval = (openedAt: string) => card("a", { ...ask("approval", "Run pnpm test?"), needsYouAt: openedAt });
+    h.push(card("a"));
+    h.push(approval(at(1)));
+    expect(h.shown).toHaveLength(1);
+    // Replaced while reconnecting, the newest request now a usage limit.
+    h.connection("closed");
+    h.push(limited(at(2)));
+    h.connection("open");
+    expect(h.shown).toHaveLength(2);
+    // Replaced again during a cards reset, still behind the limit.
+    h.resetting(true);
+    h.push(limited(at(3)));
+    h.resetting(false);
+    expect(h.shown).toHaveLength(3);
+    // The limit clears and shows the same ask (same opening time): quiet.
+    h.push(approval(at(3)));
+    expect(h.shown).toHaveLength(3);
+    // First seen behind a limit, then revealed: quiet too.
+    h.push(card("b"));
+    h.push(card("b", { ...ask("usage_limit", "Limit reached"), openAsks: 1, needsYouAt: at(4) }));
+    h.push(card("b", { ...ask("question", "Which branch?"), needsYouAt: at(4) }));
+    expect(h.shown).toHaveLength(4);
+  });
+
   it("a usage limit never masks a real open ask (review r1 P1)", () => {
     const h = harness();
     h.push(card("a"));

@@ -2,8 +2,8 @@
 // thread shell (apps/web/src/components/ThreadNotificationCoordinator.tsx:506-587 @ 916b5ccc1b2); GOAT 2 has the card
 // only, so the observation the lifted v1 gate reads (ThreadNotificationCoordinator.logic.ts) is built here:
 // - attention: an open ask (card.openAsks + openResends, cardNeedsYouCount) keyed by an ask generation that grows when the
-//   count grows, or when the newest open request (card.needsYou kind + summary, plus needsYouAt while one ask is open)
-//   changes while the count stays
+//   count grows, or when at an unchanged count the sole ask's opening time (needsYouAt) changes, or, with several open or
+//   a time unknown, the newest visible request (card.needsYou kind + summary) changes
 //   (one ask replaced by another, also across a reconnect), so each newly opened ask notifies once and an ask closing
 //   never does (v1 keys by request id, :548-554 and logic.ts:186-196; the card carries counts and its newest request, not
 //   ids). A failed run or a usage limit keys by its finish time (v1 runId:status).
@@ -34,9 +34,13 @@ export interface CardObservation {
   readonly backgroundWake: boolean;
 }
 
-/** Per thread: open asks last seen, the newest ask's identity, and the ask generation (grows by every newly opened ask). */
+/** Per thread: open asks last seen, the sole open ask's opening time, the newest visible ask, and the ask generation
+ * (grows by every newly opened ask). */
 export interface CardAskMemory {
   readonly asks: number;
+  /** needsYouAt while exactly one ask is open (that ask's opening time), else null; null too when the card has none. */
+  readonly opened: string | null;
+  /** The newest open ask as the card shows it (kind + summary), or null while a usage limit is the newest request. */
   readonly newest: string | null;
   readonly generation: number;
 }
@@ -65,14 +69,21 @@ export function observeCard(
   const status = cardAttentionStatus(card);
   const asks = status === "approval" || status === "input" ? cardNeedsYouCount(card) : 0;
   const kind = card.needsYou?.kind;
-  // The newest open ask; a usage limit shown as the newest request is no ask, so the last ask seen stands.
-  // With one ask open, needsYouAt (the oldest open ask's time) is that ask's opening time, so two asks with the same text
-  // still differ (final review P1); with more open it names an older one and is left out.
-  const opened = asks === 1 ? (card.needsYouAt ?? "") : "";
-  const newest = asks === 0 ? null : kind && kind !== "usage_limit" ? kind + ":" + opened + ":" + card.needsYou!.summary : (before?.newest ?? null);
+  // With one ask open, needsYouAt (the oldest open ask's time) is that ask's opening time, whatever the card shows as its
+  // newest request (a usage limit hides the ask's kind and summary): it alone decides whether that ask was replaced or
+  // is the same one seen again. Otherwise (several open, or a time unknown) the newest visible ask decides, when both
+  // sightings show one. A usage limit as the newest request is no ask.
+  const opened = asks === 1 ? (card.needsYouAt ?? null) : null;
+  const visible = asks > 0 && kind && kind !== "usage_limit" ? kind + ":" + card.needsYou!.summary : null;
   const priorAsks = before?.asks ?? 0;
   const grew = Math.max(0, asks - priorAsks);
-  const replaced = grew === 0 && asks === priorAsks && asks > 0 && newest !== null && newest !== (before?.newest ?? null);
+  let replaced = false;
+  if (grew === 0 && asks > 0 && asks === priorAsks) {
+    if (opened !== null && before?.opened != null) replaced = opened !== before.opened;
+    else replaced = visible !== null && before?.newest != null && visible !== before.newest;
+  }
+  // While a limit hides the ask, the last visible ask stands unless this one replaced it.
+  const newest = asks === 0 ? null : (visible ?? (replaced ? null : (before?.newest ?? null)));
   const generation = (before?.generation ?? 0) + grew + (replaced ? 1 : 0);
   const finished = card.latestRunCompletedAt ?? card.updatedAt;
   const attention =
@@ -84,7 +95,7 @@ export function observeCard(
   const completedAt = card.status === "idle" ? ms(card.latestRunCompletedAt) : null;
   return {
     status,
-    memory: { asks, newest, generation },
+    memory: { asks, opened, newest, generation },
     observation: {
       attention,
       requestId: status === "approval" || status === "input" ? String(generation) : null,
