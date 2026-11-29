@@ -465,7 +465,8 @@ function surfaceTitle(
     case "pull-requests":
       return "Pull requests";
     case "side-chat":
-      return "Side chat";
+      // GOAT 2 (P3-T): a side chat tab is named by its side chat ("Side N").
+      return "title" in surface ? surface.title : "Side chat";
     case "device":
       return surface.title ?? surface.target?.name ?? "Device";
     case "preview": {

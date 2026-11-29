@@ -12,6 +12,9 @@
 // - Availability follows v1's rules in GOAT 2 terms: a workspace folder stands in for v1's active project, the
 //   browser/device need nothing more; pull request surfaces stay off until GOAT 2 threads carry pull requests (P3-G),
 //   with v1's own reasons (rightPanelSurfaceAvailability.ts).
+// - P3-T side chat tabs (PRD part3/side-chat.md): a "side-chat:<threadId>" surface draws renderSideChat(threadId), and
+//   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
+//   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { nextTerminalId } from "@goat/shared/terminalLabels";
@@ -79,7 +82,14 @@ export interface V1ThreadRightPanelProps {
   readonly container: HTMLElement | null;
   /** Rendered for the active surface once its page lands; null keeps the Planned shell. */
   readonly renderSurface?: (surface: RightPanelSurface) => ReactNode | null;
+  /** P3-T: the side chat a "side-chat:<threadId>" tab shows. */
+  readonly renderSideChat?: (threadId: string) => ReactNode;
+  /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
+  readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
 }
+
+const sideChatThreadId = (surface: RightPanelSurface): string | null =>
+  surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
 export function useThreadRightPanel(threadId: string | null) {
   const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
@@ -164,7 +174,23 @@ function PresentRightPanel(
       />
     </div>
   ) : null;
-  const content = activeSurface ? (props.renderSurface?.(activeSurface) ?? <PlannedSurface surface={activeSurface} />) : null;
+  const activeSideChat = activeSurface ? sideChatThreadId(activeSurface) : null;
+  const content = activeSurface
+    ? ((activeSideChat !== null ? props.renderSideChat?.(activeSideChat) : undefined) ??
+      props.renderSurface?.(activeSurface) ?? <PlannedSurface surface={activeSurface} />)
+    : null;
+  // P3-T: side chat tabs among the closed ones are archived (onCloseSideChats removes each tab once its side chat is);
+  // the others close with v1's own actions.
+  const closeSurfaces = (closed: readonly RightPanelSurface[], closeOthers: () => void) => {
+    const sideChats = props.onCloseSideChats ? closed.flatMap((surface) => sideChatThreadId(surface) ?? []) : [];
+    if (sideChats.length === 0) {
+      closeOthers();
+      return;
+    }
+    for (const surface of closed) if (sideChatThreadId(surface) === null) store().closeSurface(ref, surface.id);
+    props.onCloseSideChats?.(sideChats);
+  };
+  const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
   const tabs = (mode: "inline" | "sheet") => (
     <RightPanelTabs
       mode={mode}
@@ -183,10 +209,12 @@ function PresentRightPanel(
       terminalLabelsById={NO_TERMINAL_LABELS}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
-      onCloseSurface={(surface) => store().closeSurface(ref, surface.id)}
-      onCloseOtherSurfaces={(surface) => store().closeOtherSurfaces(ref, surface.id)}
-      onCloseSurfacesToRight={(surface) => store().closeSurfacesToRight(ref, surface.id)}
-      onCloseAllSurfaces={() => store().closeAllSurfaces(ref)}
+      onCloseSurface={(surface) => closeSurfaces([surface], () => store().closeSurface(ref, surface.id))}
+      onCloseOtherSurfaces={(surface) =>
+        closeSurfaces(state.surfaces.filter((entry) => entry.id !== surface.id), () => store().closeOtherSurfaces(ref, surface.id))}
+      onCloseSurfacesToRight={(surface) =>
+        closeSurfaces(state.surfaces.slice(indexOf(surface) + 1), () => store().closeSurfacesToRight(ref, surface.id))}
+      onCloseAllSurfaces={() => closeSurfaces(state.surfaces, () => store().closeAllSurfaces(ref))}
       onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
       onCopyFilePath={(relativePath) => void navigator.clipboard?.writeText(relativePath)}
       onAddBrowser={() => store().openBrowser(ref, null)}
