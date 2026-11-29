@@ -13,6 +13,7 @@ import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult, TerminalSummary as HostTerminalSummary } from "../../../host/wire.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { orderTerminalInput } from "./terminalInputOrder";
 
 export const initialTerminalGrid = { cols: 120, rows: 30 };
 
@@ -205,7 +206,7 @@ export const terminalEnvironment = {
   observe: attach,
   metadata: (_target: Target<null>) => metadata,
   write: command<TerminalWriteInput>("terminal:write", (client, input) =>
-    client.writeTerminal(input.terminalId, input.data)),
+    orderTerminalInput(() => client.writeTerminal(input.terminalId, input.data))),
   resize: command<TerminalResizeInput>("terminal:resize", (client, { threadId, terminalId, cols, rows }) => {
     client.resizeTerminal(terminalId, { cols, rows });
     listenersByThread.get(threadId)?.get(terminalId)?.resize({ cols, rows });

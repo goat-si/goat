@@ -24,12 +24,18 @@ that never happens again. They are not optional.
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)
 
+Lane worktrees are created by GOAT, not by hand (owner rule 2026-11-29): the owner launches a lane with
+`workspaceStrategy {type: "worktree", baseRef: "goat2", branch: "goat2_<lane>", startFromOrigin: true}`, so the
+folder lives in GOAT's managed worktrees path and GOAT's retention, cleanup preview and snapshot rules cover it.
+That is the default; a hand-made worktree elsewhere is an exception the owner chooses for a reason (say why in the lane brief), and it is then outside GOAT's automatic cleanup. Older lanes still in `~/Developer/goat2_<x>` keep working
+there until they end, then `scripts/sweep-lane.sh` removes them.
+
 Each machine has a small, fixed set of build folders. Nothing else may hold a `target/`.
 
 | Role | Folder | Who builds there |
 |---|---|---|
 | merge | `~/Developer/goat2` (its own `target/`) | the merge script only |
-| lane | `~/Developer/goat2_<lane>` (its own `target/`) | that lane, while the lane is open |
+| lane | the **GOAT-managed worktree** GOAT created when the owner launched the lane (`<GOAT data dir>/worktrees/<project>/<branch>-<id>`, e.g. `~/.goat/desktop-nightly/worktrees/goat/...` on this Mac), its own `target/` | that lane, while the lane is open; GOAT's worktree retention/cleanup owns its lifetime |
 | review | `~/Developer/goat2_review` (one detached worktree per machine) | every independent review on this machine |
 | dev app | `~/Developer/goat2_devbuild` | lane G's `scripts/build-dev-app.sh` |
 | scratch | `~/.cache/goat2/scratch/<lane>/` | e2e app copies, fixture repos, probes |
@@ -124,3 +130,7 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   simulators unused for 7 days; erase stock devices with > 200 MB of data unused for 7 days; clear DerivedData older
   than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator
   is running. Never deletes the shared devices themselves or a booted/running one.
+
+### 9. Toolchains are owner-only (owner 2026-11-29)
+
+Lanes never run `rustup install/update/self update`, `rustup toolchain ...`, `rustup component add`, `brew upgrade`, `nvm install`, `cargo install` of shared tools, or anything that rewrites a shared toolchain: a lane's rustup call raced another lane's build on juns-macbook-pro and left Rust 1.95 half-installed (missing libcompiler_builtins). If a lane needs a toolchain change, it asks the owner, who does it when no build runs on that machine.

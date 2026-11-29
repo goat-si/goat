@@ -44,6 +44,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "secret_request" => roundtrip::<SecretRequest>(value),
         "secret_request_answer_input" => roundtrip::<SecretRequestAnswerInput>(value),
         "secret_request_failure_reason" => roundtrip::<SecretRequestFailureReason>(value),
+        "request_secret_input" => roundtrip::<RequestSecretInput>(value),
+        "request_secret_result" => roundtrip::<RequestSecretResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -87,6 +89,8 @@ fn schema(root: &str) -> Value {
         "secret_request" => s!(SecretRequest),
         "secret_request_answer_input" => s!(SecretRequestAnswerInput),
         "secret_request_failure_reason" => s!(SecretRequestFailureReason),
+        "request_secret_input" => s!(RequestSecretInput),
+        "request_secret_result" => s!(RequestSecretResult),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -95,6 +99,77 @@ fn validator(root: &str) -> jsonschema::Validator {
         .with_draft(jsonschema::Draft::Draft202012)
         .build(&schema(root))
         .expect("compile schema")
+}
+
+#[test]
+fn request_secret_input_schema_and_serde_reject_the_same_inputs() {
+    use serde_json::json;
+    let schema = validator("request_secret_input");
+    for bad in [
+        json!({"reason": "r"}),
+        json!({"label": " ", "reason": "r"}),
+        json!({"label": "l", "reason": ""}),
+        json!({"label": "l", "reason": "r", "placeholder": "  "}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 999}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 3_600_001}),
+        json!({"label": "l", "reason": "r", "origin": "a".repeat(2049)}),
+        json!({"label": "l", "reason": "r", "origin": " "}),
+        json!({"label": "l", "reason": "r", "clientRequestId": "a".repeat(257)}),
+        json!({"label": "l", "reason": "r", "kind": "future"}),
+        json!({"label": "l", "reason": "r", "delivery": "env"}),
+    ] {
+        assert!(!schema.is_valid(&bad), "schema accepts {bad}");
+        assert!(
+            serde_json::from_value::<RequestSecretInput>(bad.clone()).is_err(),
+            "serde accepts {bad}"
+        );
+    }
+    for good in [
+        json!({"label": "l", "reason": "r", "timeoutMs": 1000}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 3_600_000}),
+        json!({"label": "l", "reason": "r", "origin": "a".repeat(2048),
+            "clientRequestId": "a".repeat(256), "kind": "secret", "delivery": "secretRef"}),
+        // Characters outside the BMP count once in the schema and in serde alike.
+        json!({"label": "l", "reason": "r", "clientRequestId": "\u{1F600}".repeat(256)}),
+        json!({"label": "l", "reason": "r", "origin": "\u{1F600}".repeat(2048)}),
+    ] {
+        assert!(schema.is_valid(&good), "schema rejects {good}");
+        assert!(serde_json::from_value::<RequestSecretInput>(good).is_ok());
+    }
+    for bad in [
+        json!({"label": "l", "reason": "r", "clientRequestId": "\u{1F600}".repeat(257)}),
+        json!({"label": "l", "reason": "r", "origin": "\u{1F600}".repeat(2049)}),
+    ] {
+        assert!(!schema.is_valid(&bad), "schema accepts {bad}");
+        assert!(serde_json::from_value::<RequestSecretInput>(bad).is_err());
+    }
+    // Padded input: the schema checks the untrimmed text, serde the trimmed one, so the schema is
+    // the stricter side and never accepts what serde refuses.
+    let padded =
+        json!({"label": "l", "reason": "r", "clientRequestId": format!(" {} ", "a".repeat(256))});
+    assert!(!schema.is_valid(&padded));
+    assert!(serde_json::from_value::<RequestSecretInput>(padded).is_ok());
+    // Numbers as an agent may spell them: raw JSON text, so 1e3 and 1000.0 stay floats.
+    let raw = |ms: &str| -> serde_json::Value {
+        serde_json::from_str(&format!(
+            r#"{{"label": "l", "reason": "r", "timeoutMs": {ms}}}"#
+        ))
+        .unwrap()
+    };
+    for ms in ["1000.0", "1e3", "3.6e6", "600000.0"] {
+        let value = raw(ms);
+        assert!(schema.is_valid(&value), "schema rejects {ms}");
+        let input: RequestSecretInput = serde_json::from_value(value).unwrap();
+        assert!(input.timeout_ms.is_some(), "{ms}");
+    }
+    for ms in ["1000.5", "999.0", "3600001.0", "-1000", "1e300"] {
+        let value = raw(ms);
+        assert!(!schema.is_valid(&value), "schema accepts {ms}");
+        assert!(
+            serde_json::from_value::<RequestSecretInput>(value).is_err(),
+            "serde accepts {ms}"
+        );
+    }
 }
 
 #[test]

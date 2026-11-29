@@ -12,14 +12,14 @@ import { bindUiHistory } from "./ui-state/history.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { Face } from "./bot-home/Face.tsx";
-import { BotFace, FaceGallery, faceFromId } from "@goat2/bot-face";
+import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1InboxScreen } from "@v1/surfaces";
+import { installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1InboxScreen } from "@v1/surfaces";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -38,7 +38,7 @@ function sortBots(rows: BotRowData[]) {
 }
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
-  if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery /></div>;
+  if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   return <WithProviders><InboxBridge /><Workspace ui={store} scene={scene} /></WithProviders>;
 }
@@ -125,20 +125,20 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const topRight = (
     <P.TopRight>
       {ui.mode === "settings"
-        ? (main ? <P.TopTitle face={<Face bot={main} size={20} />} name={`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`} button={{}} /> : <span />)
-        : bot ? <P.TopTitle face={<Face bot={bot} size={20} />} name={bot.name} button={{}} /> : <span />}
+        ? (main ? <P.TopTitle face={<Face bot={main} size={20} live />} name={`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`} button={{}} /> : <span />)
+        : bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : <span />}
       <P.TopActions split={plannedProps("multiplexer")} share={plannedProps("share")} stamp={stamp}
         panel={btn("Toggle right panel", () => setUi((s) => ({ panelOpen: !s.panelOpen })), { "aria-pressed": ui.panelOpen, "data-active": ui.panelOpen })} />
     </P.TopRight>
   );
 
   const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
-    <P.RailMainBot key={r.botId} face={<Face bot={r} size={17} />} badge={r.state === "needs-you" ? <P.RailBadge count={1} /> : null}
+    <P.RailMainBot key={r.botId} face={<Face bot={r} size={17} place="rail" />} badge={r.state === "needs-you" ? <P.RailBadge count={1} /> : null}
       button={btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId, title: r.name })} />
   ));
   const rail = (
     <P.Rail
-      main={main ? <P.RailMainBot face={<Face bot={main} size={17} />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
+      main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
       extra={railExtra}
       home={<P.RailHome button={btn("Threads", () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: "Threads" })} />}
@@ -175,7 +175,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   }
   if (ui.mode === "inbox") {
-    const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} />} name="Inbox" button={{}} /> : <span />;
+    const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} live />} name="Inbox" button={{}} /> : <span />;
     return (
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
@@ -377,7 +377,7 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
     items.push(
       <P.SentMessage key={o.clientRequestId} text={o.text} status={status}
-        face={o.status === "unconfirmed" || o.status === "failed" ? null : <BotFace face={bot.face ?? faceFromId(bot.botId)} size={12} mood="work" tier="live" />}
+        face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
         actions={o.status === "unconfirmed" || o.status === "failed" ? <>
           <TextButton label="Resend" onClick={() => client.resend(o.clientRequestId)} />
           <TextButton label="Delete" onClick={() => client.discard(o.clientRequestId)} />
@@ -436,4 +436,9 @@ function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: 
       <P.RoutinesSection extra={<Planned id="routines" style={{ marginLeft: 6 }} />} />
     </P.Panel>
   );
+}
+
+/** The face gallery's faces (board 2D0-1): v1's face engine in a given state. */
+function GalleryFace({ face, size, state }: { face: Parameters<RenderFace>[0]; size: number; state: Parameters<RenderFace>[2] }) {
+  return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place="list" state={state} />;
 }

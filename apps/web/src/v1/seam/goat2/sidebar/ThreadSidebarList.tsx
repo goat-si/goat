@@ -15,7 +15,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
-import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, type ScopedThreadRef } from "@goat/contracts";
+import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
@@ -147,7 +147,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const cardByKey = new Map<string, Goat2SidebarCard>();
   for (const card of cardList) {
     const shell = cardShell(card, cards);
-    if (!shell) continue;
+    // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
+    if (!shell || isSideChatThread(shell)) continue;
     shells.push(shell);
     cardByKey.set(keyOf(shell), card);
   }
