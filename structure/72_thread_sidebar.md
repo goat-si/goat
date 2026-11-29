@@ -30,6 +30,9 @@ Sources: GOAT v1 `~/Developer/goat` `origin/dev` `916b5ccc`, and t3code (MIT, `p
   never listed twice (v1 `launchFold.ts:73-122` `foldsUnderLauncherRow`, `foldLaunchedThreads`).
 - Under the parent sits one thin line: chevron + "3 threads · 1 running · 1 needs you" + up to 8 state dots
   (working, needs you, finished) (v1 `SidebarLaunchGroup.tsx`, `launchFold.ts:310-335`).
+- Summary dots follow GOAT 2 colour rules, not v1's: needs you = the blue dot (blue means needs you, nothing
+  else), running = grey ring, finished = green, failed = red. A parent whose child needs you shows the blue dot on
+  its own row too (the lift), so a collapsed group is never silent.
 - **Collapsed by default.** Expanded, children are ordinary thread rows one indent deeper (`pl-3`), up to 5 then
   "+N more" (v1 `LAUNCH_GROUP_CHILD_LIMIT = 5`, `launchFold.ts:58`). The child on the open thread's path is always
   shown (`launchFold.ts:337-353`).
