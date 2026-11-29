@@ -759,11 +759,15 @@ export class FakeHost implements Transport {
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
       case "update_settings": {
+        // Instructions are trimmed and at most 4096 UTF-16 units after trimming (JS length counts UTF-16 units);
+        // when they are not, nothing in this frame applies, as on the real host. The reply differs: the real host's
+        // decode refuses the frame with a bad_frame error (no reqId), the demo answers a command_result error.
+        const instructions = frame.threadTitleInstructions?.trim();
+        if (instructions !== undefined && instructions.length > 4096) return this.fail("invalid_request", "invalid client frame");
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
-        // The real host trims (v1 TrimmedString); the demo host does the same.
-        if (frame.threadTitleInstructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: frame.threadTitleInstructions.trim() };
+        if (instructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: instructions };
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
         return this.ok({});
       }

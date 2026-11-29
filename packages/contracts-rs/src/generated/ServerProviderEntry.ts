@@ -14,7 +14,9 @@ import type { ProviderWireUsage } from "./ProviderWireUsage.ts";
 export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, authFlow?: ProviderAuthState, install?: ProviderInstallState,
 /**
  * Wire-only latest engine-reported usage for this instance, never persisted; absent until an
- * engine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent). The
+ * engine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and
+ * absent again after a settings write, sign-in or sign-out until the next report (the host
+ * forgets it whenever the instance's account may have changed). The
  * host keeps the latest snapshot per account in memory and serves it here with account_id
  * cleared (goat2 d85eb094216). The host publishes the entire providers frame on changes;
  * account identifiers stay off the wire.
