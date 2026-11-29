@@ -951,6 +951,8 @@ Perf: v1 wrote the glide formula twice (web `apps/web/src/components/preview/cur
 
 ### Project mutation receipts (C5-2a)
 
+Tags are snake_case like every GOAT 2 persisted tag; v1 encoded them as ProjectWorkspaceConflictError / ProjectCommandMissingProjectError / ProjectCommandInvariantError (`apps/server/src/project/ProjectService.ts:338-350` @ `916b5ccc1b2`).
+
 A retained key is replayable only with identical normalized arguments, tool and project ID; other reuse is refused (v1 `packages/contracts/src/agentSurface/entries/lifecycle.ts:24` and `ProjectService.ts:331-335`, pinned 916b5ccc1b2). V1 re-plans accepted retries against their effects (`ProjectService.ts:336-337`); GOAT 2 persists the exact success result instead, including `commitError`, and replays it. Rejected receipts must not contain a result. The host prunes receipts older than 24 hours and retains at most 200.
 
 ## goat2-host side chats (lane P3-T), from goat-si/goat `916b5ccc1b2` (MIT)

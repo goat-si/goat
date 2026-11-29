@@ -592,3 +592,42 @@ fn project_receipt_write_refuses_missing_accepted_result() {
     file.receipts[0].result = None;
     assert!(serde_json::to_value(file).is_err());
 }
+
+#[test]
+fn project_inputs_reject_unknown_fields_without_echoing_them() {
+    let cases = [
+        ("project_list_input", serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"})),
+        ("project_read_input", serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"})),
+        ("project_create_input", serde_json::json!({"title":"x","SENTINEL_FIELD":"SENTINEL_VALUE"})),
+        ("project_update_input", serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"})),
+        ("project_delete_input", serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"})),
+        ("project_clone_input", serde_json::json!({"destinationPath":"x","SENTINEL_FIELD":"SENTINEL_VALUE"})),
+        ("project_create_input", serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}})),
+        ("project_create_input", serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","options":[{"id":"x","value":true,"SENTINEL_FIELD":"SENTINEL_VALUE"}]}})),
+        ("project_create_input", serde_json::json!({"title":"x","scripts":[{"id":"a","name":"a","command":"a","icon":"play","runOnWorktreeCreate":false,"SENTINEL_FIELD":"SENTINEL_VALUE"}]})),
+        ("project_update_input", serde_json::json!({"projectId":"p","projectIcon":{"kind":"emoji","emoji":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}})),
+    ];
+    let mut failures = Vec::new();
+    for (root, value) in cases {
+        let result = decode(root, value.clone());
+        match result {
+            Ok(_) => failures.push(format!("{root}: serde accepted unknown field")),
+            Err(e) if e.contains("SENTINEL_FIELD") || e.contains("SENTINEL_VALUE") => failures.push(format!("{root}: error exposed sentinel")),
+            Err(_) => {}
+        }
+        if validator(root).is_valid(&value) { failures.push(format!("{root}: schema accepted unknown field")); }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+#[test]
+fn project_closed_enums_do_not_echo_unknown_values() {
+    for (root, value) in [
+        ("project_clone_input", serde_json::json!({"destinationPath":"x","protocol":"SENTINEL_VALUE"})),
+        ("project_update_input", serde_json::json!({"projectId":"p","defaultThreadEnvMode":"SENTINEL_VALUE"})),
+        ("project_update_input", serde_json::json!({"projectId":"p","projectIcon":{"kind":"SENTINEL_VALUE"}})),
+    ] {
+        let error = decode(root, value).unwrap_err();
+        assert!(!error.contains("SENTINEL_VALUE"), "{root}: error exposed sentinel");
+    }
+}
