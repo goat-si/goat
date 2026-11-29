@@ -70,6 +70,53 @@ fn factory(entries: Vec<Entry>) -> CodexEngineFactory {
     })
 }
 
+/// Start the real deadline only after the fake has received the named request.
+async fn probe_after_ready(
+    mut f: CodexEngineFactory,
+    method: &str,
+    budget: Duration,
+) -> (goat2_contracts::ProviderProbeResult, Duration) {
+    struct ReadyMarker(std::path::PathBuf);
+    impl Drop for ReadyMarker {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let marker = ReadyMarker(std::env::temp_dir().join(format!(
+        "goat2-probe-ready-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    f.options
+        .env_set
+        .push(("GOAT2_FAKE_CODEX_READY_METHOD".into(), method.into()));
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_READY_PATH".into(),
+        marker.0.clone().into_os_string(),
+    ));
+    tokio::time::pause();
+    let probe = goat2_engine_codex::probe::probe_with(&f.options, budget);
+    tokio::pin!(probe);
+    let ready_by = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            result = &mut probe => panic!("probe ended before {method}: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        if std::fs::read_to_string(&marker.0).is_ok_and(|s| s == "ready\n") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < ready_by,
+            "fake never received {method}"
+        );
+    }
+    let started = std::time::Instant::now();
+    tokio::time::resume();
+    let result = probe.await;
+    (result, started.elapsed())
+}
+
 fn model(slug: &str, default: bool, extra: Value) -> Value {
     let mut m = json!({"id": slug, "model": slug, "displayName": slug, "description": "", "hidden": false,
         "isDefault": default, "defaultReasoningEffort": "medium",
@@ -667,7 +714,7 @@ async fn a_stalled_config_read_does_not_cost_the_catalog() {
         json!({"id": 4, "result": {"data": [model("gpt-6.1-terra", true, json!({}))]}}),
     ));
     let f = factory(e);
-    let p = goat2_engine_codex::probe::probe_with(&f.options, Duration::from_millis(2_500)).await;
+    let (p, _) = probe_after_ready(f, "model/list", Duration::from_millis(2_500)).await;
     assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
     assert_eq!(p.models.len(), 1);
 }
@@ -679,9 +726,8 @@ async fn a_silent_codex_times_out() {
         json!({"id": 2, "method": "account/read", "params": {}}),
     ));
     let f = factory(e);
-    let started = std::time::Instant::now();
-    let p = goat2_engine_codex::probe::probe_with(&f.options, Duration::from_millis(800)).await;
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let (p, elapsed) = probe_after_ready(f, "account/read", Duration::from_millis(800)).await;
+    assert!(elapsed < Duration::from_secs(5));
     assert!(p.installed);
     assert_eq!(p.status, ServerProviderState::Error);
     assert_eq!(

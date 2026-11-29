@@ -61,6 +61,15 @@ fn main() {
                         ),
                     );
                 }
+                // Optional test handshake: publish only after this request was received and checked.
+                if let (Ok(method), Some(path)) = (
+                    std::env::var("GOAT2_FAKE_CODEX_READY_METHOD"),
+                    std::env::var_os("GOAT2_FAKE_CODEX_READY_PATH"),
+                ) && frame.get("method").and_then(Value::as_str) == Some(method.as_str())
+                {
+                    std::fs::write(path, b"ready\n")
+                        .unwrap_or_else(|e| fail(2, &format!("write ready marker: {e}")));
+                }
                 if frame.get("method").is_some()
                     && let (Some(recorded), Some(live)) = (frame.get("id"), actual.get("id"))
                 {

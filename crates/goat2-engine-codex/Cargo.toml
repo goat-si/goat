@@ -23,6 +23,7 @@ libc = "0.2"
 
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }
+tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]
 name = "goat2-fake-codex"

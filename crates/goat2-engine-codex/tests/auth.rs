@@ -649,11 +649,27 @@ async fn cancel_while_codex_initializes_waits_for_its_exit() {
 #[cfg(unix)]
 #[tokio::test]
 async fn expiry_while_codex_initializes_ends_it_before_reporting() {
+    // Keep the flow's clock still until the stand-in has started; the runtime remains runnable
+    // while we poll so Tokio cannot automatically advance the paused clock.
+    tokio::time::pause();
     let (multi, mut options) = Multi::new("init-expiry", vec![stalled_initialize(10_000)]);
     options.auth_timeout = Duration::from_millis(1_500);
     let f = CodexEngineFactory::new(options);
     let (tx, mut updates) = mpsc::unbounded_channel();
     f.auth_start(&default_target(), None, tx).await.unwrap();
+    let ready_by = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(multi.dir.join("pid0"))
+            && pid.ends_with('\n')
+            && pid.trim().parse::<i32>().is_ok_and(|pid| pid > 0)
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < ready_by, "Codex never started");
+        tokio::task::yield_now().await;
+    }
+    assert!(multi.alive(0), "Codex is running before expiry");
+    tokio::time::resume();
     let end = next(&mut updates).await.unwrap();
     assert!(
         !multi.alive(0),

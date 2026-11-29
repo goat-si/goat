@@ -209,17 +209,44 @@ describe("login shell probe, for real", () => {
     });
   }
 
-  it("a login shell that hangs is killed with its children at the deadline", async () => {
+  it("a login shell that hangs is killed with its children at the deadline", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "goat2-hangshell-"));
     const shell = join(dir, "hang-shell");
     const pidFile = join(dir, "child.pid");
     writeFileSync(shell, `#!/bin/sh\nsleep 30 &\necho $! > ${pidFile}\nwait\n`);
     chmodSync(shell, 0o755);
-    const started = Date.now();
-    const out = await runCommandOutput(shell, ["-ilc", "true"], { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 500 });
-    assert.equal(out, "");
-    assert.ok(Date.now() - started < 3_000);
+    const nativeTimeout = globalThis.setTimeout;
+    let arm: (() => NodeJS.Timeout) | undefined;
+    // Intercept only registration of the probe timer. Once the child is ready, its original
+    // callback runs on a real 500 ms timer; the 10 s guard still kills a child that never starts.
+    const registration = t.mock.method(globalThis, "setTimeout", ((callback: () => void, delay?: number) => {
+      assert.equal(delay, 500);
+      arm = () => nativeTimeout(callback, delay);
+      return nativeTimeout(callback, 10_000);
+    }) as typeof setTimeout);
+    const pending = runCommandOutput(shell, ["-ilc", "true"], { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 500 });
+    registration.mock.restore();
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    const readyBy = Date.now() + 10_000;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").endsWith("\n")) {
+        assert.ok(Date.now() < readyBy, "shell did not write its child pid");
+        await new Promise((resolve) => nativeTimeout(resolve, 20));
+      }
+      assert.ok(arm, "probe timer was registered");
+      assert.equal(settled, false, "the probe is still running when its deadline starts");
+      const started = Date.now();
+      timer = arm();
+      const out = await pending;
+      assert.equal(out, "");
+      assert.ok(Date.now() - started < 3_000);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     const child = Number(readFileSync(pidFile, "utf8"));
+    assert.ok(Number.isSafeInteger(child) && child > 0, "the shell wrote a valid child pid");
     // A killed process can linger as a zombie until launchd reaps it; poll instead of one fixed wait.
     const gone = () => {
       try {
