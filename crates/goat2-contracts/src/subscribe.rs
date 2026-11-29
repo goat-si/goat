@@ -1812,9 +1812,17 @@ pub enum AgentSurfaceErrorCode {
 ///
 /// `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
 /// `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
-/// newer host may add tags): `workspace_path_outside_root`, `resolved_path_outside_root`,
-/// `path_not_file`, `binary_file`, `changed_on_disk`, `deleted_on_disk`,
-/// `unsupported_text_format`, `operation_failed`. Messages never include the path or contents.
+/// newer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:
+/// `permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;
+/// `failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;
+/// `conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.
+/// Messages never include the path or contents.
+///
+/// `workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):
+/// `invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;
+/// `failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;
+/// `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
+/// `directory_list_failed` (it could not be read).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
