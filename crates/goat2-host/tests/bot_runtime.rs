@@ -494,6 +494,50 @@ async fn bot_notes_list_and_write_with_a_revision_check() {
 }
 
 #[tokio::test]
+async fn a_correction_without_a_request_key_still_replaces_the_note() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "nk-1", "remember: drafts").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let change = |note: &str, replaces: Option<&str>| goat2_host::api::BotNotesChangeArgs {
+        note: note.into(),
+        replaces: replaces.map(str::to_owned),
+        client_request_id: None,
+    };
+    assert!(
+        t.host
+            .bot_notes_change(&me, change("Open PRs as drafts", None))
+            .await
+            .is_ok()
+    );
+    let fixed = t
+        .host
+        .bot_notes_change(
+            &me,
+            change("Open PRs ready for review", Some("Open PRs as drafts")),
+        )
+        .await;
+    assert!(
+        matches!(&fixed, SurfaceResult::Ok { value } if value["correction"] == "replaced"),
+        "{fixed:?}"
+    );
+    let read = t
+        .host
+        .bot_notes_read(&me, goat2_host::api::BotNotesReadArgs { query: None })
+        .await;
+    let SurfaceResult::Ok { value } = read else {
+        panic!("{read:?}")
+    };
+    let standing = value["standing"].as_str().unwrap();
+    assert!(standing.contains("Open PRs ready for review"), "{standing}");
+    assert!(
+        !standing.contains(": Open PRs as drafts"),
+        "the old note is out of force: {standing}"
+    );
+}
+
+#[tokio::test]
 async fn a_bot_created_after_the_catalog_gets_its_model_resolved() {
     let t = setup().await;
     t.fake.set_probe(Ok(serde_json::from_value(serde_json::json!({

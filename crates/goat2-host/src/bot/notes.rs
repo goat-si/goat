@@ -197,20 +197,283 @@ impl NotesSnapshot {
     }
 }
 
-fn terms(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for ch in text.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
-            cur.extend(ch.to_lowercase());
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
+fn is_syllable(c: char) -> bool {
+    ('\u{AC00}'..='\u{D7A3}').contains(&c)
+}
+
+fn has_batchim(c: char) -> bool {
+    is_syllable(c) && !(c as u32 - 0xAC00).is_multiple_of(28)
+}
+
+fn has_rieul_batchim(c: char) -> bool {
+    is_syllable(c) && (c as u32 - 0xAC00) % 28 == 8
+}
+
+/// v1 HANGUL_PARTICLE_PATTERN, in its alternation order.
+const PARTICLES: [&str; 74] = [
+    "에게서",
+    "한테서",
+    "으로부터",
+    "로부터",
+    "으로서",
+    "으로써",
+    "으로는",
+    "으로도",
+    "으로만",
+    "에게는",
+    "에게도",
+    "한테는",
+    "한테도",
+    "이라고",
+    "이라며",
+    "이라서",
+    "이랑은",
+    "이랑도",
+    "입니다",
+    "입니까",
+    "이에요",
+    "께서도",
+    "께서는",
+    "에서도",
+    "에서는",
+    "께서",
+    "에서",
+    "에게",
+    "한테",
+    "으로",
+    "로서",
+    "로써",
+    "로만",
+    "로는",
+    "로도",
+    "부터",
+    "까지",
+    "마저",
+    "조차",
+    "이나",
+    "이라",
+    "이랑",
+    "하고",
+    "보다",
+    "처럼",
+    "같이",
+    "대로",
+    "마다",
+    "밖에",
+    "커녕",
+    "인들",
+    "라고",
+    "라며",
+    "라서",
+    "이란",
+    "랑은",
+    "랑도",
+    "예요",
+    "이다",
+    "이야",
+    "은",
+    "는",
+    "이",
+    "가",
+    "을",
+    "를",
+    "의",
+    "에",
+    "로",
+    "와",
+    "과",
+    "도",
+    "만",
+    "께",
+];
+const PARTICLES_TAIL: [&str; 2] = ["란", "랑"];
+const BATCHIM_PARTICLES: [&str; 21] = [
+    "은",
+    "이",
+    "을",
+    "과",
+    "으로",
+    "으로서",
+    "으로써",
+    "으로부터",
+    "으로는",
+    "으로도",
+    "으로만",
+    "이나",
+    "이라",
+    "이랑",
+    "이라고",
+    "이라며",
+    "이라서",
+    "이란",
+    "이랑은",
+    "이랑도",
+    "이에요",
+];
+const VOWEL_PARTICLES: [&str; 12] = [
+    "는", "가", "를", "와", "랑", "라고", "라며", "라서", "란", "랑은", "랑도", "예요",
+];
+const RO_PARTICLES: [&str; 7] = ["로", "로서", "로써", "로부터", "로는", "로도", "로만"];
+
+fn is_particle(s: &str) -> bool {
+    PARTICLES.contains(&s) || PARTICLES_TAIL.contains(&s)
+}
+
+/// v1 stripHangulParticle (SearchText.ts) on one run of Hangul syllables: the shortest stem of
+/// at least two syllables whose rest is an honorific (님/씨, maybe with a particle) or a
+/// particle, kept only where the particle fits the stem's last syllable.
+fn strip_hangul_particle(word: &str) -> String {
+    let chars: Vec<char> = word.chars().collect();
+    for k in 2..chars.len() {
+        let stem: String = chars[..k].iter().collect();
+        let rest: String = chars[k..].iter().collect();
+        let honorific = ["님", "씨"].iter().any(|h| {
+            rest.strip_prefix(h)
+                .is_some_and(|p| p.is_empty() || is_particle(p))
+        });
+        if honorific {
+            return stem;
         }
+        if !is_particle(&rest) {
+            continue;
+        }
+        let last = chars[k - 1];
+        let r = rest.as_str();
+        if BATCHIM_PARTICLES.contains(&r) {
+            if !has_batchim(last) || (r.starts_with("으로") && has_rieul_batchim(last)) {
+                return word.to_owned();
+            }
+        } else if VOWEL_PARTICLES.contains(&r) {
+            if has_batchim(last) {
+                return word.to_owned();
+            }
+        } else if RO_PARTICLES.contains(&r) && has_batchim(last) && !has_rieul_batchim(last) {
+            return word.to_owned();
+        }
+        return stem;
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    word.to_owned()
+}
+
+/// v1 RECALL_STOPWORDS.
+const STOPWORDS: [&str; 49] = [
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "about",
+    "can",
+    "could",
+    "decide",
+    "decided",
+    "did",
+    "do",
+    "does",
+    "how",
+    "me",
+    "please",
+    "tell",
+    "us",
+    "we",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "would",
+    "you",
+    "for",
+    "from",
+    "in",
+    "is",
+    "it",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "was",
+    "with",
+    "지난번",
+    "우리",
+    "함께",
+    "이야기했던",
+    "내용",
+    "다시",
+    "한번",
+];
+const STOPWORDS_TAIL: [&str; 3] = ["자세하게", "찾아보고", "알려줘"];
+
+fn is_code_sep(c: char) -> bool {
+    matches!(c, '_' | '-' | '.' | ':' | '/')
+}
+
+/// v1 recallTerms (memory/store/SearchText.ts): NFC, lower case, words of letters and digits
+/// joined by _ - . : / (kept whole, code-like), Hangul particles stripped, words of one
+/// character and stopwords dropped; each term once, in order.
+pub fn recall_terms(text: &str) -> Vec<String> {
+    use unicode_normalization::UnicodeNormalization;
+    let normal: String = text.nfc().collect::<String>().to_lowercase();
+    let chars: Vec<char> = normal.chars().collect();
+    let word = |c: char| c.is_alphanumeric();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !word(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && word(chars[i]) {
+            i += 1;
+        }
+        // (?:[_\-.:/][\p{L}\p{N}]+)*
+        while i + 1 < chars.len() && is_code_sep(chars[i]) && word(chars[i + 1]) {
+            i += 1;
+            while i < chars.len() && word(chars[i]) {
+                i += 1;
+            }
+        }
+        let token: String = chars[start..i].iter().collect();
+        let term = if token.chars().any(is_code_sep) {
+            token
+        } else {
+            let mut stripped = String::new();
+            let mut run = String::new();
+            for c in token.chars() {
+                if is_syllable(c) {
+                    run.push(c);
+                } else {
+                    if !run.is_empty() {
+                        stripped.push_str(&strip_hangul_particle(&std::mem::take(&mut run)));
+                    }
+                    stripped.push(c);
+                }
+            }
+            if !run.is_empty() {
+                stripped.push_str(&strip_hangul_particle(&run));
+            }
+            stripped
+        };
+        if term.chars().count() < 2
+            || STOPWORDS.contains(&term.as_str())
+            || STOPWORDS_TAIL.contains(&term.as_str())
+            || out.contains(&term)
+        {
+            continue;
+        }
+        out.push(term);
     }
     out
+}
+
+fn terms(text: &str) -> Vec<String> {
+    recall_terms(text)
 }
 
 fn query_terms(query: &str) -> Vec<String> {
@@ -347,6 +610,39 @@ pub fn select(text: &str, query: &str, budget: usize) -> NotesSnapshot {
     }
 }
 
+/// The whole notes file, read once; None when there is no file. A non-regular file is refused
+/// (v1 channelBotNotesTail).
+fn read_whole(path: &Path) -> std::io::Result<Option<String>> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() {
+        return Err(std::io::Error::other("notes file is not a regular file"));
+    }
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The newest `NOTES_SCAN_BYTES` of a notes text, from a whole line.
+fn tail_of(text: &str) -> &str {
+    if text.len() as u64 <= NOTES_SCAN_BYTES {
+        return text;
+    }
+    let mut start = text.len() - NOTES_SCAN_BYTES as usize - 1;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    match text[start..].find('\n') {
+        Some(end) => &text[start + end + 1..],
+        None => "",
+    }
+}
+
 /// The newest `NOTES_SCAN_BYTES` of the file from a whole line; None when there is no file.
 /// A non-regular file is refused (v1 channelBotNotesTail).
 pub fn read_tail(path: &Path) -> std::io::Result<Option<String>> {
@@ -380,11 +676,12 @@ pub fn read_tail(path: &Path) -> std::io::Result<Option<String>> {
 
 /// The notes to show for `query` (v1 readChannelBotNotesSnapshot). Err = unreadable.
 pub fn snapshot(path: &Path, query: &str) -> std::io::Result<NotesSnapshot> {
-    let Some(text) = read_tail(path)? else {
+    // One read: the notes shown and the revision describe the same file.
+    let Some(whole) = read_whole(path)? else {
         return Ok(NotesSnapshot::default());
     };
-    let mut snap = select(&text, query, NOTES_SECTION_CHARS);
-    snap.revision = Some(crate::util::stable_id(&[&text]));
+    let mut snap = select(tail_of(&whole), query, NOTES_SECTION_CHARS);
+    snap.revision = Some(revision_of(&whole));
     Ok(snap)
 }
 
@@ -424,6 +721,58 @@ pub fn note_line(
     ))
 }
 
+/// The note words name (v1 NamedNote): exactly one, or how many they could mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    One(usize),
+    Alike(usize),
+}
+
+fn only_one(candidates: &[usize]) -> Named {
+    match candidates {
+        [one] => Named::One(*one),
+        _ => Named::Alike(candidates.len()),
+    }
+}
+
+/// v1 noteNamedBy (channelBotNoteLines.ts): a whole dated line counts by its text; words no
+/// current note reads but a replaced one does lead to the note that replaced it (the end of its
+/// chain), so corrections saved one after another each replace the latest; a note is named only
+/// when exactly one candidate fits.
+pub fn note_named_by(lines: &[NoteLine], named: &str) -> Named {
+    let collapsed = collapse(named);
+    let parsed = parse_line(&collapsed, 0);
+    let words = if parsed.date.is_none() {
+        collapse(named)
+    } else {
+        collapse(&parsed.text)
+    };
+    let current: Vec<usize> = lines
+        .iter()
+        .filter(|l| l.replaced_by.is_none() && collapse(&l.text) == words)
+        .map(|l| l.index)
+        .collect();
+    let named = only_one(&current);
+    if matches!(named, Named::One(_)) || current.len() > 1 {
+        return named;
+    }
+    // Where each line's corrections end, filled newest first (a correction always comes later).
+    let mut latest: Vec<usize> = (0..lines.len()).collect();
+    for at in (0..lines.len()).rev() {
+        if let Some(by) = lines[at].replaced_by {
+            latest[at] = latest[by];
+        }
+    }
+    let mut ends: Vec<usize> = Vec::new();
+    for line in lines {
+        let end = latest[line.index];
+        if collapse(&line.text) == words && !ends.contains(&end) {
+            ends.push(end);
+        }
+    }
+    only_one(&ends)
+}
+
 /// v1 appendChannelBotNote. `source` names the call that asked, so a repeated call saves
 /// nothing. The caller holds the bot's notes lock.
 pub fn append(
@@ -460,22 +809,13 @@ pub fn append(
     let mut replaces_found = None;
     if let Some(old) = replaces {
         let lines = parse_lines(&text);
-        let collapsed = collapse(old);
-        let wanted = match dated(&collapsed) {
-            Some((_, t)) => collapse(&t),
-            None => collapsed,
-        };
-        let current: Vec<&NoteLine> = lines
-            .iter()
-            .filter(|l| l.replaced_by.is_none() && collapse(&l.text) == wanted)
-            .collect();
-        match current.len() {
-            1 => {
-                replaces_found = Some(current[0].text.clone());
+        match note_named_by(&lines, old) {
+            Named::One(index) => {
+                replaces_found = Some(lines[index].text.clone());
                 correction = Some("replaced");
             }
-            0 => correction = Some("unmatched"),
-            n => {
+            Named::Alike(0) => correction = Some("unmatched"),
+            Named::Alike(n) => {
                 return Ok(Saved::Unchanged {
                     reason: "alike",
                     alike: Some(n),
@@ -489,32 +829,42 @@ pub fn append(
         Some(t) if t.is_empty() || t.ends_with('\n') => "",
         Some(_) => "\n",
     };
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    file.write_all(format!("{prefix}{line}\n").as_bytes())?;
-    file.sync_data()?;
+    // The whole new file goes to a temporary file first, then replaces the notes at once: a
+    // reader sees the old notes or the new ones, never a torn line.
+    replace_file(path, &format!("{text}{prefix}{line}\n"))?;
     Ok(Saved::Wrote { line, correction })
+}
+
+/// Write `body` to a unique temporary file next to `path`, sync it, and rename it over `path`.
+fn replace_file(path: &Path, body: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// `list_bot_notes`: the newest 256 KiB of the notes as lines (v1 channelBotNotes list shape).
 /// `revision` is a digest of the whole file (None = no file), the token `write_bot_notes`
 /// checks.
 pub fn list(path: &Path) -> std::io::Result<goat2_contracts::ChannelListBotNotesResult> {
-    let whole = match std::fs::read(path) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(goat2_contracts::ChannelListBotNotesResult {
-                revision: None,
-                notes: Vec::new(),
-                truncated: false,
-            });
-        }
-        Err(e) => return Err(e),
+    // One read: the lines and the revision describe the same file.
+    let Some(whole) = read_whole(path)? else {
+        return Ok(goat2_contracts::ChannelListBotNotesResult {
+            revision: None,
+            notes: Vec::new(),
+            truncated: false,
+        });
     };
-    let tail = read_tail(path)?.unwrap_or_default();
-    let notes = parse_lines(&tail)
+    let notes = parse_lines(tail_of(&whole))
         .into_iter()
         .map(|l| goat2_contracts::ChannelBotNote {
             index: l.index as u32,
@@ -564,19 +914,92 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(WriteError::Io)?;
     }
-    let tmp = path.with_extension("md.tmp");
     let body = if text.is_empty() || text.ends_with('\n') {
         text.to_owned()
     } else {
         format!("{text}\n")
     };
-    std::fs::write(&tmp, body).map_err(WriteError::Io)?;
-    std::fs::rename(tmp, path).map_err(WriteError::Io)
+    replace_file(path, &body).map_err(WriteError::Io)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_terms_follow_v1() {
+        assert_eq!(recall_terms("보고서는"), vec!["보고서"]);
+        assert_eq!(recall_terms("보고서를"), vec!["보고서"]);
+        // A particle that does not fit the last syllable stays (v1 batchim rules).
+        assert_eq!(recall_terms("나무은"), vec!["나무은"]);
+        assert_eq!(recall_terms("김민수님께"), vec!["김민수"]);
+        assert_eq!(
+            recall_terms("What is the deploy-script for src/main.rs?"),
+            vec!["deploy-script", "src/main.rs"]
+        );
+        assert_eq!(recall_terms("Deploy deploy DEPLOY"), vec!["deploy"]);
+        assert_eq!(recall_terms("a b 우리 내용"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn corrections_follow_the_chain_like_v1() {
+        let lines = parse_lines(&format!(
+            "{NOTES_HEADER}- 2026-11-28: Use tabs (asked in s1)\n- 2026-11-29: Use spaces (asked in s2) (replaces: \"Use tabs\")\n"
+        ));
+        // "Use tabs" no longer reads a current note: it leads to the note that replaced it.
+        assert_eq!(note_named_by(&lines, "Use tabs"), Named::One(1));
+        // A whole dated line counts by its text.
+        assert_eq!(
+            note_named_by(&lines, "- 2026-11-29: Use spaces"),
+            Named::One(1)
+        );
+        assert_eq!(note_named_by(&lines, "Use semicolons"), Named::Alike(0));
+    }
+
+    #[test]
+    fn an_append_replaces_the_file_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = notes_path(dir.path(), "goat");
+        append(&path, "Use tabs", "2026-11-28", Some("s1"), None).unwrap();
+        append(
+            &path,
+            "Use spaces",
+            "2026-11-29",
+            Some("s2"),
+            Some("Use tabs"),
+        )
+        .unwrap();
+        let saved = append(
+            &path,
+            "Use two spaces",
+            "2026-11-30",
+            Some("s3"),
+            Some("Use tabs"),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                saved,
+                Saved::Wrote {
+                    correction: Some("replaced"),
+                    ..
+                }
+            ),
+            "{saved:?}"
+        );
+        let lines = parse_lines(&std::fs::read_to_string(&path).unwrap());
+        let live: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.replaced_by.is_none())
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(live, vec!["Use two spaces"], "the latest correction wins");
+        let leftovers = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path() != path)
+            .count();
+        assert_eq!(leftovers, 0, "no temporary file left");
+    }
 
     #[test]
     fn correction_replaces_the_earlier_note() {

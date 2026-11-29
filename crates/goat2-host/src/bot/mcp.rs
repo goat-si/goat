@@ -64,10 +64,13 @@ pub(crate) async fn notes_change(
     };
     let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let day = crate::util::now_rfc3339();
-    let source = args
-        .client_request_id
-        .as_deref()
-        .map(|k| crate::util::stable_id(&[caller.thread_id.as_str(), "bot.notes_change", k]));
+    // Every saved note names the call that asked (v1 "(asked in <input id>)"): a retry with the
+    // same clientRequestId saves nothing twice, and a correction marker only counts after a
+    // source, so a call without a key gets a fresh one.
+    let source = Some(match args.client_request_id.as_deref() {
+        Some(k) => crate::util::stable_id(&[caller.thread_id.as_str(), "bot.notes_change", k]),
+        None => crate::util::new_id("note"),
+    });
     let _writer = NOTES_LOCK.lock().await;
     let saved = tokio::task::spawn_blocking(move || {
         notes::append(
