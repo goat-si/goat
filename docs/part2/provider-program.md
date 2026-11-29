@@ -23,16 +23,20 @@ that same install.
   `{"version":1,"discovered":bool,"environment":{"PATH":"...","SSH_AUTH_SOCK":null,...}}` (v1
   `DesktopShellEnvironmentSnapshot`, `packages/contracts/src/resourceTelemetry.ts:314-358`); `null` removes a name.
   Only v1's `LOGIN_SHELL_ENV_NAMES` are accepted.
-- **Host**: `goat2_engine_api::host_env` holds the pushed names as a process-wide overlay. The host never calls
-  `std::env::set_var`. API:
+- **Host**: `goat2_engine_api::HostEnv` is a handle the host creates once and passes as `Arc<HostEnv>` into every
+  engine factory's options (like the attachment resolver), so the dependency is visible and tests build their own.
+  Nothing is process-wide and the host never calls `std::env::set_var` (lane E review 2026-11-29). API:
   - `var_os(name)`: overlay value, else `std::env::var_os`.
   - `vars_os()`: `std::env::vars_os()` with the overlay applied (drop-in for today's direct reads).
-  - `overlay()`: the pushed names; every engine spawner applies them to its `Command` before the launch's own
-    `env_set`, so an explicit `env_set` still wins.
-  - `generation()`: bumps on each change. `set(...)`: host only.
-  Every engine crate's PATH and environment reads for spawning, probing and program resolution move to `host_env`.
+  - `overlay()`: the pushed names (set or unset); every engine spawner applies them to its `Command` before the
+    launch's own `env_set`, so an explicit `env_set` still wins.
+  - `generation()` and a change subscription; the setter is used by the host's route only.
+  Every engine crate's PATH and environment reads for spawning, probing and program resolution go through the handle.
+  The route accepts only v1's names, caps value length and entry count, refuses any version but 1 with a fixed
+  message, and never logs or stores values.
 - **Re-probe** (v1 `ProviderPathRefresh.ts:12-30`): when PATH changes, the host waits for an in-flight provider
-  refresh, then refreshes all providers once; changes meanwhile share one follow-up.
+  refresh, then refreshes all providers once through the normal refresh path (same answer bound); changes meanwhile
+  share one follow-up.
 - **New sessions** resolve the program from the live PATH at spawn (no caching across a PATH change).
   `GOAT2_CODEX_BIN` and a configured `binaryPath` still win.
 
@@ -78,12 +82,13 @@ Port of v1 Maintenance for codex, claude, opencode (`providerMaintenanceRunner.t
 
 - Latest version: npm registry `<pkg>/latest` (4 s), codex standalone from `releases.openai.com/codex/channels/latest`;
   cache 1 h found / 1 min missing, in-flight deduped; looked up on each provider refresh (5 min) only when
-  "Provider update checks" is on (`HostSettings.providerUpdateChecks`, default true).
+  "Provider update checks" is on (`HostSettings.providerUpdateChecks`, default true; an older build that rewrites
+  settings.json drops the field, which then reads as the default).
 - Contract (v1 `packages/contracts/src/server.ts:214-250`): `versionAdvisory` and `updateState` on the provider
   entry; command `update_provider {instanceId}`.
 - Run: per-install lock (in-process + lock file `<dataDir>/locks/provider-update-<sha>.lock`), re-resolve the install
   tool right before, gate new session opens of every instance sharing the install while it runs, no timeout, no
-  sudo, last output line once a second as progress, then re-probe; `succeeded` / `unchanged` / `failed` with v1's copy.
+  sudo (a running update can always be cancelled, which kills its process group and releases the gate), last output line once a second as progress, then re-probe; `succeeded` / `unchanged` / `failed` with v1's copy.
 - Minimum versions: v1 `model-manifest.json:4-14` compatibility rules (Codex >=0.156 supported, broken refused);
   remote manifest URL repointed to the GOAT repository.
 
@@ -102,7 +107,7 @@ and other CLI providers. Toggle "Provider update checks" in Settings.
 | `crates/goat2-host`, `crates/goat2-engine-api` | lane E |
 | `crates/goat2-contracts`, `packages/contracts-rs` | lane C (via P3-C) |
 | `crates/goat2-engine-codex` | lane B |
-| `crates/goat2-engine-acp` (Antigravity resolution moves to `host_env` per probe/session) | P2-B |
+| `crates/goat2-engine-acp` (Antigravity resolution moves to the `HostEnv` handle per probe/session) | P2-B |
 | `apps/web` | lane F |
 
 ## Verification (end to end, GOAT 2 (Dev) on mac-studio)
