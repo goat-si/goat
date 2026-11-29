@@ -908,3 +908,51 @@ fn project_closed_types_never_echo_bad_values_and_reject_duplicate_keys() {
         assert!(!error.contains(sentinel));
     }
 }
+
+#[test]
+fn stopped_by_null_is_refused_by_serde() {
+    let value: Value = serde_json::from_str(include_str!(
+        "fixtures/invalid/log_line/run_finished_stopped_by_null.json"
+    ))
+    .unwrap();
+    let error = serde_json::from_value::<LogLine>(value)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "invalid type: null, expected a string");
+}
+
+#[test]
+fn stopped_by_null_is_refused_by_schema() {
+    let value: Value = serde_json::from_str(include_str!(
+        "fixtures/invalid/log_line/run_finished_stopped_by_null.json"
+    ))
+    .unwrap();
+    assert!(!validator("log_line").is_valid(&value));
+}
+
+#[test]
+fn stopped_by_absence_and_card_null_follow_the_wire_contract() {
+    use ts_rs::TS;
+    let line: Value =
+        serde_json::from_str(include_str!("fixtures/log_line/run_finished.json")).unwrap();
+    let parsed: LogLine = serde_json::from_value(line.clone()).unwrap();
+    let LogEvent::RunFinished(ref end) = parsed.event else {
+        panic!("expected run.finished")
+    };
+    assert!(end.stopped_by.is_none());
+    assert_eq!(serde_json::to_value(parsed).unwrap(), line);
+    assert!(validator("log_line").is_valid(&line));
+    let mut card: Value =
+        serde_json::from_str(include_str!("fixtures/thread_card/example.json")).unwrap();
+    assert!(validator("thread_card").is_valid(&card));
+    let absent: ThreadCard = serde_json::from_value(card.clone()).unwrap();
+    assert!(absent.latest_run_outcome.is_none());
+    card["latestRunOutcome"] = Value::Null;
+    assert!(validator("thread_card").is_valid(&card));
+    let null: ThreadCard = serde_json::from_value(card).unwrap();
+    assert!(null.latest_run_outcome.is_none());
+    assert!(
+        ThreadCard::decl(&ts_rs::Config::default())
+            .contains("latestRunOutcome?: LatestRunOutcome | null")
+    );
+}

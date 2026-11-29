@@ -650,6 +650,7 @@ impl Store {
                 })
                 .collect();
             events.push(LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 run_id: run_id.clone(),
                 outcome: outcome.clone(),
                 reason: Some("The host restarted before the run finished.".into()),
@@ -1937,6 +1938,11 @@ impl Store {
                     "input {} is a pending steer; a turn delivery cannot settle it",
                     e.input_id
                 ));
+            }
+            LogEvent::RunFinished(e)
+                if e.stopped_by.is_some() && e.outcome != RunOutcome::Interrupted =>
+            {
+                return invalid("stoppedBy requires interrupted outcome".into());
             }
             LogEvent::RunFinished(e) if fold.active_run_id.as_ref() != Some(&e.run_id) => {
                 return invalid(format!("run {} is not the active run", e.run_id));

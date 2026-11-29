@@ -2622,6 +2622,23 @@
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
     },
+    "LatestRunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "stopped_by_person",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "LogLine": {
       "description": "One event line.",
       "oneOf": [
@@ -4784,6 +4801,10 @@
         "runId": {
           "$ref": "#/$defs/RunId"
         },
+        "stoppedBy": {
+          "$ref": "#/$defs/StoppedBy",
+          "description": "Origin of a stop, present only for interrupted runs; omit when not recorded."
+        },
         "tokenUsage": {
           "anyOf": [
             {
@@ -5259,6 +5280,21 @@
         }
       ]
     },
+    "StoppedBy": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "host",
+            "engine"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",
       "properties": {
@@ -5600,6 +5636,17 @@
             "string",
             "null"
           ]
+        },
+        "latestRunOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LatestRunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent on old cached cards or before a run finishes; absent means unknown."
         },
         "needsYou": {
           "anyOf": [
