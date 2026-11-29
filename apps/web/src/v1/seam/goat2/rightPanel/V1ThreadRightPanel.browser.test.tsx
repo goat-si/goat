@@ -135,19 +135,30 @@ it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightP
   await expect.poll(menuOpen).toBe(true);
 });
 
-it("keeps one panel width for every thread and drags down to 320px (PRD part3/side-chat.md section 3)", async () => {
-  localStorage.setItem("goat:preview-panel-width", "330");
+it("drags the panel down to 320px (v1: 360) and keeps that width for every thread (PRD part3/side-chat.md section 3)", async () => {
+  localStorage.removeItem("goat:preview-panel-width");
   cleanups.push(() => localStorage.removeItem("goat:preview-panel-width"));
   const width = (row: HTMLElement) => Math.round(row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]')!.getBoundingClientRect().width);
   openTerminals(1);
   useRightPanelStore.getState().setMaximized(ref, false);
-  const first = await mount(1400);
-  await expect.poll(() => width(first)).toBe(330);
+  const first = await mount(1200);
+  await expect.poll(() => width(first)).toBe(540);
+  // A real pointer drag on v1's resize handle (left edge) far to the right: the width stops at the minimum.
+  const handle = first.querySelector<HTMLElement>('[role="separator"][aria-orientation="vertical"]')!;
+  const box = handle.getBoundingClientRect();
+  const target = document.createElement("div");
+  target.style.cssText = "position:fixed;left:" + Math.round(box.left + 500) + "px;top:" + Math.round(box.top + 200) + "px;width:4px;height:4px";
+  document.body.append(target);
+  cleanups.push(() => target.remove());
+  await userEvent.dragAndDrop(handle, target);
+  await expect.poll(() => width(first)).toBe(320);
+  await expect.poll(() => localStorage.getItem("goat:preview-panel-width")).toBe("320");
+  // Another thread opens at the same remembered width.
   const other = rightPanelThreadRef("p3w-other-thread");
   cleanups.push(() => useRightPanelStore.getState().removeThread(other));
   useRightPanelStore.getState().openTerminal(other, "term-1");
   const row = document.createElement("div");
-  row.style.cssText = "display:flex;width:1400px;height:600px";
+  row.style.cssText = "display:flex;width:1200px;height:600px";
   document.body.append(row);
   const root = createRoot(row);
   cleanups.push(() => { root.unmount(); row.remove(); });
@@ -156,5 +167,5 @@ it("keeps one panel width for every thread and drags down to 320px (PRD part3/si
       <V1ThreadRightPanel threadId="p3w-other-thread" cwd="/tmp/p3w" container={row} />
     </V1Boundary>,
   );
-  await expect.poll(() => row.querySelector('[data-preview-panel-mode="inline"]') && width(row)).toBe(330);
+  await expect.poll(() => row.querySelector('[data-preview-panel-mode="inline"]') && width(row)).toBe(320);
 });
