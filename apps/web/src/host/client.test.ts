@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
-import { CLOSED_THREADS_KEPT, HostClient } from "./client.ts";
+import { CLOSED_THREADS_KEPT, HostClient, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
-import type { CommandBody } from "./wire.ts";
+import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
@@ -178,5 +179,50 @@ describe("client + fake host", () => {
     expect("pinOrderKey" in card()).toBe(false);
     const missing = await client.command({ type: "unpin_thread", threadId: "nope" });
     expect(missing.error?.reason).toBe("thread_not_found");
+  });
+});
+
+describe("cold start from the cache against the real host", () => {
+  // The real host answers subscribe_cards without a cursor with every current card and no cards_reset; after a host
+  // crash its index starts a new epoch whose cardSeqs begin low again (gap G3: a needs_you thread stayed "Working").
+  class ScriptedTransport implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+    close() {}
+  }
+
+  it("the host's current cards replace cached ones with a higher cardSeq, and cards it no longer has are dropped", () => {
+    const world = demoWorld();
+    const live = world.threads["t-main"]!.card;
+    const gone = world.threads["t-reviewer"]!.card;
+    const cache: CacheStorage = {
+      load: () => ({
+        cards: {
+          [live.id]: { ...live, status: "running", cardSeq: 900 },
+          [gone.id]: { ...gone, cardSeq: 901 },
+        },
+        bots: {},
+      }),
+      save: () => {},
+    };
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache, demo: null });
+    expect(client.getSnapshot().state.cards[live.id]!.status).toBe("running");
+    transport.open();
+    const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+    expect(sub.after).toBeNull();
+    // New epoch after a crash: the card is needs_you now and its cardSeq starts low again.
+    transport.emit({ type: "card_changed", subId: sub.subId, card: { ...live, status: "needs_you", cardSeq: 4 } });
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "new-epoch", cardSeq: 4 } });
+    const cards = client.getSnapshot().state.cards;
+    expect(cards[live.id]!.status).toBe("needs_you");
+    expect(cards[gone.id]).toBeUndefined();
   });
 });
