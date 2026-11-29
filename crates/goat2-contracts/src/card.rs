@@ -314,7 +314,8 @@ pub struct ThreadCard {
     #[schemars(with = "Option<String>")]
     pub latest_run_completed_at: Option<String>,
     /// Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
-    /// pinning a snoozed thread, or mark-unread clearing an expired snooze, never on timer wake.
+    /// pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer
+    /// fires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
