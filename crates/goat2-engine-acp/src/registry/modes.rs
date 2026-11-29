@@ -165,8 +165,16 @@ pub fn registry_mode_write(mode: RuntimeMode, context: &ModeContext<'_>) -> Mode
     if let Some(before) = context.before_full_access {
         let target = if reach_of(before) <= allowed {
             before
+        } else if let Some(id) = widest_mode_within(&choices, allowed) {
+            id
+        } else if let RuntimeMode::Unknown(name) = &mode {
+            // An unknown mode never brings back a mode that acts without asking, whatever ran
+            // before full access (final review 2 of a00977c73f, finding 1).
+            return ModeWrite::Unavailable(format!(
+                "GOAT does not know the runtime mode \"{name}\", and this agent's \"{before}\" mode acts without asking while it offers no mode that asks other than planning; the turn does not run."
+            ));
         } else {
-            widest_mode_within(&choices, allowed).unwrap_or(before)
+            before
         };
         return runtime_set_mode(target, context);
     }
@@ -400,6 +408,23 @@ mod tests {
             };
             assert!(message.contains("future-mode"), "{message}");
         }
+        // The same after full access: GOAT wrote yolo over the agent's own auto, and an unknown
+        // mode must not restore auto when no mode that asks (other than plan) exists.
+        let state = modes(
+            "yolo",
+            &[("auto", "Auto"), ("plan", "Plan"), ("yolo", "YOLO")],
+        );
+        let after_full_access = registry_mode_write(
+            unknown(),
+            &ModeContext {
+                before_full_access: Some("auto"),
+                ..context(Some(&state), &[])
+            },
+        );
+        assert!(
+            matches!(&after_full_access, ModeWrite::Unavailable(m) if m.contains("future-mode")),
+            "after full access an unknown mode must fail the turn, got {after_full_access:?}"
+        );
     }
 
     #[test]
