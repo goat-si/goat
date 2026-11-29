@@ -84,3 +84,5 @@ redirect the agent"; More / Decline / Approve), file change approval, child-thre
 Approval labels keep v1's warning amber. Stray tooltip nodes removed from 2R-1.
 
 **No placeholder icons (2026-11-29).** Solid squares/circles that stood in for icons were replaced with real SVGs: thread-row and model-chip provider marks = the OpenAI mark from v1 `Icons.tsx` (rows 14px #0D0D0D at 60% opacity, as v1 `ProviderInstanceIcon` grayscale opacity-60); the sidebar GOAT mark = v1 `assets/prod/logo.svg`. Regenerate parts from these exports.
+
+Thread sidebar per structure/72 (v1 launch fold, t3code settled shelf): `1NEM-1`, `1N65-1`, `1OXX-1` sidebars = Pinned / Priority (launcher row + summary line + dots, expanded children) / collapsed `Threads 128` fold; `2YFK-4` (T5) = collapsed parent, expanded parent (+2 more), fold collapsed, fold expanded (10 slim rows + Show more), finished group in the fold.
