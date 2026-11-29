@@ -28,7 +28,18 @@ use tokio::sync::{Mutex, watch};
 const REGISTRY: &str = include_str!("registry.json");
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
-    VALUE.get_or_init(|| serde_json::from_str(REGISTRY).expect("valid embedded registry"))
+    VALUE.get_or_init(|| {
+        let mut entries: Vec<Value> =
+            serde_json::from_str(REGISTRY).expect("valid embedded registry");
+        let screen = entries
+            .iter_mut()
+            .find(|e| e["path"] == "screen.run")
+            .expect("registry has screen.run");
+        // The contracts generator is the single owner of the public request schema.
+        screen["inputSchema"] =
+            goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>();
+        entries
+    })
 }
 fn entry(name: &str) -> Option<&'static Value> {
     registry()
@@ -37,7 +48,7 @@ fn entry(name: &str) -> Option<&'static Value> {
 }
 fn version() -> String {
     let mut h = 0x811c9dc5u32;
-    for b in REGISTRY.bytes() {
+    for b in serde_json::to_vec(registry()).expect("registry serializes") {
         h = (h ^ u32::from(b)).wrapping_mul(0x01000193);
     }
     format!("{h:08x}")
@@ -408,6 +419,10 @@ async fn dispatch(
     e: &Value,
 ) -> SurfaceResult {
     match path {
+        "screen.run" => {
+            host.screen_run(caller, decode!(args, e, goat2_contracts::ScreenRunRequest))
+                .await
+        }
         "thread.start" => {
             let a = decode!(args, e, api::ThreadStartArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
@@ -488,6 +503,10 @@ impl Service {
         let path = e["path"].as_str().unwrap_or("");
         // Decode before reserving: invalid calls must never hold a key.
         let valid = match path {
+            "screen.run" => {
+                serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone())
+                    .map(|_| ())
+            }
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartArgs>(args.clone()).map(|_| ())
             }
@@ -695,7 +714,12 @@ impl ServerHandler for Service {
     ) -> Result<ListToolsResult, ErrorData> {
         let tools = registry()
             .iter()
-            .take(2)
+            .filter(|e| {
+                matches!(
+                    e["name"].as_str(),
+                    Some("goat_describe" | "goat_call" | "goat_screen_run")
+                )
+            })
             .map(|e| {
                 Tool::new(
                     e["name"].as_str().unwrap_or("").to_owned(),
@@ -719,6 +743,7 @@ impl ServerHandler for Service {
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
         let args = Value::Object(req.arguments.unwrap_or_default());
         let result = match req.name.as_ref() {
+            "goat_screen_run" => self.call(grant, "screen.run", args).await,
             "goat_describe" => match self.host.caller(&grant).await {
                 Ok(_) => describe(&args),
                 Err(e) => e.into(),

@@ -294,6 +294,8 @@ export type * from "./ScreenCellImageMime.ts";
 export type * from "./ScreenCellImageRef.ts";
 export type * from "./ScreenRunError.ts";
 export type * from "./ScreenRunErrorCode.ts";
+export type * from "./ScreenRunLimitsInput.ts";
+export type * from "./ScreenRunRequest.ts";
 export type * from "./ScreenRunResult.ts";
 export type * from "./ScreenRunStatus.ts";
 export type * from "./ScreenSurfaceAvailability.ts";

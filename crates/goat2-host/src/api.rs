@@ -347,6 +347,12 @@ pub trait McpHost: Send + Sync + 'static {
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
+    /// Admit one screen request from the active caller. The runtime is not available yet.
+    async fn screen_run(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ScreenRunRequest,
+    ) -> SurfaceResult;
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;

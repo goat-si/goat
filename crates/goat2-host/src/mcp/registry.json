@@ -84,6 +84,23 @@
     }
   },
   {
+    "path": "screen.run",
+    "name": "goat_screen_run",
+    "summary": "Run a bounded screen cell when the runtime is ready",
+    "description": "Run one bounded JavaScript cell against GOAT screen targets. The screen runtime is not ready yet. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
+    "effect": "write",
+    "requires": "thread",
+    "examples": [
+      {
+        "title": "A screen cell",
+        "args": {"code":"return 1"}
+      }
+    ],
+    "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. The token is optional while the runtime is not ready. A valid request returns not-ready and a next step until execution is available.",
+    "idempotencyReason": "A cell may contain input; after an unknown outcome observe before acting again. Never automatically replay the cell.",
+    "annotations": {"idempotentHint": false, "openWorldHint": true}
+  },
+  {
     "path": "thread.start",
     "name": "goat_thread_start",
     "summary": "Delegate a child task",

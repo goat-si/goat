@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 94] = [
+pub const ROOTS: [&str; 95] = [
     "MeshCache",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
@@ -94,6 +94,7 @@ pub const ROOTS: [&str; 94] = [
     "RequestSecretInput",
     "RequestSecretResult",
     "RightPanelKind",
+    "ScreenRunRequest",
     "ScreenRunResult",
     "SecretRequest",
     "SecretRequestAnswerInput",
@@ -255,6 +256,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestDetailTab>(&cfg)?;
         export::<PullRequestSummary>(&cfg)?;
         export::<RightPanelKind>(&cfg)?;
+        export::<ScreenRunRequest>(&cfg)?;
         export::<ScreenRunResult>(&cfg)?;
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
@@ -495,6 +497,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<RightPanelKind>(&mut files, "RightPanelKind");
+    schema_file::<ScreenRunRequest>(&mut files, "ScreenRunRequest");
     schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
@@ -615,6 +618,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_detail_tab",
         "pull_request_summary",
         "right_panel_kind",
+        "screen_run_request",
         "screen_run_result",
         "secret_request",
         "secret_request_answer_input",
