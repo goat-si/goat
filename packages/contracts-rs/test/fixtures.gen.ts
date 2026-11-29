@@ -682,11 +682,64 @@ export const client_frame__subscribe_settings = {
   "type": "subscribe_settings"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_terminal = {
+  "after": {
+    "epoch": 1795914998315000,
+    "position": 4096
+  },
+  "cols": 120,
+  "rows": 30,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "subscribe_terminal"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_thread = {
   "after": null,
   "subId": "example",
   "threadId": "example",
   "type": "subscribe_thread"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_close = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "terminalId": "t7",
+  "type": "terminal_close"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_input = {
+  "data": "git status\r",
+  "terminalId": "t7",
+  "type": "terminal_input"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_list = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "terminal_list"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_open = {
+  "clientRequestId": "example",
+  "cols": 120,
+  "cwd": "/work",
+  "reqId": "example",
+  "rows": 30,
+  "shell": [
+    "/bin/zsh",
+    "-l"
+  ],
+  "threadId": "example",
+  "type": "terminal_open"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_resize = {
+  "cols": 120,
+  "rows": 30,
+  "terminalId": "t7",
+  "type": "terminal_resize"
 } satisfies ClientFrame;
 
 export const client_frame__unpin_thread = {
@@ -1115,6 +1168,42 @@ export const host_frame__command_result_provider_notes = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_terminal = {
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "terminal": {
+      "argv": [
+        "/bin/zsh",
+        "-l"
+      ],
+      "cols": 120,
+      "cwd": "/work",
+      "live": true,
+      "rows": 30,
+      "terminalId": "t7",
+      "threadId": "example",
+      "title": ""
+    },
+    "terminals": [
+      {
+        "argv": [
+          "/bin/zsh",
+          "-l"
+        ],
+        "cols": 80,
+        "cwd": "/work",
+        "live": false,
+        "rows": 24,
+        "terminalId": "t3",
+        "threadId": "example",
+        "title": "vim"
+      }
+    ]
+  }
+} satisfies HostFrame;
+
 export const host_frame__error = {
   "code": "example",
   "message": "example",
@@ -1366,6 +1455,46 @@ export const host_frame__settings = {
   },
   "subId": "s",
   "type": "settings"
+} satisfies HostFrame;
+
+export const host_frame__terminal_exited = {
+  "exitCode": 0,
+  "reason": "exited",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+} satisfies HostFrame;
+
+export const host_frame__terminal_exited_newer_reason = {
+  "reason": "some_newer_reason",
+  "signal": 9,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+} satisfies HostFrame;
+
+export const host_frame__terminal_output = {
+  "cursor": {
+    "epoch": 1795914998315000,
+    "position": 4113
+  },
+  "data": "echo:git status\r\n",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
+} satisfies HostFrame;
+
+export const host_frame__terminal_output_reset = {
+  "cursor": {
+    "epoch": 1795914998315001,
+    "position": 9
+  },
+  "data": "PAINT t7\n",
+  "gap": true,
+  "reset": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
 } satisfies HostFrame;
 
 export const host_frame__text_append = {
@@ -3977,13 +4106,35 @@ export const projects_file__receipts = {
   ],
   "receipts": [
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:00:00.000Z",
       "clientRequestId": "create-goat-1",
       "projectId": "prj_goat",
+      "result": {
+        "commitError": "git commit failed: no user.email",
+        "createdAt": "2026-11-01T09:00:00.000Z",
+        "defaultModelSelection": null,
+        "deletedAt": null,
+        "hasCustomTitle": true,
+        "id": "prj_goat",
+        "scripts": [
+          {
+            "command": "cargo test",
+            "icon": "test",
+            "id": "test",
+            "name": "Test",
+            "runOnWorktreeCreate": false
+          }
+        ],
+        "title": "goat",
+        "updatedAt": "2026-11-28T09:00:00.000Z",
+        "workspaceRoot": "/Users/me/Developer/goat"
+      },
       "status": "accepted",
       "tool": "project.create"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:01:00.000Z",
       "clientRequestId": "create-goat-2",
       "error": {
@@ -3996,6 +4147,7 @@ export const projects_file__receipts = {
       "tool": "project.create"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:02:00.000Z",
       "clientRequestId": "delete-x",
       "error": {
@@ -4006,6 +4158,7 @@ export const projects_file__receipts = {
       "tool": "project.delete"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:03:00.000Z",
       "clientRequestId": "create-y",
       "error": {
@@ -4017,6 +4170,7 @@ export const projects_file__receipts = {
       "tool": "project.create"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:04:00.000Z",
       "clientRequestId": "future-1",
       "error": {

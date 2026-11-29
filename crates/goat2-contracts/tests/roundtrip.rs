@@ -559,3 +559,84 @@ fn expires_at_calendar_dates_are_checked_by_serde() {
         );
     }
 }
+
+#[test]
+fn project_results_reject_null_optional_fields() {
+    for (root, field) in [
+        ("project_list_result", "host"),
+        ("project_read_result", "host"),
+        ("project_create_result", "commitError"),
+    ] {
+        let mut value = common::fixtures()
+            .into_iter()
+            .find(|f| f.root == root)
+            .unwrap()
+            .value;
+        value[field] = Value::Null;
+        assert!(decode(root, value.clone()).is_err(), "serde {root}.{field}");
+        assert!(!validator(root).is_valid(&value), "schema {root}.{field}");
+    }
+}
+
+#[test]
+fn projects_file_receipts_are_bounded_on_write() {
+    let value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "projects_file" && f.name == "receipts")
+        .unwrap()
+        .value;
+    let mut file: ProjectsFile = serde_json::from_value(value).unwrap();
+    file.receipts = vec![file.receipts[0].clone(); 200];
+    let mut value = serde_json::to_value(&file).unwrap();
+    assert!(serde_json::from_value::<ProjectsFile>(value.clone()).is_ok());
+    let extra = value["receipts"][0].clone();
+    value["receipts"].as_array_mut().unwrap().push(extra);
+    assert!(serde_json::from_value::<ProjectsFile>(value).is_err());
+    file.receipts.push(file.receipts[0].clone());
+    assert!(serde_json::to_value(&file).is_err());
+}
+
+#[test]
+fn project_receipts_require_digest_and_accepted_result() {
+    let mut value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "projects_file" && f.name == "receipts")
+        .unwrap()
+        .value;
+    value["receipts"][0]["argsDigest"] = serde_json::json!("bad");
+    value["receipts"][0]["result"] = Value::Null;
+    assert!(decode("projects_file", value.clone()).is_err());
+    assert!(!validator("projects_file").is_valid(&value));
+}
+
+#[test]
+fn project_args_digest_is_canonical_and_normalized() {
+    let a: ProjectCreateInput =
+        serde_json::from_value(serde_json::json!({"title":" goat ","clientRequestId":"first"}))
+            .unwrap();
+    let b: ProjectCreateInput =
+        serde_json::from_value(serde_json::json!({"clientRequestId":"second","title":"goat"}))
+            .unwrap();
+    assert_eq!(
+        project_args_digest(&a).unwrap(),
+        project_args_digest(&b).unwrap()
+    );
+    let a: serde_json::Value = serde_json::from_str(r#"{"nested":{"z":1,"a":2},"x":3}"#).unwrap();
+    let b: serde_json::Value = serde_json::from_str(r#"{"x":3,"nested":{"a":2,"z":1}}"#).unwrap();
+    assert_eq!(
+        project_args_digest(&a).unwrap(),
+        project_args_digest(&b).unwrap()
+    );
+}
+
+#[test]
+fn project_receipt_write_refuses_missing_accepted_result() {
+    let value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "projects_file" && f.name == "receipts")
+        .unwrap()
+        .value;
+    let mut file: ProjectsFile = serde_json::from_value(value).unwrap();
+    file.receipts[0].result = None;
+    assert!(serde_json::to_value(file).is_err());
+}

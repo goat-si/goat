@@ -450,10 +450,7 @@
       "type": "boolean"
     },
     "host": {
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string"
     },
     "id": {
       "$ref": "#/$defs/ProjectId"

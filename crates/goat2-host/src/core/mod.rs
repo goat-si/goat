@@ -180,13 +180,20 @@ pub(crate) struct Inner {
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
+    /// Commands that run without the command lock and have not answered yet, by
+    /// clientRequestId: a repeat waits for the running one's reply.
+    pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub command_lock: tokio::sync::Mutex<()>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
+    /// Terminals in herdr-core (lane P3-T); connects on first use.
+    pub terminals: Arc<crate::terminal::TerminalService>,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub providers: crate::providers::Providers,
+    /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
+    pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -205,6 +212,38 @@ struct EngineGroupsNotifier {
 #[derive(Clone)]
 pub struct Host {
     pub(crate) inner: Arc<Inner>,
+}
+
+/// The providers' secrets file as the ACP registry's sign-in values store.
+struct SignInValues(std::sync::Weak<Inner>);
+
+impl SignInValues {
+    fn host(&self) -> Result<Host, String> {
+        let inner = self
+            .0
+            .upgrade()
+            .ok_or_else(|| "GOAT 2 is stopping.".to_owned())?;
+        Ok(Host { inner })
+    }
+}
+
+impl crate::engine::acp::SignInEnvironment for SignInValues {
+    fn store(
+        &self,
+        instance_id: &str,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let host = self.host()?;
+        host.inner
+            .providers
+            .store_sign_in_environment(&host, instance_id, values)
+    }
+    fn forget(&self, instance_id: &str) -> Result<Vec<String>, String> {
+        let host = self.host()?;
+        host.inner
+            .providers
+            .forget_sign_in_environment(&host, instance_id)
+    }
 }
 
 impl Host {
@@ -236,6 +275,9 @@ impl Host {
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(1024);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
+        ));
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -255,10 +297,13 @@ impl Host {
                 sessions: Mutex::new(HashMap::new()),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
+                in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
+                terminals,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
+                acp_registry: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
             }),
@@ -291,6 +336,47 @@ impl Host {
 
     pub fn set_mcp_url(&self, url: String) {
         let _ = self.inner.mcp_url.set(url);
+    }
+
+    /// Serve ACP registry agents from `registry`: the registry commands, `acpRegistry`
+    /// instances, and their sign-ins on the providers list (republished when one changes). Set
+    /// once, before [Host::start].
+    pub fn set_acp_registry(&self, registry: crate::engine::acp::RegistrySource) {
+        if self.inner.acp_registry.set(registry.clone()).is_err() {
+            return;
+        }
+        self.inner
+            .providers
+            .set_registry(Arc::new(registry.clone()));
+        // An env_var sign-in keeps its values as the instance's environment variables; a
+        // sign-out removes them.
+        registry.set_environment_store(Arc::new(SignInValues(Arc::downgrade(&self.inner))));
+        let host = Arc::downgrade(&self.inner);
+        // A probe that waited for consent ended: show its result.
+        let finished = registry.probe_changes();
+        let refreshing = host.clone();
+        let task = tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let mut finished = std::pin::pin!(finished);
+            while let Some(id) = finished.next().await {
+                let Some(inner) = refreshing.upgrade() else {
+                    return;
+                };
+                let host = Host { inner };
+                let _ = host.inner.providers.refresh(&host, Some(&id)).await;
+            }
+        });
+        self.track(&task);
+        let task = tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let mut changes = std::pin::pin!(registry.url_auth_changes());
+            while changes.next().await.is_some() {
+                let Some(inner) = host.upgrade() else { return };
+                let host = Host { inner };
+                host.inner.providers.publish(&host);
+            }
+        });
+        self.track(&task);
     }
 
     pub fn store(&self) -> &Arc<dyn ThreadStore> {

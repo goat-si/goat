@@ -515,10 +515,7 @@
   "properties": {
     "host": {
       "description": "The SSH host this came from; absent for this environment.",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string"
     },
     "nextCursor": {
       "description": "Required, `null` on the last page (v1 `Schema.NullOr(NonNegativeInt)`).",

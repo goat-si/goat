@@ -2,7 +2,8 @@
 import { apply, botRows, emptyState, emptyThread, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine } from "./wire.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
@@ -33,13 +34,30 @@ export interface HostSnapshot {
 let seq = 0;
 export const newId = () => `${Date.now().toString(36)}-${(++seq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** How many closed threads keep their transcript in memory (perf budget, PRD perf). */
+export const CLOSED_THREADS_KEPT = 5;
+
+type TerminalGrid = { cols: number; rows: number };
+type TerminalWatch = {
+  terminalId: string;
+  grid: TerminalGrid;
+  after?: TerminalCursor;
+  subId: string | null;
+  receive: (frame: TerminalFrame) => void;
+};
+
 export class HostClient {
   private transport: Transport;
   private snapshot: HostSnapshot;
   private listeners = new Set<() => void>();
+  /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
+  private closedThreads: string[] = [];
   private watched = new Map<string, number>();
   private pending = new Map<string, (r: CommandResult) => void>();
   private subCounter = 0;
+  private terminalWatches = new Set<TerminalWatch>();
+  private terminalSubs = new Map<string, TerminalWatch>();
+  private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number }>();
   private providerWatchers = new Set<(providers: ServerProviderEntry[]) => void>();
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
@@ -47,6 +65,11 @@ export class HostClient {
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
+  /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
+   * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
+   * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
+   * send are dropped at cards_caught_up. */
+  private fullSync: { subId: string; cards: Set<string>; bots: Set<string> } | null = null;
 
   constructor(transport: Transport, opts: { outbox: OutboxStorage; cache: CacheStorage | null; demo: string | null }) {
     this.transport = transport;
@@ -62,6 +85,10 @@ export class HostClient {
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null };
       }
+      // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
+      const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
+      for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
+      this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
     this.snapshot = { state, connection: transport.state, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
@@ -73,8 +100,18 @@ export class HostClient {
   getSnapshot = () => this.snapshot;
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
 
+  private notifyScheduled = false;
   private set(patch: Partial<HostSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
+    // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
+    // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
+    // listeners run at once.
+    if (typeof requestAnimationFrame !== "function") { this.notify(); return; }
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    requestAnimationFrame(() => { this.notifyScheduled = false; this.notify(); });
+  }
+  private notify() {
     for (const cb of this.listeners) cb();
   }
   private setState(state: HostState) { this.set({ state }); }
@@ -94,12 +131,17 @@ export class HostClient {
       }
       state = { ...state, threads };
       this.setState(state);
-      this.send({ type: "subscribe_cards", subId: cardsSubId, after: this.snapshot.fromCache ? null : state.cardCursor });
+      const after = this.snapshot.fromCache ? null : state.cardCursor;
+      this.fullSync = after === null ? { subId: cardsSubId, cards: new Set(), bots: new Set() } : null;
+      this.send({ type: "subscribe_cards", subId: cardsSubId, after });
       for (const t of Object.values(threads)) {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
       if (this.providerWatchers.size > 0) this.subscribeProviders();
+      for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
     } else if (s === "closed") {
+      this.terminalSubs.clear();
+      this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
         resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true } });
@@ -109,6 +151,26 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "error" && frame.code === "terminal_error" && frame.subId === undefined && frame.reqId === undefined
+      && frame.message.endsWith(TERMINAL_INPUT_OVERFLOW)) {
+      const terminalId = frame.message.slice(0, -TERMINAL_INPUT_OVERFLOW.length);
+      this.terminalInput.delete(terminalId);
+      // The overflow notice is followed by refusals for writes already in flight. Only the
+      // overflow notice starts recovery. Preserve each view's output cursor and latest size.
+      const affected = [...this.terminalSubs.values()].filter((watch) => watch.terminalId === terminalId);
+      for (const watch of affected) {
+        watch.receive(frame);
+        if (this.terminalWatches.has(watch)) this.subscribeTerminal(watch);
+      }
+      return;
+    }
+    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
+      const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
+      if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
+      if (frame.type === "terminal_output") watch.after = frame.cursor;
+      watch.receive(frame);
+      return;
+    }
     // A host without the providers module refuses the subscription (error {subId, code: not_available}): tell the
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
@@ -130,6 +192,7 @@ export class HostClient {
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId && this.snapshot.fromCache) {
       this.set({ fromCache: false });
     }
+    if (this.applyFullSync(frame)) return;
     const { state, outgoing } = apply(this.snapshot.state, frame);
     if (state !== this.snapshot.state) this.setState(state);
     for (const f of outgoing) this.send(f);
@@ -141,6 +204,37 @@ export class HostClient {
       this.set({ fromCache: false });
       this.saveCache();
       this.flushOutbox();
+    }
+  }
+
+  /** The no-cursor subscription's answer (see fullSync). True when the frame is handled here. */
+  private applyFullSync(frame: HostFrame): boolean {
+    const full = this.fullSync;
+    if (!full || !("subId" in frame) || frame.subId !== full.subId) return false;
+    const s = this.snapshot.state;
+    switch (frame.type) {
+      case "card_changed":
+        full.cards.add(frame.card.id);
+        this.setState({ ...s, cards: { ...s.cards, [frame.card.id]: frame.card } });
+        return true;
+      case "bot_changed":
+        full.bots.add(frame.bot.botId);
+        return false;
+      case "cards_reset":
+        full.cards.clear();
+        full.bots.clear();
+        return false;
+      case "cards_caught_up": {
+        const cards = Object.fromEntries(Object.entries(s.cards).filter(([id]) => full.cards.has(id)));
+        const bots = Object.fromEntries(Object.entries(s.bots).filter(([id]) => full.bots.has(id)));
+        this.fullSync = null;
+        // The host's answer is complete: the cached view is replaced (the real host sends no cards_reset here, which
+        // is what cleared fromCache before, so the "Updating" line would never go away).
+        this.set({ state: { ...s, cards, bots }, fromCache: false });
+        return false;
+      }
+      default:
+        return false;
     }
   }
 
@@ -199,6 +293,7 @@ export class HostClient {
   watchThread(threadId: string): () => void {
     const n = this.watched.get(threadId) ?? 0;
     this.watched.set(threadId, n + 1);
+    this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
     if (n === 0) {
       const subId = `thread-${threadId}-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
@@ -212,7 +307,15 @@ export class HostClient {
       this.watched.delete(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
-      if (t) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } } });
+      if (!t) return;
+      // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
+      this.closedThreads = [...this.closedThreads.filter((id) => id !== threadId), threadId];
+      const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
+      while (this.closedThreads.length > CLOSED_THREADS_KEPT) {
+        const evicted = this.closedThreads.shift()!;
+        if (!this.watched.has(evicted)) delete threads[evicted];
+      }
+      this.setState({ ...this.snapshot.state, threads });
     };
   }
 
@@ -224,6 +327,90 @@ export class HostClient {
     const reqId = newId();
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId } } });
     this.send({ type: "read_page", reqId, threadId, before, limit });
+  }
+
+  terminalOpen(input: Omit<CommandBody<"terminal_open">, "type">) {
+    return this.command({ type: "terminal_open", ...input });
+  }
+
+  terminalList(threadId: string) {
+    return this.command({ type: "terminal_list", threadId });
+  }
+
+  async terminalClose(terminalId: string) {
+    const result = await this.command({ type: "terminal_close", terminalId });
+    if (result.ok) this.terminalInput.delete(terminalId);
+    return result;
+  }
+
+  watchTerminal(terminalId: string, grid: TerminalGrid, receive: TerminalWatch["receive"]): () => void {
+    const watch: TerminalWatch = { terminalId, grid, receive, subId: null };
+    this.terminalWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeTerminal(watch);
+    return () => {
+      if (!this.terminalWatches.delete(watch) || watch.subId === null) return;
+      if (this.terminalSubs.delete(watch.subId)) this.send({ type: "unsubscribe", subId: watch.subId });
+    };
+  }
+
+  private subscribeTerminal(watch: TerminalWatch) {
+    if (watch.subId !== null && this.terminalSubs.delete(watch.subId)) {
+      this.send({ type: "unsubscribe", subId: watch.subId });
+    }
+    const subId = `terminal-${++this.subCounter}`;
+    watch.subId = subId;
+    this.terminalSubs.set(subId, watch);
+    const { terminalId, after, grid } = watch;
+    this.send({ type: "subscribe_terminal", subId, terminalId, ...(after ? { after } : {}), ...grid });
+  }
+
+  resizeTerminal(terminalId: string, grid: TerminalGrid) {
+    for (const watch of this.terminalWatches) {
+      if (watch.terminalId === terminalId) watch.grid = grid;
+    }
+    this.requireTerminalConnection();
+    this.send({ type: "terminal_resize", terminalId, ...grid });
+  }
+
+  private requireTerminalConnection() {
+    if (this.snapshot.connection !== "open") throw new Error("Not connected to the host.");
+  }
+
+  async writeTerminal(terminalId: string, data: string) {
+    this.requireTerminalConnection();
+    const queued = this.terminalInput.get(terminalId);
+    const chunkUnits = 32 * 1024;
+    if (!queued && data.length <= chunkUnits) {
+      this.send({ type: "terminal_input", terminalId, data });
+      return;
+    }
+    const queue = queued ?? { tail: Promise.resolve(), pendingUnits: 0 };
+    if (queue.pendingUnits + data.length > 16 * 1024 * 1024) {
+      throw new Error("Too much terminal input is queued.");
+    }
+    this.terminalInput.set(terminalId, queue);
+    queue.pendingUnits += data.length;
+    const sent = queue.tail.then(async () => {
+      let chunks = 0;
+      for (let start = 0; start < data.length;) {
+        if (this.terminalInput.get(terminalId) !== queue) throw new Error("Terminal input was interrupted.");
+        let end = Math.min(start + chunkUnits, data.length);
+        // Carry a high surrogate into the next frame so UTF-8 encoding preserves the character.
+        if (end < data.length && data.charCodeAt(end - 1) >= 0xd800 && data.charCodeAt(end - 1) <= 0xdbff) end--;
+        this.send({ type: "terminal_input", terminalId, data: data.slice(start, end) });
+        start = end;
+        if (++chunks % 8 === 0 && start < data.length) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    });
+    queue.tail = sent.catch(() => { /* Each caller receives its own error. Later writes stay ordered. */ });
+    try {
+      await sent;
+    } finally {
+      queue.pendingUnits -= data.length;
+      if (queue.pendingUnits === 0 && this.terminalInput.get(terminalId) === queue) this.terminalInput.delete(terminalId);
+    }
   }
 
   /** The host's provider list (providers frame): the latest list now, if any, and every change; resubscribes on reconnect. */

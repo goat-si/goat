@@ -14,12 +14,14 @@ pub mod policy;
 pub mod probe;
 pub mod process;
 pub mod registry;
+pub mod sign_in;
 pub mod stderr;
 pub mod subagents;
 pub mod wire;
 
 pub use engine::{
-    AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, StartedAcp, prompt_id_of,
+    AcpEngineFactory, AcpSession, AcpTimeouts, AttachmentResolver, StartedAcp, UrlAuthHandler,
+    prompt_id_of,
 };
 pub use flavor::{
     AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, LaunchCommand, ModelWrite,

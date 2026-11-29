@@ -66,10 +66,12 @@ export function Link(
   props: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
     readonly to: string;
     readonly params?: Record<string, string>;
+    /** v1 route search (e.g. an automation link); GOAT 2 has no settings route for it, so it is not encoded. */
+    readonly search?: Record<string, unknown>;
     readonly children?: ReactNode;
   },
 ) {
-  const { to, params, onClick, children, ...rest } = props;
+  const { to, params, onClick, children, search: _search, ...rest } = props;
   const path = to.replace(/\$([A-Za-z]+)/g, (whole, name: string) => params?.[name] ?? whole);
   return (
     <a
@@ -85,4 +87,12 @@ export function Link(
       {children}
     </a>
   );
+}
+
+/** v1 useRouter({ warn: false }) returns null outside a router; GOAT 2 has none (lane F wp7: useSentCallReveal reads
+ * history.location.state.sentFrom, which GOAT 2 never sets). */
+export function useRouter(_options?: { readonly warn?: boolean }): {
+  readonly history: { readonly subscribe: (onChange: () => void) => () => void; readonly location: { readonly state: HistoryState } };
+} | null {
+  return null;
 }

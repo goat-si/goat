@@ -319,6 +319,57 @@ pub enum ClientFrame {
         sub_id: String,
         item_id: ItemId,
     },
+    /// Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`
+    /// (program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.
+    TerminalOpen {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        shell: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+    },
+    /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and
+    /// `terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.
+    TerminalList {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    /// End a terminal this GOAT owns.
+    TerminalClose {
+        req_id: String,
+        client_request_id: String,
+        terminal_id: String,
+    },
+    /// Stream a terminal's output: the buffer from `after` (the start when absent or from another
+    /// attach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.
+    SubscribeTerminal {
+        sub_id: String,
+        terminal_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        after: Option<crate::terminal::TerminalCursor>,
+        cols: u16,
+        rows: u16,
+    },
+    /// Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a
+    /// failure comes back as an `error` frame naming the terminal.
+    TerminalInput {
+        terminal_id: String,
+        data: String,
+    },
+    /// The view's size in cells. No `command_result`, as `terminal_input`.
+    TerminalResize {
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    },
     Pong {
         at: String,
     },
@@ -601,6 +652,15 @@ impl ClientFrame {
             | Self::GetTurnItem {
                 client_request_id, ..
             }
+            | Self::TerminalOpen {
+                client_request_id, ..
+            }
+            | Self::TerminalList {
+                client_request_id, ..
+            }
+            | Self::TerminalClose {
+                client_request_id, ..
+            }
             | Self::RefreshProviders {
                 client_request_id, ..
             }
@@ -695,6 +755,14 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deduped: Option<bool>,
+    /// `terminal_open`: the terminal started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal: Option<crate::terminal::TerminalSummary>,
+    /// `terminal_list`: the thread's terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminals: Option<Vec<crate::terminal::TerminalSummary>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -877,6 +945,36 @@ pub enum HostFrame {
     BotRemoved {
         sub_id: String,
         bot_id: BotId,
+    },
+    /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
+    /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
+    /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes
+    /// that are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count.
+    TerminalOutput {
+        sub_id: String,
+        terminal_id: String,
+        cursor: crate::terminal::TerminalCursor,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        gap: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reset: Option<bool>,
+    },
+    /// The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`
+    /// the subscription stays open and continues with the new shell (`terminal_output` with `reset`);
+    /// if the core gives up instead, a second `terminal_exited` carries the final reason.
+    TerminalExited {
+        sub_id: String,
+        terminal_id: String,
+        reason: crate::terminal::TerminalExitReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        signal: Option<i32>,
     },
 }
 
