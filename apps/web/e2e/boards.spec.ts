@@ -1020,10 +1020,12 @@ test("a thread id that already shows the new-thread draft keeps it through a car
 
 test("a started thread whose card came after its start_thread result is blank, not a draft, after a cards_reset (G10 review)", async ({ page }) => {
   await open(page, "1NEM-1");
-  type Fake = { cardSubs: Set<string>; world: { epoch: string }; emit: (f: { type: string }) => void };
-  // The real host sends command_result and card_changed from separate tasks: hold the new card back 500 ms.
+  type Fake = { cardSubs: Set<string>; world: { epoch: string }; opts: { runStepMs: number }; emit: (f: { type: string }) => void };
+  // The real host sends command_result and card_changed from separate tasks: hold the new card back 500 ms. The demo
+  // run is kept from finishing during the test, so no late idle card puts the thread back after the reset.
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    fake.opts.runStepMs = 60_000;
     const emit = fake.emit.bind(fake);
     fake.emit = (f) => { if (f.type === "card_changed") setTimeout(() => emit(f), 500); else emit(f); };
   });
