@@ -18,6 +18,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 /// How to start a child.
 #[derive(Clone)]
 pub struct Launch {
+    pub host_env: Arc<goat2_engine_api::host_env::HostEnv>,
+    /// Resolution recorded for the session; spawning still uses `program` unchanged.
+    pub resolved_program: Option<crate::probe::ResolvedProgram>,
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
@@ -57,6 +60,8 @@ impl std::fmt::Debug for Launch {
 impl Launch {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
+            host_env: Arc::default(),
+            resolved_program: None,
             program: program.into(),
             args: Vec::new(),
             cwd: None,
@@ -173,7 +178,25 @@ impl ChildProcess {
         if let Some(cwd) = &launch.cwd {
             command.current_dir(cwd);
         }
-        for (name, _) in std::env::vars_os() {
+        for (name, value) in launch.host_env.overlay() {
+            let scrub = launch
+                .env_remove_prefixes
+                .iter()
+                .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()));
+            match value {
+                goat2_engine_api::host_env::OverlayEntry::Set(value) => {
+                    if scrub {
+                        command.env_remove(name);
+                    } else {
+                        command.env(name, value);
+                    }
+                }
+                goat2_engine_api::host_env::OverlayEntry::Unset => {
+                    command.env_remove(name);
+                }
+            }
+        }
+        for (name, _) in launch.host_env.vars_os() {
             let text = name.to_string_lossy();
             if launch
                 .env_remove_prefixes
@@ -188,6 +211,19 @@ impl ChildProcess {
         }
         for (name, value) in &launch.env_set {
             command.env(name, value);
+        }
+        // The identity scrub also covers values supplied by a launch. The originator override
+        // is the one intentional replacement: base_launch supplies GOAT's Codex client name.
+        for (name, _) in &launch.env_set {
+            if name != "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
+                && (launch.env_remove.contains(name)
+                    || launch
+                        .env_remove_prefixes
+                        .iter()
+                        .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes())))
+            {
+                command.env_remove(name);
+            }
         }
         #[cfg(unix)]
         {
@@ -495,6 +531,79 @@ mod unix {
 #[cfg(test)]
 mod stderr_tail_tests {
     use super::{STDERR_TAIL_BYTES, StderrTail};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_receives_overlay_and_explicit_env_wins() {
+        use tokio::io::AsyncReadExt;
+        let mut launch = super::Launch::new("/usr/bin/env");
+        launch
+            .host_env
+            .set([("PATH".into(), Some("/overlay-path".into()))])
+            .unwrap();
+        let mut child = super::ChildProcess::spawn(&launch).unwrap();
+        let mut output = String::new();
+        child
+            .take_stdout()
+            .unwrap()
+            .read_to_string(&mut output)
+            .await
+            .unwrap();
+        assert!(output.lines().any(|line| line == "PATH=/overlay-path"));
+        child.shutdown().await;
+        launch.host_env.set([("PATH".into(), None)]).unwrap();
+        let mut child = super::ChildProcess::spawn(&launch).unwrap();
+        let mut output = String::new();
+        child
+            .take_stdout()
+            .unwrap()
+            .read_to_string(&mut output)
+            .await
+            .unwrap();
+        assert!(!output.lines().any(|line| line.starts_with("PATH=")));
+        child.shutdown().await;
+        launch
+            .env_set
+            .push(("PATH".into(), "/instance-path".into()));
+        let mut child = super::ChildProcess::spawn(&launch).unwrap();
+        let mut output = String::new();
+        child
+            .take_stdout()
+            .unwrap()
+            .read_to_string(&mut output)
+            .await
+            .unwrap();
+        assert!(output.lines().any(|line| line == "PATH=/instance-path"));
+        child.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_identity_is_removed_even_if_launch_env_sets_it() {
+        use tokio::io::AsyncReadExt;
+        let mut launch = super::Launch::new("/usr/bin/env").without_host_identity();
+        launch
+            .env_set
+            .push(("GOAT2_HOST_TOKEN".into(), "secret".into()));
+        launch
+            .env_set
+            .push(("GOAT_SOME_HOST_ID".into(), "secret".into()));
+        let mut child = super::ChildProcess::spawn(&launch).unwrap();
+        let mut output = String::new();
+        child
+            .take_stdout()
+            .unwrap()
+            .read_to_string(&mut output)
+            .await
+            .unwrap();
+        assert!(
+            !output
+                .lines()
+                .any(|line| line.starts_with("GOAT2_HOST_TOKEN=")
+                    || line.starts_with("GOAT_SOME_HOST_ID="))
+        );
+        child.shutdown().await;
+    }
 
     /// A launch's Debug output shows variable names, never values, arguments or paths.
     #[test]
