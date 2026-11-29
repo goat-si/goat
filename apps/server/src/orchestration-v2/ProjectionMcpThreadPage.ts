@@ -95,7 +95,7 @@ const selectPageSnapshot = Effect.fn("ProjectionMcpThreadPage.selectPage")(funct
           const continuation =
             cursor === undefined
               ? sql``
-              : sql`AND (updated_at < ${cursor.updatedAt} OR (updated_at = ${cursor.updatedAt} AND thread_id < ${cursor.id}))`;
+              : sql`AND (updated_at, thread_id) < (${cursor.updatedAt}, ${cursor.id})`;
           const batchSize =
             input.matchesShell === undefined
               ? Math.min(500, input.offset + input.limit - seen + 1)
