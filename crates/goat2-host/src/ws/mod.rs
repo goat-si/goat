@@ -834,6 +834,50 @@ struct Replay {
     lines: Vec<LogLine>,
     last: u64,
     reset: Option<ResetReason>,
+    native: NativeAgents,
+}
+
+/// A thread's native agent history (lane A's fold, lane C C5-8) as of a replay's last line:
+/// what `thread_caught_up` carries.
+#[derive(Default)]
+struct NativeAgents {
+    agents: Vec<goat2_contracts::NativeAgentSummary>,
+    truncated: u32,
+    from: Option<u64>,
+}
+
+/// The native agents of the fold the snapshot stands for: the fold of the thread's latest
+/// checkpoint (or of its first line) with every later line up to `upto` applied, so the
+/// history matches the replay's cursor, never a newer state. `from_checkpoint` starts at that
+/// checkpoint line (or at seq 1). A tail that starts with neither gives no history (from is
+/// absent: the UI reads it as partial).
+fn native_agents_at(
+    id: &ThreadId,
+    epoch: &Epoch,
+    from_checkpoint: &[LogLine],
+    upto: u64,
+) -> NativeAgents {
+    let mut lines = from_checkpoint.iter().filter(|line| line.seq <= upto);
+    let Some(first) = lines.next() else {
+        return NativeAgents::default();
+    };
+    let (mut card, mut fold) = match &first.event {
+        goat2_contracts::LogEvent::Checkpoint(checkpoint) => {
+            (checkpoint.card.clone(), checkpoint.fold.clone())
+        }
+        goat2_contracts::LogEvent::ThreadCreated(created) => {
+            goat2_thread_store::fold::initial(id, created, epoch, first.seq, &first.at)
+        }
+        _ => return NativeAgents::default(),
+    };
+    for line in lines {
+        goat2_thread_store::fold::apply(&mut card, &mut fold, line);
+    }
+    NativeAgents {
+        agents: fold.native_agents,
+        truncated: fold.native_agents_truncated,
+        from: fold.native_agents_from,
+    }
 }
 fn replay(
     store: &dyn ThreadStore,
@@ -876,11 +920,20 @@ fn replay(
             reset = Some(ResetReason::TooFarBehind);
             start = None;
         } else {
+            // The client keeps its own copy of everything up to its cursor; the history is
+            // folded from the latest checkpoint to the replay's end.
+            let upto = lines.last().map_or(last, |line| line.seq.max(last));
+            let from = store
+                .latest_checkpoint_seq(id)?
+                .unwrap_or(1)
+                .saturating_sub(1);
+            let native = native_agents_at(id, &epoch, &store.read_after(id, from)?, upto);
             return Ok(Replay {
                 epoch,
                 lines,
                 last,
                 reset,
+                native,
             });
         }
     }
@@ -892,11 +945,14 @@ fn replay(
             .saturating_sub(1),
     };
     let lines = store.read_after(id, from)?;
+    let upto = lines.last().map_or(last, |line| line.seq.max(last));
+    let native = native_agents_at(id, &epoch, &lines, upto);
     Ok(Replay {
         epoch,
         lines,
         last,
         reset,
+        native,
     })
 }
 async fn do_replay(
@@ -970,9 +1026,9 @@ async fn do_replay(
                 epoch: replay.epoch,
                 seq: last,
             },
-            native_agents: Vec::new(),
-            native_agents_truncated: 0,
-            native_agents_from: None,
+            native_agents: replay.native.agents,
+            native_agents_truncated: replay.native.truncated,
+            native_agents_from: replay.native.from,
         },
     );
     Some(last)
@@ -1995,6 +2051,103 @@ mod tests {
         write(&mut ws,json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":{"epoch":epoch,"seq":1}})).await;
         assert_eq!(read(&mut ws).await["reason"], "too_far_behind");
     }
+    /// The native agent history rides on thread_caught_up from the fold the snapshot stands for:
+    /// an agent finished before the latest checkpoint (whose line the replay does not resend)
+    /// is still listed, on a fresh subscribe and on a resume from a cursor (lane C C5-8).
+    #[tokio::test]
+    async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
+        let (_dir, host, url) = setup().await;
+        let id = ThreadId::from("t");
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let item = |run: &str, item_id: &str, sub: &str| {
+            ev(json!({"type": "item.completed", "runId": run, "item": {
+                "id": item_id, "threadId": "t", "runId": run, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": 1, "status": "completed", "title": format!("title {sub}"),
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "type": "subagent", "subagentId": sub, "origin": "provider_native",
+                "driver": "codex", "providerInstanceId": "codex", "childThreadId": null,
+                "prompt": format!("task {sub}"), "result": null,
+            }, "engineLocator": {"turnId": "turn-1", "itemId": item_id}}))
+        };
+        let run = |n: &str, input: &str| {
+            vec![
+                ev(
+                    json!({"type": "input.accepted", "inputId": input, "from": {"kind": "user"}, "mode": "followup",
+                    "text": "x", "attachments": [], "clientRequestId": format!("cr-{input}"), "startsRun": false}),
+                ),
+                ev(
+                    json!({"type": "run.started", "runId": n, "inputIds": [input], "generation": 1,
+                    "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+                ),
+            ]
+        };
+        let mut first = run("r1", "i1");
+        first.push(item("r1", "a1", "before-checkpoint"));
+        first.push(ev(
+            json!({"type": "run.finished", "runId": "r1", "outcome": "completed"}),
+        ));
+        host.store.append(&id, first).unwrap();
+        let mut second = run("r2", "i2");
+        second.push(item("r2", "a2", "after-checkpoint"));
+        host.store.append(&id, second).unwrap();
+        let caught_up = |v: &serde_json::Value| {
+            let mut subs: Vec<String> = v["nativeAgents"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .map(|a| a["subagentId"].as_str().unwrap().to_owned())
+                .collect();
+            subs.sort();
+            (subs, v["nativeAgentsFrom"].clone())
+        };
+        let expected = (
+            vec![
+                "after-checkpoint".to_owned(),
+                "before-checkpoint".to_owned(),
+            ],
+            json!(1),
+        );
+        // Fresh subscribe: the replay starts at the checkpoint (seq of r1's finish + 1).
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let mut seqs = Vec::new();
+        let done = loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "thread_caught_up" {
+                break v;
+            }
+            if let Some(seq) = v["line"]["seq"].as_u64() {
+                seqs.push(seq);
+            }
+        };
+        assert!(
+            seqs.first().is_some_and(|s| *s > 1),
+            "replayed from the checkpoint: {seqs:?}"
+        );
+        assert_eq!(caught_up(&done), expected);
+        // Resume from that cursor: nothing to replay, same history.
+        let cursor = done["cursor"].clone();
+        let mut again = connect(&url).await;
+        write(
+            &mut again,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":cursor}),
+        )
+        .await;
+        let resumed = loop {
+            let v = read(&mut again).await;
+            if v["type"] == "thread_caught_up" {
+                break v;
+            }
+        };
+        assert_eq!(caught_up(&resumed), expected);
+    }
+
     #[tokio::test]
     async fn replay_deduplicates_buffered_live_lines_and_none_replays() {
         let (_dir, host, url) = setup().await;
