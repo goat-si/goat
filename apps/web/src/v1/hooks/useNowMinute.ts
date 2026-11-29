@@ -1,2 +1,6 @@
-// Bridge: v1 apps/web/src/hooks/useNowMinute.ts is replaced by the GOAT 2 seam (docs/PROVENANCE.md bridge table).
-export * from "../seam/hooks/useNowMinute.ts";
+import { minuteTick } from "@goat/client-runtime/clock";
+import { useSyncExternalStore } from "react";
+
+export function useNowMinute(): string {
+  return useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot, minuteTick.getSnapshot);
+}

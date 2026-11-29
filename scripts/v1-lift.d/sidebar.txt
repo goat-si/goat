@@ -23,3 +23,17 @@ apps/web/src/threadSelectionStore.ts
 packages/client-runtime/src/state/threadSearch.ts
 packages/client-runtime/src/state/threadSettled.ts
 packages/client-runtime/src/state/threadSort.ts
+apps/web/src/components/Sidebar.logic.ts
+apps/web/src/components/SidebarProjectScopeFilter.ts
+apps/web/src/components/sidebar/frozenReorder.ts
+apps/web/src/components/sidebar/projectScope.ts
+apps/web/src/components/sidebar/threadDeletionFallback.ts
+apps/web/src/lib/observeIntersection.ts
+apps/web/src/lib/threadSort.ts
+packages/client-runtime/src/state/environmentHue.ts
+packages/client-runtime/src/state/threadInbox.ts
+apps/web/src/hooks/useNowMinute.ts
+apps/web/src/worktreeCleanup.ts
+apps/web/src/components/ThreadPullRequestsMiniList.tsx
+apps/web/src/components/sidebar/topLevelThreadCandidates.ts
+packages/client-runtime/src/diffCount.ts
