@@ -12,14 +12,15 @@ export class SlowSpanRing extends Context.Reference<{
 }>("goat/observability/SlowSpanRing", { defaultValue: () => ({ recent: () => [] }) }) {}
 
 export const makeBuffer = () => {
-  const spans: Array<SlowSpan> = [];
+  const buckets = new Map<number, Array<SlowSpan>>();
+  let latestBucket = Number.NEGATIVE_INFINITY;
   return {
     add: (span: SlowSpan) => {
-      let kept = 0;
-      for (const entry of spans) {
-        if (entry.endTime >= span.endTime - 60_000) spans[kept++] = entry;
-      }
-      spans.length = kept;
+      const bucketId = Math.floor(span.endTime / 10_000);
+      latestBucket = Math.max(latestBucket, bucketId);
+      if (bucketId < latestBucket - 6) return;
+      for (const id of buckets.keys()) if (id < latestBucket - 6) buckets.delete(id);
+      const spans = buckets.get(bucketId) ?? [];
       const index = spans.findIndex((entry) => entry.durationMs < span.durationMs);
       if (index === -1) {
         if (spans.length < 16) spans.push(span);
@@ -27,10 +28,15 @@ export const makeBuffer = () => {
         spans.splice(index, 0, span);
         if (spans.length > 16) spans.pop();
       }
+      buckets.set(bucketId, spans);
     },
-    size: () => spans.length,
+    size: () => [...buckets.values()].reduce((total, spans) => total + spans.length, 0),
     recent: (now: number) =>
-      spans.filter((span) => span.endTime >= now - 60_000 && span.endTime <= now),
+      [...buckets.values()]
+        .flat()
+        .filter((span) => span.endTime >= now - 60_000 && span.endTime <= now)
+        .toSorted((a, b) => b.durationMs - a.durationMs)
+        .slice(0, 16),
   };
 };
 
