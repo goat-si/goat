@@ -149,3 +149,12 @@ describe("registry instance ids: superseded reservations", () => {
     expect(registryInstanceId(demo(), "kiro.fork", "Kiro CLI", reserved, handedOut)).toBe("acpRegistry_kiro_cli_2");
   });
 });
+
+describe("registry instance ids: a held id taken meanwhile", () => {
+  it("drops a held id once the list shows it for another agent", () => {
+    const other = { ...byId(demo(), "acp-kilo"), instanceId: "acpRegistry_kiro_cli", acpAgentId: "someone-else" };
+    const reserved = new Map([["kiro", "acpRegistry_kiro_cli"]]);
+    const handedOut = new Set(["acpRegistry_kiro_cli"]);
+    expect(registryInstanceId([...demo(), other], "kiro", "Kiro CLI", reserved, handedOut)).toBe("acpRegistry_kiro_cli_2");
+  });
+});

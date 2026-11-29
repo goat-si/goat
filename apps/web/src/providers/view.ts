@@ -248,7 +248,9 @@ export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, 
   // reserved: agent id -> the id last handed to an add for it (it may not be in the list yet, or ever): the same agent
   // gets it again. handedOut: every id ever handed out, superseded ones too: a new id never takes one of them.
   const held = reserved.get(agentId);
-  if (held) return held;
+  // A held id that the list now shows for something else (e.g. another window added an agent under it) is not this
+  // agent's any more: pick a fresh one. Ids are compared without case, as the host compares them.
+  if (held && !entries.some((e) => e.instanceId.toLowerCase() === held.toLowerCase())) return held;
   const taken = new Set([...entries.map((e) => e.instanceId), ...reserved.values(), ...handedOut].map((id) => id.toLowerCase()));
   const caseless = { has: (id: string) => taken.has(id.toLowerCase()) } as ReadonlySet<string>;
   // A name with no latin letters or digits slugs to nothing: fall back to the agent id, then to "agent".
