@@ -10,10 +10,13 @@ import { SettingsNavFrame } from "./SettingsNavFrame";
 import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
+import { V1ThreadTerminal as ThreadTerminal } from "./V1ThreadTerminal.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
+import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
+import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -21,6 +24,8 @@ export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
 export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
+export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
+export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
@@ -30,6 +35,7 @@ export const SettingsSidebarNav: typeof Api.SettingsSidebarNav = SettingsNavFram
 export const ModelPicker: typeof Api.ModelPicker = Goat2ModelPicker;
 export const BotModelSettings: typeof Api.BotModelSettings = BotModel;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
+export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 
 let current: Required<Api.V1Location> = { pathname: "/settings/providers", hash: "", search: {} };

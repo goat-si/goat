@@ -1,0 +1,166 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { FakeHost } from "../src/host/fakeHost.ts";
+
+interface TerminalTestWindow extends Window {
+  __goat2Fake?: Pick<FakeHost, "received" | "send" | "terminals">;
+  __terminalPaints?: string[];
+}
+
+const input = 'textarea[aria-label="Terminal input"]';
+const drawer = '[data-thread-terminal-drawer]:visible';
+const countFrames = (page: Page, type: string) => page.evaluate((frameType) =>
+  (window as TerminalTestWindow).__goat2Fake?.received.filter((frame) => frame.type === frameType).length, type);
+const painted = (page: Page, text: string) => page.evaluate((value) =>
+  Boolean((window as TerminalTestWindow).__terminalPaints?.some((line) => line.includes(value))), text);
+
+async function openThreadPage(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    const paints: string[] = [];
+    (window as TerminalTestWindow).__terminalPaints = paints;
+    const fill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      if (this.canvas.closest("[data-thread-terminal-drawer]")) {
+        if (paints.length >= 1024) paints.shift();
+        paints.push(text);
+      }
+      if (maxWidth === undefined) fill.call(this, text, x, y);
+      else fill.call(this, text, x, y, maxWidth);
+    };
+  });
+  await page.goto("/?fake=1NEM-1");
+  // The thread sidebar (lane F, structure/72): finished threads sit in the Threads fold, collapsed by default.
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+}
+// A thread's row in the v1 thread sidebar.
+const threadRow = (page: Page, threadId: string) =>
+  page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`);
+
+test("thread shortcut opens Ghostty, echoes input, caps splits and drag, and closes the shell", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", (dialog) => { void dialog.accept(); });
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  const terminal = page.locator(drawer);
+  await expect(terminal).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(terminal.locator(input)).toHaveCount(1);
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+  await terminal.locator(input).focus();
+  await page.keyboard.type("goat-wp3-echo");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => painted(page, "goat-wp3-echo")).toBe(true);
+
+  const split = terminal.getByRole("button", { name: /^Split Terminal Horizontally/ });
+  for (const count of [2, 3, 4]) {
+    await split.click();
+    await expect(terminal.locator(input)).toHaveCount(count);
+  }
+  await expect(split).toHaveAccessibleName(/max 4 per group/);
+  await split.click();
+  await expect(terminal.locator(input)).toHaveCount(4);
+  expect(await countFrames(page, "terminal_open")).toBe(4);
+
+  const height = () => terminal.evaluate((el) => el.getBoundingClientRect().height);
+  const drag = async (y: number) => {
+    const box = await terminal.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + 20, box!.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 20, y, { steps: 16 });
+    await page.mouse.up();
+  };
+  await drag(899);
+  await expect.poll(height).toBe(180);
+  await drag(0);
+  await expect.poll(height).toBe(675);
+
+  await terminal.getByRole("button", { name: /^Close Demo Terminal/ }).first().click();
+  await expect(terminal.locator(input)).toHaveCount(3);
+  expect(await countFrames(page, "terminal_close")).toBe(1);
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(terminal).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("switching threads retains three drawers and replays the evicted shell on return", async ({ page }) => {
+  await openThreadPage(page);
+  const terminal = page.locator(drawer);
+  for (const threadId of ["t-copy", "t-cron"]) {
+    await threadRow(page, threadId).click();
+    await page.keyboard.press("ControlOrMeta+j");
+    await expect(terminal.locator(input)).toHaveCount(1);
+  }
+  await page.evaluate(async () => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const firstTerminalId = fake.received.find((frame) => frame.type === "subscribe_terminal")!.terminalId!;
+    fake.send({ type: "terminal_input", terminalId: firstTerminalId, data: "hidden-replay" });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  expect(await painted(page, "hidden-replay")).toBe(false);
+  await threadRow(page, "t-copy").click();
+  await expect.poll(() => painted(page, "hidden-replay")).toBe(true);
+  // Revisiting t-copy made t-cron the least recently used drawer.
+  const evicted = await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const terminalId = fake.terminals.list("t-cron")[0]!.terminalId;
+    const subscription = fake.received.find((frame) => frame.type === "subscribe_terminal" && frame.terminalId === terminalId)!;
+    return { terminalId, subId: subscription.subId };
+  });
+  for (const threadId of ["t-billing", "t-csv"]) {
+    await threadRow(page, threadId).click();
+    await page.keyboard.press("ControlOrMeta+j");
+    await expect(terminal.locator(input)).toHaveCount(1);
+  }
+  await expect(page.locator("[data-thread-terminal-drawer]")).toHaveCount(3);
+  await expect.poll(() => page.evaluate((subId) =>
+    (window as TerminalTestWindow).__goat2Fake!.received.some((frame) => frame.type === "unsubscribe" && frame.subId === subId),
+  evicted.subId)).toBe(true);
+  expect(await countFrames(page, "terminal_open")).toBe(4);
+  // Output generated while the drawer has no subscription exists only in the host's history.
+  await page.evaluate((terminalId) => {
+    (window as TerminalTestWindow).__goat2Fake!.send({ type: "terminal_input", terminalId, data: "evicted-replay\r" });
+  }, evicted.terminalId);
+  expect(await painted(page, "evicted-replay")).toBe(false);
+  await threadRow(page, "t-cron").click();
+  await expect(terminal.locator(input)).toHaveCount(1);
+  await expect.poll(() => painted(page, "evicted-replay")).toBe(true);
+  const resubscriptions = await page.evaluate((terminalId) =>
+    (window as TerminalTestWindow).__goat2Fake!.received.filter((frame) => frame.type === "subscribe_terminal" && frame.terminalId === terminalId),
+  evicted.terminalId);
+  expect(resubscriptions).toHaveLength(2);
+  expect(resubscriptions[1]!.subId).not.toBe(evicted.subId);
+  expect(resubscriptions[1]).not.toHaveProperty("after");
+  await expect(page.locator("[data-thread-terminal-drawer]")).toHaveCount(3);
+  expect(await countFrames(page, "terminal_open")).toBe(4);
+});
+
+test("the drawer follows a replacement shell on its existing subscription until a final exit", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const terminal = page.locator(drawer);
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const id = fake.received.find((frame) => frame.type === "subscribe_terminal")!.terminalId!;
+    fake.terminals.end(id, "signaled");
+    fake.terminals.recover(id, { type: "restart", data: "replacement shell" });
+  });
+  await expect.poll(() => painted(page, "replacement shell")).toBe(true);
+  await expect(terminal.locator(input)).toHaveCount(1);
+  expect(await countFrames(page, "subscribe_terminal")).toBe(1);
+  expect(await countFrames(page, "terminal_close")).toBe(0);
+
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const id = fake.received.find((frame) => frame.type === "subscribe_terminal")!.terminalId!;
+    fake.terminals.end(id, "signaled");
+    fake.terminals.recover(id, { type: "final", reason: "stopped_by_restart" });
+  });
+  await expect(terminal.locator(input)).toHaveCount(0);
+  expect(await countFrames(page, "subscribe_terminal")).toBe(1);
+  expect(await countFrames(page, "terminal_close")).toBe(1);
+});

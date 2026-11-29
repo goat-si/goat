@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
+    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
     ThreadCursor, ThreadId,
 };
 use goat2_thread_store::{CardFilter, Store, StoreOptions};
@@ -67,6 +67,7 @@ pub trait ThreadStore: Send + Sync + 'static {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)>;
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Write batched in-run card updates (called on a timer).
@@ -263,6 +264,10 @@ impl ThreadStore for LaneAStore {
         Ok((page.lines, page.has_more))
     }
 
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.store.read_blob(id, blob)
+    }
+
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         let Some(head) = self.last_seq(id) else {
             return Ok(None);
@@ -320,6 +325,7 @@ mod tests {
                     title: "t".into(),
                     project_id: None,
                     bot_id: None,
+                    side_chat_of: None,
                     parent: None,
                     engine: EngineConfig {
                         provider_instance_id: "codex".into(),

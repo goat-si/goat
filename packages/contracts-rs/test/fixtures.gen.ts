@@ -615,6 +615,14 @@ export const client_frame__start_thread = {
   "type": "start_thread"
 } satisfies ClientFrame;
 
+export const client_frame__start_thread_side_chat = {
+  "clientRequestId": "example",
+  "kind": "user",
+  "reqId": "example",
+  "sideChatOf": "main-thread",
+  "type": "start_thread"
+} satisfies ClientFrame;
+
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -633,11 +641,64 @@ export const client_frame__subscribe_providers = {
   "type": "subscribe_providers"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_terminal = {
+  "after": {
+    "epoch": 1795914998315000,
+    "position": 4096
+  },
+  "cols": 120,
+  "rows": 30,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "subscribe_terminal"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_thread = {
   "after": null,
   "subId": "example",
   "threadId": "example",
   "type": "subscribe_thread"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_close = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "terminalId": "t7",
+  "type": "terminal_close"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_input = {
+  "data": "git status\r",
+  "terminalId": "t7",
+  "type": "terminal_input"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_list = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "terminal_list"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_open = {
+  "clientRequestId": "example",
+  "cols": 120,
+  "cwd": "/work",
+  "reqId": "example",
+  "rows": 30,
+  "shell": [
+    "/bin/zsh",
+    "-l"
+  ],
+  "threadId": "example",
+  "type": "terminal_open"
+} satisfies ClientFrame;
+
+export const client_frame__terminal_resize = {
+  "cols": 120,
+  "rows": 30,
+  "terminalId": "t7",
+  "type": "terminal_resize"
 } satisfies ClientFrame;
 
 export const client_frame__unpin_thread = {
@@ -1028,6 +1089,42 @@ export const host_frame__command_result_provider_notes = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_terminal = {
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "terminal": {
+      "argv": [
+        "/bin/zsh",
+        "-l"
+      ],
+      "cols": 120,
+      "cwd": "/work",
+      "live": true,
+      "rows": 30,
+      "terminalId": "t7",
+      "threadId": "example",
+      "title": ""
+    },
+    "terminals": [
+      {
+        "argv": [
+          "/bin/zsh",
+          "-l"
+        ],
+        "cols": 80,
+        "cwd": "/work",
+        "live": false,
+        "rows": 24,
+        "terminalId": "t3",
+        "threadId": "example",
+        "title": "vim"
+      }
+    ]
+  }
+} satisfies HostFrame;
+
 export const host_frame__error = {
   "code": "example",
   "message": "example",
@@ -1229,6 +1326,46 @@ export const host_frame__providers = {
   ],
   "subId": "s",
   "type": "providers"
+} satisfies HostFrame;
+
+export const host_frame__terminal_exited = {
+  "exitCode": 0,
+  "reason": "exited",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+} satisfies HostFrame;
+
+export const host_frame__terminal_exited_newer_reason = {
+  "reason": "some_newer_reason",
+  "signal": 9,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+} satisfies HostFrame;
+
+export const host_frame__terminal_output = {
+  "cursor": {
+    "epoch": 1795914998315000,
+    "position": 4113
+  },
+  "data": "echo:git status\r\n",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
+} satisfies HostFrame;
+
+export const host_frame__terminal_output_reset = {
+  "cursor": {
+    "epoch": 1795914998315001,
+    "position": 9
+  },
+  "data": "PAINT t7\n",
+  "gap": true,
+  "reset": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
 } satisfies HostFrame;
 
 export const host_frame__text_append = {
@@ -2222,6 +2359,26 @@ export const log_event__thread_created = {
   "kind": "bot",
   "parent": null,
   "projectId": null,
+  "title": "example",
+  "type": "thread.created"
+} satisfies LogEvent;
+
+export const log_event__thread_created_side_chat = {
+  "botId": null,
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "followUpMode": "steer",
+  "kind": "user",
+  "parent": null,
+  "projectId": null,
+  "sideChatOf": "main-thread",
   "title": "example",
   "type": "thread.created"
 } satisfies LogEvent;
@@ -3275,6 +3432,29 @@ export const log_line__thread_created = {
   "parent": null,
   "projectId": null,
   "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__thread_created_side_chat = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "followUpMode": "steer",
+  "kind": "user",
+  "parent": null,
+  "projectId": null,
+  "seq": 1,
+  "sideChatOf": "main-thread",
   "title": "example",
   "type": "thread.created",
   "v": 1
@@ -4786,6 +4966,39 @@ export const thread_card__pinned = {
   "pinOrderKey": "a0",
   "pinnedAt": "2026-11-29T09:00:00Z",
   "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__side_chat = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 0,
+    "total": 0
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "user",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "sideChatOf": "main-thread",
   "status": "idle",
   "title": "example",
   "updatedAt": "2026-11-28T10:00:00Z"

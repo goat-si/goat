@@ -4,6 +4,7 @@ import type { EditorId, EnvironmentId } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
+import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
 
 export class PreferredEditorEnvironmentRequiredError extends Schema.TaggedError<PreferredEditorEnvironmentRequiredError>()(
   "PreferredEditorEnvironmentRequiredError",
@@ -21,7 +22,7 @@ export function usePreferredEditor(_availableEditors: ReadonlyArray<EditorId>): 
 }
 
 export function useOpenInPreferredEditor(_environmentId: EnvironmentId | null, _availableEditors: readonly EditorId[], _projectRoot?: string) {
-  return (targetPath: string) =>
+  return (targetPath: string): Promise<AtomCommandResult<void, PreferredEditorEnvironmentRequiredError>> =>
     Promise.resolve(
       AsyncResult.failure<void, PreferredEditorEnvironmentRequiredError>(
         Cause.fail(new PreferredEditorEnvironmentRequiredError({ targetPath })),

@@ -77,9 +77,9 @@ Dev Claude turn left).
 | P3-T terminal + side chat | `goat2_terminal` · `~/Developer/goat2_terminal` | macbookpro2 | 1 (now; tab move after P3-C + P3-W) | `mcp:6108c262-d9a4-4ea0-a15e-6ee0cee0c1ee` |
 | P5-W worktrees | `goat2_worktree` · `~/Developer/goat2_worktree` | mac-studio | 1 (now; card wiring after C5) | `mcp:5c96640d-331f-4fee-9ba1-88bff7c12648 (mac-studio)` |
 | R-0 relay measure (light) | `goat2_relay_measure` · `~/Developer/goat2_relay_measure` | juns-macbook-pro | 1 (now) | `mcp:01eabaca-c497-426d-9d2e-81138b92e823` |
-| P5-P projects | `goat2_projects` · `~/Developer/goat2_projects` | mac-studio | C5 | not launched |
-| P5-T thread actions | `goat2_thread_actions` · `~/Developer/goat2_thread_actions` | macbookpro2 | C5 | not launched |
-| R-C contracts = lane C | `goat2_contracts_p4` · `~/Developer/goat2_contracts_p4` | juns-macbook-pro | C5 | lane C thread |
+| P5-P projects | `goat2_projects` · `~/Developer/goat2_projects` | mac-studio | C5 (C5-1 f6b5399) | `mcp:23a1c524-e5ff-402f-aaf0-cdd50ff2e583 (mac-studio)` |
+| P5-T thread actions | `goat2_thread_actions` · `~/Developer/goat2_thread_actions` | macbookpro2 | C5 (C5-1 f6b5399) | `mcp:a7c68e25-42bc-46be-80b6-2a8d62038804 (macbookpro2)` |
+| R-C contracts = lane C | `goat2_contracts_p4` · `~/Developer/goat2_contracts_p4` | juns-macbook-pro | C5 | lane C thread (brief sent 2026-11-29 12:05 KST, starts after C5's remaining slices) |
 | P3-K cursor | `goat2_agent_cursor` · `~/Developer/goat2_agent_cursor` | juns-macbook-pro | P3-C | `mcp:37802b11-f986-44dc-88ea-2bf846adb5f9` |
 | P3-V secrets 0-2 | `goat2_secrets` · `~/Developer/goat2_secrets` | mac-studio (moved from macbookpro2: its disk was 1% free, 2026-11-29 11:05 KST) | P3-C | `mcp:06b858fe-38ed-4b06-aeb3-01faa598410d (mac-studio)` |
 | P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C + lane F thread view | not launched |

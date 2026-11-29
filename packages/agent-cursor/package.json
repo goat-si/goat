@@ -8,7 +8,15 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./cursorSpec.json": "./src/cursorSpec.json"
+    "./dom": {
+      "types": "./src/dom/index.ts",
+      "import": "./src/dom/index.ts"
+    },
+    "./cursorSpec.json": "./src/cursorSpec.json",
+    "./canvas": {
+      "types": "./src/canvas/index.ts",
+      "import": "./src/canvas/index.ts"
+    }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -16,8 +24,21 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "jsdom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "19.x"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@goat2/contracts-rs": "workspace:*"

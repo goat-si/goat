@@ -21,6 +21,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
         title: title.into(),
         project_id: Some(ProjectId::new("proj-1")),
         bot_id: None,
+        side_chat_of: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),

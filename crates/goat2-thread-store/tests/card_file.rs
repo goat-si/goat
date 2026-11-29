@@ -10,6 +10,41 @@ fn card_file(dir: &std::path::Path, id: &str) -> CardFile {
 }
 
 #[test]
+fn side_chat_of_survives_the_card_file_index_and_log_refold() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = tid("main");
+    let side = tid("side");
+    {
+        let (store, _) = open(dir.path());
+        let parent = store
+            .create_thread(Some(main.clone()), created("main", "/w"))
+            .unwrap();
+        assert!(parent.side_chat_of.is_none());
+        let mut event = created("side", "/w");
+        event.side_chat_of = Some(main.clone());
+        let card = store.create_thread(Some(side.clone()), event).unwrap();
+        assert_eq!(card.side_chat_of.as_ref(), Some(&main));
+        let file = card_file(dir.path(), side.as_str());
+        assert_eq!(file.v, 1);
+        assert_eq!(file.card.side_chat_of.as_ref(), Some(&main));
+    }
+    {
+        let (store, _) = open(dir.path());
+        assert_eq!(
+            store.card(&side).unwrap().unwrap().side_chat_of.as_ref(),
+            Some(&main)
+        );
+    }
+    std::fs::remove_file(dir.path().join("threads/side/card.json")).unwrap();
+    std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();
+    let (store, _) = open(dir.path());
+    assert_eq!(
+        store.card(&side).unwrap().unwrap().side_chat_of.as_ref(),
+        Some(&main)
+    );
+}
+
+#[test]
 fn card_json_is_replaced_atomically_with_card_and_fold() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

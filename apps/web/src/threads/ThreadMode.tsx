@@ -7,17 +7,31 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
+import { plannedTooltip } from "../planned/registry.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
+import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+
+// A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
+// (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
+const unreadCopies = new WeakMap<ThreadCard, ThreadCard>();
+function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
+  const hit = unreadCopies.get(card);
+  if (hit && (hit.unread ?? false) === unread) return hit;
+  const copy = { ...card, unread };
+  unreadCopies.set(card, copy);
+  return copy;
+}
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -39,6 +53,12 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 const RAIL = 44;
 const TITLEBAR_LEFT = 91;
 
+// Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
+// reads made after it comes back (readState.ts ReadVisits).
+const visits = new ReadVisits<ReadPosition>();
+/** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
+const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
+
 function useTicker(active: boolean) {
   const [, setN] = useState(0);
   useEffect(() => { if (!active) return; const t = setInterval(() => setN((n) => n + 1), 1000); return () => clearInterval(t); }, [active]);
@@ -50,52 +70,86 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
   const { now } = useHostContext();
-  const cards = Object.values(snap.cards).filter((c) => c.kind !== "bot" && !c.archivedAt);
-  const unread = (c: ThreadCard) => c.id !== ui.threadId && ui.readMarks[c.id] !== undefined && c.updatedAt > ui.readMarks[c.id]!;
-  const priority = cards.filter((c) => c.status === "needs_you").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
   const bellCount = needsYouCount(Object.values(snap.cards));
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
-  const [workingOpen, setWorkingOpen] = useState(true);
-  const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
-  useTicker(working.length > 0);
-
-  const status = (c: ThreadCard): ReactNode => {
-    if (c.needsYou) {
-      const k = c.needsYou.kind;
-      return k === "question" || k === "signin" ? <P.TlsInput label={k === "signin" ? "Sign in" : "Input"} /> : <P.TlsApproval label={k === "decision" ? "Decision" : k === "resend" ? "Resend" : "Approval"} />;
-    }
-    if (c.status === "failed") return <P.TlsFailed />;
-    if (unread(c)) return <P.TlsDot />;
-    return null;
+  const client = useClient();
+  const [sidebarError, setSidebarError] = useState<string | null>(null);
+  // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
+  // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
+  // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
+  const uiRef = useRef(ui);
+  uiRef.current = ui;
+  const setPosition = (id: string, position: ReadPosition | undefined) =>
+    setUi((s) => {
+      const readPositions = { ...s.readPositions };
+      if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
+      return { readPositions };
+    });
+  const markRead = async (id: string): Promise<boolean> => {
+    const card = snap.cards[id];
+    if (!card) return true;
+    const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
+    const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
+    setPosition(id, position);
+    const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
+    if (r.ok && !uiRef.current.hostReadState) setUi({ hostReadState: true });
+    // Only the host saying it does not serve read state lets the local position stand; offline (the client's
+    // not_connected) and any other failure is a failed read, so the previous position comes back.
+    const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
+    const next = visits.settle(id, gen, confirmed, position);
+    if (next.restore) setPosition(id, next.position);
+    // A confirmed read keeps a position for this thread from now on (ReadVisits), so its first-seen answer is not needed.
+    if (confirmed && uiRef.current.firstSeenAnswers?.[id] !== undefined)
+      setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
+    return confirmed;
   };
-  const row = (c: ThreadCard) => {
-    // v1 SidebarThreadRow: ProviderInstanceIcon size-3.5 opacity-60.
-    const props = { icon: <ThreadProviderIcon card={c} size={14} opacity={0.6} />, title: c.title, status: status(c), project: project(c), right: null,
-      root: btn(c.title, () => open(c.id), { "data-thread-row": c.id, "aria-current": ui.threadId === c.id ? "page" : undefined }) };
-    return ui.threadId === c.id ? <P.TlsRowSelected key={c.id} {...props} /> : <P.TlsRow key={c.id} {...props} />;
+  // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
+  // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
+  const markReadRef = useRef(markRead);
+  markReadRef.current = markRead;
+  const selectedLoaded = selected !== null;
+  useEffect(() => {
+    const id = ui.threadId;
+    if (!id) return;
+    void markReadRef.current(id);
+    return () => { void markReadRef.current(id); };
+  }, [ui.threadId, selectedLoaded]);
+  const open = (id: string) => setUi({ threadId: id });
+  const providers = useProviderEntries();
+  // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
+  const listCards = useMemo(() => {
+    const out: Record<string, ThreadCard> = {};
+    for (const c of Object.values(snap.cards)) {
+      if (c.kind === "bot" || c.archivedAt) continue;
+      const unread = isThreadUnread(c, ui.threadId, { positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
+      out[c.id] = unread === (c.unread ?? false) ? c : withUnread(c, unread);
+    }
+    return out;
+  }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
+  // Read baselines (readState.ts) are kept by the workspace in every mode: threads/useReadBaselines.ts.
+  // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
+  const command = (body: Parameters<typeof client.command>[0], what: string) => {
+    setSidebarError(null);
+    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + (r.error?.message ?? "the host did not take this.")); });
   };
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
+        {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
-      list={<P.ThreadList>
-        {priority.length > 0 && <P.TlsSection label={`Priority (${priority.length})`} />}
-        {priority.map(row)}
-        {rest.length > 0 && <P.TlsSectionThreads label="Threads" />}
-        {rest.map(row)}
-        <P.TlsSpacer />
-        {working.length > 0 && <P.TlsWorkingHeader count={working.length} root={btn(workingOpen ? "Collapse Working" : "Expand Working", () => setWorkingOpen((v) => !v), { "aria-expanded": workingOpen })} />}
-        {workingOpen && working.map((c) => (
-          <P.TlsWorkingRow key={c.id} avatar={<ProjectAvatar name={project(c)} />} title={c.title} time={duration(c.updatedAt, now().toISOString()).replace(/ \d+s$/, "")}
-            root={btn(c.title, () => open(c.id), { "data-thread-row": c.id })} />
-        ))}
-      </P.ThreadList>}
+      list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
+        <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
+          foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
+          onOpenThread={open}
+          onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
+          onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
+          onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
+          onMarkRead={markRead} />
+      </V1Boundary>}
     />
   ) : null;
   return (
@@ -107,7 +161,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
-      main={<ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={(id) => open(id)} />} />
+      main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+        <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />
+        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+      </div>} />
   );
 }
 
@@ -163,6 +220,22 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
   const [newSelection, setNewSelection] = useState<Selection>(DEFAULT_SELECTION);
+  // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
+  // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
+  const [newRuntimeMode, setNewRuntimeMode] = useState<RuntimeModeKnown>("full-access");
+  const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
+  const cardMode = card?.engine.runtimeMode;
+  useEffect(() => { if (modePending && (modePending.threadId !== card?.id || modePending.mode === cardMode)) setModePending(null); }, [modePending, card?.id, cardMode]);
+  const runtimeMode = card ? (modePending?.threadId === card.id ? modePending.mode : card.engine.runtimeMode) : newRuntimeMode;
+  const changeRuntimeMode = (mode: RuntimeModeKnown) => {
+    if (!card) { setNewRuntimeMode(mode); return; }
+    if (mode === runtimeMode) return;
+    const threadId = card.id;
+    setModePending({ threadId, mode });
+    void run({ type: "change_thread", threadId, runtimeMode: mode }).then((r) => {
+      if (!r.ok) setModePending((p) => (p?.threadId === threadId && p.mode === mode ? null : p));
+    });
+  };
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
@@ -193,7 +266,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
       setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
+    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text });
     // The person may have opened another thread while this one was being created.
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
@@ -228,7 +301,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : send;
   return (
-    <div data-thread-main="" style={{ backgroundColor: "#FFFFFF", boxSizing: "border-box", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+    <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
       {card && view ? (
@@ -258,12 +331,12 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
-        <P.ThreadComposer banner={banner} drawer={dock.drawer}
+        <V1ThreadComposer banner={banner} drawer={dock.drawer}
           input={<textarea className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
-          plus={plannedProps("attachments")} access={plannedProps("settings-accounts")} spinner={running ? <span data-spin="" style={{ display: "inline-flex" }}><P.ComposerSpinner /></span> : null}
-          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />} effort={plannedProps("runtime-picker-change")}
+          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />}
+          runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           send={dock.primary ?? sendButton} />
       </>
     </div>

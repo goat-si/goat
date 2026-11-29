@@ -376,6 +376,7 @@ impl McpHost for Host {
             child_id,
             NewThread {
                 kind: ThreadKind::Worker,
+                side_chat_of: None,
                 title,
                 bot_id: parent.bot_id.clone(),
                 parent: Some(ParentRef {
