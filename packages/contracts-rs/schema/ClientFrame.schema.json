@@ -1437,7 +1437,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.",
+      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; code `not_found` with reason `thread_not_found` for a\nmissing thread or `attachment_not_found` for a missing or gone attachment.",
       "properties": {
         "attachmentId": {
           "type": "string"

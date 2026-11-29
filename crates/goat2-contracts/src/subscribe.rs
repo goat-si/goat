@@ -464,7 +464,8 @@ pub enum ClientFrame {
         item_id: ItemId,
     },
     /// Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).
-    /// Answer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.
+    /// Answer: `command_result` with `assetUrl`; code `not_found` with reason `thread_not_found` for a
+    /// missing thread or `attachment_not_found` for a missing or gone attachment.
     #[serde(deserialize_with = "closed_create_asset_url")]
     #[schemars(extend("additionalProperties" = false))]
     CreateAssetUrl {
@@ -1795,7 +1796,8 @@ pub enum AgentSurfaceErrorCode {
 /// `command_result.error`, the v1 `AgentSurfaceError` shape.
 ///
 /// Reasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,
-/// `bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer
+/// `bot_not_found`, `attachment_not_found` (`create_asset_url`); `permission_denied` / `not_allowed`;
+/// `conflict` / `steer_refused` (a steer
 /// refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
 /// arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
 /// `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,

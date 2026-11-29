@@ -62,6 +62,53 @@ fn screen_cell_future_values_are_refused_on_append_with_field_name() {
     }
 }
 
+/// A screen_cell nested in a runless request is checked like one in item.completed, and a batch
+/// with a valid event before an invalid cell is refused whole (slice 6 review P3s).
+#[test]
+fn nested_and_batched_screen_cell_violations_are_refused_whole() {
+    use goat2_thread_store::contract::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let thread = tid("t");
+    store
+        .create_thread(Some(thread.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&thread, vec![input("i", "q"), started("r", &["i"])])
+        .unwrap();
+    let before = std::fs::read(log_path(dir.path(), "t")).unwrap();
+    let LogEvent::ItemCompleted(done) =
+        item("r", "c", cell("future", "input", "builtin", "image/png"))
+    else {
+        unreachable!()
+    };
+    let mut nested = request("q", None, RequestKind::Question);
+    if let LogEvent::RequestOpened(opened) = &mut nested {
+        opened.item = Some(Box::new(done.item.clone()));
+    }
+    let err = store.append(&thread, vec![nested]).unwrap_err();
+    assert!(
+        matches!(err, StoreError::InvalidEvent(ref s) if s.contains("item.cellStatus")),
+        "{err:?}"
+    );
+    let valid = item(
+        "r",
+        "ok",
+        cell("completed", "input", "builtin", "image/png"),
+    );
+    let invalid = item(
+        "r",
+        "bad",
+        cell("completed", "future", "builtin", "image/png"),
+    );
+    let err = store.append(&thread, vec![valid, invalid]).unwrap_err();
+    assert!(
+        matches!(err, StoreError::InvalidEvent(ref s) if s.contains("item.action")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(log_path(dir.path(), "t")).unwrap(), before);
+}
+
 /// Built in Rust, past the read-side checks: a title, a fifth image or a bad attachment id is
 /// refused on append and the log does not change (review P1s on 9c46034).
 #[test]

@@ -1952,7 +1952,7 @@ impl Store {
         let created_event = LogEvent::ThreadCreated(created.clone());
         if let Some(field) = crate::known::event(&created_event) {
             return Err(StoreError::InvalidEvent(format!(
-                "unknown persisted enum in {field}"
+                "invalid or unknown value in {field}"
             )));
         }
         // 1. creation intent
@@ -2171,7 +2171,7 @@ impl Store {
     ) -> Result<Option<String>> {
         let invalid = |msg: String| Err(StoreError::InvalidEvent(msg));
         if let Some(field) = crate::known::event(event) {
-            return invalid(format!("unknown persisted enum in {field}"));
+            return invalid(format!("invalid or unknown value in {field}"));
         }
         match event {
             // The steer send boundary: only a queued input, only into the active run.

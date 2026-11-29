@@ -6,7 +6,8 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `command_result.error`, the v1 `AgentSurfaceError` shape.
  *
  * Reasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,
- * `bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer
+ * `bot_not_found`, `attachment_not_found` (`create_asset_url`); `permission_denied` / `not_allowed`;
+ * `conflict` / `steer_refused` (a steer
  * refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
  * arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
  * `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
