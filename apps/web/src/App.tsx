@@ -18,11 +18,11 @@ import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
-import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
+import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
+import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, RailAccountMenu, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { FleetMode } from "./fleet/FleetMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
@@ -187,7 +187,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         <P.RailRoutines button={plannedProps("routines")} />
         <P.RailMachines button={btn("Fleet", () => setUi({ mode: "fleet" }), { "data-active": ui.mode === "fleet", title: "Fleet", ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}) })} />
       </>}
-      bottom={<><P.RailSearch button={plannedProps("search")} /><P.RailSettings button={btn("Settings", () => setUi({ mode: "settings" }), { "data-active": ui.mode === "settings", title: "Settings" })} /></>}
+      bottom={<><P.RailSearch button={plannedProps("search")} /><RailAccountMenu sections={LIVE_SETTINGS_SECTIONS} active={ui.mode === "settings"}
+        build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
+        onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })} /></>}
     />
   );
 
@@ -333,6 +335,9 @@ function BotSidebar({ rows, ui, setUi, onNewBot }: { rows: BotRowData[]; ui: Ret
     </P.Sidebar>
   );
 }
+
+/** The rail avatar menu's Settings sections: every live one, in the Settings nav order. */
+const LIVE_SETTINGS_SECTIONS = SETTINGS_GROUPS.flatMap((group) => group.sections).filter((section) => section.live);
 
 function RailSearchPopover({ rows, railBots, onAdd, onClose }: { rows: BotRowData[]; railBots: string[]; onAdd: (id: string) => void; onClose: () => void }) {
   const [q, setQ] = useState("");

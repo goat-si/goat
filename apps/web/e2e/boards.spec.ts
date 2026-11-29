@@ -1338,7 +1338,8 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   await page.getByRole("menuitem", { name: /^Archive/ }).click();
   await expect.poll(() => received(page, "archive_thread")).toEqual([expect.objectContaining({ threadId: "t-copy", archived: true })]);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Account and settings" }).click();
+  await page.getByRole("menuitem", { name: "General", exact: true }).click();
   await page.locator("[data-settings-nav]").getByRole("button", { name: "Archived threads" }).click();
   const archived = page.locator('[data-archived-thread="t-copy"]');
   await expect(archived).toContainText("Update onboarding copy");
@@ -1521,4 +1522,39 @@ test("an answer's single newlines render as line breaks, in the thread view and 
   await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
     item: item("t-reviewer", "run-r9", "it-bot-lines", T0, { type: "assistant_message", messageId: "m-bot-lines", text: "one\ntwo\nthree", streaming: false }) });
   await expect(page.locator("[data-bot-markdown] p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
+});
+
+test("the rail's account avatar replaces the settings gear: its menu opens each live Settings section and shows the build (owner 2026-11-30)", async ({ page }) => {
+  await open(page, "2R-1");
+  const avatar = page.getByRole("button", { name: "Account and settings" });
+  await expect(avatar).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
+  await avatar.click();
+  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeVisible();
+  const items = await page.getByRole("menuitem").allTextContents();
+  expect(items).toEqual(["General", "Notifications", "Providers", "Bots", "Machines", "Archived threads", "Demo"]);
+  await expect(page.getByRole("menuitem", { name: "Demo" })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Notifications", exact: true }).click();
+  await expect(page.locator('[data-settings-page="notifications"]')).toBeVisible();
+  await expect(avatar).toHaveAttribute("aria-current", "page");
+  // Every section opens its own page: the Settings nav marks it current.
+  for (const label of ["General", "Notifications", "Providers", "Bots", "Machines", "Archived threads"]) {
+    await avatar.click();
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
+    await expect(page.locator("[data-settings-nav]").getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
+  }
+  // Keyboard: Enter opens the menu, arrows move, Escape closes it and focus goes back to the avatar; Enter on an item opens it.
+  await avatar.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(avatar).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "Notifications", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications", exact: true })).toHaveAttribute("aria-current", "page");
 });

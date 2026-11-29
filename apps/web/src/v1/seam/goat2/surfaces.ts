@@ -18,6 +18,7 @@ import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx"
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
+import { RailAccountMenu as AccountMenu } from "./RailAccountMenu.tsx";
 import { ThreadHeaderBreadcrumb as HeaderBreadcrumb } from "./ThreadHeaderBreadcrumb.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
 import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
@@ -40,6 +41,7 @@ export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
 export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
 export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
+export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
 export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
