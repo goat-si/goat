@@ -3000,19 +3000,18 @@ mod tests {
         assert!(frames > 1, "sent in pieces");
     }
 
-    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails.
+    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails, and so does
+    // one to a session a person closed (v1 closeSession deletes it, Manager.ts:1912; S13 follow-up 1: the host
+    // removes a closed terminal from the core).
     #[tokio::test]
     async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
         let (core, _dir, url) = terminal_setup().await;
         let mut ws = connect(&url).await;
         let id = open_and_watch(&mut ws).await;
-        write(
-            &mut ws,
-            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
-        )
-        .await;
+        core.finish(&id, "exited", Some(0));
+        core.close_streams(&id, json!({"reason": "exited", "exit_code": 0}));
         let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
-        assert_eq!(exited["reason"], "killed");
+        assert_eq!(exited["reason"], "exited");
         for frame in [
             json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
             json!({"type":"terminal_resize","terminalId":id,"cols":100,"rows":30}),
@@ -3024,6 +3023,24 @@ mod tests {
         let err = read_until(&mut ws, |f| f["type"] == "error").await;
         assert_eq!(err["code"], "terminal_error");
         assert_eq!(err["message"], "t999: terminal t999 is not attached");
+
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let closed = read_until(&mut ws, |f| f["reqId"] == "c1").await;
+        assert_eq!(closed["ok"], true, "{closed}");
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+        )
+        .await;
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(
+            err["message"],
+            format!("{id}: terminal {id} is not attached")
+        );
         assert!(
             !core
                 .log()

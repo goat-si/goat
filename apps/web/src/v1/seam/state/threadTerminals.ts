@@ -8,7 +8,8 @@
 // A host list that was in flight while this client opened or closed a terminal is applied with those changes on top
 // (an open the list may predate is added, a close it may predate is removed), so no list result is dropped.
 // The host lists every terminal of the thread, finished ones too (crates/goat2-host/src/terminal/service.rs terminal.list
-// all: true; terminal_close kills the program and the record stays, live: false). So: a terminal this client closed is
+// all: true; terminal_close kills the program and removes the record, while a terminal that finished on its own stays
+// listed, live: false, until a person closes it). So: a terminal this client closed is
 // dropped from every later list too, the drawer adopts only live terminals it does not already hold
 // (adoptDrawerTerminalIds), and a finished terminal keeps its host watch only while a place holds it (keep): a shell that
 // exited on its own in the drawer layout or a tab stays readable there, as in v1.
