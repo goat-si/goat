@@ -117,6 +117,14 @@ def resolve_local(base, spec):
         if cand + ext in FILES: return cand + ext
     return None
 
+def resolve_seam(base, spec):
+    """An owner-approved adaptation may import a GOAT 2 seam module that has no v1 file at the mirrored path.
+    It resolves as a bridge, so the generated re-export carries it like any other."""
+    cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
+    for ext in [".ts", ".tsx"]:
+        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, mirror(cand + ext))): return cand + ext
+    return None
+
 # Side-effect imports (import "x";) count too: TypeScript does not resolve them, so only this scan catches a missing one.
 IMPORT_RE = re.compile(r"""(?:^|\n)\s*(?:import|export)\s[^;=]*?from\s*["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|@import\s+["']([^"']+)["']|(?:^|
 )\s*import\s*["']([^"']+)["']""", re.S)
@@ -189,6 +197,7 @@ def main(check):
             spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
             if spec.startswith("~/") or spec.startswith("."):
                 tgt = resolve_local(f, spec) if not spec.endswith(".css") else os.path.normpath(os.path.join(os.path.dirname(f), spec))
+                if tgt is None and f in ADAPTED: tgt = resolve_seam(f, spec)
                 if tgt is None: problems.append(f"unresolved {spec} in {f}"); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
                 if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)

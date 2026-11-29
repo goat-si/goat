@@ -21,6 +21,7 @@ import {
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
 } from "./surface";
+import { orderTerminalInput } from "../../state/terminalInputOrder";
 
 vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
   default: (await import("./vendor/ghostty-vt.wasm?inline")).default,
@@ -163,6 +164,14 @@ describe("GhosttyTerminalSurface visibility", () => {
         clearInterval,
         matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
       }),
+    );
+    // Paste chunks yield through a message task; deliver it on the fake clock.
+    vi.stubGlobal(
+      "MessageChannel",
+      class {
+        readonly port1 = { onmessage: null as (() => void) | null, close() {} };
+        readonly port2 = { postMessage: () => setTimeout(() => this.port1.onmessage?.(), 0) };
+      },
     );
     vi.stubGlobal(
       "ResizeObserver",
@@ -519,6 +528,60 @@ describe("GhosttyTerminalSurface visibility", () => {
       "z",
       bracketed ? "next\r" : "\x1b[200~next\n\x1b[201~",
     ]);
+  });
+
+  it("orders a shortcut the drawer writes from beforeKey behind a large paste", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({
+      beforeKey: (event) => {
+        if (event.key !== "l" || !event.ctrlKey) return true;
+        // ThreadTerminalDrawer writes Ctrl+L through the terminal write command, which uses this order.
+        void orderTerminalInput(() => harness.onData(""));
+        return false;
+      },
+    });
+    const text = "x".repeat(256 * 1024);
+
+    paste(surface, text);
+    key(surface, "l", "KeyL", { ctrlKey: true });
+    key(surface, "z", "KeyZ");
+    expect(harness.onData).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(harness.onData.mock.calls.flat()).toEqual([text, "", "z"]);
+
+    // With nothing pending, the shortcut is written synchronously, as in v1.
+    key(surface, "l", "KeyL", { ctrlKey: true });
+    expect(harness.onData).toHaveBeenLastCalledWith("");
+  });
+
+  it("sizes paste chunks by UTF-8 bytes", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    const encode = vi.spyOn(GhosttyTerminalCore.prototype, "encodePaste");
+    const text = "한".repeat(64 * 1024);
+
+    paste(surface, text);
+    await vi.advanceTimersByTimeAsync(20);
+    const chunks = encode.mock.calls.map(([chunk]) => chunk);
+    expect(chunks.join("")).toBe(text);
+    expect(Math.max(...chunks.map((chunk) => new TextEncoder().encode(chunk).length))).toBeLessThanOrEqual(128 * 1024);
+    expect(harness.onData.mock.calls.flat()).toEqual([text]);
+  });
+
+  it("reports a failed queued write as an uncaught error", async () => {
+    const harness = createHarness();
+    const report = vi.fn();
+    vi.stubGlobal("reportError", report);
+    const surface = await harness.create({ beforeKey: () => true });
+    const failure = new Error("write failed");
+    harness.onData.mockImplementation((data) => {
+      if (data === "z") throw failure;
+    });
+
+    paste(surface, "x".repeat(256 * 1024));
+    key(surface, "z", "KeyZ");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(report).toHaveBeenCalledWith(failure);
   });
 
   it("cancels an in-progress paste and subsequent input on dispose", async () => {

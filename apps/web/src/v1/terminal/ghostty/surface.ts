@@ -33,14 +33,21 @@ import { observeResize } from "../../lib/observeResize";
 import { t } from "gt-react";
 import { DEFAULT_LOCALE } from "../../i18n/locales";
 import { getI18nSnapshot, subscribeI18n } from "../../i18n/runtime";
+import { withTerminalInputOrder } from "../../state/terminalInputOrder";
 
 const CONTENT_PADDING = 4;
 const MIN_SCROLLBAR_THUMB_HEIGHT = 18;
 const CURSOR_BLINK_INTERVAL_MS = 500;
 const TERMINAL_LINK_HOVER_DELAY_MS = 250;
-const PASTE_CHUNK_CODE_UNITS = 128 * 1024;
+const PASTE_CHUNK_BYTES = 128 * 1024;
+const pasteChunkEncoder = new TextEncoder();
+let pasteChunkBuffer: Uint8Array | null = null;
 const PASTE_START_LENGTH = "\x1b[200~".length;
 const PASTE_END_LENGTH = "\x1b[201~".length;
+/** v1 wrote input synchronously, so a failure surfaced as an uncaught error from the event. */
+function reportInputFailure(sent: Promise<void> | void): void {
+  void sent?.catch((error: unknown) => reportError(error));
+}
 /** End an unterminated synchronized update instead of freezing the last frame. */
 const SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS = 500;
 export interface GhosttyTerminalFont {
@@ -762,10 +769,23 @@ export class GhosttyTerminalSurface {
     return this.sendPaste(text, true);
   }
 
+  /** UTF-16 code units from start whose UTF-8 encoding fits one paste chunk, keeping surrogate pairs whole. */
+  private static pasteChunkEnd(text: string, start: number): number {
+    pasteChunkBuffer ??= new Uint8Array(PASTE_CHUNK_BYTES);
+    const { read } = pasteChunkEncoder.encodeInto(
+      text.slice(start, start + PASTE_CHUNK_BYTES),
+      pasteChunkBuffer,
+    );
+    let end = start + Math.max(read, 1);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && end - start > 1 && last >= 0xd800 && last <= 0xdbff) end--;
+    return end;
+  }
+
   private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
-    if (text.length <= PASTE_CHUNK_CODE_UNITS) {
+    if (text.length <= PASTE_CHUNK_BYTES && GhosttyTerminalSurface.pasteChunkEnd(text, 0) === text.length) {
       const encoded = this.core.encodePaste(text);
-      if (!skipEmpty || encoded.length > 0) return this.sendInput(encoded);
+      if (!skipEmpty || encoded.length > 0) return this.orderInput(() => this.options.onData(encoded));
       return;
     }
     // Freeze the mode at acceptance, even if PTY output changes it between chunks.
@@ -774,25 +794,12 @@ export class GhosttyTerminalSurface {
       const chunks: string[] = [];
       for (let start = 0; start < text.length;) {
         // Start in a new task and give the browser another input and paint opportunity
-        // between chunks. Timers also allow the paste to finish in a background tab.
-        await new Promise<void>((resolve) => {
-          const timer = window.setTimeout(resolve, 0);
-          this.cancelPasteYield = () => {
-            window.clearTimeout(timer);
-            resolve();
-          };
-        });
-        this.cancelPasteYield = null;
+        // between chunks. Message tasks, unlike timers, are not throttled in a hidden tab.
+        await this.yieldPasteChunk();
         if (this.disposed) return;
 
-        let end = Math.min(start + PASTE_CHUNK_CODE_UNITS, text.length);
-        const last = text.charCodeAt(end - 1);
-        if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+        const end = GhosttyTerminalSurface.pasteChunkEnd(text, start);
         const encoded = this.core.encodePaste(text.slice(start, end), bracketed);
-        if (encoded.length === 0) {
-          if (!skipEmpty) this.options.onData("");
-          return;
-        }
         // Keep libghostty's byte transformations and the single outer bracket pair.
         chunks.push(
           bracketed
@@ -806,13 +813,33 @@ export class GhosttyTerminalSurface {
       }
       // Hand off one complete paste to the existing transport queue. Disposing
       // during encoding cannot leave the PTY with a partial bracketed paste.
-      this.options.onData(chunks.join(""));
+      const encoded = chunks.join("");
+      if (!skipEmpty || encoded.length > 0) this.options.onData(encoded);
     });
   }
 
-  private sendInput(data: string): Promise<void> | void {
-    if (this.pendingInput === null) this.options.onData(data);
-    else return this.queueInput(() => this.options.onData(data));
+  private yieldPasteChunk(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      const done = () => {
+        channel.port1.onmessage = null;
+        channel.port1.close();
+        this.cancelPasteYield = null;
+        resolve();
+      };
+      channel.port1.onmessage = done;
+      this.cancelPasteYield = done;
+      channel.port2.postMessage(null);
+    });
+  }
+
+  // While a paste is encoding, input waits behind it. A synchronous v1 encode left
+  // the same order, and a synchronous failure still reaches the event's caller.
+  private readonly orderInput = (send: () => void | Promise<void>): Promise<void> | void =>
+    this.pendingInput === null ? send() : this.queueInput(send);
+
+  private sendInput(data: string): void {
+    reportInputFailure(this.orderInput(() => this.options.onData(data)));
   }
 
   private queueInput(send: () => void | Promise<void>): Promise<void> {
@@ -939,7 +966,13 @@ export class GhosttyTerminalSurface {
   private readonly onKeyDown = (event: KeyboardEvent) => {
     // A consumed repeat still owes the original encoded press a release.
     if (!event.repeat) this.encodedKeyCodes.delete(event.code);
-    if (isTerminalAltGraphText(event) || !this.options.beforeKey(event)) return;
+    // The drawer writes some shortcuts itself from beforeKey; they keep their place behind a pending paste.
+    if (
+      isTerminalAltGraphText(event) ||
+      !withTerminalInputOrder(this.orderInput, () => this.options.beforeKey(event))
+    ) {
+      return;
+    }
     // IME candidates belong to the textarea, even if the key also resembles
     // a local shortcut. Safari signals the initial composition with code 229.
     if (isTerminalCompositionKey(event, this.composing)) {
@@ -1164,7 +1197,7 @@ export class GhosttyTerminalSurface {
     // The native paste won the race with actual text; a pending clipboard read
     // must not double. An empty native paste leaves the read as the only path.
     this.pasteShortcutToken += 1;
-    void this.sendPaste(data);
+    reportInputFailure(this.sendPaste(data));
   };
 
   private readonly onCompositionStart = () => {

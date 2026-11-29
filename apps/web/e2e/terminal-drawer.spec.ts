@@ -164,3 +164,40 @@ test("the drawer follows a replacement shell on its existing subscription until 
   expect(await countFrames(page, "subscribe_terminal")).toBe(1);
   expect(await countFrames(page, "terminal_close")).toBe(1);
 });
+
+test("a drawer shortcut pressed during a large paste reaches the shell after the paste", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+  const terminalInput = page.locator(drawer).locator(input);
+  await terminalInput.focus();
+  const size = 1024 * 1024;
+  const data = await terminalInput.evaluate((element, size) => new Promise<string>((resolve, reject) => {
+    const terminals = (window as TerminalTestWindow).__goat2Fake!.terminals;
+    const handleInput = terminals.input;
+    let data = "";
+    const deadline = setTimeout(() => reject(new Error(`no key after ${data.length} units`)), 15_000);
+    terminals.input = function (message) {
+      handleInput.call(this, message);
+      if (message.type !== "terminal_input") return;
+      data += message.data;
+      if (message.data === "z") {
+        clearTimeout(deadline);
+        terminals.input = handleInput;
+        resolve(data);
+      }
+    };
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "x".repeat(size));
+    element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+    // The clear shortcut (Ctrl+L) is written by the drawer, outside the surface's own input path.
+    setTimeout(() => {
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "l", code: "KeyL", ctrlKey: true, bubbles: true, cancelable: true }));
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", bubbles: true, cancelable: true }));
+    }, 5);
+  }), size);
+  expect(data.split("x").length - 1).toBe(size);
+  expect(data.lastIndexOf("x")).toBeLessThan(data.indexOf("\f"));
+  expect(data.indexOf("\f")).toBeLessThan(data.indexOf("z"));
+});

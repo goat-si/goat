@@ -2,8 +2,8 @@
 dir:apps/web/src/terminal/ghostty
 # P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md).
 adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
-adapted:apps/web/src/terminal/ghostty/surface.ts fa73f4afbddaea5554164c7bbccdcd6ea1a3acee9b9db9964adb5391ab1fe1b4
-adapted:apps/web/src/terminal/ghostty/surface.test.ts 59d03bed5f02c3a8ea0bee1cde82019fe448e31e461ac3bc930719662ec48d6b
+adapted:apps/web/src/terminal/ghostty/surface.ts 2f2671eed764be18c6da5f0f977e5b9c5808366c3281cc89ad5adc76e8b20337
+adapted:apps/web/src/terminal/ghostty/surface.test.ts aa7e90bed5f4d428a909b00ad22097920d5945f29bcf8ae9279c0559f0678a1d
 apps/web/src/terminal/ghostty/core.test.ts
 apps/web/src/terminal/ghostty/keyCodes.test.ts
 apps/web/src/terminal/ghostty/renderer.test.ts
