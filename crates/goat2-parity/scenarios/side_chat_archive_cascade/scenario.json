@@ -1,0 +1,368 @@
+{
+  "v": 1,
+  "name": "side_chat_archive_cascade",
+  "summary": "Archiving a main thread archives its live side chats first with one stamp; a side chat archived on its own keeps its stamp; unarchive releases only the cascade's side chats; a repeated archive changes nothing",
+  "spec": [
+    "docs/parity/side-chat.md#r16-archive-touches-one-thread"
+  ],
+  "v1Refs": [
+    "apps/server/src/orchestration-v2/Orchestrator.ts:2690",
+    "apps/server/src/orchestration-v2/Orchestrator.ts:3050",
+    "apps/server/src/orchestration-v2/Orchestrator.ts:3607",
+    "apps/server/src/orchestration-v2/Orchestrator.ts:2702"
+  ],
+  "streams": {},
+  "threads": {
+    "main": {
+      "kind": "user"
+    },
+    "side1": {
+      "kind": "user"
+    },
+    "side2": {
+      "kind": "user"
+    }
+  },
+  "steps": [
+    {
+      "do": "start",
+      "id": "start_main",
+      "thread": "main",
+      "kind": "user",
+      "model": "gpt-6-luna",
+      "runtimeMode": "auto-accept-edits"
+    },
+    {
+      "do": "start",
+      "id": "start_side1",
+      "thread": "side1",
+      "kind": "user",
+      "sideChatOf": "main"
+    },
+    {
+      "do": "start",
+      "id": "start_side2",
+      "thread": "side2",
+      "kind": "user",
+      "sideChatOf": "main"
+    },
+    {
+      "do": "archive",
+      "id": "archive_side2",
+      "thread": "side2",
+      "archived": true
+    },
+    {
+      "do": "archive",
+      "id": "archive_main",
+      "thread": "main",
+      "archived": true
+    },
+    {
+      "do": "archive",
+      "id": "unarchive_main",
+      "thread": "main",
+      "archived": false
+    },
+    {
+      "do": "archive",
+      "id": "archive_main_again",
+      "thread": "main",
+      "archived": true
+    },
+    {
+      "do": "archive",
+      "id": "reopen_side1",
+      "thread": "side1",
+      "archived": false
+    },
+    {
+      "do": "archive",
+      "id": "archive_main_repeat",
+      "thread": "main",
+      "archived": true
+    }
+  ],
+  "expect": {
+    "complete": false,
+    "exhaustive": [
+      "thread.archived"
+    ],
+    "threads": {
+      "main": [
+        {
+          "id": "v1",
+          "kind": "thread.archived",
+          "thread": "main",
+          "archived": true,
+          "stamp": "a2"
+        },
+        {
+          "id": "v2",
+          "kind": "thread.archived",
+          "thread": "main",
+          "archived": false
+        },
+        {
+          "id": "v3",
+          "kind": "thread.archived",
+          "thread": "main",
+          "archived": true,
+          "stamp": "a3"
+        }
+      ],
+      "side2": [
+        {
+          "id": "v4",
+          "kind": "thread.archived",
+          "thread": "side2",
+          "archived": true,
+          "stamp": "a1"
+        }
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "supported",
+      "expect": {
+        "complete": true,
+        "exhaustive": [
+          "input.accepted",
+          "run.started",
+          "run.finished",
+          "thread.created",
+          "thread.archived",
+          "command.refused",
+          "request.opened",
+          "needs.count"
+        ],
+        "threads": {
+          "main": [
+            {
+              "id": "v1",
+              "kind": "thread.created",
+              "thread": "main",
+              "threadKind": "user",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v2",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a2"
+            },
+            {
+              "id": "v3",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": false
+            },
+            {
+              "id": "v4",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a3"
+            },
+            {
+              "id": "v5",
+              "kind": "command.refused",
+              "thread": "main",
+              "command": "archive_main_repeat",
+              "code": "already_archived"
+            }
+          ],
+          "side1": [
+            {
+              "id": "v6",
+              "kind": "thread.created",
+              "thread": "side1",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v7",
+              "kind": "command.refused",
+              "thread": "side1",
+              "command": "reopen_side1",
+              "code": "not_archived"
+            }
+          ],
+          "side2": [
+            {
+              "id": "v8",
+              "kind": "thread.created",
+              "thread": "side2",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v9",
+              "kind": "thread.archived",
+              "thread": "side2",
+              "archived": true,
+              "stamp": "a1"
+            }
+          ]
+        },
+        "happensBefore": [
+          [
+            "v9",
+            "v2"
+          ],
+          [
+            "v4",
+            "v7"
+          ],
+          [
+            "v7",
+            "v5"
+          ]
+        ]
+      },
+      "decision": "Observed on v1 916b5ccc through the v1 thread runner (v1-runner/ParityThreadScenarios.integration.test.ts, the server's client command path ThreadMessageIntake.dispatchCommand): archive touches only its target (Orchestrator.ts:3538-3541). side2 archived on its own keeps its stamp; archiving main never archives side1, so unarchiving main releases nothing else and reopening side1 is refused (\"Thread ... is not archived.\", Orchestrator.ts:2702-2708); archiving the archived main again is refused (\"Thread ... is already archived.\", Orchestrator.ts:2690-2696). v1 refusals carry no stable reason code (both are OrchestratorDispatchError with a message); the v1 runner codes these two messages already_archived and not_archived (v1-runner/traceFromV1Threads.ts v1RefusalCode). GOAT 2 cascades archive and unarchive to side chats and treats a repeat archive as a success that writes nothing (goat2 decision)."
+    },
+    "goat2": {
+      "status": "supported",
+      "expect": {
+        "complete": true,
+        "exhaustive": [
+          "input.accepted",
+          "run.started",
+          "run.finished",
+          "thread.created",
+          "thread.archived",
+          "command.refused",
+          "request.opened",
+          "needs.count"
+        ],
+        "threads": {
+          "main": [
+            {
+              "id": "c1",
+              "kind": "thread.created",
+              "thread": "main",
+              "threadKind": "user",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "c2",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a2"
+            },
+            {
+              "id": "c3",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": false
+            },
+            {
+              "id": "c4",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a3"
+            }
+          ],
+          "side1": [
+            {
+              "id": "c5",
+              "kind": "thread.created",
+              "thread": "side1",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "c6",
+              "kind": "thread.archived",
+              "thread": "side1",
+              "archived": true,
+              "stamp": "a2"
+            },
+            {
+              "id": "c7",
+              "kind": "thread.archived",
+              "thread": "side1",
+              "archived": false
+            },
+            {
+              "id": "c8",
+              "kind": "thread.archived",
+              "thread": "side1",
+              "archived": true,
+              "stamp": "a3"
+            },
+            {
+              "id": "c9",
+              "kind": "thread.archived",
+              "thread": "side1",
+              "archived": false
+            }
+          ],
+          "side2": [
+            {
+              "id": "c10",
+              "kind": "thread.created",
+              "thread": "side2",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "c11",
+              "kind": "thread.archived",
+              "thread": "side2",
+              "archived": true,
+              "stamp": "a1"
+            }
+          ]
+        },
+        "happensBefore": [
+          [
+            "c6",
+            "c2"
+          ],
+          [
+            "c7",
+            "c3"
+          ],
+          [
+            "c8",
+            "c4"
+          ],
+          [
+            "c4",
+            "c9"
+          ]
+        ]
+      },
+      "decision": "Deliberate difference (goat2-design prd-src/part3/side-chat.md:90; docs/parity/side-chat.md R16): archiving a main thread archives its live side chats first, all with the main thread's one stamp; a side chat archived on its own keeps its own stamp and is left alone; unarchiving releases only side chats carrying the main thread's stamp, before the main thread; a side chat reopened by hand stays open when the main thread is archived again (a repeat archive is an idempotent success that writes nothing, where v1 refuses it). Partial-failure retry needs a store fault and stays a host test (crates/goat2-host/tests/core_behaviour/side_chat.rs)."
+    }
+  }
+}

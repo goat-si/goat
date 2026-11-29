@@ -89,13 +89,46 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
-- Commit on `goat2_<lane>` and push it. When green locally, merge into `goat2` **locally**, one merger at a time:
+- **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
+  worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
+  `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
+  1. **squash-merges**: one commit `goat2_<lane>: <what> (squash of goat2_<lane>@<sha>)` on top of origin/goat2
+     (no merge commits; a branch that does not merge cleanly stops: merge origin/goat2 into it, fix, push, rerun);
+  2. runs **all gates with no lock held** in your own worktree (fmt, clippy, `cargo test --workspace`,
+     `pnpm -r typecheck`, conflict markers), so every machine gates in parallel;
+  3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
+     the new commits share **no path** with yours, no shared manifest/lockfile on both sides
+     (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, `rust-toolchain.toml`) and not
+     `crates/goat2-contracts/` on both sides, it cherry-picks onto the new goat2 and pushes **without re-gating**,
+     then runs a post-push compile check (`cargo check --workspace --all-targets`, `pnpm -r typecheck`). Otherwise it
+     re-gates on the new goat2 (outside the lock) and retries, up to 4 rounds;
+  4. replants your lane branch on the new goat2 (squash leaves your old commits behind; newer local commits are
+     rebased) and pushes it with a lease.
+  **POST-PUSH CHECK RED (exit 2) = your merge broke goat2: fixing it forward is your top priority, tell the owner.**
+  Exit 1 = nothing pushed (gate failed, conflict, or 4 rounds lost): fix or rerun. The lane branch is yours to
+  rewrite (`--force-with-lease`); `goat2` itself is never forced. The block below is the manual fallback only.
+- Manual fallback (only if the script cannot run): commit on `goat2_<lane>` and push it. When green locally, merge
+  into `goat2` **locally**, one merger at a time:
   ```sh
   scripts/disk-preflight.sh || exit 1    # AGENTS.md: refuse below 40 GB free (before the lock, never under it)
-  L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$"
+  L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$ $(hostname -s)"
   until mkdir "$L" 2>/dev/null; do sleep 5; done; echo "$ME" > "$L/owner"
-  release() { if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi; }   # only ever remove YOUR lock; never fails
   cd ~/Developer/goat2
+  # Cross-machine lock (owner 2026-11-29): one ref on GitHub, taken atomically, so merges on different Macs/Linux
+  # never race each other's push. The lock value is a unique commit (same tree as origin/goat2) naming the owner.
+  RL=refs/locks/goat2-merge
+  git fetch -q origin goat2
+  RLV=$(git commit-tree "$(git rev-parse 'origin/goat2^{tree}')" -m "goat2-merge-lock owner=$ME at=$(date +%s)")
+  until git push -q --force-with-lease="$RL:" origin "$RLV:$RL" 2>/dev/null; do
+    # stale lock (holder died): steal only if it is older than 60 minutes, and only with a lease on its exact value
+    OLD=$(git ls-remote origin "$RL" | cut -f1)
+    if [ -n "$OLD" ] && git fetch -q origin "$RL" 2>/dev/null \
+       && [ $(( $(date +%s) - $(git log -1 --format=%ct FETCH_HEAD) )) -gt 3600 ]; then
+      git push -q --force-with-lease="$RL:$OLD" origin "$RLV:$RL" 2>/dev/null && break
+    fi
+    sleep 15
+  done
+  release() { git push -q --force-with-lease="$RL:$RLV" origin ":$RL" 2>/dev/null; if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi; }   # releases only YOUR locks (remote: lease on your value); never fails
   cleanup() { set +e; trap - ERR; git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }   # set +e: every step runs even if one fails
   set -o pipefail                        # never pipe a gate into rg/tail without it
   set -e                                 # stop at the first failing gate (with the trap below)
@@ -109,8 +142,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   cargo test --workspace
   pnpm -r typecheck                      # the TS side must stay green too
   if git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'; then cleanup; exit 1; fi   # no conflict markers (diff3 too); `! cmd` never fires ERR
-  git push origin goat2                  # plain push, NEVER force: a rejection means another lane (maybe on
-                                         # another machine) merged first -> cleanup, then redo merge + gates
+  git push origin goat2                  # plain push, NEVER force. With the cross-machine lock a rejection should not
+                                         # happen; if it does (someone pushed without the lock), cleanup and redo.
 
   # Push rejected? If the only new origin commits are docs-only (every changed path under docs/, structure/,
   # or a *.md / AGENTS.md file: `git diff --name-only HEAD~1..origin/goat2` after fetch shows nothing else), redo the
@@ -118,6 +151,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   # Any code change on origin -> cleanup and rerun everything. (owner 2026-11-29)
   trap - ERR; release
   ```
+- **Both OSes before merging (owner rule 2026-11-29 ~21:30 KST):** a lane on Linux (lidge) runs its changed crates'
+  tests on a Mac too (`ssh mac-studio`, scratch worktree of its branch under GOAT's managed worktrees), and a lane on a
+  Mac that touches OS-facing code (file watching, sockets, processes, paths) runs them on lidge. P3-F's file watcher
+  passed on Linux and turned goat2 red on every Mac (FSEvents), blocking all Mac gates and the Dev build.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
   `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
@@ -128,6 +165,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - **History restarted 2026-11-29**: public `goat2` began again as one clean commit (`3971402`); the old history and
   every old `goat2*` branch are in the private `goat-si/goat2-archive`. Never push a branch containing old-history
   commits to `goat-si/goat` (move work with `~/Developer/goat2-reset/rebase-lane.sh e7a5c79ecf5d6c14f4e7b19b3ad09bfe8dface31`).
+- **Stale-lock test (owner 2026-11-29):** a dead PID in a lock's `owner` file proves nothing (agent shells exit after
+  every command while the review keeps running). A review lock is stale only if `lsof +D ~/Developer/goat2_review`
+  shows no process AND its `owner` file is older than 30 minutes; write `<lane> <thread id> <date +%s>` into it.
 - The lock is a directory with an `owner` file. **Never `rmdir`/`rm` a lock you did not create** (a failed `mkdir`
   means someone else holds it). Builds never run in `~/Developer/goat2`; lane G builds in its own detached worktree.
 - Never leave an unpushed merge in `~/Developer/goat2` when you release the lock (a later lane would push it

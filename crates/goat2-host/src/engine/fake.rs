@@ -121,6 +121,11 @@ struct Shared {
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
     probe_targets: Vec<crate::engine::ProviderTarget>,
+    /// Per-instance probe results ([FakeEngine::set_probe_for]); others use `probe`.
+    probe_for: std::collections::HashMap<
+        String,
+        Result<goat2_contracts::ProviderProbeResult, EngineError>,
+    >,
     start_targets: Vec<Option<crate::engine::ProviderTarget>>,
     /// Provider sign-in/install: `None` = Unsupported (the trait defaults).
     setup: Option<goat2_contracts::ProviderSetup>,
@@ -220,6 +225,19 @@ impl FakeEngine {
     /// What the next probes answer.
     pub fn set_probe(&self, probe: Result<goat2_contracts::ProviderProbeResult, EngineError>) {
         self.shared.lock().expect("fake").probe = Some(probe);
+    }
+
+    /// What probing one provider instance answers (two instances listing different models).
+    pub fn set_probe_for(
+        &self,
+        instance_id: &str,
+        probe: Result<goat2_contracts::ProviderProbeResult, EngineError>,
+    ) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .probe_for
+            .insert(instance_id.to_owned(), probe);
     }
 
     /// Make every probe take `delay`.
@@ -473,12 +491,22 @@ impl EngineFactory for FakeEngine {
         &self,
         target: &crate::engine::ProviderTarget,
     ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
-        self.shared
-            .lock()
-            .expect("fake")
-            .probe_targets
-            .push(target.clone());
-        self.probe().await
+        let own = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.probe_targets.push(target.clone());
+            shared
+                .probe_for
+                .get(&target.instance_id.to_string())
+                .cloned()
+                .map(|probe| (probe, shared.probe_delay))
+        };
+        match own {
+            Some((probe, delay)) => {
+                tokio::time::sleep(delay).await;
+                probe
+            }
+            None => self.probe().await,
+        }
     }
 
     fn setup(&self) -> goat2_contracts::ProviderSetup {

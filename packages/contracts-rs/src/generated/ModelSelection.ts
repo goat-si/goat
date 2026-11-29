@@ -5,4 +5,4 @@ import type { ProviderOptionSelection } from "./ProviderOptionSelection.ts";
 /**
  * v1 `ModelSelection`: provider instance, model and model options.
  */
-export type ModelSelection = { instanceId: ProviderInstanceId, model: string, options?: Array<ProviderOptionSelection>, };
+export type ModelSelection = { instanceId: ProviderInstanceId, model: string, options?: Array<ProviderOptionSelection> | null, };

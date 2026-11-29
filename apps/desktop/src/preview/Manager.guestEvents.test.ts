@@ -1,0 +1,232 @@
+// Ports of the slice-1 cases of GOAT v1 apps/desktop/src/preview/Manager.guestEvents.test.ts @ 916b5ccc1b2 on
+// node:test. v1's load-failure cases read the server relay's lines; here they read the published navStatus (no
+// relay in GOAT 2 yet), which is what the browser tab shows.
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type { PreviewNavStatus } from "./Manager.ts";
+import { calls, flush, makeListenedWebContents, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
+
+describe("PreviewManager guest events", () => {
+  // v1 :237.
+  it("keeps mouse back and forward buttons inside the preview tab", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const preview = makeListenedWebContents();
+    const goBack = mock.fn();
+    const goForward = mock.fn();
+    const send = mock.fn();
+    let canGoBack = false;
+    Object.assign(preview.webContents, {
+      navigationHistory: { canGoBack: () => canGoBack, canGoForward: () => true, goBack, goForward },
+      getZoomFactor: () => 2,
+      send,
+    });
+    setFromId(() => preview.webContents);
+    await manager.createTab("tab_mouse_navigation");
+    await manager.registerWebview("tab_mouse_navigation", 42);
+
+    // Electron reports thumb buttons as "back"/"forward" for every frame of the guest, iframes included.
+    const beforeMouse = preview.listeners.get("before-mouse-event");
+    assert.ok(beforeMouse, "guest has no before-mouse-event listener");
+    const press = (type: "mouseDown" | "mouseUp", button: string) => {
+      const preventDefault = mock.fn();
+      beforeMouse({ preventDefault } as never, { type, button, x: 10, y: 10 } as never);
+      return preventDefault.mock.callCount();
+    };
+
+    // At the start of tab history the press is still swallowed, or the host app goes back instead.
+    assert.equal(press("mouseDown", "back"), 1);
+    assert.equal(press("mouseUp", "back"), 1);
+    assert.equal(goBack.mock.callCount(), 0);
+
+    canGoBack = true;
+    assert.equal(press("mouseDown", "back"), 1);
+    assert.equal(goBack.mock.callCount(), 0);
+    assert.equal(press("mouseUp", "back"), 1);
+    assert.equal(goBack.mock.callCount(), 1);
+    assert.equal(press("mouseDown", "forward"), 1);
+    assert.equal(press("mouseUp", "forward"), 1);
+    assert.equal(goForward.mock.callCount(), 1);
+    for (const button of ["left", "right"]) {
+      assert.equal(press("mouseDown", button), 0);
+      assert.equal(press("mouseUp", button), 0);
+    }
+    assert.equal(goBack.mock.callCount(), 1);
+    assert.equal(goForward.mock.callCount(), 1);
+    // The guest replays dropped presses for human input and recordings, in CSS px.
+    assert.deepEqual(
+      calls(send).filter(([channel]) => channel === "preview:thumb-press"),
+      [
+        ["preview:thumb-press", "down", 5, 5, 3],
+        ["preview:thumb-press", "up", 5, 5, 3],
+        ["preview:thumb-press", "down", 5, 5, 3],
+        ["preview:thumb-press", "up", 5, 5, 3],
+        ["preview:thumb-press", "down", 5, 5, 4],
+        ["preview:thumb-press", "up", 5, 5, 4],
+      ],
+    );
+  });
+
+  // v1 :300, without the agent-led half (no agent-driven guest in GOAT 2 yet).
+  it("turns a new-tab link into an open-link event and keeps popups native", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const contents = makeTestPreviewWebContents(42);
+    setFromId(() => contents);
+    const openLinks: unknown[] = [];
+    manager.subscribeOpenLinks((event) => openLinks.push(event));
+    await manager.createTab("tab_1");
+    await manager.registerWebview("tab_1", 42);
+    const openWindow = calls(contents.setWindowOpenHandler)[0]![0] as (
+      details: Partial<Electron.HandlerDetails>,
+    ) => Electron.WindowOpenHandlerResponse;
+
+    assert.deepEqual(openWindow({ url: "https://example.com/next", disposition: "foreground-tab" }), { action: "deny" });
+    assert.deepEqual(openWindow({ url: "https://example.com/bg", disposition: "background-tab" }), { action: "deny" });
+    assert.deepEqual(openWindow({ url: "file:///etc/passwd", disposition: "foreground-tab" }), { action: "deny" });
+    assert.deepEqual(openLinks, [
+      { tabId: "tab_1", url: "https://example.com/next", background: false },
+      { tabId: "tab_1", url: "https://example.com/bg", background: true },
+    ]);
+    // A scripted popup stays a native child window with the opener (PopupLifecycle).
+    const popup = openWindow({ url: "https://accounts.example.com/auth", disposition: "new-window" });
+    assert.equal(popup.action, "allow");
+  });
+
+  // v1 :365, read from navStatus.
+  it("reports early and subsequent load failures for the current guest", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const makeGuest = (id: number) => {
+      const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+      const wc = Object.assign(makeTestPreviewWebContents(id), {
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+        },
+      });
+      const emit = (event: string, ...args: unknown[]) => {
+        for (const listener of listeners.get(event) ?? []) listener(...args);
+      };
+      return {
+        wc,
+        emit,
+        fail: (url: string) => emit("did-fail-load", {}, -202, "ERR_CERT_AUTHORITY_INVALID", url, true),
+      };
+    };
+    const initial = makeGuest(42);
+    const replacement = makeGuest(43);
+    const statuses: PreviewNavStatus[] = [];
+    manager.subscribeStateChanges((_tabId, state) => statuses.push(state.navStatus));
+    const failure = (url: string) => ({
+      kind: "LoadFailed",
+      url,
+      title: "Example",
+      code: -202,
+      description: "ERR_CERT_AUTHORITY_INVALID",
+    });
+    await manager.createTab("tab_1");
+    await manager.prepareWebview(initial.wc as never);
+    await manager.prepareWebview(replacement.wc as never);
+    initial.fail("https://first.local/");
+    initial.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
+    initial.emit("did-start-loading");
+    replacement.fail("https://second.local/");
+
+    setFromId(() => initial.wc);
+    await manager.registerWebview("tab_1", 42);
+    assert.deepEqual(statuses.at(-1), failure("https://first.local/"));
+
+    setFromId(() => replacement.wc);
+    await manager.registerWebview("tab_1", 43);
+    assert.deepEqual(statuses.at(-1), failure("https://second.local/"));
+
+    // A callback queued by the old guest must not report a failure for its replacement.
+    initial.fail("https://stale.local/");
+    replacement.fail("https://current.local/");
+    assert.deepEqual(statuses.at(-1), failure("https://current.local/"));
+    assert.equal(statuses.some((status) => status.kind === "LoadFailed" && status.url === "https://stale.local/"), false);
+
+    const retried = makeGuest(44);
+    await manager.prepareWebview(retried.wc as never);
+    retried.fail("https://retry.local/");
+    retried.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    setFromId(() => retried.wc);
+    await manager.registerWebview("tab_1", 44);
+    assert.equal(statuses.at(-1)?.kind, "Success");
+  });
+
+  // GOAT 2 case for v1 Manager.ts:1008-1015: did-stop-loading follows did-fail-load without proving success.
+  it("keeps a load failure through did-stop-loading until a navigation commits", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    const statuses: PreviewNavStatus[] = [];
+    manager.subscribeStateChanges((_tabId, state) => statuses.push(state.navStatus));
+    await manager.createTab("tab_fail");
+    await manager.registerWebview("tab_fail", 42);
+    guest.listeners.get("did-fail-load")!({} as never, -105 as never, "ERR_NAME_NOT_RESOLVED" as never, "https://nope.invalid/" as never, true as never);
+    guest.listeners.get("did-stop-loading")!();
+    assert.deepEqual(statuses.at(-1), {
+      kind: "LoadFailed",
+      url: "https://nope.invalid/",
+      title: "Example",
+      code: -105,
+      description: "ERR_NAME_NOT_RESOLVED",
+    });
+    // An aborted (-3) or subframe failure is not the page's failure.
+    guest.listeners.get("did-navigate")!();
+    assert.deepEqual(statuses.at(-1), { kind: "Success", url: "https://example.com", title: "Example" });
+    const before = statuses.length;
+    guest.listeners.get("did-fail-load")!({} as never, -3 as never, "ERR_ABORTED" as never, "https://x/" as never, true as never);
+    guest.listeners.get("did-fail-load")!({} as never, -105 as never, "x" as never, "https://x/" as never, false as never);
+    assert.equal(statuses.length, before);
+  });
+
+  // GOAT 2 case for v1 ensureControlSession :760-929 and openDevTools :1957-1972.
+  it("opens the control session with an opaque default background and hands the debugger to DevTools", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeListenedWebContents();
+    let attached = false;
+    const debuggerListeners = new Map<string, (...args: unknown[]) => void>();
+    Object.assign(guest.webContents.debugger, {
+      isAttached: () => attached,
+      attach: mock.fn(() => {
+        attached = true;
+      }),
+      detach: mock.fn(() => {
+        attached = false;
+      }),
+      on: mock.fn((event: string, listener: (...args: unknown[]) => void) => debuggerListeners.set(event, listener)),
+    });
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_control", { colorScheme: "dark" });
+    await manager.registerWebview("tab_control", 42);
+    await flush();
+    const commands = () => calls(guest.webContents.debugger.sendCommand);
+    assert.deepEqual(calls(guest.webContents.debugger.attach), [["1.3"]]);
+    assert.deepEqual(commands().slice(0, 3), [
+      ["Page.enable"],
+      ["Emulation.setDefaultBackgroundColorOverride", { color: { r: 255, g: 255, b: 255, a: 1 } }],
+      ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }],
+    ]);
+    // Console objects are released so the debugger does not keep page objects alive.
+    debuggerListeners.get("message")!({}, "Runtime.consoleAPICalled", {});
+    await flush();
+    assert.deepEqual(commands().at(-1), ["Runtime.releaseObjectGroup", { objectGroup: "console" }]);
+
+    await manager.openDevTools("tab_control");
+    assert.equal(attached, false);
+    assert.deepEqual(calls(guest.webContents.openDevTools), [[{ mode: "detach" }]]);
+    assert.equal(manager.controlSession(42), undefined);
+    guest.listeners.get("devtools-closed")!();
+    await flush();
+    assert.equal(attached, true);
+    assert.ok(manager.controlSession(42));
+  });
+
+  // GOAT 2 case: v1 refuses to take a guest's debugger while DevTools or another debugger holds it.
+  it("does not open a control session while DevTools is open", async () => {
+    const { manager, logs } = makeTestManager();
+    const guest = Object.assign(makeTestPreviewWebContents(42), { isDevToolsOpened: () => true });
+    await manager.prepareWebview(guest as never);
+    assert.equal(guest.debugger.attach.mock.callCount(), 0);
+    assert.match(logs.at(-1) ?? "", /Close preview DevTools before using agent browser control/u);
+  });
+});

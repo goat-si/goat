@@ -1,0 +1,98 @@
+// Seam (P3-B slice 1): replaces v1 apps/web/src/browser/previewWebviewConfigState.ts @916b5ccc1b2 (95 lines).
+// v1 loads the guest <webview> configuration from bridge.getPreviewConfig through an Effect Atom family (stale 5 min,
+// idle TTL 10 min, keyed by environment + profile). GOAT 2's preload answers the same call (window.goat2Desktop.preview,
+// partition "persist:goat2-browser", v1 PREVIEW_WEBVIEW_PREFERENCES) without preloadUrl, because the desktop forces the
+// guest preload in will-attach-webview; the hook fills v1's `preloadUrl: null` so HostedBrowserWebview sets no preload
+// attribute. One configuration per (environment, profile) for the app session: GOAT 2 has one partition this slice, so
+// v1's revalidation has nothing to pick up. The error classes keep v1's names and messages (:16-38). A failed load stays
+// null (v1: AsyncResult failure -> Option.getOrNull = null) and is retried on the next mount.
+// docs/PROVENANCE.md bridge table.
+import type { DesktopPreviewWebviewConfig, EnvironmentId } from "@goat/contracts";
+import { useEffect, useState } from "react";
+
+import { previewBridge } from "../../components/preview/previewBridge";
+
+export class PreviewWebviewBridgeUnavailableError extends Error {
+  override readonly name = "PreviewWebviewBridgeUnavailableError";
+  constructor(readonly environmentId: string) {
+    super(`Desktop preview configuration is unavailable for environment "${environmentId}".`);
+  }
+}
+
+export class PreviewWebviewConfigLoadError extends Error {
+  override readonly name = "PreviewWebviewConfigLoadError";
+  constructor(
+    readonly environmentId: string,
+    override readonly cause: unknown,
+  ) {
+    super(`Failed to load desktop preview configuration for environment "${environmentId}".`);
+  }
+}
+
+// Keep profile last so delimiter-containing ids round-trip (v1 :63-66).
+const CONFIG_KEY_DELIMITER = "\u0000";
+const configKey = (environmentId: EnvironmentId, profileId: string | undefined): string =>
+  `${environmentId}${CONFIG_KEY_DELIMITER}${profileId ?? ""}`;
+
+const loaded = new Map<string, DesktopPreviewWebviewConfig>();
+const pending = new Map<string, Promise<DesktopPreviewWebviewConfig>>();
+
+export function loadPreviewWebviewConfig(
+  environmentId: EnvironmentId,
+  profileId?: string,
+): Promise<DesktopPreviewWebviewConfig> {
+  const key = configKey(environmentId, profileId);
+  const done = loaded.get(key);
+  if (done) return Promise.resolve(done);
+  const bridge = previewBridge;
+  if (bridge === null) return Promise.reject(new PreviewWebviewBridgeUnavailableError(environmentId));
+  let request = pending.get(key);
+  if (!request) {
+    request = bridge.getPreviewConfig(environmentId, profileId).then(
+      (config) => {
+        const value: DesktopPreviewWebviewConfig = {
+          partition: config.partition,
+          webPreferences: config.webPreferences,
+          preloadUrl: config.preloadUrl ?? null,
+        };
+        loaded.set(key, value);
+        pending.delete(key);
+        return value;
+      },
+      (cause: unknown) => {
+        pending.delete(key);
+        throw new PreviewWebviewConfigLoadError(environmentId, cause);
+      },
+    );
+    pending.set(key, request);
+  }
+  return request;
+}
+
+export function usePreviewWebviewConfig(
+  environmentId: EnvironmentId,
+  profileId?: string,
+): DesktopPreviewWebviewConfig | null {
+  const key = configKey(environmentId, profileId);
+  const [result, setResult] = useState<{ key: string; config: DesktopPreviewWebviewConfig } | null>(() => {
+    const done = loaded.get(key);
+    return done ? { key, config: done } : null;
+  });
+  useEffect(() => {
+    if (loaded.has(key)) {
+      setResult((current) => (current?.key === key ? current : { key, config: loaded.get(key)! }));
+      return;
+    }
+    let cancelled = false;
+    loadPreviewWebviewConfig(environmentId, profileId).then(
+      (config) => {
+        if (!cancelled) setResult({ key, config });
+      },
+      (error: unknown) => console.error(error),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, key, profileId]);
+  return result?.key === key ? result.config : null;
+}

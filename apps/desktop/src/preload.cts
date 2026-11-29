@@ -2,7 +2,20 @@
 // window.goat2Host = { wsUrl, token, build }. wsUrl is null until the host has printed its start line
 // (the window reloads once it has); all are null for a page main does not trust. build =
 // { commit, branch, builtAt, dirty } of this app, shown in the Dev top bar (owner 2026-11-28).
+// window.goat2Desktop (P5-N notifications): the platform, revealWindow() for a notification click and
+// setNotificationBadge({count, image}) for the dock / taskbar badge (v1 desktopBridge.revealWindow / setNotificationBadge,
+// apps/desktop/src/preload.ts:155-156,196 @ 916b5ccc1b2). GOAT 2 never sets window.desktopBridge (lifted v1 code would
+// take its desktop paths), so these live under their own name.
+// window.goat2Desktop.preview (lane P3-B): the built-in browser, v1 DesktopPreviewBridge's slice-1 subset with v1's
+// names, payloads and channels (preload.ts:545-716, contracts ipc.ts:1256-1325 @ 916b5ccc1b2). Only a page main
+// trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
+// other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
+import type {
+  DesktopPreviewBridge,
+  DesktopPreviewOpenLinkEvent,
+  DesktopPreviewTabState,
+} from "./preview/previewContracts.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -19,4 +32,89 @@ const info = ipcRenderer.sendSync("goat2:host-info") as {
 contextBridge.exposeInMainWorld(
   "goat2Host",
   Object.freeze({ wsUrl: info.wsUrl, token: info.token, build: info.build === null ? null : Object.freeze({ ...info.build }) }),
+);
+
+// v1 apps/desktop/src/ipc/channels.ts values; a sandboxed preload cannot import preview/channels.ts, so
+// preview/preloadChannels.test.ts keeps these equal to it.
+const PREVIEW_CHANNELS = {
+  PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL: "desktop:preview-set-forwarded-shortcuts",
+  PREVIEW_CREATE_TAB_CHANNEL: "desktop:preview-create-tab",
+  PREVIEW_CLOSE_TAB_CHANNEL: "desktop:preview-close-tab",
+  PREVIEW_REGISTER_WEBVIEW_CHANNEL: "desktop:preview-register-webview",
+  PREVIEW_NAVIGATE_CHANNEL: "desktop:preview-navigate",
+  PREVIEW_GO_BACK_CHANNEL: "desktop:preview-go-back",
+  PREVIEW_GO_FORWARD_CHANNEL: "desktop:preview-go-forward",
+  PREVIEW_REFRESH_CHANNEL: "desktop:preview-refresh",
+  PREVIEW_STOP_LOADING_CHANNEL: "desktop:preview-stop-loading",
+  PREVIEW_ZOOM_IN_CHANNEL: "desktop:preview-zoom-in",
+  PREVIEW_ZOOM_OUT_CHANNEL: "desktop:preview-zoom-out",
+  PREVIEW_RESET_ZOOM_CHANNEL: "desktop:preview-reset-zoom",
+  PREVIEW_SET_ZOOM_FACTOR_CHANNEL: "desktop:preview-set-zoom-factor",
+  PREVIEW_HARD_RELOAD_CHANNEL: "desktop:preview-hard-reload",
+  PREVIEW_SET_AUDIO_MUTED_CHANNEL: "desktop:preview-set-audio-muted",
+  PREVIEW_OPEN_DEVTOOLS_CHANNEL: "desktop:preview-open-devtools",
+  PREVIEW_GET_CONFIG_CHANNEL: "desktop:preview-get-config",
+  PREVIEW_STATE_CHANGE_CHANNEL: "desktop:preview-state-change",
+  PREVIEW_OPEN_LINK_CHANNEL: "desktop:preview-open-link",
+} as const;
+const C = PREVIEW_CHANNELS;
+
+const preview: DesktopPreviewBridge = Object.freeze({
+  setForwardedShortcuts: (shortcuts) => ipcRenderer.invoke(C.PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL, shortcuts),
+  createTab: (tabId, defaults) =>
+    ipcRenderer.invoke(C.PREVIEW_CREATE_TAB_CHANNEL, {
+      tabId,
+      zoomFactor: defaults?.zoomFactor,
+      colorScheme: defaults?.colorScheme,
+    }),
+  closeTab: (tabId) => ipcRenderer.invoke(C.PREVIEW_CLOSE_TAB_CHANNEL, { tabId }),
+  registerWebview: (tabId, webContentsId, reportCaptureDraw) =>
+    ipcRenderer.invoke(C.PREVIEW_REGISTER_WEBVIEW_CHANNEL, {
+      tabId,
+      webContentsId,
+      ...(reportCaptureDraw === true ? { reportCaptureDraw } : {}),
+    }),
+  navigate: (tabId, url) => ipcRenderer.invoke(C.PREVIEW_NAVIGATE_CHANNEL, { tabId, url }),
+  goBack: (tabId) => ipcRenderer.invoke(C.PREVIEW_GO_BACK_CHANNEL, { tabId }),
+  goForward: (tabId) => ipcRenderer.invoke(C.PREVIEW_GO_FORWARD_CHANNEL, { tabId }),
+  refresh: (tabId) => ipcRenderer.invoke(C.PREVIEW_REFRESH_CHANNEL, { tabId }),
+  stopLoading: (tabId) => ipcRenderer.invoke(C.PREVIEW_STOP_LOADING_CHANNEL, { tabId }),
+  zoomIn: (tabId) => ipcRenderer.invoke(C.PREVIEW_ZOOM_IN_CHANNEL, { tabId }),
+  zoomOut: (tabId) => ipcRenderer.invoke(C.PREVIEW_ZOOM_OUT_CHANNEL, { tabId }),
+  resetZoom: (tabId) => ipcRenderer.invoke(C.PREVIEW_RESET_ZOOM_CHANNEL, { tabId }),
+  setZoomFactor: (tabId, zoomFactor) =>
+    ipcRenderer.invoke(C.PREVIEW_SET_ZOOM_FACTOR_CHANNEL, { tabId, zoomFactor }),
+  hardReload: (tabId) => ipcRenderer.invoke(C.PREVIEW_HARD_RELOAD_CHANNEL, { tabId }),
+  setAudioMuted: (tabId, audioMuted) =>
+    ipcRenderer.invoke(C.PREVIEW_SET_AUDIO_MUTED_CHANNEL, { tabId, audioMuted }),
+  openDevTools: (tabId) => ipcRenderer.invoke(C.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
+  getPreviewConfig: (environmentId, profileId) =>
+    ipcRenderer.invoke(C.PREVIEW_GET_CONFIG_CHANNEL, { environmentId, profileId }),
+  onStateChange: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, tabId: unknown, state: unknown) => {
+      if (typeof tabId !== "string" || typeof state !== "object" || state === null) return;
+      listener(tabId, state as DesktopPreviewTabState);
+    };
+    ipcRenderer.on(C.PREVIEW_STATE_CHANGE_CHANNEL, wrappedListener);
+    return () => ipcRenderer.removeListener(C.PREVIEW_STATE_CHANGE_CHANNEL, wrappedListener);
+  },
+  onOpenLink: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, linkEvent: unknown) => {
+      if (typeof linkEvent !== "object" || linkEvent === null) return;
+      listener(linkEvent as DesktopPreviewOpenLinkEvent);
+    };
+    ipcRenderer.on(C.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
+    return () => ipcRenderer.removeListener(C.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
+  },
+} satisfies DesktopPreviewBridge);
+
+contextBridge.exposeInMainWorld(
+  "goat2Desktop",
+  Object.freeze({
+    platform: process.platform,
+    revealWindow: (): Promise<void> => ipcRenderer.invoke("goat2:reveal-window"),
+    setNotificationBadge: (badge: { count: number; image: string | null }): Promise<void> =>
+      ipcRenderer.invoke("goat2:set-notification-badge", { count: badge.count, image: badge.image }),
+    ...(info.build === null ? {} : { preview }),
+  }),
 );

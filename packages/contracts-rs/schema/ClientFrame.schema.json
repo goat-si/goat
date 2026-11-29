@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "AbsoluteWorktreePath": {
+      "description": "Absolute, NUL-free worktree path in a guarded client request.",
+      "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+      "type": "string"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -124,6 +129,11 @@
       ],
       "type": "string"
     },
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
+      "type": "string"
+    },
     "GoatBotAlertsKnown": {
       "enum": [
         "needs_you",
@@ -148,6 +158,102 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "McpAppRequestBody": {
+      "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpCallTool`.",
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "call_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpToolInfo`.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "tool_info",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpReadResource`.",
+          "properties": {
+            "op": {
+              "const": "read_resource",
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "uri"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Replaces the app's prior context for that conversation; no content clears it. Answer: ok.",
+          "properties": {
+            "content": {
+              "items": true,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "conversationThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "op": {
+              "const": "update_model_context",
+              "type": "string"
+            },
+            "structuredContent": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "conversationThreadId"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
@@ -571,6 +677,93 @@
         "user"
       ],
       "type": "string"
+    },
+    "VcsRefKind": {
+      "description": "v1 `VcsListRefsInput.refKind` (git.ts:151). Closed: an unknown kind is refused.",
+      "enum": [
+        "all",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
+    "WorkspaceStrategy": {
+      "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "root",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseRef": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "startFromOrigin": {
+              "description": "Absent: use newWorktreesStartFromOrigin.",
+              "type": "boolean"
+            },
+            "submodules": {
+              "$ref": "#/$defs/WorktreeSubmodulesKnown",
+              "description": "Absent: use goat.json, then recursive."
+            },
+            "type": {
+              "const": "worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "existing_worktree",
+              "type": "string"
+            },
+            "worktreePath": {
+              "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "worktreePath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeSubmodulesKnown": {
+      "enum": [
+        "recursive",
+        "top-level",
+        "none"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -931,6 +1124,70 @@
         "clientRequestId",
         "threadId",
         "itemId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "create_asset_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "itemId": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/McpAppRequestBody"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "mcp_app_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "itemId",
+        "request"
       ],
       "type": "object"
     },
@@ -1562,6 +1819,65 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cursor": {
+          "description": "Index of the first ref to return: a previous answer's `nextCursor`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeMatchingRemoteRefs": {
+          "description": "Keep `origin/x` next to a local `x` (v1 drops it by default).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "refKind": {
+          "$ref": "#/$defs/VcsRefKind"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "list_refs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Stream a terminal's output: the buffer from `after` (the start when absent or from another\nattach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.",
       "properties": {
         "after": {
@@ -1659,6 +1975,63 @@
       "type": "object"
     },
     {
+      "description": "List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).\n`cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `\"\"`\nfor the root. Answer: `command_result` with `workspaceListing`. Reading is idempotent.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "directoryPath": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_list_entries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "directoryPath"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "directories"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "at": {
           "type": "string"
@@ -1704,6 +2077,9 @@
         "type": {
           "const": "send_input",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
@@ -1810,6 +2186,9 @@
         "type": {
           "const": "start_thread",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
@@ -1925,6 +2304,32 @@
     },
     {
       "additionalProperties": false,
+      "description": "Retry a workspace_preparation failure without sending a new message. When supported,\na thread outside that state is refused as failed_precondition / not_retryable.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "retry_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Thread actions are answered by command_result; their effects arrive as thread.changed.",
       "properties": {
         "clientRequestId": {
@@ -1974,6 +2379,36 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,\nv1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes\nno log line, never replays a cached reply (each call is checked afresh) and changes nothing\nin GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing\nit is `idempotency_conflict`. The\nhost routes it to the lane that owns the target; handing the screen back is\n`resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing\ncommand reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,\nor one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open\nrequest of another kind), `not_available` (no screen owner in this host build yet).",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_take_over",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId"
       ],
       "type": "object"
     },
@@ -2260,6 +2695,101 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Workspace-specific change from v1 thread.metadata.update; stale guards refuse with\nconflict / stale_workspace. Kept separate so the existing change_thread remains unchanged.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "expectedBranch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitRefName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedWorktreePath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsoluteWorktreePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "change_thread_workspace",
+          "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "workspaceStrategy"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Move a thread into a worktree; result is worktreeHandoff.",
+      "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "branch": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "continuationPrompt": {
+          "maxLength": 120000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runSetupScript": {
+          "type": "boolean"
+        },
+        "startFromOrigin": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_worktree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "branch"
       ],
       "type": "object"
     },

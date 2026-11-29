@@ -1,0 +1,1039 @@
+//! Host pressure (v1 ADR-0020, lifted from apps/server/src/fleet/pressure/pressureModel.ts and
+//! resourceTelemetry/HostResources.ts @916b5ccc1b2): the machine's load, CPU, free memory, free
+//! disk and the host's own runtime stalls, classified ok / elevated / critical with v1's
+//! thresholds, sustain and recovery. Run admission reads the level (owner decision 2026-11-29,
+//! PRD decisions.md: no fixed run cap; new runs wait only while the host is critical).
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+/// v1 HostPressureLevel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    Elevated,
+    Critical,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Ok => "ok",
+            Level::Elevated => "elevated",
+            Level::Critical => "critical",
+        }
+    }
+}
+
+/// v1 HostPressureSignal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    Load,
+    Cpu,
+    Memory,
+    Disk,
+    EventLoop,
+}
+
+impl Signal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Signal::Load => "load",
+            Signal::Cpu => "cpu",
+            Signal::Memory => "memory",
+            Signal::Disk => "disk",
+            Signal::EventLoop => "event_loop",
+        }
+    }
+}
+
+/// v1 HostPressureReason: one reading that pushed the level up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reason {
+    pub signal: Signal,
+    pub level: Level,
+    pub message: String,
+}
+
+/// v1 DEFAULT_HOST_PRESSURE_SETTINGS (the parts admission uses).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub elevated_load_per_core: f64,
+    pub critical_load_per_core: f64,
+    pub elevated_cpu_percent: f64,
+    pub critical_event_loop_delay_ms: u64,
+    pub elevated_memory_free_percent: f64,
+    pub critical_memory_free_percent: f64,
+    pub elevated_disk_free_gib: f64,
+    pub critical_disk_free_gib: f64,
+    pub elevated_disk_free_percent: f64,
+    pub critical_disk_free_percent: f64,
+    /// How long a load, CPU, memory or disk reading must hold before the level rises.
+    pub sustain: Duration,
+    /// How long every reading must stay clear before the level falls.
+    pub recover: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            elevated_load_per_core: 1.5,
+            critical_load_per_core: 3.0,
+            elevated_cpu_percent: 90.0,
+            critical_event_loop_delay_ms: 5_000,
+            elevated_memory_free_percent: 10.0,
+            critical_memory_free_percent: 5.0,
+            elevated_disk_free_gib: 50.0,
+            critical_disk_free_gib: 15.0,
+            elevated_disk_free_percent: 15.0,
+            critical_disk_free_percent: 5.0,
+            sustain: Duration::from_secs(3 * 60),
+            recover: Duration::from_secs(5 * 60),
+        }
+    }
+}
+
+/// v1 PRESSURE_SAMPLE_INTERVAL_MS.
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
+/// v1 PRESSURE_GAP_MS = 3 intervals: after a longer gap rising or falling is seen again.
+const GAP_FACTOR: u32 = 3;
+/// A level is left only once its readings fall this far below the thresholds that raised it.
+const EXIT_RATIO: f64 = 0.8;
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+const STALL_WINDOW: Duration = Duration::from_secs(10 * 60);
+const REPEATED_STALLS: usize = 3;
+const REPEATED_CRITICAL_STALLS: usize = 2;
+const SEVERE_STALL_FACTOR: u64 = 3;
+
+/// One reading of this machine (v1 PressureSample). None: the platform did not report it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sample {
+    pub load_per_core: Option<f64>,
+    /// Whole-host CPU busy, 0 to 1.
+    pub cpu_utilization: Option<f64>,
+    pub memory_free_ratio: Option<f64>,
+    pub disk_available_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+    /// The longest host runtime stall since the previous sample.
+    pub event_loop_delay_ms: Option<u64>,
+}
+
+impl Sample {
+    fn disk_only(&self) -> Sample {
+        Sample {
+            disk_available_bytes: self.disk_available_bytes,
+            disk_total_bytes: self.disk_total_bytes,
+            ..Sample::default()
+        }
+    }
+
+    fn non_disk(&self) -> Sample {
+        Sample {
+            disk_available_bytes: None,
+            disk_total_bytes: None,
+            ..self.clone()
+        }
+    }
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// Shortest decimal form, as JavaScript prints these numbers (3, not 3.0).
+fn num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+fn disk_threshold_bytes(total: Option<u64>, gib: f64, percent: f64) -> f64 {
+    let absolute = gib * GIB;
+    match total {
+        Some(t) if t > 0 => absolute.min(t as f64 * percent / 100.0),
+        _ => absolute,
+    }
+}
+
+fn reason(signal: Signal, level: Level, message: String) -> Reason {
+    Reason {
+        signal,
+        level,
+        message,
+    }
+}
+
+/// v1 classify: the level one sample's machine readings show. A scale below 1 loosens every
+/// threshold, so a level stands until readings fall clear of where they rose.
+pub fn classify(sample: &Sample, s: &Settings, scale: f64) -> (Level, Vec<Reason>) {
+    let mut reasons = Vec::new();
+    if let Some(v) = sample.load_per_core {
+        let describe = |t: f64| format!("load {} per core (threshold {})", num(round1(v)), num(t));
+        if v >= s.critical_load_per_core * scale {
+            reasons.push(reason(
+                Signal::Load,
+                Level::Critical,
+                describe(s.critical_load_per_core),
+            ));
+        } else if v >= s.elevated_load_per_core * scale {
+            reasons.push(reason(
+                Signal::Load,
+                Level::Elevated,
+                describe(s.elevated_load_per_core),
+            ));
+        }
+    }
+    if let Some(cpu) = sample.cpu_utilization {
+        let v = cpu * 100.0;
+        if v >= s.elevated_cpu_percent * scale {
+            let message = format!(
+                "CPU {}% (threshold {}%)",
+                v.round() as i64,
+                num(s.elevated_cpu_percent)
+            );
+            reasons.push(reason(Signal::Cpu, Level::Elevated, message));
+        }
+    }
+    if let Some(ratio) = sample.memory_free_ratio {
+        let v = ratio * 100.0;
+        let describe =
+            |t: f64| format!("memory {}% free (threshold {}%)", v.round() as i64, num(t));
+        if v <= s.critical_memory_free_percent / scale {
+            reasons.push(reason(
+                Signal::Memory,
+                Level::Critical,
+                describe(s.critical_memory_free_percent),
+            ));
+        } else if v <= s.elevated_memory_free_percent / scale {
+            reasons.push(reason(
+                Signal::Memory,
+                Level::Elevated,
+                describe(s.elevated_memory_free_percent),
+            ));
+        }
+    }
+    if let Some(free) = sample.disk_available_bytes {
+        let total = sample.disk_total_bytes.filter(|t| *t > 0);
+        let free_f = free as f64;
+        let reached =
+            |gib: f64, percent: f64| free_f <= disk_threshold_bytes(total, gib, percent) / scale;
+        let describe = |gib: f64, percent: f64| {
+            let mut m = format!("disk {} GiB free", num(round1(free_f / GIB)));
+            if let Some(t) = total {
+                m.push_str(&format!(
+                    " ({}%)",
+                    (free_f / t as f64 * 100.0).round() as i64
+                ));
+            }
+            m.push_str(&format!(", under {} GiB", num(gib)));
+            if total.is_some() {
+                m.push_str(&format!(" and {}%", num(percent)));
+            }
+            m
+        };
+        if reached(s.critical_disk_free_gib, s.critical_disk_free_percent) {
+            let m = describe(s.critical_disk_free_gib, s.critical_disk_free_percent);
+            reasons.push(reason(Signal::Disk, Level::Critical, m));
+        } else if reached(s.elevated_disk_free_gib, s.elevated_disk_free_percent) {
+            let m = describe(s.elevated_disk_free_gib, s.elevated_disk_free_percent);
+            reasons.push(reason(Signal::Disk, Level::Elevated, m));
+        }
+    }
+    let level = reasons.iter().map(|r| r.level).max().unwrap_or(Level::Ok);
+    (level, reasons)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stall {
+    at: SystemTime,
+    ms: u64,
+}
+
+fn seconds(ms: u64) -> String {
+    format!("{} s", num(round1(ms as f64 / 1000.0)))
+}
+
+/// v1 stallPressure: one stall alone is never news.
+fn stall_pressure(stalls: &[Stall], s: &Settings) -> (Level, Option<Reason>) {
+    let critical = s.critical_event_loop_delay_ms;
+    let longest = stalls.iter().map(|x| x.ms).max().unwrap_or(0);
+    let window = format!("{} min", STALL_WINDOW.as_secs() / 60);
+    let repeated = |count: usize, threshold: u64| {
+        format!(
+            "GOAT server stalled {count} times over {} in {window} (longest {})",
+            seconds(threshold),
+            seconds(longest)
+        )
+    };
+    if longest >= critical * SEVERE_STALL_FACTOR {
+        let m = format!(
+            "GOAT server stalled {} (threshold {})",
+            seconds(longest),
+            seconds(critical * SEVERE_STALL_FACTOR)
+        );
+        return (
+            Level::Critical,
+            Some(reason(Signal::EventLoop, Level::Critical, m)),
+        );
+    }
+    let long = stalls.iter().filter(|x| x.ms >= critical).count();
+    if long >= REPEATED_CRITICAL_STALLS {
+        let m = repeated(long, critical);
+        return (
+            Level::Critical,
+            Some(reason(Signal::EventLoop, Level::Critical, m)),
+        );
+    }
+    let noticeable = stalls.iter().filter(|x| x.ms >= critical / 2).count();
+    if noticeable >= REPEATED_STALLS {
+        let m = repeated(noticeable, critical / 2);
+        return (
+            Level::Elevated,
+            Some(reason(Signal::EventLoop, Level::Elevated, m)),
+        );
+    }
+    (Level::Ok, None)
+}
+
+/// v1 PressureState: the held level plus how long each nearby level has been shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    pub level: Level,
+    pub since: SystemTime,
+    pub reasons: Vec<Reason>,
+    pub load_per_core: Option<f64>,
+    at_least_elevated: Option<SystemTime>,
+    at_least_critical: Option<SystemTime>,
+    at_most_ok: Option<SystemTime>,
+    at_most_elevated: Option<SystemTime>,
+    stalls: Vec<Stall>,
+}
+
+impl State {
+    pub fn new(now: SystemTime) -> Self {
+        Self {
+            level: Level::Ok,
+            since: now,
+            reasons: Vec::new(),
+            load_per_core: None,
+            at_least_elevated: None,
+            at_least_critical: None,
+            at_most_ok: None,
+            at_most_elevated: None,
+            stalls: Vec::new(),
+        }
+    }
+
+    /// v1 restartEvidence: after a gap in readings the level stands, but rising or falling has
+    /// to be seen again.
+    fn restart_evidence(&mut self) {
+        self.at_least_elevated = None;
+        self.at_least_critical = None;
+        self.at_most_ok = None;
+        self.at_most_elevated = None;
+    }
+
+    /// The longest stall in the window, in ms (v1 toHostPressure eventLoopDelayMs).
+    pub fn event_loop_delay_ms(&self) -> Option<u64> {
+        self.stalls.iter().map(|x| x.ms).max().filter(|ms| *ms > 0)
+    }
+
+    /// v1 stepPressure: a level rises once machine readings have held it for the sustain time,
+    /// or once stalls repeat inside their window; it falls once every reading stays under the
+    /// loosened thresholds, and stalls under theirs, for the recovery time.
+    pub fn step(&mut self, sample: &Sample, s: &Settings, now: SystemTime) {
+        let (enter, enter_reasons) = classify(sample, s, 1.0);
+        let (stay, stay_reasons) = classify(sample, s, EXIT_RATIO);
+        self.stalls
+            .retain(|x| now.duration_since(x.at).unwrap_or_default() < STALL_WINDOW);
+        if let Some(ms) = sample.event_loop_delay_ms.filter(|ms| *ms > 0) {
+            self.stalls.push(Stall { at: now, ms });
+        }
+        let (stall, stall_reason) = stall_pressure(&self.stalls, s);
+        let clear = stay.max(stall);
+        let since = |cur: Option<SystemTime>, holds: bool| holds.then(|| cur.unwrap_or(now));
+        self.at_least_elevated = since(self.at_least_elevated, enter >= Level::Elevated);
+        self.at_least_critical = since(self.at_least_critical, enter >= Level::Critical);
+        self.at_most_ok = since(self.at_most_ok, clear == Level::Ok);
+        self.at_most_elevated = since(self.at_most_elevated, clear <= Level::Elevated);
+        let held = |start: Option<SystemTime>, d: Duration| {
+            start.is_some_and(|t| now.duration_since(t).unwrap_or_default() >= d)
+        };
+        let risen = stall.max(if held(self.at_least_critical, s.sustain) {
+            Level::Critical
+        } else if held(self.at_least_elevated, s.sustain) {
+            Level::Elevated
+        } else {
+            Level::Ok
+        });
+        let before = self.level;
+        if risen > self.level {
+            self.level = risen;
+        } else if self.level == Level::Critical && held(self.at_most_ok, s.recover) {
+            self.level = Level::Ok;
+        } else if self.level == Level::Critical && held(self.at_most_elevated, s.recover) {
+            self.level = Level::Elevated;
+        } else if self.level == Level::Elevated && held(self.at_most_ok, s.recover) {
+            self.level = Level::Ok;
+        }
+        let mut current = if enter_reasons.is_empty() {
+            stay_reasons
+        } else {
+            enter_reasons
+        };
+        current.extend(stall_reason);
+        if self.level != before {
+            self.since = now;
+        }
+        if self.level == Level::Ok {
+            self.reasons.clear();
+        } else if !current.is_empty() {
+            self.reasons = current;
+        }
+        self.load_per_core = sample.load_per_core;
+    }
+}
+
+/// What the host shows about its pressure: v1 HostPressure and HostDiskPressure (minus the disk
+/// path, which stays off frames).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// Every signal, disk included (v1 combineHostPressure): the level admission reads.
+    pub level: Level,
+    pub since: SystemTime,
+    pub reasons: Vec<Reason>,
+    pub load_per_core: Option<f64>,
+    pub event_loop_delay_ms: Option<u64>,
+    pub disk_level: Level,
+    pub disk_since: SystemTime,
+    pub disk_available_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+}
+
+impl Snapshot {
+    pub fn quiet(now: SystemTime) -> Self {
+        Self {
+            level: Level::Ok,
+            since: now,
+            reasons: Vec::new(),
+            load_per_core: None,
+            event_loop_delay_ms: None,
+            disk_level: Level::Ok,
+            disk_since: now,
+            disk_available_bytes: None,
+            disk_total_bytes: None,
+        }
+    }
+
+    /// One line for logs and the queued-run reason: "This Mac is busy: <reasons>".
+    pub fn busy_message(&self) -> String {
+        let reasons: Vec<&str> = self.reasons.iter().map(|r| r.message.as_str()).collect();
+        if reasons.is_empty() {
+            "This Mac is busy".to_owned()
+        } else {
+            format!("This Mac is busy: {}", reasons.join("; "))
+        }
+    }
+
+    /// Lane C's HostPressure and HostDiskPressure (v1 shapes, no disk path). A platform that
+    /// cannot read its disk reports 0 bytes of 0.
+    pub fn to_contract(
+        &self,
+    ) -> (
+        goat2_contracts::HostPressure,
+        goat2_contracts::HostDiskPressure,
+    ) {
+        use goat2_contracts::{
+            HostPressureLevel as L, HostPressureReasonLevel as R, HostPressureSignal as S,
+        };
+        let level = |l: Level| match l {
+            Level::Ok => L::Ok,
+            Level::Elevated => L::Elevated,
+            Level::Critical => L::Critical,
+        };
+        let rfc3339 = |t: SystemTime| {
+            chrono::DateTime::<chrono::Utc>::from(t)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let reasons = self
+            .reasons
+            .iter()
+            .take(16)
+            .map(|r| goat2_contracts::HostPressureReason {
+                signal: match r.signal {
+                    Signal::Load => S::Load,
+                    Signal::Cpu => S::Cpu,
+                    Signal::Memory => S::Memory,
+                    Signal::Disk => S::Disk,
+                    Signal::EventLoop => S::EventLoop,
+                },
+                level: if r.level == Level::Critical {
+                    R::Critical
+                } else {
+                    R::Elevated
+                },
+                message: r.message.chars().take(500).collect(),
+            })
+            .collect();
+        (
+            goat2_contracts::HostPressure {
+                level: level(self.level),
+                since: rfc3339(self.since),
+                reasons,
+                load_per_core: self.load_per_core.filter(|v| v.is_finite() && *v >= 0.0),
+                event_loop_delay_ms: self
+                    .event_loop_delay_ms
+                    .map(|ms| u32::try_from(ms).unwrap_or(u32::MAX)),
+            },
+            goat2_contracts::HostDiskPressure {
+                level: level(self.disk_level),
+                since: rfc3339(self.disk_since),
+                available_bytes: self.disk_available_bytes.unwrap_or(0),
+                total_bytes: self.disk_total_bytes.unwrap_or(0),
+            },
+        )
+    }
+}
+
+/// Reads one sample of this machine. Blocking (CPU needs a short interval).
+pub trait Sampler: Send + Sync + std::fmt::Debug {
+    fn sample(&self) -> Sample;
+}
+
+/// The two v1 pressure states (every signal but the disk, and the disk alone) and the time of
+/// the last reading.
+#[derive(Debug)]
+pub struct Monitor {
+    settings: Settings,
+    inner: Mutex<MonitorState>,
+}
+
+#[derive(Debug)]
+struct MonitorState {
+    non_disk: State,
+    disk: State,
+    last: Option<SystemTime>,
+    disk_available: Option<u64>,
+    disk_total: Option<u64>,
+}
+
+impl Monitor {
+    pub fn new(settings: Settings, now: SystemTime) -> Self {
+        Self {
+            settings,
+            inner: Mutex::new(MonitorState {
+                non_disk: State::new(now),
+                disk: State::new(now),
+                last: None,
+                disk_available: None,
+                disk_total: None,
+            }),
+        }
+    }
+
+    /// Feed one sample; the interval is how often samples are meant to come.
+    pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
+        let mut st = self.inner.lock().expect("pressure");
+        if let Some(last) = st.last
+            && now.duration_since(last).unwrap_or_default() > interval * GAP_FACTOR
+        {
+            st.non_disk.restart_evidence();
+            st.disk.restart_evidence();
+        }
+        st.last = Some(now);
+        st.non_disk.step(&sample.non_disk(), &self.settings, now);
+        st.disk.step(&sample.disk_only(), &self.settings, now);
+        st.disk_available = sample.disk_available_bytes;
+        st.disk_total = sample.disk_total_bytes;
+        Self::snapshot_of(&st)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Self::snapshot_of(&self.inner.lock().expect("pressure"))
+    }
+
+    fn snapshot_of(st: &MonitorState) -> Snapshot {
+        let (nd, d) = (&st.non_disk, &st.disk);
+        let level = nd.level.max(d.level);
+        let since = if nd.level == d.level {
+            nd.since.min(d.since)
+        } else if level == nd.level {
+            nd.since
+        } else {
+            d.since
+        };
+        let mut reasons = nd.reasons.clone();
+        reasons.extend(d.reasons.iter().cloned());
+        Snapshot {
+            level,
+            since,
+            reasons,
+            load_per_core: nd.load_per_core.map(|v| (v * 100.0).round() / 100.0),
+            event_loop_delay_ms: nd.event_loop_delay_ms(),
+            disk_level: d.level,
+            disk_since: d.since,
+            disk_available_bytes: st.disk_available,
+            disk_total_bytes: st.disk_total,
+        }
+    }
+}
+
+/// This machine, read as v1's HostResources does: one-minute load per logical core, whole-host
+/// CPU busy over 200 ms (v1 HostResources reads the counters, waits 200 ms, reads them again),
+/// available memory (macOS: free + inactive + speculative pages, as v1
+/// reads vm_stat; Linux: MemAvailable), free space on the data folder's volume, and the host's
+/// own runtime stalls.
+pub struct SystemSampler {
+    data_dir: PathBuf,
+    stall: Option<crate::stall::StallRecorder>,
+    last: Mutex<Option<std::time::Instant>>,
+}
+
+impl std::fmt::Debug for SystemSampler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemSampler").finish_non_exhaustive()
+    }
+}
+
+impl SystemSampler {
+    pub fn new(data_dir: PathBuf, stall: Option<crate::stall::StallRecorder>) -> Self {
+        Self {
+            data_dir,
+            stall,
+            last: Mutex::new(None),
+        }
+    }
+}
+
+/// macOS keeps each CPU tick counter as a 32-bit value, which wraps after weeks of uptime (days
+/// on machines with 100+ cores).
+const TICKS_WRAP_32: bool = cfg!(target_os = "macos");
+
+/// CPU busy between two (idle, total) tick readings, or None when the counters did not move.
+/// `wrap32`: the counters are 32-bit and the difference is taken modulo 2^32.
+fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f64> {
+    let delta = |a: u64, b: u64| {
+        if wrap32 {
+            Some(u64::from((b as u32).wrapping_sub(a as u32)))
+        } else {
+            b.checked_sub(a)
+        }
+    };
+    let idle = delta(prev.0, now.0)?;
+    let total = delta(prev.1, now.1)?;
+    if total == 0 || idle > total {
+        return None;
+    }
+    Some((1.0 - idle as f64 / total as f64).clamp(0.0, 1.0))
+}
+
+impl Sampler for SystemSampler {
+    fn sample(&self) -> Sample {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
+        // Two readings 200 ms apart, as v1 does. The first read being unavailable (no counters
+        // on this platform) skips the wait.
+        let cpu_utilization = sys::cpu_ticks().and_then(|before| {
+            std::thread::sleep(Duration::from_millis(200));
+            utilization(before, sys::cpu_ticks()?, TICKS_WRAP_32)
+        });
+        let (disk_available_bytes, disk_total_bytes) = match sys::disk(&self.data_dir) {
+            Some((free, total)) => (Some(free), Some(total)),
+            None => (None, None),
+        };
+        let now = std::time::Instant::now();
+        let since = self.last.lock().expect("sampler").replace(now);
+        let event_loop_delay_ms = match (&self.stall, since) {
+            (Some(stall), Some(since)) => Some(stall.longest_event_loop_stall_ms_since(since)),
+            _ => None,
+        };
+        Sample {
+            load_per_core: sys::load_one()
+                .filter(|_| cpus > 0)
+                .map(|l| l / cpus as f64),
+            cpu_utilization,
+            memory_free_ratio: sys::memory().and_then(|(available, total)| {
+                (total > 0).then(|| available.min(total) as f64 / total as f64)
+            }),
+            disk_available_bytes,
+            disk_total_bytes,
+            event_loop_delay_ms,
+        }
+    }
+}
+
+// libc marks the mach host calls deprecated in favour of the mach2 crate; they are the same
+// symbols, and structure/40_deps.md keeps the host on libc alone.
+#[allow(deprecated)]
+#[cfg(unix)]
+mod sys {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    pub fn load_one() -> Option<f64> {
+        let mut loads = [0f64; 3];
+        // SAFETY: getloadavg writes at most nelem doubles into the buffer.
+        let n = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+        (n >= 1).then_some(loads[0])
+    }
+
+    /// (free bytes for an unprivileged user, volume size).
+    pub fn disk(path: &Path) -> Option<(u64, u64)> {
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: statvfs is plain data; zeroed is a valid value.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: c is a valid NUL-terminated path and st a valid out pointer.
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        let unit = st.f_frsize as u64;
+        Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn cpu_ticks() -> Option<(u64, u64)> {
+        // Per-CPU counters from host_processor_info, summed, as v1 reads them through Node's
+        // os.cpus(). host_statistics(HOST_CPU_LOAD_INFO) is rate limited machine-wide: within
+        // about a second, later calls from any process get cached counters back, so two reads
+        // 200 ms apart were often identical and the reading came back empty.
+        let mut cpus: libc::natural_t = 0;
+        let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+        let mut count: libc::mach_msg_type_number_t = 0;
+        // SAFETY: plain out pointers; on success the kernel allocates info (count integers).
+        let kr = unsafe {
+            libc::host_processor_info(
+                host_port(),
+                libc::PROCESSOR_CPU_LOAD_INFO,
+                &mut cpus,
+                &mut info,
+                &mut count,
+            )
+        };
+        if kr != libc::KERN_SUCCESS || info.is_null() {
+            return None;
+        }
+        let states = libc::CPU_STATE_MAX as usize;
+        let len = (cpus as usize) * states;
+        let mut idle = 0u32;
+        let mut total = 0u32;
+        if len <= count as usize {
+            // SAFETY: the kernel returned count integers at info; len <= count.
+            let ticks = unsafe { std::slice::from_raw_parts(info as *const u32, len) };
+            // Each counter is 32-bit and wraps; the sums are kept modulo 2^32 too, and the
+            // sampler takes differences modulo 2^32 (TICKS_WRAP_32).
+            for cpu in ticks.chunks_exact(states) {
+                idle = idle.wrapping_add(cpu[libc::CPU_STATE_IDLE as usize]);
+                total = cpu.iter().fold(total, |sum, v| sum.wrapping_add(*v));
+            }
+        }
+        // SAFETY: info was allocated by the kernel in this task with count integers.
+        unsafe {
+            libc::vm_deallocate(
+                libc::mach_task_self(),
+                info as libc::vm_address_t,
+                (count as usize * std::mem::size_of::<libc::integer_t>()) as libc::vm_size_t,
+            );
+        }
+        (len <= count as usize && cpus > 0).then(|| (u64::from(idle), u64::from(total)))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn memory() -> Option<(u64, u64)> {
+        let mut total: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: hw.memsize is a u64 and len holds its size.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                &mut total as *mut u64 as *mut libc::c_void,
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        // SAFETY: vm_statistics64 is plain data; zeroed is a valid value.
+        let mut vm: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: vm is a vm_statistics64 and count its size in integer_t units.
+        let kr = unsafe {
+            libc::host_statistics64(
+                host_port(),
+                libc::HOST_VM_INFO64,
+                &mut vm as *mut _ as libc::host_info64_t,
+                &mut count,
+            )
+        };
+        if kr != libc::KERN_SUCCESS {
+            return None;
+        }
+        // SAFETY: sysconf has no preconditions.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page <= 0 {
+            return None;
+        }
+        // v1 darwinAvailableMemory reads vm_stat, whose "Pages free" excludes speculative pages
+        // (free_count includes them), then adds speculative once.
+        let free = (vm.free_count as u64).saturating_sub(vm.speculative_count as u64);
+        let pages = free + vm.inactive_count as u64 + vm.speculative_count as u64;
+        Some((pages * page as u64, total))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn cpu_ticks() -> Option<(u64, u64)> {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        let line = stat.lines().find(|l| l.starts_with("cpu "))?;
+        let v: Vec<u64> = line
+            .split_whitespace()
+            .skip(1)
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if v.len() < 7 {
+            return None;
+        }
+        // user nice system idle iowait irq softirq; v1 (Node os.cpus) sums user, nice, sys,
+        // idle and irq.
+        Some((v[3], v[0] + v[1] + v[2] + v[3] + v[5]))
+    }
+
+    /// The host port, taken once: every mach_host_self() call adds a send right.
+    #[cfg(target_os = "macos")]
+    fn host_port() -> libc::mach_port_t {
+        static PORT: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+        // SAFETY: mach_host_self has no preconditions.
+        *PORT.get_or_init(|| unsafe { libc::mach_host_self() })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn memory() -> Option<(u64, u64)> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = |key: &str| {
+            info.lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|v| v * 1024)
+        };
+        Some((kb("MemAvailable:")?, kb("MemTotal:")?))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn cpu_ticks() -> Option<(u64, u64)> {
+        None
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn memory() -> Option<(u64, u64)> {
+        None
+    }
+}
+
+#[cfg(not(unix))]
+mod sys {
+    use std::path::Path;
+    pub fn load_one() -> Option<f64> {
+        None
+    }
+    pub fn disk(_: &Path) -> Option<(u64, u64)> {
+        None
+    }
+    pub fn cpu_ticks() -> Option<(u64, u64)> {
+        None
+    }
+    pub fn memory() -> Option<(u64, u64)> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
+    }
+
+    fn loaded(load: f64) -> Sample {
+        Sample {
+            load_per_core: Some(load),
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn classify_uses_v1_thresholds_and_messages() {
+        let s = Settings::default();
+        let (level, reasons) = classify(&loaded(3.2), &s, 1.0);
+        assert_eq!(level, Level::Critical);
+        assert_eq!(reasons[0].message, "load 3.2 per core (threshold 3)");
+        assert_eq!(classify(&loaded(1.5), &s, 1.0).0, Level::Elevated);
+        assert_eq!(classify(&loaded(1.4), &s, 1.0).0, Level::Ok);
+        let mem = Sample {
+            memory_free_ratio: Some(0.04),
+            ..Sample::default()
+        };
+        let (level, reasons) = classify(&mem, &s, 1.0);
+        assert_eq!(level, Level::Critical);
+        assert_eq!(reasons[0].message, "memory 4% free (threshold 5%)");
+        let cpu = Sample {
+            cpu_utilization: Some(0.95),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify(&cpu, &s, 1.0).0,
+            Level::Elevated,
+            "CPU is never critical in v1"
+        );
+    }
+
+    #[test]
+    fn disk_floor_is_15_gib_on_a_large_volume_and_5_percent_on_a_small_one() {
+        let s = Settings::default();
+        let tb = 1_000_000_000_000u64;
+        let disk = |free_gib: f64, total: u64| Sample {
+            disk_available_bytes: Some((free_gib * GIB) as u64),
+            disk_total_bytes: Some(total),
+            ..Sample::default()
+        };
+        let (level, reasons) = classify(&disk(14.0, tb), &s, 1.0);
+        assert_eq!(level, Level::Critical);
+        assert_eq!(
+            reasons[0].message,
+            "disk 14 GiB free (2%), under 15 GiB and 5%"
+        );
+        assert_eq!(classify(&disk(16.0, tb), &s, 1.0).0, Level::Elevated);
+        assert_eq!(classify(&disk(60.0, tb), &s, 1.0).0, Level::Ok);
+        // A 64 GiB volume: critical under 5% (3.2 GiB), elevated under 15% (9.6 GiB).
+        let small = (64.0 * GIB) as u64;
+        assert_eq!(classify(&disk(10.0, small), &s, 1.0).0, Level::Ok);
+        assert_eq!(classify(&disk(9.0, small), &s, 1.0).0, Level::Elevated);
+        assert_eq!(classify(&disk(3.0, small), &s, 1.0).0, Level::Critical);
+    }
+
+    #[test]
+    fn a_level_rises_after_sustain_and_falls_after_recovery_with_hysteresis() {
+        let s = Settings::default();
+        let mut st = State::new(at(0));
+        st.step(&loaded(3.5), &s, at(0));
+        assert_eq!(st.level, Level::Ok, "one reading is not sustained");
+        st.step(&loaded(3.5), &s, at(179));
+        assert_eq!(st.level, Level::Ok);
+        st.step(&loaded(3.5), &s, at(180));
+        assert_eq!(st.level, Level::Critical);
+        assert_eq!(st.since, at(180));
+        // 2.5 is under 3 but above 3 * 0.8: still inside the critical band, no recovery.
+        st.step(&loaded(2.5), &s, at(200));
+        st.step(&loaded(2.5), &s, at(600));
+        assert_eq!(st.level, Level::Critical);
+        // Clear of every loosened threshold for five minutes: back to ok.
+        st.step(&loaded(0.5), &s, at(700));
+        st.step(&loaded(0.5), &s, at(999));
+        assert_eq!(st.level, Level::Critical);
+        st.step(&loaded(0.5), &s, at(1000));
+        assert_eq!(st.level, Level::Ok);
+        assert!(st.reasons.is_empty());
+    }
+
+    #[test]
+    fn critical_steps_down_to_elevated_while_readings_stay_in_the_elevated_band() {
+        let s = Settings::default();
+        let mut st = State::new(at(0));
+        st.step(&loaded(3.5), &s, at(0));
+        st.step(&loaded(3.5), &s, at(180));
+        assert_eq!(st.level, Level::Critical);
+        st.step(&loaded(1.6), &s, at(200));
+        st.step(&loaded(1.6), &s, at(500));
+        assert_eq!(st.level, Level::Elevated);
+    }
+
+    #[test]
+    fn repeated_stalls_raise_the_level_at_once_and_one_alone_does_not() {
+        let s = Settings::default();
+        let stall = |ms| Sample {
+            event_loop_delay_ms: Some(ms),
+            ..Sample::default()
+        };
+        let mut st = State::new(at(0));
+        st.step(&stall(6_000), &s, at(0));
+        assert_eq!(st.level, Level::Ok);
+        st.step(&stall(6_000), &s, at(30));
+        assert_eq!(st.level, Level::Critical);
+        assert_eq!(
+            st.reasons[0].message,
+            "GOAT server stalled 2 times over 5 s in 10 min (longest 6 s)"
+        );
+        let mut severe = State::new(at(0));
+        severe.step(&stall(15_000), &s, at(0));
+        assert_eq!(severe.level, Level::Critical);
+    }
+
+    #[test]
+    fn the_monitor_combines_disk_and_other_signals_and_a_gap_restarts_evidence() {
+        let m = Monitor::new(Settings::default(), at(0));
+        let low_disk = Sample {
+            disk_available_bytes: Some((10.0 * GIB) as u64),
+            disk_total_bytes: Some(1_000_000_000_000),
+            ..Sample::default()
+        };
+        m.feed(&low_disk, SAMPLE_INTERVAL, at(0));
+        // A gap longer than three intervals: the three minutes are seen again from here.
+        m.feed(&low_disk, SAMPLE_INTERVAL, at(100));
+        assert_eq!(m.feed(&low_disk, SAMPLE_INTERVAL, at(200)).level, Level::Ok);
+        for t in (230..=380).step_by(30) {
+            m.feed(&low_disk, SAMPLE_INTERVAL, at(t));
+        }
+        let snap = m.snapshot();
+        assert_eq!(snap.level, Level::Critical);
+        assert_eq!(snap.disk_level, Level::Critical);
+        assert!(
+            snap.busy_message()
+                .starts_with("This Mac is busy: disk 10 GiB free"),
+            "{}",
+            snap.busy_message()
+        );
+    }
+
+    #[test]
+    fn cpu_utilization_takes_32_bit_wrapping_differences() {
+        // Counters that did not move give no reading.
+        assert_eq!(utilization((10, 100), (10, 100), false), None);
+        assert_eq!(utilization((10, 100), (10, 100), true), None);
+        // 30 idle of 120 ticks: 75% busy.
+        assert_eq!(utilization((10, 100), (40, 220), false), Some(0.75));
+        // macOS: idle and total both wrapped past 2^32 between the readings.
+        let (idle0, total0) = (u64::from(u32::MAX - 9), u64::from(u32::MAX - 99));
+        assert_eq!(utilization((idle0, total0), (20, 20), true), Some(0.75));
+        // Without wrapping arithmetic the same readings are refused (counter reset).
+        assert_eq!(utilization((idle0, total0), (20, 20), false), None);
+        // Idle cannot outgrow the total.
+        assert_eq!(utilization((0, 0), (50, 40), false), None);
+    }
+
+    #[test]
+    fn the_system_sampler_reads_this_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = SystemSampler::new(dir.path().to_path_buf(), None).sample();
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert!(sample.load_per_core.is_some());
+            assert!(
+                sample
+                    .cpu_utilization
+                    .is_some_and(|c| (0.0..=1.0).contains(&c))
+            );
+            assert!(
+                sample
+                    .memory_free_ratio
+                    .is_some_and(|m| (0.0..=1.0).contains(&m))
+            );
+            assert!(sample.disk_available_bytes.is_some_and(|d| d > 0));
+            assert!(sample.disk_total_bytes >= sample.disk_available_bytes);
+        }
+    }
+}

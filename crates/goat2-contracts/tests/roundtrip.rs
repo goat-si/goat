@@ -48,6 +48,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "project_list_result" => roundtrip::<ProjectListResult>(value),
         "project_read_input" => roundtrip::<ProjectReadInput>(value),
         "project_read_result" => roundtrip::<ProjectReadResult>(value),
+        "project_search_entries_input" => roundtrip::<ProjectSearchEntriesInput>(value),
+        "project_search_entries_result" => roundtrip::<ProjectSearchEntriesResult>(value),
+        "project_search_contents_input" => roundtrip::<ProjectSearchContentsInput>(value),
+        "project_search_contents_result" => roundtrip::<ProjectSearchContentsResult>(value),
+        "project_entries_failure" => roundtrip::<ProjectEntriesFailure>(value),
         "project_update_input" => roundtrip::<ProjectUpdateInput>(value),
         "agent_cursor_snapshot" => roundtrip::<AgentCursorSnapshot>(value),
         "diff_scope" => roundtrip::<DiffScope>(value),
@@ -60,6 +65,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "secret_request" => roundtrip::<SecretRequest>(value),
         "secret_request_answer_input" => roundtrip::<SecretRequestAnswerInput>(value),
         "secret_request_failure_reason" => roundtrip::<SecretRequestFailureReason>(value),
+        "mcp_app_request_error_reason" => roundtrip::<McpAppRequestErrorReason>(value),
         "worktrees_directory_status" => roundtrip::<WorktreesDirectoryStatus>(value),
         "worktree_mcp_handoff_input" => roundtrip::<WorktreeMcpHandoffInput>(value),
         "worktree_mcp_handoff_result" => roundtrip::<WorktreeMcpHandoffResult>(value),
@@ -136,6 +142,11 @@ fn schema(root: &str) -> Value {
         "project_list_result" => s!(ProjectListResult),
         "project_read_input" => s!(ProjectReadInput),
         "project_read_result" => s!(ProjectReadResult),
+        "project_search_entries_input" => s!(ProjectSearchEntriesInput),
+        "project_search_entries_result" => s!(ProjectSearchEntriesResult),
+        "project_search_contents_input" => s!(ProjectSearchContentsInput),
+        "project_search_contents_result" => s!(ProjectSearchContentsResult),
+        "project_entries_failure" => s!(ProjectEntriesFailure),
         "project_update_input" => s!(ProjectUpdateInput),
         "agent_cursor_snapshot" => s!(AgentCursorSnapshot),
         "diff_scope" => s!(DiffScope),
@@ -148,6 +159,7 @@ fn schema(root: &str) -> Value {
         "secret_request" => s!(SecretRequest),
         "secret_request_answer_input" => s!(SecretRequestAnswerInput),
         "secret_request_failure_reason" => s!(SecretRequestFailureReason),
+        "mcp_app_request_error_reason" => s!(McpAppRequestErrorReason),
         "worktrees_directory_status" => s!(WorktreesDirectoryStatus),
         "worktree_mcp_handoff_input" => s!(WorktreeMcpHandoffInput),
         "worktree_mcp_handoff_result" => s!(WorktreeMcpHandoffResult),
@@ -273,17 +285,17 @@ fn canonical_and_derived_round_trip_and_validate() {
 }
 
 fn schema_tags(root: &str) -> BTreeSet<String> {
-    schema(root)["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| {
-            v["properties"]["type"]["const"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect()
+    let schema = schema(root);
+    schema[if root == "turn_item_body" {
+        "anyOf"
+    } else {
+        "oneOf"
+    }]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|v| v["properties"]["type"]["const"].as_str().map(str::to_owned))
+    .collect()
 }
 #[test]
 fn inventory_covers_all_tags() {
@@ -907,4 +919,52 @@ fn project_closed_types_never_echo_bad_values_and_reject_duplicate_keys() {
     ] {
         assert!(!error.contains(sentinel));
     }
+}
+
+#[test]
+fn stopped_by_null_is_refused_by_serde() {
+    let value: Value = serde_json::from_str(include_str!(
+        "fixtures/invalid/log_line/run_finished_stopped_by_null.json"
+    ))
+    .unwrap();
+    let error = serde_json::from_value::<LogLine>(value)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "invalid type: null, expected a string");
+}
+
+#[test]
+fn stopped_by_null_is_refused_by_schema() {
+    let value: Value = serde_json::from_str(include_str!(
+        "fixtures/invalid/log_line/run_finished_stopped_by_null.json"
+    ))
+    .unwrap();
+    assert!(!validator("log_line").is_valid(&value));
+}
+
+#[test]
+fn stopped_by_absence_and_card_null_follow_the_wire_contract() {
+    use ts_rs::TS;
+    let line: Value =
+        serde_json::from_str(include_str!("fixtures/log_line/run_finished.json")).unwrap();
+    let parsed: LogLine = serde_json::from_value(line.clone()).unwrap();
+    let LogEvent::RunFinished(ref end) = parsed.event else {
+        panic!("expected run.finished")
+    };
+    assert!(end.stopped_by.is_none());
+    assert_eq!(serde_json::to_value(parsed).unwrap(), line);
+    assert!(validator("log_line").is_valid(&line));
+    let mut card: Value =
+        serde_json::from_str(include_str!("fixtures/thread_card/example.json")).unwrap();
+    assert!(validator("thread_card").is_valid(&card));
+    let absent: ThreadCard = serde_json::from_value(card.clone()).unwrap();
+    assert!(absent.latest_run_outcome.is_none());
+    card["latestRunOutcome"] = Value::Null;
+    assert!(validator("thread_card").is_valid(&card));
+    let null: ThreadCard = serde_json::from_value(card).unwrap();
+    assert!(null.latest_run_outcome.is_none());
+    assert!(
+        ThreadCard::decl(&ts_rs::Config::default())
+            .contains("latestRunOutcome?: LatestRunOutcome | null")
+    );
 }

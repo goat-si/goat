@@ -5,6 +5,9 @@
       "~/*": [
         "./src/v1/*"
       ],
+      "@base-ui/react/autocomplete": [
+        "./src/v1/seam/base-ui/autocomplete.ts"
+      ],
       "@base-ui/react/combobox": [
         "./src/v1/seam/base-ui/combobox.ts"
       ],
@@ -103,6 +106,12 @@
       ],
       "@goat/client-runtime/state/models": [
         "./src/v1/packages/client-runtime/src/state/models.ts"
+      ],
+      "@goat/client-runtime/state/project-grouping": [
+        "./src/v1/packages/client-runtime/src/state/projectGrouping.ts"
+      ],
+      "@goat/client-runtime/state/projects": [
+        "./src/v1/seam/packages/client-runtime/src/state/projects.ts"
       ],
       "@goat/client-runtime/state/provider-instance-display": [
         "./src/v1/packages/client-runtime/src/state/providerInstanceDisplay.ts"
@@ -314,6 +323,9 @@
       "@goat/shared/composerContextReferences": [
         "./src/v1/packages/shared/src/composerContextReferences.ts"
       ],
+      "@goat/shared/composerTrigger": [
+        "./src/v1/packages/shared/src/composerTrigger.ts"
+      ],
       "@goat/shared/favicon": [
         "./src/v1/packages/shared/src/favicon.ts"
       ],
@@ -395,11 +407,20 @@
       "@goat/shared/path": [
         "./src/v1/packages/shared/src/path.ts"
       ],
+      "@goat/shared/preview": [
+        "./src/v1/packages/shared/src/preview.ts"
+      ],
+      "@goat/shared/previewViewport": [
+        "./src/v1/packages/shared/src/previewViewport.ts"
+      ],
       "@goat/shared/projectFavicon": [
         "./src/v1/packages/shared/src/projectFavicon.ts"
       ],
       "@goat/shared/projectScripts": [
         "./src/v1/packages/shared/src/projectScripts.ts"
+      ],
+      "@goat/shared/projectSettings": [
+        "./src/v1/packages/shared/src/projectSettings.ts"
       ],
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"

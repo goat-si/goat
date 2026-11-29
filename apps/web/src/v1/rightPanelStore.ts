@@ -86,7 +86,17 @@ export type RightPanelSurface =
   /** The thread's linked pull requests, one singleton tab beside any number of `pull-request` tabs. */
   | { id: "pull-requests"; kind: "pull-requests" }
   /** The thread's side chat (`/side`), a hidden thread rendered with the ordinary chat view. */
-  | { id: "side-chat"; kind: "side-chat" };
+  | { id: "side-chat"; kind: "side-chat" }
+  /** GOAT 2 (P3-T side chat tabs): one tab per side chat, named by its thread title ("Side N"). */
+  | { id: `side-chat:${string}`; kind: "side-chat"; threadId: string; title: string };
+
+/** GOAT 2 (P3-T): a side chat's tab, as reconcileSideChatSurfaces and openSideChat take it. */
+export interface SideChatTab {
+  readonly threadId: string;
+  readonly title: string;
+}
+
+export const sideChatSurfaceId = (threadId: string) => `side-chat:${threadId}` as const;
 
 const RIGHT_PANEL_STORAGE_KEY = "goat:right-panel-state:v2";
 const RIGHT_PANEL_STORAGE_VERSION = 14;
@@ -189,6 +199,20 @@ interface RightPanelStoreState {
     hiddenTabIds?: ReadonlySet<string>,
   ) => void;
   reconcileFileSurfaces: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
+  /** GOAT 2 (P3-T): shows the side chat's tab (added at the end when new) and makes it active. */
+  openSideChat: (ref: ScopedThreadRef, tab: SideChatTab) => void;
+  /**
+   * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
+   * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
+   * order whatever order the cards arrive in; existing tabs keep their places (a person's reorder stays). Tabs whose
+   * title changed are renamed; `gone` side chats (archived, or no longer this thread's) and the v1 singleton lose
+   * theirs. A side chat in neither list (its card has not arrived yet) keeps its tab.
+   */
+  reconcileSideChatSurfaces: (
+    ref: ScopedThreadRef,
+    live: readonly SideChatTab[],
+    gone: ReadonlySet<string>,
+  ) => void;
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
@@ -998,6 +1022,72 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      openSideChat: (ref, tab) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const id = sideChatSurfaceId(tab.threadId);
+            if (current.surfaces.some((surface) => surface.id === id)) {
+              return { ...current, isOpen: true, activeSurfaceId: id };
+            }
+            return upsertSurface(current, { id, kind: "side-chat", threadId: tab.threadId, title: tab.title });
+          }),
+        ),
+      reconcileSideChatSurfaces: (ref, live, gone) =>
+        set((state) => {
+          const current = selectThreadRightPanelState(state.byThreadKey, ref);
+          const liveById = new Map(live.map((tab) => [tab.threadId, tab]));
+          let changed = false;
+          const kept = current.surfaces.flatMap<RightPanelSurface>((surface) => {
+            if (surface.kind !== "side-chat") return [surface];
+            if (!("threadId" in surface) || gone.has(surface.threadId)) {
+              changed = true;
+              return [];
+            }
+            const tab = liveById.get(surface.threadId);
+            if (tab && tab.title !== surface.title) {
+              changed = true;
+              return [{ ...surface, title: tab.title }];
+            }
+            return [surface];
+          });
+          const knownIds = new Set(kept.map((surface) => surface.id));
+          const liveRank = new Map<string, number>(
+            live.map((tab, index) => [sideChatSurfaceId(tab.threadId), index]),
+          );
+          const surfaces = [...kept];
+          let added = 0;
+          live.forEach((tab, rank) => {
+            const id = sideChatSurfaceId(tab.threadId);
+            if (knownIds.has(id)) return;
+            const before = surfaces.findIndex(
+              (surface) => surface.kind === "side-chat" && (liveRank.get(surface.id) ?? -1) > rank,
+            );
+            const surface: RightPanelSurface = { id, kind: "side-chat", threadId: tab.threadId, title: tab.title };
+            surfaces.splice(before === -1 ? surfaces.length : before, 0, surface);
+            knownIds.add(id);
+            added += 1;
+          });
+          if (!changed && added === 0) return state;
+          return automaticUpdate(state, scopedThreadKey(ref), (thread) => {
+            const activeIndex = thread.surfaces.findIndex(
+              (surface) => surface.id === thread.activeSurfaceId,
+            );
+            const activeStillExists = surfaces.some(
+              (surface) => surface.id === thread.activeSurfaceId,
+            );
+            // As closeSurface: the tab that took the removed active tab's place, else the last one.
+            const fallback =
+              surfaces[Math.min(Math.max(activeIndex, 0), surfaces.length - 1)] ?? null;
+            return {
+              ...thread,
+              isOpen: surfaces.length > 0 && thread.isOpen,
+              surfaces,
+              activeSurfaceId: activeStillExists
+                ? thread.activeSurfaceId
+                : (fallback?.id ?? null),
+            };
+          });
+        }),
       show: (ref) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) =>
@@ -1136,8 +1226,10 @@ useRightPanelStore.subscribe((next, previous) => {
       ...removed.filter((surface) => surface.id === before.activeSurfaceId),
     ];
     for (const surface of closedInOrder.map(withoutReveal)) {
+      // GOAT 2 (P3-T): closing a side chat tab archives the side chat, so it is not a tab to reopen.
       if (
         surface.kind === "terminal" ||
+        surface.kind === "side-chat" ||
         (surface.kind === "preview" && surface.resourceId !== null)
       )
         continue;

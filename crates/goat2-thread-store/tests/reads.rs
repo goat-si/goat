@@ -296,3 +296,35 @@ fn an_overflowing_subscriber_is_dropped_and_resumes_from_its_cursor() {
     assert_eq!(resumed.lines.first().unwrap().seq, last + 1);
     assert_eq!(resumed.lines.last().unwrap().seq, 1101);
 }
+
+#[test]
+fn a_page_of_only_skipped_lines_still_moves_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(t.clone()), created("k", "/w"))
+            .unwrap();
+        store.append(&t, vec![renamed("before")]).unwrap();
+    }
+    // seq 3..=12: event types this build does not know.
+    let raw: String = (3..=12)
+        .map(|seq| {
+            format!("{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-28T10:00:00Z\",\"type\":\"future.event\"}}\n")
+        })
+        .collect();
+    append_raw(dir.path(), "t", raw.as_bytes());
+    let (store, _) = open(dir.path());
+    let page = store.read_page(&t, 13, 5).unwrap();
+    assert!(page.lines.is_empty());
+    assert!(page.has_more);
+    assert_eq!(page.first_seq, Some(8));
+    let page = store.read_page(&t, 8, 10).unwrap();
+    assert_eq!(page.first_seq, Some(1));
+    assert!(!page.has_more);
+    assert_eq!(
+        page.lines.iter().map(|l| l.seq).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+}

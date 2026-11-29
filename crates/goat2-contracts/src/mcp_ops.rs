@@ -33,6 +33,16 @@ impl<'de> Deserialize<'de> for GitRefName {
         Ok(Self(s.to_owned()))
     }
 }
+impl GitRefName {
+    /// The name as the wire decoder reads it (ASCII whitespace trimmed, non-empty), or `None`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim_matches(|c: char| c == ' ' || ('\u{9}'..='\u{d}').contains(&c));
+        (!s.is_empty()).then(|| Self(s.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 crate::open_enum! { pub enum McpThreadStatus => McpThreadStatusKnown { Idle => "idle", Preparing => "preparing", Queued => "queued", Starting => "starting", Running => "running", Waiting => "waiting", Completed => "completed", Interrupted => "interrupted", Failed => "failed", Cancelled => "cancelled", RolledBack => "rolled_back", } }
 crate::open_enum! { pub enum WorktreeMcpFailureCode { CapabilityDenied => "capability_denied", ThreadNotFound => "thread_not_found", ProjectNotFound => "project_not_found", AlreadyInWorktree => "already_in_worktree", HandoffInProgress => "handoff_in_progress", InvalidRequest => "invalid_request", OperationFailed => "operation_failed", ThreadCredentialRequired => "thread_credential_required", } }
 crate::open_enum! { pub enum WorktreeSetupStatus { Started => "started", NoScript => "no-script", Skipped => "skipped", Failed => "failed", } }
@@ -965,7 +975,33 @@ pub struct WorktreeMcpHandoffResult {
     pub started_from_origin: bool,
     pub setup_script: WorktreeMcpSetupScriptStatus,
     pub continuation: WorktreeMcpContinuationStatus,
-    pub note: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<crate::WorkspaceNote>")]
+    pub note: Option<crate::WorkspaceNote>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub outside_managed_root: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub repository: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub same_repository: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema, Deserialize)]

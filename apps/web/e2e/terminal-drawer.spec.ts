@@ -165,6 +165,42 @@ test("the drawer follows a replacement shell on its existing subscription until 
   expect(await countFrames(page, "terminal_close")).toBe(1);
 });
 
+// S13 follow-up 2: text typed right after clicking (or keyboard-focusing) the other split pane reaches that pane whole,
+// before its Enter, whether it comes as key presses or as committed text.
+test("typing into the other split pane right after focusing it sends the text and then Enter to that pane", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const terminal = page.locator(drawer);
+  await terminal.getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
+  await expect(terminal.locator(input)).toHaveCount(2);
+  const [first, second] = await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const window_ = window as TerminalTestWindow & { __typed?: string[][] };
+    window_.__typed = [];
+    const handleInput = fake.terminals.input;
+    fake.terminals.input = function (message) {
+      if (message.type === "terminal_input") window_.__typed!.push([message.terminalId, message.data]);
+      return handleInput.call(this, message);
+    };
+    return fake.terminals.list("t-copy").map(({ terminalId }) => terminalId);
+  });
+  const typed = () => page.evaluate(() => (window as TerminalTestWindow & { __typed?: string[][] }).__typed!.splice(0));
+
+  await terminal.locator(input).first().focus();
+  const box = (await terminal.locator("canvas").nth(1).boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.type("abc");
+  await page.keyboard.press("Enter");
+  await expect.poll(typed).toEqual([[second, "a"], [second, "b"], [second, "c"], [second, "\r"]]);
+
+  await terminal.locator(input).first().focus();
+  await page.keyboard.insertText("xyz");
+  await page.keyboard.press("Enter");
+  await expect.poll(typed).toEqual([[first, "xyz"], [first, "\r"]]);
+});
+
+
 test("a drawer shortcut pressed during a large paste reaches the shell after the paste", async ({ page }) => {
   await openThreadPage(page);
   await threadRow(page, "t-copy").click();

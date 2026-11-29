@@ -1,6 +1,6 @@
 // Demo terminal transport. Each view reads its own attach and cursor through one connection-wide
 // frame queue. When that queue fills, unread output stays in the bounded attach history.
-import { TERMINAL_INPUT_OVERFLOW, TERMINAL_INPUT_STOPPED } from "./wire.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, FrameOf, TerminalFrame, TerminalSummary } from "./wire.ts";
 
 const FRAME_LIMIT = 64;
@@ -71,6 +71,11 @@ export class FakeTerminals {
   private terminals = new Map<string, Terminal>();
   private views = new Map<string, View>();
   private stopped = new Set<string>();
+  /** Terminals a person closed: goat2-host removes their record and history from the core (terminal.rm), so the
+   * thread's list no longer has them; a terminal that ended on its own stays listed, not live. */
+  private removed = new Set<string>();
+  /** Stopped terminals a new view asked for while input was still queued (goat2-host terminal/ws.rs `resume`). */
+  private resume = new Set<string>();
   private frames: TerminalFrame[] = [];
   private inputs: Input[] = [];
   private delivering = false;
@@ -98,12 +103,14 @@ export class FakeTerminals {
   }
 
   list(threadId: string) {
-    return [...this.terminals.values()].map((terminal) => terminal.summary).filter((terminal) => terminal.threadId === threadId);
+    return [...this.terminals.values()].map((terminal) => terminal.summary)
+      .filter((terminal) => terminal.threadId === threadId && !this.removed.has(terminal.terminalId));
   }
 
   close(terminalId: string) {
     const terminal = this.terminals.get(terminalId);
     if (!terminal) return false;
+    this.removed.add(terminalId);
     if (terminal.summary.live) {
       if (terminal.attach.end) {
         terminal.attach.end.follow = { type: "final", reason: "killed" };
@@ -143,6 +150,7 @@ export class FakeTerminals {
     this.generation++;
     this.views.clear();
     this.stopped.clear();
+    this.resume.clear();
     this.frames = [];
     this.inputs = [];
     this.delivering = false;
@@ -155,7 +163,13 @@ export class FakeTerminals {
       this.emit(this.error(terminalId, "cols and rows must be at least 1", subId));
       return;
     }
-    this.stopped.delete(terminalId);
+    // A new view ends the overflow episode once the queued input has been taken (at once if it has).
+    if (this.stopped.has(terminalId)) {
+      if (this.inputs.length === 0) {
+        this.stopped.delete(terminalId);
+        this.resume.delete(terminalId);
+      } else this.resume.add(terminalId);
+    }
     const terminal = this.terminals.get(terminalId);
     if (!terminal) {
       this.emit(this.error(terminalId, "No such terminal.", subId));
@@ -173,9 +187,11 @@ export class FakeTerminals {
 
   input(frame: Input) {
     const { terminalId } = frame;
+    // Like goat2-host terminal/ws.rs: one notice per overflow episode, later input dropped quietly.
     if (this.stopped.has(terminalId)) {
-      this.emit({ type: "error", code: "terminal_error", message: terminalId + TERMINAL_INPUT_STOPPED });
-      return;
+      if (!this.resume.has(terminalId) || this.inputs.length > 0) return;
+      this.stopped.delete(terminalId);
+      this.resume.delete(terminalId);
     }
     if (this.inputs.length === INPUT_LIMIT) {
       this.stopped.add(terminalId);
@@ -191,8 +207,10 @@ export class FakeTerminals {
 
   private apply(input: Input) {
     const terminal = this.terminals.get(input.terminalId);
-    if (!terminal || terminal.attach.end) {
+    if (!terminal) {
       this.emit(this.error(input.terminalId, "Terminal is not attached."));
+    } else if (terminal.attach.end) {
+      // An ended terminal takes no input and says nothing (goat2-host, v1 Manager.ts:2701-2702).
     } else if (input.type === "terminal_input") {
       append(terminal.attach, input.data.replaceAll("\r", "\r\n$ "));
       this.pump();

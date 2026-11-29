@@ -48,6 +48,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
+# Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
+# (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
+rusqlite = { version = "0.40", features = ["bundled"] }
+unicode-general-category = "1"
+unicode-normalization = "0.1"
+# Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
+ignore = "0.4"
+notify = "8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

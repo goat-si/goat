@@ -64,6 +64,7 @@ fn request(kind: RequestKind) -> RequestOpened {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     }
 }
 
@@ -249,7 +250,7 @@ fn settlement_admission_matches_v1_wording_and_order() {
     let parent = queued("p", InputSource::System);
     let continuations = vec![continuation.input_id.clone()];
     let blocker = |r: &[RequestOpened], running, p: &[QueuedInput]| {
-        rules::settlement_admission(r, running, p, &continuations).blocker
+        rules::settlement_admission(r, running, p, &continuations, &[]).blocker
     };
     assert_eq!(
         blocker(std::slice::from_ref(&a), true, std::slice::from_ref(&user)),
@@ -272,6 +273,7 @@ fn settlement_admission_matches_v1_wording_and_order() {
         false,
         &[auto.clone(), continuation.clone()],
         &continuations,
+        &[],
     );
     assert_eq!(ok.blocker, None);
     assert_eq!(ok.cancel_requests, vec![q.request_id]);
@@ -289,7 +291,10 @@ fn settle_clears_pin_and_snooze_and_keeps_an_earlier_settle_time() {
     c.pin_order_key = Some("a0".into());
     snoozed(&mut c, NOW + 60_000, NOW - 10);
     let plan = decide(
-        &OrganizeOp::Settle { settled_at: None },
+        &OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
         &c,
         &f,
         &facts(),
@@ -313,6 +318,7 @@ fn settle_clears_pin_and_snooze_and_keeps_an_earlier_settle_time() {
     let again = decide(
         &OrganizeOp::Settle {
             settled_at: Some(at(NOW - 50)),
+            expected_latest_run_id: None,
         },
         &settled,
         &f,
@@ -332,7 +338,10 @@ fn actions_are_refused_as_v1_refuses_them() {
     let mut archived = c.clone();
     archived.archived_at = Some(at(NOW));
     for op in [
-        OrganizeOp::Settle { settled_at: None },
+        OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
         OrganizeOp::Unsettle,
         OrganizeOp::Snooze {
             snoozed_until: at(NOW + 1_000),
@@ -375,6 +384,8 @@ fn actions_are_refused_as_v1_refuses_them() {
         running: false,
         pending: vec![queued("u", InputSource::User)],
         automatic: Vec::new(),
+        latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert_eq!(
         msg(
@@ -391,9 +402,19 @@ fn actions_are_refused_as_v1_refuses_them() {
         running: true,
         pending: Vec::new(),
         automatic: Vec::new(),
+        latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert_eq!(
-        msg(OrganizeOp::Settle { settled_at: None }, &c, &f, &running),
+        msg(
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+            &c,
+            &f,
+            &running
+        ),
         "Thread t1 is still running. Stop it before settling."
     );
     // A snooze while running is allowed (v1 has no running check for snooze).
@@ -603,6 +624,8 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
         running: false,
         pending: vec![queued("p", InputSource::System)],
         automatic: Vec::new(),
+        latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert_eq!(
         decide(&snooze, &c, &f, &parent, NOW).unwrap_err().message,
@@ -622,6 +645,8 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
             },
         )],
         automatic: Vec::new(),
+        latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert!(decide(&snooze, &c, &f, &child, NOW).is_ok());
 }
@@ -639,4 +664,106 @@ fn a_second_open_question_keeps_the_thread_visible() {
     // needsYouAt is the oldest open ask: with two open, the newest may be after the snooze.
     c.open_asks = 2;
     assert!(!rules::is_snoozed(&c, &oldest_before, NOW));
+}
+
+#[test]
+fn a_settle_naming_its_run_is_stale_while_anything_is_queued() {
+    // v1 queues each message as a run (ThreadSettlementAdmission.ts:9-12, 27): a queued child
+    // result (say on a held queue) or a person's queued message is newer than the named run.
+    let (c, f) = thread(ThreadKind::User);
+    let run = goat2_contracts::RunId::from("run_1");
+    let named = OrganizeOp::Settle {
+        settled_at: None,
+        expected_latest_run_id: Some(run.clone()),
+    };
+    let child = ActorFacts {
+        running: false,
+        pending: vec![queued(
+            "c",
+            InputSource::Child {
+                thread_id: ThreadId::from("child"),
+            },
+        )],
+        automatic: Vec::new(),
+        latest_run_id: Some(run.clone()),
+        engine_requests: Vec::new(),
+    };
+    let stale = decide(&named, &c, &f, &child, NOW).unwrap_err();
+    assert_eq!(stale.code.as_str(), "stale_run");
+    assert_eq!(
+        stale.message,
+        "The thread received another run before settlement."
+    );
+    let person = ActorFacts {
+        pending: vec![queued("u", InputSource::User)],
+        ..child.clone()
+    };
+    assert_eq!(
+        decide(&named, &c, &f, &person, NOW)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "stale_run"
+    );
+    // Nothing queued: the named run is the latest and the settle goes through.
+    let idle = ActorFacts {
+        pending: Vec::new(),
+        ..child.clone()
+    };
+    assert!(decide(&named, &c, &f, &idle, NOW).is_ok());
+    // Without a named run, v1 drops the automatic input and settles.
+    let unnamed = OrganizeOp::Settle {
+        settled_at: None,
+        expected_latest_run_id: None,
+    };
+    let plan = decide(&unnamed, &c, &f, &child, NOW).unwrap();
+    assert_eq!(plan.cancel_inputs, vec![InputId::from("c")]);
+}
+
+#[test]
+fn the_wake_tracker_keeps_the_newest_card_of_each_thread() {
+    use super::timers::Wakes;
+    let mut c = card();
+    snoozed(&mut c, NOW + 1_000, NOW - 1_000);
+    c.card_seq = 5;
+    c.applied_seq = 10;
+    let mut w = Wakes::default();
+    w.update(std::sync::Arc::new(c.clone()));
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    assert!(w.due(NOW).is_empty());
+    assert_eq!(w.due(NOW + 1_000).len(), 1);
+    // An older card (lower cardSeq) arriving late never replaces the newer one.
+    let mut older = c.clone();
+    older.card_seq = 4;
+    older.snoozed_until = None;
+    w.update(std::sync::Arc::new(older));
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    // Same cardSeq, higher appliedSeq (a write that changed no card field) is newer.
+    let mut unsnoozed = c.clone();
+    unsnoozed.applied_seq = 11;
+    unsnoozed.snoozed_until = None;
+    w.update(std::sync::Arc::new(unsnoozed));
+    assert_eq!(w.next_due(), None);
+    // A removal older than the newest card is ignored; a newer one clears the thread.
+    w.update(std::sync::Arc::new(c.clone().tap_seq(6, 12)));
+    w.remove(&c.id, 5);
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    w.remove(&c.id, 7);
+    assert_eq!(w.next_due(), None);
+    // An archived thread keeps its snooze (v1 archive does): no wake.
+    let mut archived = c.clone().tap_seq(8, 13);
+    archived.archived_at = Some(at(NOW - 10));
+    w.update(std::sync::Arc::new(archived));
+    assert!(w.due(NOW + 1_000).is_empty());
+}
+
+trait TapSeq {
+    fn tap_seq(self, card_seq: u64, applied_seq: u64) -> Self;
+}
+impl TapSeq for ThreadCard {
+    fn tap_seq(mut self, card_seq: u64, applied_seq: u64) -> Self {
+        self.card_seq = card_seq;
+        self.applied_seq = applied_seq;
+        self
+    }
 }

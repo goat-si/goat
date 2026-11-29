@@ -55,6 +55,7 @@ async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
             cwd: Some("/tmp".into()),
             text: Some("go".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()

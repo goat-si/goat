@@ -153,6 +153,7 @@ fn old_cached_requests_have_unknown_open_time() {
         "needsYouAt",
         "lastActivityAt",
         "latestRunCompletedAt",
+        "latestRunOutcome",
         "lastSnoozeWakeAt",
     ] {
         old_card.as_object_mut().unwrap().remove(key);
@@ -188,6 +189,7 @@ fn assert_absent(card: &ThreadCard) {
     assert!(card.needs_you_at.is_none());
     assert!(card.last_activity_at.is_none());
     assert!(card.latest_run_completed_at.is_none());
+    assert!(card.latest_run_outcome.is_none());
     assert!(card.last_snooze_wake_at.is_none());
 }
 
@@ -196,6 +198,7 @@ fn strip_derived(card: &mut serde_json::Value) {
         "needsYouAt",
         "lastActivityAt",
         "latestRunCompletedAt",
+        "latestRunOutcome",
         "lastSnoozeWakeAt",
     ] {
         card.as_object_mut().unwrap().remove(key);

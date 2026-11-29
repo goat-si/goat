@@ -1,0 +1,930 @@
+//! Host `search` module (lane P5-S): thread search over `<dataDir>/search.sqlite`, a cache beside
+//! the card index (PRD part5/thread-actions.md section 5).
+//!
+//! - **What is found:** thread titles and finished messages: a person's input once it reached the
+//!   engine (`run.started` / accepted `input.delivered`; a queued input is not yet a message and a
+//!   cancelled one never is) and assistant messages that finished streaming. Tool output never.
+//! - **When it is indexed:** [SearchingStore] wraps the thread store; every create / append /
+//!   delete indexes its own lines right after they are written, in the same call, and never fails
+//!   the write. At start [SearchIndex::catch_up] compares each card's `appliedSeq` with the index
+//!   and reads only the threads it is behind (lines the store wrote itself at open, a failed
+//!   index write, a new epoch).
+//! - **A new or emptied index** (first start, a deleted or unreadable file, [SearchIndex::rebuild])
+//!   reads nothing at start. After the first cards frame went out, a background backfill
+//!   ([backfill]) indexes the threads it lacks, most recently updated first, a few at a time, and
+//!   pauses while host pressure is not ok; a restart resumes with the threads still missing.
+//!   Meanwhile appends keep indexing, and results say `index_complete: false` with
+//!   [Progress] (owner 2026-11-29).
+//! - **How it matches:** GOAT v1's rules (`ThreadSearch.ts`, `069_ThreadMessageSearch.ts`,
+//!   `paletteSearch.ts` at `916b5ccc1b2`, see [rules]): an FTS5 trigram table for tokens of three or
+//!   more characters, a scan of the newest 20,000 messages for two-character Korean / Chinese /
+//!   Japanese words, short tokens only narrowing, one best message per thread, threads newest
+//!   first, 240-character snippets. A message's rowid is derived from its own time
+//!   ([alloc_rowid]), so rowid order is message recency whichever path wrote the row (append,
+//!   catch-up, backfill), which v1's newest-first limits rely on.
+
+pub mod backfill;
+mod query;
+pub mod rules;
+mod wrapper;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use goat2_contracts::{
+    Actor, DeliveryOutcome, InputSource, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId,
+    ThreadSearchSource, ThreadStatus, TurnItemBody,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::store::{Appended, ThreadStore};
+pub use backfill::{LoadPressure, Pressure, Step};
+pub use wrapper::{SearchingStore, catch_up_at_start};
+
+/// The index file in the data dir.
+pub const FILE_NAME: &str = "search.sqlite";
+/// Bumped when the tables change; another value recreates the file (it is a cache).
+const SCHEMA_VERSION: &str = "1";
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS threads (
+  thread_id TEXT PRIMARY KEY,
+  epoch TEXT NOT NULL,
+  -- Lines up to here are in the index, except 1..=missing_to (left to the backfill).
+  indexed_seq INTEGER NOT NULL,
+  missing_to INTEGER NOT NULL,
+  -- appliedSeq of the card the columns below come from.
+  meta_seq INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  project_id TEXT,
+  status TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_ms INTEGER NOT NULL,
+  archived INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  rowid INTEGER PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  text TEXT NOT NULL,
+  indexed INTEGER NOT NULL,
+  UNIQUE (thread_id, message_id)
+);
+-- v1 069_ThreadMessageSearch.ts:24: contentless trigram table keyed by the messages rowid.
+CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
+  text,
+  content = '',
+  contentless_delete = 1,
+  tokenize = 'trigram remove_diacritics 1'
+);
+";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SearchError {
+    #[error("search index: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("search index: thread store: {0}")]
+    Store(String),
+    #[error("search index: schema {0} is not {SCHEMA_VERSION}")]
+    Schema(String),
+}
+
+pub type SearchResult<T> = Result<T, SearchError>;
+
+fn store_err(e: impl std::fmt::Display) -> SearchError {
+    SearchError::Store(e.to_string())
+}
+
+/// A search (v1 `ThreadMatchQuery` / `goat_thread_search` filters on one machine).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchRequest {
+    pub query: String,
+    /// None searches every project.
+    pub project_id: Option<ProjectId>,
+    pub include_archived: bool,
+    /// Only threads with one of these card statuses.
+    pub statuses: Option<Vec<ThreadStatus>>,
+    /// RFC 3339 bounds on the thread's last update: `>= after`, `< before`.
+    pub updated_after: Option<String>,
+    pub updated_before: Option<String>,
+    /// Threads the caller already lists, left out before the limits.
+    pub exclude: Vec<ThreadId>,
+    /// Page size (v1 default 50, at most 50 over MCP).
+    pub limit: usize,
+    pub offset: usize,
+}
+
+/// One matching thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchMatch {
+    pub thread_id: ThreadId,
+    pub project_id: Option<ProjectId>,
+    pub title: String,
+    pub status: ThreadStatus,
+    pub updated_at: String,
+    pub archived: bool,
+    /// A finished message that matched, else the title.
+    pub source: ThreadSearchSource,
+    pub snippet: String,
+    /// The matched message (an input id for a person's message, else the assistant message id).
+    pub message_id: Option<String>,
+    pub message_created_at: Option<String>,
+}
+
+/// How far the backfill of an incomplete index got, for "Indexing 120 of 980 threads".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub indexed: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchResults {
+    pub matches: Vec<SearchMatch>,
+    /// Matching threads considered (at most 1,000, v1 `MATCH_SCAN_LIMIT`).
+    pub total: usize,
+    /// More matched than the limits let through; narrow the filters.
+    pub truncated: bool,
+    /// Offset of the next page.
+    pub next_offset: Option<usize>,
+    /// False while the backfill still lacks threads: the matches may miss them.
+    pub index_complete: bool,
+    /// Set while the index is incomplete.
+    pub progress: Option<Progress>,
+}
+
+/// What a start-up catch-up did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub threads: usize,
+    /// Threads read from their folders.
+    pub read: usize,
+    /// Index rows of threads that no longer exist, removed.
+    pub removed: usize,
+    /// Threads an incomplete index lacks, left for the backfill.
+    pub not_indexed: usize,
+    pub failed: usize,
+    pub millis: u64,
+}
+
+/// The search index file.
+pub struct SearchIndex {
+    path: PathBuf,
+    write: Mutex<Connection>,
+    /// Searches read on their own connection, so an append never waits behind a query (WAL).
+    read: Mutex<Connection>,
+    /// Mirrors meta `complete`.
+    complete: AtomicBool,
+    backfill: Mutex<backfill::State>,
+    /// The background backfill: stop flag, its wake-up and its thread, joined at host shutdown.
+    stop: AtomicBool,
+    wake: (Mutex<()>, std::sync::Condvar),
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Bumped (under the write lock) when a rebuild empties the index, so a backfill pass that
+    /// started before it never marks the emptied index complete.
+    generation: std::sync::atomic::AtomicU64,
+    /// Held by every backfill consumer for its whole step, and by a rebuild from emptying the
+    /// index to its end: one consumer at a time, so a rebuild never ends while the background
+    /// worker still holds a thread it took.
+    pass: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn parse_ms(rfc3339: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+fn status_text(status: &ThreadStatus) -> String {
+    match serde_json::to_value(status) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => "idle".to_owned(),
+    }
+}
+
+fn status_from(text: &str) -> ThreadStatus {
+    serde_json::from_value(serde_json::Value::String(text.to_owned())).unwrap_or(ThreadStatus::Idle)
+}
+
+/// A thread's row in `threads`.
+struct Row {
+    epoch: String,
+    indexed_seq: u64,
+    missing_to: u64,
+    meta_seq: u64,
+}
+
+fn read_row(conn: &Connection, id: &str) -> SearchResult<Option<Row>> {
+    Ok(conn
+        .query_row(
+            "SELECT epoch, indexed_seq, missing_to, meta_seq FROM threads WHERE thread_id = ?1",
+            [id],
+            |r| {
+                Ok(Row {
+                    epoch: r.get(0)?,
+                    indexed_seq: r.get::<_, i64>(1)? as u64,
+                    missing_to: r.get::<_, i64>(2)? as u64,
+                    meta_seq: r.get::<_, i64>(3)? as u64,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Write a thread's row; the card columns only from a card at least as new as the stored ones.
+fn write_row(
+    conn: &Connection,
+    card: &ThreadCard,
+    indexed_seq: u64,
+    missing_to: u64,
+    old_meta_seq: Option<u64>,
+) -> SearchResult<()> {
+    let id = card.id.as_str();
+    if old_meta_seq.is_some_and(|seq| seq > card.applied_seq) {
+        conn.execute(
+            "UPDATE threads SET indexed_seq = max(indexed_seq, ?2), missing_to = ?3
+             WHERE thread_id = ?1",
+            params![id, indexed_seq as i64, missing_to as i64],
+        )?;
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO threads (thread_id, epoch, indexed_seq, missing_to, meta_seq, title,
+           project_id, status, updated_at, updated_ms, archived)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT (thread_id) DO UPDATE SET epoch = excluded.epoch,
+           indexed_seq = excluded.indexed_seq, missing_to = excluded.missing_to,
+           meta_seq = excluded.meta_seq, title = excluded.title,
+           project_id = excluded.project_id, status = excluded.status,
+           updated_at = excluded.updated_at, updated_ms = excluded.updated_ms,
+           archived = excluded.archived",
+        params![
+            id,
+            card.epoch.as_str(),
+            indexed_seq as i64,
+            missing_to as i64,
+            card.applied_seq as i64,
+            card.title,
+            card.project_id.as_ref().map(|p| p.as_str()),
+            status_text(&card.status),
+            card.updated_at,
+            parse_ms(&card.updated_at).unwrap_or(0),
+            card.archived_at.is_some(),
+        ],
+    )?;
+    Ok(())
+}
+
+impl SearchIndex {
+    /// Open `<data_dir>/search.sqlite`; an unreadable file or another schema is recreated empty
+    /// (a cache), which leaves it incomplete until the backfill fills it.
+    pub fn open(data_dir: &Path) -> SearchResult<Arc<Self>> {
+        let path = data_dir.join(FILE_NAME);
+        match Self::open_path(&path) {
+            Ok(index) => Ok(Arc::new(index)),
+            Err(why) => {
+                tracing::warn!(%why, "search index unreadable, recreating it");
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut name = path.clone().into_os_string();
+                    name.push(suffix);
+                    let _ = std::fs::remove_file(PathBuf::from(name));
+                }
+                Ok(Arc::new(Self::open_path(&path)?))
+            }
+        }
+    }
+
+    fn open_path(path: &Path) -> SearchResult<Self> {
+        let write = Connection::open(path)?;
+        write.pragma_update(None, "journal_mode", "WAL")?;
+        // A cache: a crash may lose the last writes, and the catch-up at the next start repairs
+        // them from appliedSeq. No fsync on the append path.
+        write.pragma_update(None, "synchronous", "OFF")?;
+        write.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A file that has the meta table but lost another table is not trusted: recreating
+        // only the lost table would leave `complete` set over an empty one.
+        let tables: HashSet<String> = {
+            let mut stmt = write.prepare("SELECT name FROM sqlite_master")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        if tables.contains("meta")
+            && ["threads", "messages", "message_search"]
+                .iter()
+                .any(|t| !tables.contains(*t))
+        {
+            return Err(SearchError::Schema("a table is missing".into()));
+        }
+        write.execute_batch(SCHEMA)?;
+        let version: Option<String> = write
+            .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match version.as_deref() {
+            Some(SCHEMA_VERSION) => {}
+            Some(other) => return Err(SearchError::Schema(other.to_owned())),
+            None => {
+                write.execute(
+                    "INSERT INTO meta (key, value) VALUES ('schema', ?1), ('complete', '0')",
+                    [SCHEMA_VERSION],
+                )?;
+            }
+        }
+        let complete: Option<String> = write
+            .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let read = Connection::open(path)?;
+        read.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self {
+            path: path.to_owned(),
+            write: Mutex::new(write),
+            read: Mutex::new(read),
+            complete: AtomicBool::new(complete.as_deref() == Some("1")),
+            backfill: Mutex::new(backfill::State::default()),
+            stop: AtomicBool::new(false),
+            wake: (Mutex::new(()), std::sync::Condvar::new()),
+            worker: Mutex::new(None),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            pass: Mutex::new(()),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether every thread is in the index.
+    pub fn is_complete(&self) -> bool {
+        self.complete.load(Ordering::SeqCst)
+    }
+
+    fn mark_complete(&self, conn: &Connection, complete: bool) -> SearchResult<()> {
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('complete', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [if complete { "1" } else { "0" }],
+        )?;
+        self.complete.store(complete, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Index what an append wrote. Never fails the append (`goat.jsonl` is the source): an error
+    /// is logged and the thread stays behind until the next append or start catches it up.
+    pub fn appended(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+        appended: &Appended,
+        delivered: &Delivered,
+    ) {
+        if let Err(why) = self.apply(store, id, &appended.card, Some(&appended.lines), delivered) {
+            tracing::warn!(thread = %id, %why, "search index write failed");
+        }
+    }
+
+    /// Bring one thread's rows up to its card: `lines` are the lines just written (None reads
+    /// every line after what the index holds). Everything that reads the store (a gap, a blob)
+    /// happens without the index lock, which appends of every thread share; a gap found under the
+    /// lock is read after releasing it, then the write is tried again.
+    fn apply(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+        card: &ThreadCard,
+        lines: Option<&[LogLine]>,
+        delivered: &Delivered,
+    ) -> SearchResult<usize> {
+        let mut prepared: Option<Vec<Prepared>> = match lines {
+            Some(lines) => Some(prepare(store, id, lines, delivered)?),
+            None => None,
+        };
+        // Set when `prepared` is this function's own read of every line after that seq: it is
+        // whole even where its seqs skip (lines of event types this build does not know).
+        let mut read_from: Option<u64> = None;
+        for _ in 0..APPLY_ATTEMPTS {
+            let mut conn = lock(&self.write);
+            let tx = conn.transaction()?;
+            // Checked against the live thread under the index lock, which a delete's
+            // [SearchIndex::remove] also takes after the store deleted the thread: a write racing
+            // a delete never leaves its rows behind, a delayed write of an older epoch (deleted and
+            // made again under the same id) changes nothing, and an unreadable thread is an error.
+            // The card columns are written from the live card (same epoch, the newest).
+            let live = match store.card_checked(id).map_err(store_err)? {
+                None => {
+                    delete_thread_rows(&tx, id.as_str())?;
+                    tx.commit()?;
+                    return Ok(0);
+                }
+                Some(live) if live.epoch != card.epoch => return Ok(0),
+                Some(live) => live,
+            };
+            let mut row = read_row(&tx, id.as_str())?;
+            if row.as_ref().is_some_and(|r| r.epoch != card.epoch.as_str()) {
+                // The thread was made again under the same id: its old rows go.
+                delete_thread_rows(&tx, id.as_str())?;
+                row = None;
+            }
+            let first = prepared.as_ref().and_then(|p| p.first()).map(|p| p.seq);
+            let from = row.as_ref().map_or(0, |r| r.indexed_seq);
+            let whole = read_from == Some(from);
+            let missing_to = match (&row, &prepared) {
+                (Some(r), Some(_)) if whole || first.is_none_or(|f| f <= r.indexed_seq + 1) => {
+                    Some(r.missing_to)
+                }
+                (Some(r), _) if card.applied_seq <= r.indexed_seq => {
+                    prepared = Some(Vec::new());
+                    Some(r.missing_to)
+                }
+                (None, Some(_)) if whole || first.is_none_or(|f| f <= 1) => Some(0),
+                // A thread the backfill has not reached: index what was written now, and leave
+                // the lines before it to the backfill (no body read on the append path).
+                (None, Some(_)) if !self.is_complete() => {
+                    Some(first.unwrap_or(1).saturating_sub(1))
+                }
+                _ => None,
+            };
+            let Some(missing_to) = missing_to else {
+                drop(tx);
+                drop(conn);
+                let lines = store.read_after(id, from).map_err(store_err)?;
+                prepared = Some(prepare(store, id, &lines, delivered)?);
+                read_from = Some(from);
+                continue;
+            };
+            let mut indexed_seq = from;
+            let mut count = 0;
+            for item in prepared.take().unwrap_or_default() {
+                if item.seq <= from {
+                    continue;
+                }
+                apply_ops(&tx, id.as_str(), &item.at, &item.ops)?;
+                indexed_seq = item.seq;
+                count += 1;
+            }
+            // A whole read covered the card's lines, skipped ones included.
+            if whole {
+                indexed_seq = indexed_seq.max(card.applied_seq);
+            }
+            write_row(&tx, &live, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
+            tx.commit()?;
+            return Ok(count);
+        }
+        Err(SearchError::Store(format!(
+            "thread {id} kept changing while it was indexed"
+        )))
+    }
+
+    /// Drop a deleted thread's rows.
+    pub fn remove(&self, id: &ThreadId) {
+        let conn = lock(&self.write);
+        if let Err(why) = delete_thread_rows(&conn, id.as_str()) {
+            tracing::warn!(thread = %id, %why, "search index delete failed");
+        }
+    }
+
+    /// Start-up catch-up: compare each card's `appliedSeq` with the index and read only threads
+    /// the index is behind; rows of threads that are gone are removed. Reads no thread an
+    /// up-to-date index holds, and none the index lacks while it is incomplete (the backfill's).
+    pub fn catch_up(&self, store: &dyn ThreadStore) -> SearchResult<SyncReport> {
+        let started = std::time::Instant::now();
+        let cards = store.cards();
+        let mut report = SyncReport {
+            threads: cards.len(),
+            ..SyncReport::default()
+        };
+        let rows: HashMap<String, (String, u64, u64)> = {
+            let conn = lock(&self.write);
+            if !self.is_complete() && cards.is_empty() {
+                self.mark_complete(&conn, true)?;
+            }
+            let mut stmt = conn.prepare(
+                "SELECT thread_id, epoch, min(indexed_seq, meta_seq), missing_to FROM threads",
+            )?;
+            // The lower of the two: a row is up to date only when its messages and its card
+            // columns (title, status, ...) both reached the card's appliedSeq.
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get::<_, i64>(3)? as u64,
+                    ),
+                ))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        let complete = self.is_complete();
+        let live: HashSet<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        for gone in rows.keys().filter(|id| !live.contains(id.as_str())) {
+            self.remove(&ThreadId::from(gone.as_str()));
+            report.removed += 1;
+        }
+        for card in &cards {
+            let row = rows.get(card.id.as_str());
+            let lacking =
+                row.is_none_or(|(epoch, _, missing)| *missing > 0 || epoch != card.epoch.as_str());
+            let behind = row.is_some_and(|(_, seq, _)| *seq < card.applied_seq);
+            if !complete && (lacking || behind) {
+                // An incomplete index reads nothing before the first cards frame: the backfill
+                // takes these threads (it queues the ones behind too).
+                report.not_indexed += 1;
+                continue;
+            }
+            if lacking {
+                // A complete index lacking a thread (a failed backfill read, a crash between a
+                // create and its index write): read it whole once.
+                report.read += 1;
+                if let Err(why) = self.backfill_thread(store, card) {
+                    report.failed += 1;
+                    tracing::warn!(thread = %card.id, %why, "search index catch-up failed");
+                }
+                continue;
+            }
+            if row.is_some_and(|(epoch, seq, _)| {
+                epoch == card.epoch.as_str() && *seq >= card.applied_seq
+            }) {
+                continue;
+            }
+            report.read += 1;
+            if let Err(why) = self.apply(store, &card.id, card, None, &Delivered::new()) {
+                report.failed += 1;
+                tracing::warn!(thread = %card.id, %why, "search index catch-up failed");
+            }
+        }
+        if !complete {
+            self.set_progress(Progress {
+                indexed: report.threads - report.not_indexed,
+                total: report.threads,
+            });
+        }
+        report.millis = started.elapsed().as_millis() as u64;
+        Ok(report)
+    }
+
+    /// Rebuild from the thread folders (maintenance, on demand): empty the index, then backfill
+    /// every thread now, most recently updated first. Appends keep indexing meanwhile.
+    pub fn rebuild(&self, store: &dyn ThreadStore) -> SearchResult<Progress> {
+        let _pass = lock(&self.pass);
+        {
+            let mut conn = lock(&self.write);
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO message_search (message_search) VALUES ('delete-all')",
+                [],
+            )?;
+            tx.execute("DELETE FROM messages", [])?;
+            tx.execute("DELETE FROM threads", [])?;
+            self.mark_complete(&tx, false)?;
+            tx.commit()?;
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        self.reset_backfill();
+        while self.backfill_step_locked(store, &backfill::NoPressure, usize::MAX)? == Step::More {}
+        Ok(lock(&self.backfill).progress)
+    }
+}
+
+/// Rowid slots per millisecond: 2^20, so a millisecond never runs out (ms × 2^20 stays inside
+/// i64 until the year 2262).
+const ROWID_SLOTS: i64 = 1 << 20;
+
+/// A message rowid from its time: milliseconds × [ROWID_SLOTS] plus the first free slot, so
+/// rowid order is message order across threads and paths (append, catch-up, backfill).
+fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
+    // Clamped so the product stays inside i64 (times before 1970 sort below, as they are).
+    let limit = i64::MAX / ROWID_SLOTS - 1;
+    let base = parse_ms(at)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
+        .clamp(-limit, limit)
+        * ROWID_SLOTS;
+    let taken: Option<i64> = conn.query_row(
+        "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
+        [base, ROWID_SLOTS],
+        |r| r.get(0),
+    )?;
+    let mut rowid = taken.map_or(base, |t| t + 1);
+    // Only a millisecond with 2^20 messages would spill into the next one.
+    while conn
+        .query_row("SELECT 1 FROM messages WHERE rowid = ?1", [rowid], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some()
+    {
+        rowid += 1;
+    }
+    Ok(rowid)
+}
+
+/// How many times a write retries after reading a gap it found.
+const APPLY_ATTEMPTS: usize = 4;
+
+/// One line's ops, built before the index lock (blob reads included).
+struct Prepared {
+    seq: u64,
+    at: String,
+    ops: Vec<Op>,
+}
+
+fn prepare(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    lines: &[LogLine],
+    delivered: &Delivered,
+) -> SearchResult<Vec<Prepared>> {
+    lines
+        .iter()
+        .map(|line| {
+            Ok(Prepared {
+                seq: line.seq,
+                at: line.at.clone(),
+                ops: ops_of(store, thread, line, delivered)?,
+            })
+        })
+        .collect()
+}
+
+/// A person's inputs still waiting for the engine before an append, by input id, with their
+/// current text (queued edits applied): a delivery in that append indexes from it when the index
+/// has no pending row for the input (its `input.accepted` is in lines a not-yet-backfilled thread
+/// still lacks).
+pub type Delivered = HashMap<String, String>;
+
+/// [Delivered] from a fold read before the append.
+pub fn delivered_texts(fold: &goat2_contracts::Fold) -> Delivered {
+    fold.queued_inputs
+        .iter()
+        .chain(&fold.pending_steers)
+        .filter(|q| q.source == InputSource::User)
+        .map(|q| (q.input_id.to_string(), q.text.clone()))
+        .collect()
+}
+
+/// What one log line does to the index.
+enum Op {
+    /// A person's input entered the mailbox: kept aside until it reaches the engine.
+    Accept { id: String, text: String },
+    /// A queued input was edited.
+    Edit { id: String, text: String },
+    /// A queued input was cancelled (or became a placeholder).
+    Cancel { id: String },
+    /// An input reached the engine: it becomes searchable (unless its text is a placeholder).
+    /// `text` is its text from before the append, for an input with no pending row.
+    Deliver { id: String, text: Option<String> },
+    /// A finished message, replacing an earlier copy with the same id.
+    Finished {
+        id: String,
+        role: &'static str,
+        text: String,
+    },
+}
+
+fn ops_of(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    line: &LogLine,
+    delivered: &Delivered,
+) -> SearchResult<Vec<Op>> {
+    let deliver = |id: &goat2_contracts::InputId| Op::Deliver {
+        id: id.to_string(),
+        text: delivered.get(id.as_str()).map(|t| rules::indexed_text(t)),
+    };
+    Ok(match &line.event {
+        // Kept even when it is a placeholder: a queued edit can still give it text; the
+        // delivery decides.
+        LogEvent::InputAccepted(input) if input.from == InputSource::User => vec![Op::Accept {
+            id: input.input_id.to_string(),
+            text: rules::indexed_text(&input.text),
+        }],
+        LogEvent::InputChanged(change) => {
+            let id = change.input_id.to_string();
+            if change.cancelled == Some(true) {
+                vec![Op::Cancel { id }]
+            } else if let Some(text) = &change.text {
+                vec![Op::Edit {
+                    id,
+                    text: rules::indexed_text(text),
+                }]
+            } else {
+                vec![]
+            }
+        }
+        LogEvent::RunStarted(run) => run.input_ids.iter().map(deliver).collect(),
+        LogEvent::InputDelivered(d) if d.outcome == DeliveryOutcome::Accepted => {
+            vec![deliver(&d.input_id)]
+        }
+        LogEvent::ItemCompleted(done) => {
+            let (role, message_id, text) = match &done.item.body {
+                TurnItemBody::AssistantMessage {
+                    message_id,
+                    text,
+                    streaming: false,
+                    ..
+                } => ("assistant", message_id, text),
+                TurnItemBody::UserMessage {
+                    created_by: Actor::User,
+                    message_id,
+                    text,
+                    ..
+                } => ("user", message_id, text),
+                _ => return Ok(vec![]),
+            };
+            let full = match &done.blob {
+                Some(blob) => {
+                    let bytes = store.read_blob(thread, blob).map_err(store_err)?;
+                    String::from_utf8_lossy(&bytes).into_owned()
+                }
+                None => text.clone(),
+            };
+            if rules::is_placeholder(&full) || full.trim().is_empty() {
+                vec![]
+            } else {
+                vec![Op::Finished {
+                    id: message_id.to_string(),
+                    role,
+                    text: rules::indexed_text(&full),
+                }]
+            }
+        }
+        _ => vec![],
+    })
+}
+
+/// Apply one line's ops to the index rows (live appends and catch-up).
+fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> SearchResult<()> {
+    for op in ops {
+        match op {
+            Op::Accept { id, text } => {
+                let exists = tx
+                    .query_row(
+                        "SELECT 1 FROM messages WHERE thread_id = ?1 AND message_id = ?2",
+                        params![thread, id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if exists {
+                    continue;
+                }
+                let rowid = alloc_rowid(tx, at)?;
+                tx.execute(
+                    "INSERT INTO messages
+                       (rowid, thread_id, message_id, role, created_at, text, indexed)
+                     VALUES (?1, ?2, ?3, 'user', ?4, ?5, 0)",
+                    params![rowid, thread, id, at, text],
+                )?;
+            }
+            Op::Edit { id, text } => {
+                tx.execute(
+                    "UPDATE messages SET text = ?3 WHERE thread_id = ?1 AND message_id = ?2
+                       AND indexed = 0",
+                    params![thread, id, text],
+                )?;
+            }
+            Op::Cancel { id } => {
+                tx.execute(
+                    "DELETE FROM messages WHERE thread_id = ?1 AND message_id = ?2
+                       AND indexed = 0",
+                    params![thread, id],
+                )?;
+            }
+            Op::Deliver { id, text } => {
+                let row: Option<(i64, String, bool)> = tx
+                    .query_row(
+                        "SELECT rowid, text, indexed FROM messages WHERE thread_id = ?1
+                           AND message_id = ?2",
+                        params![thread, id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                match row {
+                    Some((_, _, true)) => {}
+                    Some((rowid, pending, false)) => {
+                        if is_message_text(&pending) {
+                            tx.execute(
+                                "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                                params![rowid, pending],
+                            )?;
+                            tx.execute(
+                                "UPDATE messages SET indexed = 1 WHERE rowid = ?1",
+                                [rowid],
+                            )?;
+                        } else {
+                            tx.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
+                        }
+                    }
+                    // Accepted in lines this index lacks (a thread the backfill has not reached):
+                    // the text from before the append.
+                    None => {
+                        if let Some(text) = text.as_deref().filter(|t| is_message_text(t)) {
+                            let rowid = alloc_rowid(tx, at)?;
+                            tx.execute(
+                                "INSERT INTO messages
+                                   (rowid, thread_id, message_id, role, created_at, text, indexed)
+                                 VALUES (?1, ?2, ?3, 'user', ?4, ?5, 1)",
+                                params![rowid, thread, id, at, text],
+                            )?;
+                            tx.execute(
+                                "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                                params![rowid, text],
+                            )?;
+                        }
+                    }
+                }
+            }
+            Op::Finished { id, role, text } => {
+                delete_message(tx, thread, id)?;
+                let rowid = alloc_rowid(tx, at)?;
+                tx.execute(
+                    "INSERT INTO messages
+                       (rowid, thread_id, message_id, role, created_at, text, indexed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                    params![rowid, thread, id, role, at, text],
+                )?;
+                tx.execute(
+                    "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                    params![rowid, text],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A person's input text that is a message: not empty and not the attachment-only placeholder.
+fn is_message_text(text: &str) -> bool {
+    !text.trim().is_empty() && !rules::is_placeholder(text)
+}
+
+fn delete_message(conn: &Connection, thread: &str, id: &str) -> SearchResult<()> {
+    let old: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT rowid, indexed FROM messages WHERE thread_id = ?1 AND message_id = ?2",
+            params![thread, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((rowid, indexed)) = old {
+        if indexed {
+            conn.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])?;
+        }
+        conn.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
+    }
+    Ok(())
+}
+
+fn delete_thread_rows(conn: &Connection, id: &str) -> SearchResult<()> {
+    conn.execute(
+        "DELETE FROM message_search WHERE rowid IN
+           (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
+        [id],
+    )?;
+    conn.execute("DELETE FROM messages WHERE thread_id = ?1", [id])?;
+    conn.execute("DELETE FROM threads WHERE thread_id = ?1", [id])?;
+    Ok(())
+}
+
+#[cfg(test)]
+impl SearchIndex {
+    /// A thread's message rowids (tests).
+    pub(crate) fn rowids(&self, thread: &str) -> Vec<i64> {
+        let conn = lock(&self.write);
+        let mut stmt = conn
+            .prepare("SELECT rowid FROM messages WHERE thread_id = ?1 ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([thread], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// Every message's time, in rowid order (tests).
+    pub(crate) fn times_in_rowid_order(&self) -> Vec<String> {
+        let conn = lock(&self.write);
+        let mut stmt = conn
+            .prepare("SELECT created_at FROM messages ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}

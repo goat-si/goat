@@ -353,6 +353,53 @@ impl Providers {
         self.list.borrow().clone()
     }
 
+    /// A saved provider instance, if any.
+    pub fn instance(&self, instance_id: &str) -> Option<ProviderInstance> {
+        let state = self.state.lock().expect("providers");
+        state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
+            .cloned()
+    }
+
+    /// Gap G9c: an instance of another driver that lists `model` when no instance of
+    /// `instance_id`'s driver does (a model id meant for another provider). Models belong to
+    /// the driver: two accounts of one driver can list different catalogs, so another instance
+    /// of the same driver never counts. None when the own instance's list is unknown (no
+    /// successful probe with models: failed, signed out, still checking), when no list exists
+    /// yet, or when no other provider's catalog lists the model (custom ids stay allowed, also
+    /// when another provider carries them as custom entries). Lane E and review P2 on 6188928354.
+    pub fn model_elsewhere(&self, instance_id: &str, model: &str) -> Option<String> {
+        let list = self.current()?;
+        let lists = |e: &ServerProviderEntry| e.probe.models.iter().any(|m| m.slug == model);
+        // Another provider owns a model only through its catalog: custom entries are ids a
+        // person typed in (review r3 P2).
+        let catalogs = |e: &ServerProviderEntry| {
+            e.probe
+                .models
+                .iter()
+                .any(|m| m.slug == model && !m.is_custom)
+        };
+        // Registry agents share the acpRegistry driver but each runs its own agent
+        // (factory_of picks it by acp_agent_id): each agent is a provider of its own.
+        let same = |a: &ServerProviderEntry, b: &ServerProviderEntry| {
+            a.driver == b.driver && (a.driver != ACP_REGISTRY || a.acp_agent_id == b.acp_agent_id)
+        };
+        let own = list
+            .iter()
+            .find(|e| e.instance_id.to_string() == instance_id)?;
+        // The own list is known only from a probe that succeeded: a failed one can still carry
+        // fallback entries (Fx's "Default"), an empty one is checking or signed out (review r3 P2).
+        let known = own.probe.status == ServerProviderState::Ready && !own.probe.models.is_empty();
+        if !known || list.iter().any(|e| same(e, own) && lists(e)) {
+            return None;
+        }
+        list.iter()
+            .find(|e| !same(e, own) && catalogs(e))
+            .map(|e| e.instance_id.to_string())
+    }
+
     /// The factory a thread's engine starts with (the factory registry: provider instance ->
     /// its driver) and the instance it runs as, or why it cannot start (v1 refuses a provider
     /// that is off or unknown).
@@ -1402,6 +1449,91 @@ fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> ProviderAuthSt
         state.interaction = None;
     }
     state
+}
+
+#[cfg(test)]
+mod model_elsewhere_tests {
+    use super::*;
+
+    fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> ServerProviderEntry {
+        let models: Vec<serde_json::Value> = models
+            .iter()
+            .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
+            .collect();
+        ServerProviderEntry {
+            instance_id: id.into(),
+            driver: driver.into(),
+            display_name: None,
+            enabled: true,
+            acp_agent_id: agent.map(Into::into),
+            setup: None,
+            capabilities: crate::engine::codex::codex_capabilities(),
+            probe: serde_json::from_value(serde_json::json!({
+                "installed": true, "version": "1.0.0", "status": "ready",
+                "auth": { "status": "authenticated", "type": "chatgpt" },
+                "models": models, "checkedAt": "2026-11-29T00:00:00Z"
+            }))
+            .unwrap(),
+            auth_flow: None,
+            install: None,
+            config: Vec::new(),
+            environment: Vec::new(),
+        }
+    }
+
+    /// G9c review r2 P2: two ACP registry agents share the acpRegistry driver but are different
+    /// providers; a model only agent B lists is refused on agent A, and the reverse.
+    #[test]
+    fn registry_agents_are_providers_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        providers.list.send_replace(Some(vec![
+            entry("agent-a", ACP_REGISTRY, Some("a"), &["a-model"]),
+            entry("agent-b", ACP_REGISTRY, Some("b"), &["b-model"]),
+            entry("agent-a-2", ACP_REGISTRY, Some("a"), &["a-plus"]),
+        ]));
+        assert_eq!(
+            providers.model_elsewhere("agent-a", "b-model").as_deref(),
+            Some("agent-b")
+        );
+        assert_eq!(
+            providers.model_elsewhere("agent-b", "a-model").as_deref(),
+            Some("agent-a")
+        );
+        // Another instance of the same agent lists it: its own model.
+        assert_eq!(providers.model_elsewhere("agent-a", "a-plus"), None);
+        assert_eq!(providers.model_elsewhere("agent-a", "custom"), None);
+    }
+
+    /// G9c review r3 P2: a failed own probe can still carry fallback entries (Fx "Default"):
+    /// unknown, nothing refused. Another provider's custom entry is no proof it owns the id.
+    #[test]
+    fn failed_own_probes_and_custom_entries_refuse_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        let mut failed = entry("fx", "fx", None, &["Default"]);
+        failed.probe.status = ServerProviderState::Error;
+        let mut claude = entry(
+            "claudeAgent",
+            "claudeAgent",
+            None,
+            &["claude-sonnet-5-5", "typed-id"],
+        );
+        claude.probe.models[1].is_custom = true;
+        providers.list.send_replace(Some(vec![
+            failed,
+            entry("codex", "codex", None, &["gpt-6.1-terra"]),
+            claude,
+        ]));
+        assert_eq!(providers.model_elsewhere("fx", "claude-sonnet-5-5"), None);
+        assert_eq!(providers.model_elsewhere("codex", "typed-id"), None);
+        assert_eq!(
+            providers
+                .model_elsewhere("codex", "claude-sonnet-5-5")
+                .as_deref(),
+            Some("claudeAgent")
+        );
+    }
 }
 
 #[cfg(test)]

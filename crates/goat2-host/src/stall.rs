@@ -19,9 +19,11 @@ use crate::util::now_rfc3339;
 pub const STALL_THRESHOLD: Duration = Duration::from_millis(100);
 const TICK: Duration = Duration::from_millis(50);
 const KEEP: usize = 1024;
-/// `stalls.ndjson` is rotated past this size, keeping one older file (`stalls.ndjson.1`), so
-/// with the Codex diagnostics log the host's own logs stay under 100 MB.
-pub const LOG_MAX_BYTES: u64 = 48 * 1024 * 1024;
+/// `stalls.ndjson` is rotated past this size, keeping one older file (`stalls.ndjson.1`):
+/// 16 MiB, plus 2 MiB of Codex diagnostics, is all the host writes to `<dataDir>/logs`
+/// itself. The rest of the 100 MB logs budget is the desktop app's `desktop.log` and the
+/// host's captured stdout/stderr `host.log`, which the app caps (owner perf audit).
+pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct StallRecorder {
@@ -30,7 +32,8 @@ pub struct StallRecorder {
 
 struct Inner {
     path: PathBuf,
-    recent: Mutex<VecDeque<(Instant, u64)>>,
+    /// (when, ms, from the event-loop ticker).
+    recent: Mutex<VecDeque<(Instant, u64, bool)>>,
     max_bytes: u64,
     /// The open log and how many bytes it holds.
     file: Mutex<Option<(fs::File, u64)>>,
@@ -70,7 +73,7 @@ impl StallRecorder {
         }
         if ms > 0 {
             let mut recent = self.inner.recent.lock().expect("stall");
-            recent.push_back((Instant::now(), ms));
+            recent.push_back((Instant::now(), ms, kind == "event_loop"));
             while recent.len() > KEEP {
                 recent.pop_front();
             }
@@ -116,9 +119,25 @@ impl StallRecorder {
             .lock()
             .expect("stall")
             .iter()
-            .filter(|(at, _)| *at >= since)
-            .map(|(_, ms)| ms)
+            .filter(|(at, _, _)| *at >= since)
+            .map(|(_, ms, _)| ms)
             .sum()
+    }
+
+    /// The longest event-loop stall (the ticker woke late: the runtime itself was blocked) that
+    /// ended after `since`, in ms, 0 without one: host pressure's event-loop signal. Slow actor
+    /// handlers are left out: they include time spent awaiting the engine (a slow start_turn),
+    /// which blocks nothing (admission review P1).
+    pub fn longest_event_loop_stall_ms_since(&self, since: Instant) -> u64 {
+        self.inner
+            .recent
+            .lock()
+            .expect("stall")
+            .iter()
+            .filter(|(at, _, event_loop)| *event_loop && *at >= since)
+            .map(|(_, ms, _)| *ms)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Time a synchronous section; record it when it takes longer than the threshold.
@@ -186,6 +205,18 @@ mod tests {
         assert_eq!(line["kind"], "event_loop");
         assert!(line["ms"].as_u64().unwrap() >= 150, "{line}");
         assert!(rec.stalled_ms_since(start) >= 150);
+    }
+
+    #[test]
+    fn only_event_loop_stalls_count_for_host_pressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let start = Instant::now();
+        // An actor handler that awaited a 16 s engine start blocked nothing.
+        rec.record("actor", 16_000, json!({"msg": "started"}));
+        assert_eq!(rec.longest_event_loop_stall_ms_since(start), 0);
+        rec.record("event_loop", 250, json!({}));
+        assert_eq!(rec.longest_event_loop_stall_ms_since(start), 250);
     }
 
     #[test]

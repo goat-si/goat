@@ -7,6 +7,8 @@ export interface ComposerHandle {
   readonly focusAtEnd: () => void;
   /** v1 composerReplyTarget (wp7): GOAT 2 has no reply-to-response, so no handle ever exists to take one. */
   readonly replyToResponse: (response: unknown) => boolean;
+  /** v1 ChatComposerHandle.insertTextAtEnd (the Files tree's "Add to chat"); false when the composer cannot take it. */
+  readonly insertTextAtEnd: (text: string, options?: { readonly ensureLeadingBoundary?: boolean }) => boolean;
 }
 
 export type ComposerHandleRef = { readonly current: ComposerHandle | null };

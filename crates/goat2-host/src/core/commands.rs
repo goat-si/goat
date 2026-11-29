@@ -18,7 +18,9 @@ use crate::api::{
     CardUpdate, Command, CommandReply, CommandValue, Reason, StreamingItem, ThreadLive, WsHost,
     command_error,
 };
+use crate::providers::ProviderInstance;
 use crate::store::{StoreError, ThreadStore};
+use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (arguments
@@ -27,6 +29,10 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
+    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
+    /// another command reusing it is a conflict, but an identical repeat runs again instead of
+    /// replaying `reply`.
+    pub rerun: bool,
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -215,17 +221,20 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
-    if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
             ));
         }
-        return entry.reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if !entry.rerun {
+            return entry.reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
     // before the lock was let go, so a repeat never runs the command again).
@@ -255,6 +264,36 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v.deduped = Some(true);
             v
         });
+    }
+    // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
+    // arguments for conflict checks, but the reply is never replayed, so each call checks the
+    // request again (a repeat after it closed says so).
+    if let Command::HandoffTakeOver {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+    {
+        let reply = handoff_take_over(host, thread_id, request_id);
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        // Only a new reservation may evict: an identical repeat never clears the cache, so an
+        // unrelated command's retry still gets its cached reply.
+        if !dedupe.contains_key(&key) {
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun: true,
+                },
+            );
+        }
+        drop(dedupe);
+        drop(guard);
+        return reply;
     }
     // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
@@ -298,6 +337,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             DedupeEntry {
                 args: Some(args),
                 reply: reply.clone(),
+                rerun: false,
             },
         );
     }
@@ -387,8 +427,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             text,
             mode,
             attachments,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             send_input(
                 host,
                 &thread_id,
@@ -413,8 +460,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             cwd,
             text,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
@@ -590,6 +644,37 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..thread_value(&thread_id)
             })
         }
+        // P5-T: the settle / snooze frames (lane C C5-2c, v1 orchestrationV2.ts:2955-2993) run as
+        // thread actions in the thread's actor.
+        Command::SettleThread {
+            thread_id,
+            expected_latest_run_id,
+            ..
+        } => {
+            organize(
+                host,
+                &thread_id,
+                OrganizeOp::Settle {
+                    settled_at: None,
+                    expected_latest_run_id,
+                },
+            )
+            .await
+        }
+        Command::UnsettleThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsettle).await
+        }
+        Command::SnoozeThread {
+            thread_id,
+            snoozed_until,
+            ..
+        } => organize(host, &thread_id, OrganizeOp::Snooze { snoozed_until }).await,
+        Command::UnsnoozeThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsnooze).await
+        }
+        Command::SetAutoSettle {
+            thread_id, enabled, ..
+        } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
         Command::PinThread {
             thread_id,
             order_key,
@@ -667,16 +752,38 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             follow_up_mode,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                model_selection,
-                runtime_mode,
-                follow_up_mode,
-                ..Default::default()
-            },
-        ),
+        } => {
+            let provider_instance_id = match &model_selection {
+                Some(selection) => provider_change(host, &thread_id, selection)?,
+                None => None,
+            };
+            let moving = provider_instance_id
+                .is_some()
+                .then(|| model_selection.clone())
+                .flatten();
+            let reply = change(
+                host,
+                &thread_id,
+                ThreadChanged {
+                    model_selection,
+                    provider_instance_id,
+                    runtime_mode,
+                    follow_up_mode,
+                    ..Default::default()
+                },
+            );
+            match (reply, moving) {
+                // The store refuses a move once the thread has an input or a run: one landed
+                // between the check above and this append. Answer as for a started thread.
+                (Err(err), Some(selection)) => {
+                    match provider_change(host, &thread_id, &selection) {
+                        Err(refusal) => Err(refusal),
+                        Ok(_) => Err(err),
+                    }
+                }
+                (reply, _) => reply,
+            }
+        }
         Command::EditQueued {
             thread_id,
             input_id,
@@ -906,11 +1013,9 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
-        | Command::SettleThread { .. }
-        | Command::UnsettleThread { .. }
-        | Command::SnoozeThread { .. }
-        | Command::UnsnoozeThread { .. }
-        | Command::SetAutoSettle { .. } => Err(command_error(
+        | Command::RetryThread { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
@@ -1005,6 +1110,15 @@ async fn accept_url_auth(
         .is_ok()
 }
 
+/// A thread action through the thread's actor; the reply names the thread.
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+async fn organize(host: &Host, thread_id: &ThreadId, op: OrganizeOp) -> CommandReply {
+    host.organize(thread_id, op).await.map_err(refusal)?;
+    Ok(thread_value(thread_id))
+}
+
 /// A `thread.changed` decided on the thread's current card and committed only on that card;
 /// decided again on a newer one. `Ok(None)` from `decide` = nothing to write; `Err(message)` refuses
 /// (`not_allowed`).
@@ -1046,6 +1160,122 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
     Ok(thread_value(thread_id))
+}
+
+/// Gap G9 (owner decision following v1 deriveLockedProvider, ChatView.logic.ts:910
+/// @916b5ccc1b2): a model on another provider instance moves the thread to that instance only
+/// before the thread's first input (the store refuses it later too); a started thread keeps its
+/// provider and the change is refused, since its engine starts through
+/// card.engine.providerInstanceId and would run the new model's name on the old driver.
+/// Same-instance model and effort changes stay allowed. Ok(Some(instance)) = write the move.
+#[allow(clippy::result_large_err)]
+fn provider_change(
+    host: &Host,
+    thread_id: &ThreadId,
+    selection: &goat2_contracts::ModelSelection,
+) -> Result<Option<goat2_contracts::ProviderInstanceId>, goat2_contracts::CommandError> {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    };
+    let current = card.engine.provider_instance_id.to_string();
+    let wanted = selection.instance_id.to_string();
+    if wanted == current {
+        // G9c: a model another provider lists and this instance does not would run under the
+        // wrong driver too; ids nobody lists (custom models) stay allowed.
+        if let Some(other) = host
+            .inner
+            .providers
+            .model_elsewhere(&current, &selection.model)
+        {
+            let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+                ("bot", "Create a new bot")
+            } else {
+                ("thread", "Start a new thread")
+            };
+            let (own, theirs) = provider_names(host, &current, &other);
+            return Err(command_error(
+                Reason::InvalidRequest,
+                format!("This {thing} runs on {own}. {replacement} to use {theirs}."),
+            ));
+        }
+        return Ok(None);
+    }
+    let to_instance = host.inner.providers.instance(&wanted);
+    // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
+    // engine session recorded.
+    let fold = host.inner.store.fold(thread_id);
+    let started = card.engine_ref.is_some()
+        || fold
+            .as_ref()
+            .is_none_or(|f| f.counters.inputs > 0 || f.counters.runs > 0);
+    if !started {
+        return match &to_instance {
+            None => Err(command_error(
+                Reason::InvalidRequest,
+                format!("No provider instance {wanted}."),
+            )),
+            // The same refusal its first start would give (Providers::start_target).
+            Some(instance) if !instance.enabled => Err(command_error(
+                Reason::InvalidRequest,
+                format!("provider {wanted} is turned off in settings"),
+            )),
+            Some(_) => Ok(Some(selection.instance_id.clone())),
+        };
+    }
+    let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+        ("bot", "Create a new bot")
+    } else {
+        ("thread", "Start a new thread")
+    };
+    let (own, theirs) = provider_names(host, &current, &wanted);
+    let message = format!("This {thing} runs on {own}. {replacement} to use {theirs}.");
+    Err(command_error(Reason::InvalidRequest, message))
+}
+
+/// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
+/// differ; two instances of one driver by the name given in Settings > Providers ("Codex
+/// (Account 2)"), else by id, the driver's default instance (id = driver) as just "Codex".
+pub(crate) fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
+    let instance = |id: &str| host.inner.providers.instance(id);
+    let (own_i, other_i) = (instance(own), instance(other));
+    let driver = |i: &Option<ProviderInstance>, id: &str| {
+        i.as_ref()
+            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
+    };
+    let (own_d, other_d) = (driver(&own_i, own), driver(&other_i, other));
+    if own_d != other_d {
+        return (
+            driver_display_name(&own_d).to_owned(),
+            driver_display_name(&other_d).to_owned(),
+        );
+    }
+    let label = |i: &Option<ProviderInstance>, id: &str, d: &str| {
+        let shown = driver_display_name(d);
+        match i.as_ref().and_then(|i| i.display_name.as_deref()) {
+            Some(name) => format!("{shown} ({name})"),
+            None if id == d => shown.to_owned(),
+            None => format!("{shown} ({id})"),
+        }
+    };
+    (label(&own_i, own, &own_d), label(&other_i, other, &other_d))
+}
+
+/// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
+/// show as their slug.
+pub(crate) fn driver_display_name(driver: &str) -> &str {
+    match driver {
+        "antigravity" => "Antigravity",
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "fx" => "fx",
+        "muse" => "Muse Code",
+        "acpRegistry" => "ACP Registry",
+        "pi" => "Pi",
+        "opencode" => "OpenCode",
+        other => other,
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -1251,6 +1481,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     for (key, thread_id, input_id) in found {
         dedupe.entry(key).or_insert(DedupeEntry {
             args: None,
+            rerun: false,
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id),
                 input_id: Some(input_id),
@@ -1293,6 +1524,28 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+        let (pressure, disk) = self.pressure().to_contract();
+        let admission = self.admission();
+        Some(crate::api::HostStatusValue {
+            pressure,
+            disk,
+            admission: goat2_contracts::HostAdmission {
+                running: u32::try_from(admission.running).unwrap_or(u32::MAX),
+                waiting: u32::try_from(admission.waiting).unwrap_or(u32::MAX),
+                // The contract lists at most 1000; waiting stays the true count.
+                waiting_thread_ids: admission.held_by_pressure.into_iter().take(1000).collect(),
+                max_runs: admission
+                    .max_runs
+                    .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
+            },
+        })
+    }
+
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.watch_admission())
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }
@@ -1301,6 +1554,16 @@ impl WsHost for Host {
         Some(self.inner.terminals.clone())
     }
 
+    fn cards_caught_up(&self) {
+        // The search backfill of an incomplete index waits for the first cards frame (owner
+        // 2026-11-29); started once.
+        if let Some(index) = self.search_index() {
+            index.start_backfill(
+                Arc::downgrade(self.store()),
+                Arc::new(crate::search::LoadPressure),
+            );
+        }
+    }
     fn watch_cursor(
         &self,
         thread_id: &ThreadId,
@@ -1310,6 +1573,38 @@ impl WsHost for Host {
     ) {
         self.inner.cursor.subscribe(thread_id)
     }
+}
+
+/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
+/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
+/// not have yet.
+#[allow(clippy::result_large_err)]
+fn handoff_take_over(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    request_id: &goat2_contracts::RequestId,
+) -> CommandReply {
+    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+        command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        )
+    })?;
+    let request = fold
+        .open_requests
+        .iter()
+        .find(|q| q.request_id == *request_id)
+        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+    if request.kind != goat2_contracts::RequestKind::Handoff {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "only a handoff request can be taken over",
+        ));
+    }
+    Err(command_error(
+        Reason::NotAvailable,
+        "taking over an agent's screen is not available in this host build yet",
+    ))
 }
 
 #[cfg(test)]

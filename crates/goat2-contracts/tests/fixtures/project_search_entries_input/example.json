@@ -1,0 +1,6 @@
+{
+  "cwd": "/repo",
+  "query": "hi",
+  "limit": 25,
+  "kind": "file"
+}

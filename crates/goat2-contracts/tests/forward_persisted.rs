@@ -72,6 +72,7 @@ fn persisted_string_enums_preserve_future_values() {
         PullRequestChecksState,
         PullRequestMergeability,
         PullRequestDetailTab,
-        RequestSecretStatus
+        RequestSecretStatus,
+        McpAppRequestErrorReason
     );
 }

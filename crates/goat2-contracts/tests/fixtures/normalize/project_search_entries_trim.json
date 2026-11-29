@@ -1,0 +1,13 @@
+{
+  "root": "project_search_entries_input",
+  "input": {
+    "cwd": "  /repo  ",
+    "query": " hi ",
+    "limit": 1
+  },
+  "output": {
+    "cwd": "/repo",
+    "query": "hi",
+    "limit": 1
+  }
+}

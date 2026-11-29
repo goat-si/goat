@@ -267,7 +267,10 @@ async fn side_chat_creation_requires_an_unarchived_parent() {
 }
 
 #[tokio::test]
-async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input() {
+async fn an_acp_parents_thoughts_are_not_its_answer_in_progress() {
+    // Review P3-T: the ACP engine streamed agent_thought_chunk as assistant text, so a side chat
+    // quoted the parent's reasoning as "(still writing)". The events come from the ACP engine's
+    // own projector.
     let t = setup(manual()).await;
     let main = start_user_thread(&t, "main", None).await;
     let side = start_side(&t, &main, "side")
@@ -288,6 +291,97 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
     line(&mut main_log, "input.delivered").await;
 
     let turn_id = t.fake.active_turn(&main).unwrap();
+    let mut projector = goat2_engine_acp::items::TurnProjector::new(
+        main.clone(),
+        "acpRegistry",
+        "s1",
+        turn_id.clone(),
+        0,
+    );
+    let mut events = Vec::new();
+    projector.apply(
+        &json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "PRIVATE THOUGHT"}}),
+        &mut events,
+    );
+    for event in events {
+        assert!(t.fake.emit(&main, event));
+    }
+    // A later item: once its line is published the actor has taken the thought's delta.
+    assert!(t.fake.emit(
+        &main,
+        EngineEvent::ItemCompleted {
+            turn_id: turn_id.clone(),
+            item: Box::new(assistant_item(&main, &ItemId::new("marker"), &turn_id, "")),
+            locator: None
+        }
+    ));
+    line(&mut main_log, "item.completed").await;
+
+    send(
+        &t,
+        &side,
+        "side-start",
+        "What is it doing?",
+        InputMode::Followup,
+    )
+    .await;
+    line(&mut side_log, "input.delivered").await;
+    let first = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            FakeCall::Turn {
+                thread_id, texts, ..
+            } if thread_id == side => Some(texts),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        first[0].contains("Status: running a turn right now"),
+        "{}",
+        first[0]
+    );
+    assert!(!first[0].contains("PRIVATE THOUGHT"), "{}", first[0]);
+    assert!(!first[0].contains("(still writing)"), "{}", first[0]);
+}
+
+#[tokio::test]
+async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let side = start_side(&t, &main, "side")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let (mut main_log, _) = t.host.watch_thread(&main);
+    let (mut side_log, _) = t.host.watch_thread(&side);
+    send(
+        &t,
+        &main,
+        "main-start",
+        "Initial request",
+        InputMode::Followup,
+    )
+    .await;
+    line(&mut main_log, "input.delivered").await;
+
+    let turn_id = t.fake.active_turn(&main).unwrap();
+    // The parent's answer in progress (v1 SideChatParentContext.ts:95 "(still writing)"); sent
+    // before the plan item so the actor has taken it when the plan's line is published.
+    assert!(t.fake.content_delta(
+        &main,
+        ItemId::new("streaming"),
+        ContentStreamKind::AssistantText,
+        "  UNFINISHED ANSWER",
+    ));
+    assert!(t.fake.content_delta(
+        &main,
+        ItemId::new("reasoning"),
+        ContentStreamKind::ReasoningText,
+        "PRIVATE REASONING",
+    ));
     let mut plan = assistant_item(&main, &ItemId::new("plan-item"), &turn_id, "");
     plan.body = TurnItemBody::TodoList {
         plan_id: PlanId::new("plan"),
@@ -316,12 +410,6 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
             item: Box::new(plan),
             locator: None
         }
-    ));
-    assert!(t.fake.content_delta(
-        &main,
-        ItemId::new("streaming"),
-        ContentStreamKind::AssistantText,
-        "UNFINISHED ANSWER",
     ));
     line(&mut main_log, "item.completed").await;
     let pending = send(
@@ -361,7 +449,9 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
     assert!(first[0].contains("Status: running a turn right now"));
     assert!(first[0].contains("] Initial request"));
     assert!(first[0].contains("Task list (1/2 done):\n- [x] Read the code\n- [>] Run the checks"));
-    assert!(!first[0].contains("UNFINISHED ANSWER"));
+    assert!(first[0].contains(" (still writing)] UNFINISHED ANSWER\n"));
+    assert!(first[0].find("] Initial request").unwrap() < first[0].find("UNFINISHED").unwrap());
+    assert!(!first[0].contains("PRIVATE REASONING"));
     assert!(!first[0].contains("UNDELIVERED QUESTION"));
     assert!(first[0].ends_with("</parent_thread>\n\nWhat is it doing?"));
 
@@ -400,6 +490,9 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
         })
         .collect();
     assert!(steers[0][0].contains("The main thread finished its first turn."));
+    // The unfinished item ended with its run: it is no longer shown as being written.
+    assert!(!steers[0][0].contains("UNFINISHED ANSWER"));
+    assert!(!steers[0][0].contains("(still writing)"));
     assert!(steers[0][0].contains("] Edited follow-up"));
     assert!(!steers[0][0].contains("UNDELIVERED QUESTION"));
     assert!(steers[0][0].ends_with("</parent_thread>\n\nWhat changed?"));
