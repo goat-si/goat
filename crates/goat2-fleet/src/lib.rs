@@ -3,8 +3,10 @@
 //! pressure sample, keeps its own pressure classification, serves [this_device] on
 //! `subscribe_fleet`).
 
+pub mod admission;
 pub mod identity;
 pub mod label;
+pub mod placement;
 pub mod probe;
 
 use goat2_contracts::{
