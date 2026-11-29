@@ -49,6 +49,8 @@ pub struct Lifecycle {
 pub enum Refused {
     Detached,
     Stopping,
+    /// Work is running (this many threads).
+    Busy(usize),
     Failed(String),
 }
 
@@ -110,6 +112,27 @@ impl Lifecycle {
         self.notify_stop();
     }
 
+    /// The app that proved it started this host replacing it (Restart GOAT host): accepted only
+    /// while the host is app-owned and `busy` reports no running work, decided under the lock
+    /// that also decides a detach. A run that starts after this is fenced by shutdown.
+    pub fn stop_if_owned_and_idle(&self, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
+        let mut state = self.state.lock().expect("lifecycle");
+        if self.detached.load(Ordering::SeqCst) || *state == Ownership::Detached {
+            return Err(Refused::Detached);
+        }
+        if *state == Ownership::Stopping {
+            return Err(Refused::Stopping);
+        }
+        let running = busy();
+        if running > 0 {
+            return Err(Refused::Busy(running));
+        }
+        *state = Ownership::Stopping;
+        drop(state);
+        self.notify_stop();
+        Ok(())
+    }
+
     fn notify_stop(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
         self.stop.notify_waiters();
@@ -140,11 +163,27 @@ pub fn stop_on_signals(
     lifecycle: Arc<Lifecycle>,
     stop: tokio::sync::mpsc::UnboundedSender<&'static str>,
 ) {
+    // Both handlers are installed before this returns (a signal right after start is a stop,
+    // never the default termination that would leave engine groups running).
+    #[cfg(unix)]
+    if let Ok(mut interrupt) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
     {
         let lifecycle = lifecycle.clone();
         let stop = stop.clone();
         tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
+            if interrupt.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("interrupt");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    if let Ok(mut interrupt) = tokio::signal::windows::ctrl_c() {
+        let lifecycle = lifecycle.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if interrupt.recv().await.is_some() {
                 lifecycle.request_stop();
                 let _ = stop.send("interrupt");
             }
@@ -179,6 +218,7 @@ pub fn router(host: Host, lifecycle: Arc<Lifecycle>) -> Router {
         .route("/lifecycle/detach", post(detach))
         .route("/lifecycle/stop", post(stop))
         .route("/lifecycle/stop-if-owned", post(stop_if_owned))
+        .route("/lifecycle/stop-if-idle", post(stop_if_idle))
         .with_state(App { host, lifecycle })
 }
 
@@ -199,7 +239,8 @@ async fn detach(State(app): State<App>, headers: HeaderMap) -> Response {
     }
     match app.lifecycle.detach() {
         Ok(()) => axum::Json(json!({ "detached": true, "owner": "service" })).into_response(),
-        Err(Refused::Stopping) => (
+        // A detach never reports busy work; both refuse the same way.
+        Err(Refused::Stopping | Refused::Busy(_)) => (
             StatusCode::CONFLICT,
             axum::Json(json!({ "refused": "stopping" })),
         )
@@ -230,6 +271,32 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> Response {
     app.lifecycle.request_stop();
     axum::Json(json!({ "stopping": true })).into_response()
 }
+
+async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let host = app.host.clone();
+    match app.lifecycle.stop_if_owned_and_idle(|| host.busy_threads()) {
+        Ok(()) => axum::Json(json!({ "stopping": true })).into_response(),
+        Err(Refused::Busy(n)) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "refused": "busy", "busyThreads": n })),
+        )
+            .into_response(),
+        Err(Refused::Detached) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "refused": "detached" })),
+        )
+            .into_response(),
+        Err(Refused::Stopping) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "refused": "stopping" })),
+        )
+            .into_response(),
+        Err(Refused::Failed(err)) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +324,21 @@ mod tests {
         l.stop_if_owned().unwrap();
         assert_eq!(l.detach(), Err(Refused::Stopping));
         assert!(!l.detached());
+    }
+
+    // Lane R-L slice 1b (owner rule): the app replaces a host it proved its own only while no run
+    // is in flight; busy refuses and changes nothing, detached refuses, idle stops.
+    #[test]
+    fn stop_if_owned_and_idle_refuses_busy_and_detached_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = lifecycle(dir.path());
+        assert_eq!(l.stop_if_owned_and_idle(|| 2), Err(Refused::Busy(2)));
+        l.detach().unwrap();
+        assert_eq!(l.stop_if_owned_and_idle(|| 0), Err(Refused::Detached));
+        let dir = tempfile::tempdir().unwrap();
+        let l = lifecycle(dir.path());
+        l.stop_if_owned_and_idle(|| 0).unwrap();
+        assert_eq!(l.detach(), Err(Refused::Stopping));
+        assert_eq!(l.stop_if_owned_and_idle(|| 0), Err(Refused::Stopping));
     }
 }
