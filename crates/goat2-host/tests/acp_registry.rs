@@ -325,6 +325,7 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
             cwd: None,
             text: Some(text.into()),
             mode: None,
+            workspace_strategy: None,
         },
     )
     .await

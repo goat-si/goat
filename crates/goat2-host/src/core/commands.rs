@@ -369,8 +369,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             text,
             mode,
             attachments,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             send_input(
                 host,
                 &thread_id,
@@ -395,8 +402,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             cwd,
             text,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {

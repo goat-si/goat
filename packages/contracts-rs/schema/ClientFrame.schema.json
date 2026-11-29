@@ -124,6 +124,11 @@
       ],
       "type": "string"
     },
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
+      "type": "string"
+    },
     "GoatBotAlertsKnown": {
       "enum": [
         "needs_you",
@@ -569,6 +574,84 @@
         "bot",
         "worker",
         "user"
+      ],
+      "type": "string"
+    },
+    "WorkspaceStrategy": {
+      "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "root",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseRef": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "startFromOrigin": {
+              "description": "Absent: use newWorktreesStartFromOrigin.",
+              "type": "boolean"
+            },
+            "submodules": {
+              "$ref": "#/$defs/WorktreeSubmodulesKnown",
+              "description": "Absent: use goat.json, then recursive."
+            },
+            "type": {
+              "const": "worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "existing_worktree",
+              "type": "string"
+            },
+            "worktreePath": {
+              "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "worktreePath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeSubmodulesKnown": {
+      "enum": [
+        "recursive",
+        "top-level",
+        "none"
       ],
       "type": "string"
     }
@@ -1636,6 +1719,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from\nthe explicit \"stop and send\" button.",
       "properties": {
         "attachments": {
@@ -1665,6 +1749,9 @@
         "type": {
           "const": "send_input",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [
@@ -1678,6 +1765,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Create a thread, optionally with its first input.",
       "properties": {
         "botId": {
@@ -1771,6 +1859,9 @@
         "type": {
           "const": "start_thread",
           "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
         }
       },
       "required": [

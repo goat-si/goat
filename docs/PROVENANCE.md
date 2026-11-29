@@ -1061,6 +1061,7 @@ Project input model selections adapt v1 `packages/contracts/src/project.ts:194-2
 ## C5-2d future item fallback
 
 - `TurnItemBody::Unknown` is a GOAT 2 forward-compatibility addition to the v1 item union (`packages/contracts/src/orchestrationV2.ts` @ 916b5ccc1b2). Unknown items are preserved as the same JSON value (key order may change); new appends refuse them. The UI displays a generic item.
+- `WorkspaceStrategy`: adapted from `packages/contracts/src/orchestrationV2Launch.ts:14-30,44` and `orchestrationV2.ts:3131-3176` @ 916b5ccc1b2. The additional `submodules` choice uses `environment.ts:68` and GOAT 2 P5-W defaults. Existing worktrees map to `mode=worktree`, `managed=false`; `engine.cwd = worktreePath ?? root`. The host refuses strategy requests until P5-W wires them.
 
 ## R-0 relay measure (v1 pin `916b5ccc1b2`)
 
