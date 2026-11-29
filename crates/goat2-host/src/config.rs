@@ -11,6 +11,7 @@
 //! aliases for manual runs. A relative data dir is made absolute against the host's working
 //! directory.
 //! `GOAT2_ENGINE=fake` runs the scripted fake engine (UI work without Codex).
+//! `GOAT2_MAX_RUNS` sets the global run cap (default 4; the Part 1 demo uses 2), read in `server.rs`.
 //! `GOAT2_CODEX_BIN` is the Codex program the driver starts (absolute path, e.g. a fake codex
 //! app-server for parity runs); unset = `codex` on the host's PATH. The engine process
 //! inherits the host's environment except host identity and the UI token.
@@ -78,7 +79,7 @@ pub struct HostConfig {
     pub exit_on_stdin_close: bool,
     /// Recorded in `host.json`; decides whether the app may stop this host.
     pub owner: HostOwner,
-    /// `GOAT2_APP_OWNER_ID`: the desktop app install that started this host (v1's server owner
+    /// `GOAT2_APP_OWNER_ID`: the desktop app that started this host, one id per data dir (v1's server owner
     /// tag). Recorded in `host.json`, `/health` and the owner log, so that app can later prove
     /// the host is its own before it replaces it. App-owned hosts only.
     pub owner_id: Option<String>,

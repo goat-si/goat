@@ -107,7 +107,23 @@ fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io:
         let lines: Vec<&str> = old.lines().collect();
         let kept = lines[lines.len().saturating_sub(200)..].join("\n");
         let tmp = data_dir.join(format!("{OWNER_LOG}.tmp"));
-        std::fs::write(&tmp, format!("{kept}\n"))?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // A leftover temp file keeps its old mode: set it again before writing.
+        let mut file = options.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(format!("{kept}\n").as_bytes())?;
+        file.sync_data()?;
+        drop(file);
         std::fs::rename(&tmp, &path)?;
     }
     let mut options = std::fs::OpenOptions::new();
@@ -453,51 +469,57 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
     }
     #[cfg(not(unix))]
     std::fs::create_dir(&dir)?;
-    let private = (|| -> std::io::Result<()> {
-        // macOS ACLs sit beside the mode: drop entries the new folder inherited.
-        #[cfg(target_os = "macos")]
-        {
-            let stripped = std::process::Command::new("/bin/chmod")
-                .arg("-N")
-                .arg(&dir)
-                .status()?;
-            if !stripped.success() {
-                return Err(std::io::Error::other(
-                    "chmod -N on the staging folder failed",
-                ));
-            }
-        }
-        // Windows: a new folder has only inherited entries; removing inheritance leaves an
-        // allow-list of exactly this user, inherited by what is created inside.
-        #[cfg(windows)]
-        {
-            let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-                (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
-                (_, Ok(u)) => u,
-                _ => {
-                    return Err(std::io::Error::other(
-                        "no USERNAME for the staging folder ACL",
-                    ));
-                }
-            };
-            let acl = std::process::Command::new("icacls")
-                .arg(&dir)
-                .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
-                .output()?;
-            if !acl.status.success() {
-                return Err(std::io::Error::other(format!(
-                    "icacls on the staging folder failed: {}",
-                    String::from_utf8_lossy(&acl.stdout).trim()
-                )));
-            }
-        }
-        Ok(())
-    })();
+    let private = make_staging_private(&dir);
     if let Err(e) = private {
         let _ = std::fs::remove_dir(&dir);
         return Err(e);
     }
     Ok(dir)
+}
+
+/// Make the new staging folder private to this user (macOS: drop inherited ACL entries;
+/// Windows: an allow-list of exactly this user). Elsewhere the 0700 mode already does it.
+fn make_staging_private(dir: &Path) -> std::io::Result<()> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = dir;
+    // macOS ACLs sit beside the mode: drop entries the new folder inherited.
+    #[cfg(target_os = "macos")]
+    {
+        let stripped = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(dir)
+            .status()?;
+        if !stripped.success() {
+            return Err(std::io::Error::other(
+                "chmod -N on the staging folder failed",
+            ));
+        }
+    }
+    // Windows: a new folder has only inherited entries; removing inheritance leaves an
+    // allow-list of exactly this user, inherited by what is created inside.
+    #[cfg(windows)]
+    {
+        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+            (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
+            (_, Ok(u)) => u,
+            _ => {
+                return Err(std::io::Error::other(
+                    "no USERNAME for the staging folder ACL",
+                ));
+            }
+        };
+        let acl = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
+            .output()?;
+        if !acl.status.success() {
+            return Err(std::io::Error::other(format!(
+                "icacls on the staging folder failed: {}",
+                String::from_utf8_lossy(&acl.stdout).trim()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The first ACL entry on `dir` that lets someone other than this user change its entries.
@@ -591,8 +613,12 @@ fn own_pgid() -> i32 {
 /// it is not alive.
 #[cfg(unix)]
 pub(crate) fn process_identity(pid: i32) -> Option<String> {
+    // One fixed locale and time zone: `lstart` follows LANG and TZ, and the app compares this text
+    // from an environment that may differ (an app opened from Finder has no locale).
     let out = std::process::Command::new("ps")
         .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
         .output()
         .ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -703,7 +729,11 @@ pub async fn start_with_engine(
         None => built_in_factories(&cfg, &data_dir),
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
-    let opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    // GOAT2_MAX_RUNS: the global run cap (PRD runtime.md "줄과 상한": 4, demo 2). Unset = 4.
+    if let Some(cap) = max_runs_from_env()? {
+        opts.max_runs = cap;
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
@@ -1217,9 +1247,34 @@ fn built_in_factories(
     factories
 }
 
+/// `GOAT2_MAX_RUNS` parsed: unset or empty = None; otherwise 1..=64.
+fn max_runs_from_env() -> Result<Option<usize>, String> {
+    parse_max_runs(std::env::var("GOAT2_MAX_RUNS").ok().as_deref())
+}
+
+fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (1..=64).contains(&n) => Ok(Some(n)),
+            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..=64, got {v:?}")),
+        },
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::test_support::fake_cfg;
+    #[test]
+    fn max_runs_env_is_validated() {
+        assert_eq!(super::parse_max_runs(None), Ok(None));
+        assert_eq!(super::parse_max_runs(Some("")), Ok(None));
+        assert_eq!(super::parse_max_runs(Some("2")), Ok(Some(2)));
+        assert!(super::parse_max_runs(Some("0")).is_err());
+        assert!(super::parse_max_runs(Some("65")).is_err());
+        assert!(super::parse_max_runs(Some("two")).is_err());
+    }
+
     use super::*;
     use std::os::unix::process::CommandExt;
 
@@ -1421,6 +1476,37 @@ mod tests {
         assert_eq!(health["instance"], first.instance.as_str());
         let _ = engine.kill();
         first.shutdown().await;
+    }
+
+    // Final review 72d03cd886 finding 5: the owner log stays 0600 and bounded when it is trimmed,
+    // also over a leftover temp file with a wider mode.
+    #[test]
+    fn a_trimmed_owner_log_stays_private_and_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |generation| OwnerGeneration {
+            generation,
+            owner: "app:install-a".into(),
+            instance: "i".repeat(32),
+            pid: 1,
+            started_at_ms: 0,
+        };
+        let mut big = String::new();
+        for generation in 0..1_000 {
+            big.push_str(&serde_json::to_string(&entry(generation)).unwrap());
+            big.push('\n');
+        }
+        std::fs::write(dir.path().join(OWNER_LOG), big).unwrap();
+        let tmp = dir.path().join(format!("{OWNER_LOG}.tmp"));
+        std::fs::write(&tmp, "").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        append_owner_generation(dir.path(), &entry(1_000)).unwrap();
+        let path = dir.path().join(OWNER_LOG);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+        assert_eq!(lines, 201, "the newest 200 lines plus this start");
+        assert_eq!(last_owner_generation(dir.path()).unwrap().generation, 1_000);
     }
 
     // Lane R-L slice 1b: the ownership proof the app checks before replacing a host (v1 owner

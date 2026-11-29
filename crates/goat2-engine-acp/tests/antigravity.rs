@@ -136,6 +136,7 @@ async fn turn(
         .start_turn(
             inputs,
             &TurnSettings {
+                run_id: None,
                 model_selection: model.clone(),
                 runtime_mode: mode,
             },
@@ -530,6 +531,7 @@ async fn model_change_writes_model_then_thinking_level() {
         .start_turn(
             input("x"),
             &TurnSettings {
+                run_id: None,
                 model_selection: selection("gemini-unknown", None),
                 runtime_mode: RuntimeMode::ApprovalRequired,
             },
@@ -788,6 +790,7 @@ async fn update_steps_become_the_plan() {
         .start_turn(
             input("go"),
             &TurnSettings {
+                run_id: None,
                 model_selection: low(),
                 runtime_mode: RuntimeMode::FullAccess,
             },
@@ -1120,6 +1123,7 @@ async fn steering_by_prompt_from_1_5() {
             .start_turn(
                 input("start"),
                 &TurnSettings {
+                    run_id: None,
                     model_selection: low(),
                     runtime_mode: RuntimeMode::FullAccess,
                 },

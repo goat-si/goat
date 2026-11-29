@@ -148,13 +148,13 @@ const hostEnv: NodeJS.ProcessEnv = {
   // The host makes the UI token per server start and writes it to host.json (0600); the
   // supervisor reads it there, for a host it started and for one it attaches to.
   GOAT2_HOST_OWNER: "app",
-  // This app install's id: the host records it (host.json, /health, server-owner.log), so a later
+  // This app's id (one per data dir, kept in its settings): the host records it (host.json, /health, server-owner.log), so a later
   // run of this app can prove a running host is its own before "Restart GOAT host" replaces it.
   GOAT2_APP_OWNER_ID: appOwnerId(),
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
 
-/** userData/host-owner-id, made once per app install (letters, digits and dashes). */
+/** userData/host-owner-id, made once per data dir's app settings (letters, digits and dashes). */
 function appOwnerId(): string {
   const file = join(app.getPath("userData"), "host-owner-id");
   try {
@@ -210,7 +210,7 @@ const supervisor = new HostSupervisor({
 
 /**
  * "Restart GOAT host" on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
- * only when proven started by this app install and idle (HostSupervisor.replaceAttached); with runs
+ * only when proven started by this app and idle (HostSupervisor.replaceAttached); with runs
  * in flight it offers to restart after they finish; otherwise it says why not and changes nothing.
  */
 async function restartAttachedHost(win: BrowserWindow | undefined): Promise<void> {

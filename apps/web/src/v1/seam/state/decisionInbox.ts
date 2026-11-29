@@ -21,9 +21,8 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import { cardShell } from "../goat2/sidebar/cardShell";
-import { dockRequests } from "../goat2/dock/requests";
 import { inboxSourceAtom, type Goat2InboxThread } from "../goat2/inbox/source";
-import { goat2InboxFeed } from "../goat2/inbox/feed";
+import { goat2InboxFeed, inboxDockRequests } from "../goat2/inbox/feed";
 
 const entry: ConnectionCatalogEntry = {
   target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
@@ -63,7 +62,7 @@ const pendingFamily = Atom.family((threadId: string) =>
     if (!thread) return null;
     let pending = pendingByThread.get(thread);
     if (!pending) {
-      const dock = dockRequests(thread.open, thread.items);
+      const dock = inboxDockRequests(thread);
       pending = { approvals: dock.approvals, userInputs: dock.userInputs };
       pendingByThread.set(thread, pending);
     }

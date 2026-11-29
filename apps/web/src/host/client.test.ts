@@ -16,6 +16,17 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("ignores cursor and future frames and continues processing", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const emit = (frame: unknown) => (fake as unknown as { emit: (f: unknown) => void }).emit(frame);
+    const before = client.getSnapshot().state;
+    emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
+    emit({ type: "future_frame" });
+    expect(client.getSnapshot().state).toBe(before);
+    emit({ type: "ping", at: "now" });
+    expect(client.getSnapshot().connection).toBe("open");
+  });
   it("subscribes to cards and bots, then replays a thread", async () => {
     const { client } = setup();
     await tick(5);

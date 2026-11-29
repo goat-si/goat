@@ -10,6 +10,7 @@ export const NEEDS_YOU_SUMMARY_MAX_CHARS = 200;
 export const CARD_EXCERPT_MAX_CHARS = 280;
 export const CHILD_SUMMARY_MAX_BYTES = 8192;
 export const BLOB_THRESHOLD_BYTES = 65536;
+/** Upper bound for GOAT2_MAX_RUNS; the host default has no fixed run cap. */
 export const MAX_CONCURRENT_RUNS = 4;
 export const MAX_CONCURRENT_STARTS = 2;
 export const MAX_CHILDREN_PER_BOT = 4;

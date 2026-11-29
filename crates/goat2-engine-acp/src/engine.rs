@@ -3511,6 +3511,7 @@ impl AcpEngineFactory {
                 .then(|| preamble_parts.join("\n\n"));
         }
         let settings = TurnSettings {
+            run_id: None,
             model_selection: spec.engine.model_selection.clone(),
             runtime_mode: spec.engine.runtime_mode.clone(),
         };

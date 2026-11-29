@@ -114,6 +114,14 @@ pub enum ClientFrame {
     SubscribeProjects {
         sub_id: String,
     },
+    /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
+    /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
+    /// "This Mac is busy" and the pressure reasons.
+    #[serde(deserialize_with = "closed_subscribe_host_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeHostStatus {
+        sub_id: String,
+    },
     /// Change host settings; absent fields stay as they are. Answered by `command_result`.
     UpdateSettings {
         req_id: String,
@@ -897,6 +905,13 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Whole, live, non-persisted host status snapshot.
+    HostStatus {
+        sub_id: String,
+        pressure: crate::HostPressure,
+        disk: crate::HostDiskPressure,
+        admission: crate::HostAdmission,
+    },
     /// Whole list of live projects in the host's stored order; no host field.
     Projects {
         sub_id: String,
@@ -970,6 +985,18 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
+    },
+    /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
+    /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
+    /// `subscribe_thread`; after `thread_caught_up` the host sends each live target's current
+    /// snapshot so reconnects redraw, without a new subscription command. The host coalesces
+    /// each target to at most one frame per animation tick (about 30/s). When a run or target
+    /// ends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.
+    /// Surfaces own ordering by identity generation and sequence.
+    AgentCursor {
+        sub_id: String,
+        thread_id: ThreadId,
+        snapshot: crate::AgentCursorSnapshot,
     },
     /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
     /// code units (JavaScript `string.length`) of text already sent for this item; on
@@ -1078,6 +1105,7 @@ macro_rules! closed_frame {
     };
 }
 
+closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
     req_id: String, client_request_id: String, thread_id: ThreadId,

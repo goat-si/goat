@@ -5,12 +5,18 @@
 // decisions, sign-in and resend asks, as the dock lists them), routed to the person (structure/71 I-9: parent-first
 // routing not carried yet), with the launching thread named (v1 from.parentThreadId / parentThreadTitle, which v1's
 // inbox shows as "Asked by an agent in"). A waiting thread whose log is not loaded yet (first watch, reconnect) counts
-// its card's open asks (plus a resend ask, at least one) until it loads, so the count stays per request while threads load; its items are
+// its card's open asks plus open resends (at least one) until it loads, so the count stays per request while threads load; its items are
 // listed once it loads (v1 shows "Loading decisions…" meanwhile).
 import type { DecisionFeed } from "@goat/contracts";
 import { dockRequests } from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
+
+/** A waiting thread's requests as the inbox lists them: the dock's list without usage limits, which show in the bot's
+ * needs-you strip only (structure/71 §1). The feed's count and v1's inbox rows (seam state/decisionInbox.ts) both use it. */
+export function inboxDockRequests(thread: Goat2InboxThread) {
+  return dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items);
+}
 
 type FeedItem = DecisionFeed["items"][number];
 type Card = Goat2InboxSource["cards"][string];
@@ -55,7 +61,7 @@ function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem[
   const key = JSON.stringify(from);
   const hit = byThread.get(thread);
   if (hit && hit.key === key) return hit.items;
-  const requests = dockRequests(thread.open, thread.items);
+  const requests = inboxDockRequests(thread);
   const summaries = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
   const items = [...requests.approvals, ...requests.userInputs].map((request) =>
     feedItem(JSON.stringify(["pending", threadId, request.requestId]), from, summaries.get(request.requestId) ?? "", request.createdAt, threadId, request.requestId));
@@ -78,10 +84,8 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
       items.push(...loadedItems(threadId, thread, from));
       continue;
     }
-    // openAsks leaves resend asks out (contracts); like the bell (needsYouCount), a resend card counts one more. Known gap
-    // until lane C's openResends: the card shows a resend only while it is the thread's newest open request, so the count
-    // can grow by one once the thread loads.
-    const asks = Math.max(1, (card.openAsks ?? 0) + (card.needsYou?.kind === "resend" ? 1 : 0));
+    // Open asks plus open resends (card.openResends; openAsks leaves resends out), as the bell counts them, at least one.
+    const asks = Math.max(1, (card.openAsks ?? 0) + (card.openResends ?? 0));
     for (let i = 0; i < asks; i++) {
       items.push(feedItem(JSON.stringify(["pending", threadId, "goat2-loading-" + i]), from, card.needsYou?.summary ?? "", card.updatedAt, threadId, "goat2-loading-" + i));
     }

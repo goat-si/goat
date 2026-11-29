@@ -1,0 +1,139 @@
+{
+  "v": 1,
+  "name": "bytes_multi_turn",
+  "summary": "Part 1 demo criterion 7: one thread, two sequential user turns (v1 multi_turn recording), replayed on GOAT v1 and GOAT 2 to compare stored bytes per turn",
+  "spec": [
+    "docs/part1-demo/RESULT.md"
+  ],
+  "v1Refs": [
+    "apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/codex_transcript.ndjson:1",
+    "apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/input.ts:7-14"
+  ],
+  "streams": {
+    "codex": {
+      "engine": "codex",
+      "transcript": "transcripts/codex.ndjson",
+      "provenance": {
+        "source": "apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/codex_transcript.ndjson",
+        "commit": "916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4",
+        "sourceSha256": "2f10b4c7a74f2b347c7affe3ffe7c5d6f8f7fd32093e8d442bf9fbb6295d8ce3",
+        "sha256": "2f10b4c7a74f2b347c7affe3ffe7c5d6f8f7fd32093e8d442bf9fbb6295d8ce3"
+      }
+    }
+  },
+  "threads": {
+    "t1": {
+      "kind": "user",
+      "stream": "codex"
+    }
+  },
+  "steps": [
+    {
+      "do": "send",
+      "id": "s1",
+      "thread": "t1",
+      "input": "i1",
+      "text": "Respond with exactly: first fixture turn complete",
+      "mode": "start"
+    },
+    {
+      "do": "await",
+      "id": "a1",
+      "thread": "t1",
+      "until": "idle"
+    },
+    {
+      "do": "send",
+      "id": "s2",
+      "thread": "t1",
+      "input": "i2",
+      "text": "Respond with exactly: second fixture turn complete",
+      "mode": "start"
+    },
+    {
+      "do": "await",
+      "id": "a2",
+      "thread": "t1",
+      "until": "idle"
+    }
+  ],
+  "expect": {
+    "complete": true,
+    "exhaustive": [
+      "input.accepted",
+      "input.refused",
+      "queue.changed",
+      "run.started",
+      "steer.applied",
+      "run.finished",
+      "child.started",
+      "child.reported",
+      "parent.woken",
+      "tool.result",
+      "host.restarted"
+    ],
+    "threads": {
+      "t1": [
+        {
+          "id": "e1",
+          "kind": "input.accepted",
+          "thread": "t1",
+          "input": "i1",
+          "from": "user",
+          "mode": "start",
+          "text": "Respond with exactly: first fixture turn complete"
+        },
+        {
+          "id": "e2",
+          "kind": "run.started",
+          "thread": "t1",
+          "run": "r1",
+          "inputs": [
+            "i1"
+          ]
+        },
+        {
+          "id": "e3",
+          "kind": "run.finished",
+          "thread": "t1",
+          "run": "r1",
+          "status": "done"
+        },
+        {
+          "id": "e4",
+          "kind": "input.accepted",
+          "thread": "t1",
+          "input": "i2",
+          "from": "user",
+          "mode": "start",
+          "text": "Respond with exactly: second fixture turn complete"
+        },
+        {
+          "id": "e5",
+          "kind": "run.started",
+          "thread": "t1",
+          "run": "r2",
+          "inputs": [
+            "i2"
+          ]
+        },
+        {
+          "id": "e6",
+          "kind": "run.finished",
+          "thread": "t1",
+          "run": "r2",
+          "status": "done"
+        }
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "supported"
+    },
+    "goat2": {
+      "status": "supported"
+    }
+  }
+}
