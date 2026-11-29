@@ -16,6 +16,9 @@ goat2` (a rejection means redo merge + gates), lane G rebuilds GOAT 2 (Dev) afte
 never touch `dev`. Ask the owner: `aside session queue <ownerSessionId> "[goat2_<lane> thread <id>] ..."` (owner id
 in `structure/50_lanes.md`).
 
+
+> **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
+
 ## Part 3 additions
 - **v1 pin `916b5ccc1b2`** (same as Parts 1-2). On `juns-macbook-pro`: `~/Developer/goat_v1_ref` (detached at the
   pin). On `mac-studio` / `macbookpro2`: `~/Developer/goat` at that sha (`git -C ~/Developer/goat show

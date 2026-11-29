@@ -24,12 +24,18 @@ that never happens again. They are not optional.
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)
 
+Lane worktrees are created by GOAT, not by hand (owner rule 2026-11-29): the owner launches a lane with
+`workspaceStrategy {type: "worktree", baseRef: "goat2", branch: "goat2_<lane>", startFromOrigin: true}`, so the
+folder lives in GOAT's managed worktrees path and GOAT's retention, cleanup preview and snapshot rules cover it.
+Never `git worktree add ~/Developer/goat2_<x>` for a lane. Older lanes still in `~/Developer/goat2_<x>` keep working
+there until they end, then `scripts/sweep-lane.sh` removes them.
+
 Each machine has a small, fixed set of build folders. Nothing else may hold a `target/`.
 
 | Role | Folder | Who builds there |
 |---|---|---|
 | merge | `~/Developer/goat2` (its own `target/`) | the merge script only |
-| lane | `~/Developer/goat2_<lane>` (its own `target/`) | that lane, while the lane is open |
+| lane | the **GOAT-managed worktree** GOAT created when the owner launched the lane (`<GOAT data dir>/worktrees/<project>/<branch>-<id>`, e.g. `~/.goat/desktop-nightly/worktrees/goat/...` on this Mac), its own `target/` | that lane, while the lane is open; GOAT's worktree retention/cleanup owns its lifetime |
 | review | `~/Developer/goat2_review` (one detached worktree per machine) | every independent review on this machine |
 | dev app | `~/Developer/goat2_devbuild` | lane G's `scripts/build-dev-app.sh` |
 | scratch | `~/.cache/goat2/scratch/<lane>/` | e2e app copies, fixture repos, probes |
