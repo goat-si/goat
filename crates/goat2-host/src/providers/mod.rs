@@ -353,6 +353,16 @@ impl Providers {
         self.list.borrow().clone()
     }
 
+    /// The driver kind of a saved provider instance, if any.
+    pub fn driver_of(&self, instance_id: &str) -> Option<String> {
+        let state = self.state.lock().expect("providers");
+        state
+            .instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
+            .map(|i| i.driver.clone())
+    }
+
     /// The factory a thread's engine starts with (the factory registry: provider instance ->
     /// its driver) and the instance it runs as, or why it cannot start (v1 refuses a provider
     /// that is off or unknown).

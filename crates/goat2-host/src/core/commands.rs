@@ -648,16 +648,21 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             follow_up_mode,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                model_selection,
-                runtime_mode,
-                follow_up_mode,
-                ..Default::default()
-            },
-        ),
+        } => {
+            if let Some(selection) = &model_selection {
+                keeps_its_provider(host, &thread_id, selection)?;
+            }
+            change(
+                host,
+                &thread_id,
+                ThreadChanged {
+                    model_selection,
+                    runtime_mode,
+                    follow_up_mode,
+                    ..Default::default()
+                },
+            )
+        }
         Command::EditQueued {
             thread_id,
             input_id,
@@ -1027,6 +1032,65 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
     Ok(thread_value(thread_id))
+}
+
+/// A thread keeps the provider instance it was created with (gap G9, owner decision following
+/// v1 deriveLockedProvider, ChatView.logic.ts:910 @916b5ccc1b2): its engine starts through
+/// card.engine.providerInstanceId, which no log event changes, so a model on another instance
+/// would run on the old driver under the new model's name. Same-instance model and effort
+/// changes stay allowed.
+#[allow(clippy::result_large_err)]
+fn keeps_its_provider(
+    host: &Host,
+    thread_id: &ThreadId,
+    selection: &goat2_contracts::ModelSelection,
+) -> Result<(), goat2_contracts::CommandError> {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    };
+    let current = card.engine.provider_instance_id.to_string();
+    let wanted = selection.instance_id.to_string();
+    if wanted == current {
+        return Ok(());
+    }
+    let driver = |instance: &str| {
+        host.inner
+            .providers
+            .driver_of(instance)
+            .unwrap_or_else(|| instance.to_owned())
+    };
+    let (from, to) = (driver(&current), driver(&wanted));
+    let message = if from == to {
+        format!(
+            "This thread runs on {} ({current}). Start a new thread to use {wanted}.",
+            driver_display_name(&from)
+        )
+    } else {
+        format!(
+            "This thread runs on {}. Start a new thread to use {}.",
+            driver_display_name(&from),
+            driver_display_name(&to)
+        )
+    };
+    Err(command_error(Reason::InvalidRequest, message))
+}
+
+/// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
+/// show as their slug.
+fn driver_display_name(driver: &str) -> &str {
+    match driver {
+        "antigravity" => "Antigravity",
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "fx" => "fx",
+        "muse" => "Muse Code",
+        "acpRegistry" => "ACP Registry",
+        "pi" => "Pi",
+        "opencode" => "OpenCode",
+        other => other,
+    }
 }
 
 #[allow(clippy::result_large_err)]
