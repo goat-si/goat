@@ -288,13 +288,13 @@ pub fn system_clock() -> Clock {
 
 /// v1 `withSecretReadAdmission` (`secretResolver.ts:16-48`): eight provider reads at a time, up
 /// to 128 waiting, more are refused.
-struct ReadAdmission {
+pub(crate) struct ReadAdmission {
     active: tokio::sync::Semaphore,
     waiting: AtomicUsize,
 }
 
 impl ReadAdmission {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             active: tokio::sync::Semaphore::new(MAX_ACTIVE_READS),
             waiting: AtomicUsize::new(0),
@@ -387,7 +387,8 @@ pub struct SecretRequests {
     store: Arc<dyn SecretStore>,
     ledger: Arc<dyn SecretRequestLedger>,
     reader: Option<Arc<dyn ReferenceReader>>,
-    admission: ReadAdmission,
+    /// Process-wide, as v1's module-level limits (`secretResolver.ts:11-14`).
+    admission: Arc<ReadAdmission>,
     salt: String,
     files_dir: Option<PathBuf>,
     /// v1 `consumeLock` (:345-346). Held only around store calls, never across an await or a
@@ -438,6 +439,17 @@ impl SecretRequests {
         reader: Option<Arc<dyn ReferenceReader>>,
         now: Clock,
     ) -> Result<Self, StoreError> {
+        Self::with_admission(store, ledger, reader, now, shared_admission())
+    }
+
+    /// [Self::new] with its own provider read gate (tests that hold the gate).
+    pub(crate) fn with_admission(
+        store: Arc<dyn SecretStore>,
+        ledger: Arc<dyn SecretRequestLedger>,
+        reader: Option<Arc<dyn ReferenceReader>>,
+        now: Clock,
+        admission: Arc<ReadAdmission>,
+    ) -> Result<Self, StoreError> {
         let salt = store.get_or_create_random(SALT_NAME, 32)?;
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         // Beside the store's own files so the same owner-only directory rules apply (v1 :150-151).
@@ -448,7 +460,7 @@ impl SecretRequests {
             store,
             ledger,
             reader,
-            admission: ReadAdmission::new(),
+            admission,
             salt,
             files_dir,
             consume_lock,
@@ -456,6 +468,11 @@ impl SecretRequests {
         };
         service.sweep();
         Ok(service)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admission_gate(&self) -> &Arc<ReadAdmission> {
+        &self.admission
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -958,6 +975,19 @@ impl SecretRequests {
             }
         };
         let _guard = self.lock();
+        // The reservation must still be there: a sweep may have expired it while the fill ran, and
+        // writing the envelope read before the fill back would restore a used value (final
+        // review 3). Gone or no longer in flight: nothing is written.
+        let current = self
+            .store
+            .get(&name)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok());
+        if current.is_none_or(|c| c.login_in_flight != Some(true)) {
+            reservation.armed = false;
+            return Ok(delivery);
+        }
         let settled = self.settle_fill(&name, kind, &stored, delivery);
         // The fill used the value; a failed update must not leave it on disk in flight, so the
         // ref is removed then (still under the lock, so the guard below has nothing to do).
@@ -1114,6 +1144,15 @@ impl SecretRequests {
             .map_or(0, |dir| sweep_files(dir, now));
         (removed, files_removed)
     }
+}
+
+/// The provider read gate every service in this process shares (v1 `secretResolver.ts:11-14`:
+/// module-level `activeReads` / `waitingReads`).
+fn shared_admission() -> Arc<ReadAdmission> {
+    static SHARED: std::sync::OnceLock<Arc<ReadAdmission>> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| Arc::new(ReadAdmission::new()))
+        .clone()
 }
 
 /// Removes the reservation of a fill that did not finish (failed or dropped).

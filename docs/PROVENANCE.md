@@ -1018,6 +1018,8 @@ Final review fixes (on `7d1dc6e`): every service on one store directory shares t
 
 Final review 2 fixes (on `cd17202`): the consume lock is the store's own (`SecretStore::consume_lock`: per directory in-process for files, the store itself otherwise), so services sharing any store share it, and `remove_present` is a required, atomic store method; the sweep removes temporary copies (`*.bin.<uuid>.tmp`) and files-dir `.partial` copies older than 60 s, which only a crashed or failed write leaves (v1 left `.partial` to the 24 h file sweep and never swept temp files).
 
+Final review 3 fixes (on `1379c77`): a fill settles only if its reservation is still in the store and still in flight, so a sweep that expired it during the fill can never be undone by writing the pre-fill envelope back; the provider read gate (8 active, 128 waiting) is one per process, shared by every service, as v1's module-level limits (`secretResolver.ts:11-14`).
+
 Perf audit (lift): v1 `answer` loads the thread's turn items and runs twice per answer, and `consumeForOrigin`/`useReserved` load thread records only to learn the project (`SecretRequests.ts:163-168, :311-318, :418-420, :451-455`); the GOAT 2 ledger contract is a keyed lookup of one request plus a scope lookup, with no thread-wide read. Store calls touch single small files (<1 KB); `create` fsyncs as v1 does, on a human-paced command. The hourly sweep reads only live refs (24 h of answers).
 
 

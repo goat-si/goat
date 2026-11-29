@@ -194,6 +194,8 @@ struct Options {
     failed_records: usize,
     directory: Option<PathBuf>,
     reader: Option<Arc<dyn ReferenceReader>>,
+    /// Its own provider read gate instead of the process-wide one.
+    own_admission: bool,
 }
 
 struct Harness {
@@ -241,12 +243,18 @@ impl Harness {
             closed_first: options.closed_first,
         });
         let now = clock.clone();
-        let service = SecretRequests::new(
-            store.clone(),
-            ledger.clone(),
-            options.reader,
-            Arc::new(move || now.load(Ordering::SeqCst)),
-        )
+        let now_fn: Clock = Arc::new(move || now.load(Ordering::SeqCst));
+        let service = if options.own_admission {
+            SecretRequests::with_admission(
+                store.clone(),
+                ledger.clone(),
+                options.reader,
+                now_fn,
+                Arc::new(ReadAdmission::new()),
+            )
+        } else {
+            SecretRequests::new(store.clone(), ledger.clone(), options.reader, now_fn)
+        }
         .unwrap();
         Self {
             service,
@@ -455,6 +463,7 @@ async fn provider_answers_queue_after_eight_concurrent_reads() {
     };
     let h = Arc::new(Harness::new(Options {
         reader: Some(reader),
+        own_admission: true,
         ..Options::default()
     }));
     let tasks: Vec<_> = (0..9)
@@ -2046,4 +2055,116 @@ async fn the_sweep_removes_temporary_copies_an_interrupted_write_left() {
     let (values, file_entries) = service.sweep();
     assert_eq!((values, file_entries), (1, 1));
     assert!(!temp.exists() && !partial.exists());
+}
+
+// Final review 3 regressions (1379c77).
+
+#[tokio::test]
+async fn a_sweep_during_a_held_fill_never_restores_the_used_value() {
+    let h = Arc::new(Harness::new(login_options()));
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let fill = {
+        let (h, secret_ref) = (h.clone(), secret_ref.clone());
+        tokio::spawn(async move {
+            let me = thread();
+            h.service
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| async move {
+                    entered_tx.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    // No delivery: settlement would write the envelope read before the fill back.
+                    Ok::<_, ()>(LoginDelivery::None)
+                })
+                .await
+        })
+    };
+    entered_rx.await.unwrap();
+    h.advance(SECRET_REF_TTL_MS + 1);
+    assert_eq!(
+        h.service.sweep().0,
+        1,
+        "the expired in-flight ref was swept"
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(fill.await.unwrap().unwrap(), LoginDelivery::None);
+    assert!(h.saved_ref().is_none(), "not brought back");
+    assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
+}
+
+#[test]
+fn services_share_one_process_wide_provider_gate() {
+    let open = || {
+        SecretRequests::new(
+            Arc::new(MemoryStore::default()),
+            Arc::new(FakeLedgerHandle::new()),
+            None,
+            Arc::new(|| START),
+        )
+        .unwrap()
+    };
+    let (first, second) = (open(), open());
+    assert!(Arc::ptr_eq(first.admission_gate(), second.admission_gate()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_services_together_start_at_most_eight_provider_reads() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let reader: Arc<dyn ReferenceReader> = {
+        let (started, release) = (started.clone(), release.clone());
+        Arc::new(FnReader(Box::new(move |_| {
+            started.fetch_add(1, Ordering::SeqCst);
+            let release = release.clone();
+            Box::pin(async move {
+                release.acquire().await.unwrap().forget();
+                Ok(SecretValue::new("fixture-value"))
+            })
+        })))
+    };
+    let gate = Arc::new(ReadAdmission::new());
+    let open = || {
+        Arc::new(
+            SecretRequests::with_admission(
+                Arc::new(MemoryStore::default()),
+                Arc::new(FakeLedgerHandle::new()),
+                Some(reader.clone()),
+                Arc::new(|| START),
+                gate.clone(),
+            )
+            .unwrap(),
+        )
+    };
+    let services = [open(), open()];
+    let tasks: Vec<_> = (0..10)
+        .map(|n| {
+            let service = services[n % 2].clone();
+            tokio::spawn(async move {
+                service
+                    .answer(SecretRequestAnswerInput {
+                        thread_id: thread(),
+                        request_id: request_id(),
+                        answer: reference(),
+                    })
+                    .await
+            })
+        })
+        .collect();
+    while started.load(Ordering::SeqCst) < 8 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        8,
+        "eight at a time across both services"
+    );
+    release.add_permits(10);
+    for task in tasks {
+        let _ = task.await.unwrap();
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 10);
 }
