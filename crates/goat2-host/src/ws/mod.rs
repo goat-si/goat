@@ -422,9 +422,15 @@ async fn connection(socket: WebSocket, app: App) {
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
                             | ClientFrame::SubscribeProjects { sub_id }
-                             | ClientFrame::SubscribeFleet { sub_id }
-                            | ClientFrame::SubscribeSettings { sub_id } => {
+                            | ClientFrame::SubscribeFleet { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
+                            ClientFrame::SubscribeSettings { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_settings() {
+                                    Some(rx) => { let tx=tx.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
                             }
                             ClientFrame::SubscribeHostStatus { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -460,6 +466,27 @@ async fn connection(socket: WebSocket, app: App) {
     }
     for (_, (handle, _)) in subs {
         handle.abort();
+    }
+}
+
+/// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
+async fn settings_feed(
+    mut rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    tx: Tx,
+    sub_id: String,
+) {
+    loop {
+        let settings = rx.borrow_and_update().clone();
+        send(
+            &tx,
+            HostFrame::Settings {
+                sub_id: sub_id.clone(),
+                settings,
+            },
+        );
+        if rx.changed().await.is_err() {
+            return;
+        }
     }
 }
 

@@ -98,6 +98,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
     }
+    /// Host settings, current value and every change; None = this host serves no settings.
+    fn watch_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
+        None
+    }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.
     fn host_status(&self) -> Option<HostStatusValue> {

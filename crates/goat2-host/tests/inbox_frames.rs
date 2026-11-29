@@ -79,7 +79,6 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
             json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
             "att",
         ),
-        (json!({"type":"subscribe_settings","subId":"set"}), "set"),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let err = until(&mut ws, &mut all, |f| {
@@ -104,6 +103,17 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
     assert!(status["admission"]["maxRuns"].is_null(), "{status}");
     assert_eq!(status["admission"]["running"], 0, "{status}");
 
+    // Host settings are served (lane E): the default at once, a change pushed after it.
+    ws.send(Message::text(
+        json!({"type":"subscribe_settings","subId":"set"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = until(&mut ws, &mut all, |f| {
+        f["type"] == "settings" && f["subId"] == "set"
+    })
+    .await;
+    assert_eq!(first["settings"]["goatBotAlerts"], "needs_you", "{first}");
     ws.send(Message::text(
         json!({"type":"update_settings","reqId":"u1","clientRequestId":"cu1","goatBotAlerts":"off"})
             .to_string(),
@@ -114,8 +124,14 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         f["type"] == "command_result" && f["reqId"] == "u1"
     })
     .await;
-    assert_eq!(res["ok"], false, "{res}");
-    assert!(res.to_string().contains("not_available"), "{res}");
+    assert_eq!(res["ok"], true, "{res}");
+    let changed = until(&mut ws, &mut all, |f| {
+        f["type"] == "settings" && f["subId"] == "set" && f["settings"]["goatBotAlerts"] == "off"
+    })
+    .await;
+    assert_eq!(changed["settings"]["goatBotAlerts"], "off");
+    let saved = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+    assert!(saved.contains("\"off\""), "{saved}");
 
     // A real answer, twice with the same clientRequestId: refused both times, so nothing was
     // cached under that id (a cached reply would come back deduped).

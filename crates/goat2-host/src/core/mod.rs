@@ -264,6 +264,8 @@ pub(crate) struct Inner {
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub providers: crate::providers::Providers,
+    /// <dataDir>/settings.json (subscribe_settings / update_settings).
+    pub settings: crate::settings::SettingsStore,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
@@ -353,6 +355,7 @@ impl Host {
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(1024);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
         ));
@@ -399,6 +402,7 @@ impl Host {
                 checkpoints,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
+                settings,
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),

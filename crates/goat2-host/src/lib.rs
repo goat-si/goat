@@ -18,6 +18,7 @@ pub mod pressure;
 pub mod providers;
 pub mod search;
 pub mod server;
+pub mod settings;
 pub mod stall;
 pub mod store;
 pub mod terminal;

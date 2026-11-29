@@ -1119,11 +1119,21 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
-        // Lanes E and P2-E implement host settings (structure/71 I-2).
-        Command::UpdateSettings { .. } => Err(command_error(
-            Reason::NotAvailable,
-            "host settings are not available yet",
-        )),
+        // structure/71 I-2: absent fields stay; the change is saved before it is published to
+        // subscribe_settings, which carries the new value (the answer has none).
+        Command::UpdateSettings {
+            goat_bot_alerts, ..
+        } => {
+            host.inner
+                .settings
+                .update(|s| {
+                    if let Some(mode) = goat_bot_alerts {
+                        s.goat_bot_alerts = mode.into();
+                    }
+                })
+                .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            Ok(CommandValue::default())
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
     }
 }
@@ -1622,6 +1632,12 @@ impl WsHost for Host {
 
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
+    }
+
+    fn watch_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
+        Some(self.inner.settings.watch())
     }
 
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
