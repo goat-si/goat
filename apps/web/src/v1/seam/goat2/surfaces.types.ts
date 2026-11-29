@@ -27,7 +27,7 @@ export declare function useThreadSidebarWidth(input: {
   readonly insetLeft: number;
   readonly availableWidth: number;
   readonly bellCount: number;
-}): { readonly width: number; readonly probe: ReactNode };
+}): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode };
 
 /** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
  * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */

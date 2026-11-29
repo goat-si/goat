@@ -13,6 +13,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+import { replaceNextPlace } from "../ui-state/history.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -54,15 +55,18 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
-  // The bell's count (structure/71 §5, O-1..O-3): every item waiting on the person across all cards, bot threads
-  // included: open asks (card.openAsks, which leaves resend out) plus an unconfirmed message to resend; a child's ask
-  // is left out while its parent is a bot (routed to that bot first, O-1). Approximation until the host sends a
-  // counted field: a card with needsYou but no openAsks (older host) counts one.
+  // The bell's count (structure/71 §5, O-1..O-3): every item waiting on the person across all cards, bot threads and
+  // archived threads included (structure/71: an archived thread's open item stays until closed): open asks (card.openAsks, engine and agent
+  // requests) plus an unconfirmed message to resend (O-2, always the person's). O-1: a child's ask goes to its parent
+  // first while the parent's wake is queued or running, and is not counted then. The host does not yet send per-item
+  // routing (gap I-9), so the parent card's queued/running status stands in for "its wake is live". A card with
+  // needsYou but no openAsks (older host) counts one.
   const needsYouCount = Object.values(snap.state.cards).reduce((n, c) => {
-    if (c.archivedAt) return n;
-    if (c.parent && snap.state.cards[c.parent.threadId]?.kind === "bot") return n;
+    const resend = c.needsYou?.kind === "resend" ? 1 : 0;
+    const parent = c.parent ? snap.state.cards[c.parent.threadId] : undefined;
+    if (parent && (parent.status === "running" || parent.status === "queued")) return n + resend;
     const asks = c.openAsks ?? (c.needsYou && c.needsYou.kind !== "resend" ? 1 : 0);
-    return n + asks + (c.needsYou?.kind === "resend" ? 1 : 0);
+    return n + asks + resend;
   }, 0);
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, availableWidth: FRAME_WIDTH - RAIL, bellCount: needsYouCount });
   const [workingOpen, setWorkingOpen] = useState(true);
@@ -106,7 +110,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     />
   ) : null;
   return (
-    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={sidebarWidth.width}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sidebarWidth.probe}
         <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main" })}
@@ -215,7 +219,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
     // The person may have opened another thread while this one was being created.
-    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); onStarted(r.value.threadId); }
+    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
   const queued = card ? thread.queued : [];
   const banner = queued.length > 0 ? (

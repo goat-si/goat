@@ -141,7 +141,8 @@ function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLA
 /**
  * The thread sidebar's width by v1's rule (threadSidebarWidth.ts): the default width, raised to the open title-bar
  * row's measured width (the inset before the row, the row, v1's pr-3), capped so the main pane keeps v1's minimum.
- * `probe` must be rendered (it is invisible and fixed at 0,0, like v1's SidebarBrandWidthProbe).
+ * collapsedInset: where the main header starts while the sidebar is collapsed (the inset, the collapsed row, pr-3; v1's
+ * --workspace-collapsed-brand-inline-size). `probe` must be rendered (invisible, fixed at 0,0, like v1's SidebarBrandWidthProbe).
  */
 export function useThreadSidebarWidth(input: {
   /** Space before the row inside the sidebar column (the traffic-light inset). */
@@ -149,28 +150,38 @@ export function useThreadSidebarWidth(input: {
   /** Width available to the sidebar and main pane (window minus rail). */
   readonly availableWidth: number;
   readonly bellCount: number;
-}): { readonly width: number; readonly probe: ReactNode } {
+}): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode } {
   const ref = useRef<HTMLDivElement>(null);
+  const collapsedRef = useRef<HTMLDivElement>(null);
   const [rowWidth, setRowWidth] = useState(0);
+  const [collapsedRowWidth, setCollapsedRowWidth] = useState(0);
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    setRowWidth(el.getBoundingClientRect().width);
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setRowWidth(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
+    const pairs = [
+      [ref.current, setRowWidth],
+      [collapsedRef.current, setCollapsedRowWidth],
+    ] as const;
+    const observers = pairs.flatMap(([el, set]) => {
+      if (!el) return [];
+      set(el.getBoundingClientRect().width);
+      const observer = new ResizeObserver(([entry]) => {
+        if (entry) set(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
+      });
+      observer.observe(el);
+      return [observer];
     });
-    observer.observe(el);
-    return () => observer.disconnect();
+    return () => observers.forEach((observer) => observer.disconnect());
   }, []);
   const minimum = resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : input.insetLeft + rowWidth);
   const maximum = resolveThreadSidebarMaximumWidth(input.availableWidth, minimum);
   const width = clampThreadSidebarWidth(resolveInitialThreadSidebarWidth(null), minimum, maximum);
+  const probeClass = "pointer-events-none invisible fixed top-0 left-0 flex w-max items-center pr-3";
   const probe = (
+    <>
     <div
       aria-hidden="true"
       data-thread-sidebar-width-probe=""
       inert
-      className="pointer-events-none invisible fixed top-0 left-0 flex w-max items-center pr-3"
+      className={probeClass}
       ref={ref}
     >
       <ThreadTitlebarControls
@@ -181,6 +192,10 @@ export function useThreadSidebarWidth(input: {
         bell={{ count: input.bellCount, props: {} }}
       />
     </div>
+    <div aria-hidden="true" data-thread-titlebar-collapsed-probe="" inert className={probeClass} ref={collapsedRef}>
+      <ThreadTitlebarControls probe sidebarOpen={false} onToggleSidebar={() => {}} onOpenGoat={() => {}} />
+    </div>
+    </>
   );
-  return { width, probe };
+  return { width, collapsedInset: input.insetLeft + collapsedRowWidth + 12, probe };
 }
