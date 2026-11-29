@@ -1403,14 +1403,39 @@ const DETAIL_MAX: usize = 256 * 1024;
 const DETAIL_MARKER: &str = "\n… output truncated for transport";
 
 fn bound_detail(text: &mut String) {
-    if text.len() > DETAIL_MAX {
-        let mut end = DETAIL_MAX - DETAIL_MARKER.len();
+    bound_text(text, DETAIL_MAX);
+}
+
+/// Cut text to at most \`max\` bytes, the marker included, on a character boundary (v1 truncateDetail).
+fn bound_text(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut end = max.saturating_sub(DETAIL_MARKER.len());
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         text.truncate(end);
         text.push_str(DETAIL_MARKER);
     }
+}
+
+/// A JSON value within \`max\` bytes: a string is cut as text, anything larger is cut as its JSON.
+/// Returns the bytes it now takes.
+fn bound_value(value: &mut Value, max: usize) -> usize {
+    if let Some(text) = value.as_str() {
+        let mut text = text.to_owned();
+        bound_text(&mut text, max);
+        let len = text.len();
+        *value = Value::String(text);
+        return len;
+    }
+    let mut text = serde_json::to_string(value).unwrap_or_default();
+    if text.len() > max {
+        bound_text(&mut text, max);
+        let len = text.len();
+        *value = Value::String(text);
+        return len;
+    }
+    text.len()
 }
 
 async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandReply {
@@ -1520,8 +1545,10 @@ async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandRe
                     ..
                 },
             ) => {
-                // The log keeps no arguments (v1's detail view returned them, bounded below).
-                if input.is_null() {
+                // The log keeps at most a call's target (lane B: a goat_call is logged as {path});
+                // the engine's full arguments win whenever it returns them (v1's detail view returned
+                // them; bounded below).
+                if !full_input.is_null() {
                     *input = full_input;
                 }
                 *output = full;
@@ -1563,25 +1590,19 @@ async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandRe
             output: Some(output),
             ..
         } => bound_detail(output),
-        TurnItemBody::DynamicTool {
-            input,
-            output: Some(output),
-            ..
-        } => {
-            if serde_json::to_string(input).is_ok_and(|text| text.len() > DETAIL_MAX) {
-                let mut text = serde_json::to_string(input).unwrap_or_default();
-                bound_detail(&mut text);
-                *input = Value::String(text);
-            }
-            if let Some(text) = output.as_str() {
-                let mut text = text.to_owned();
-                bound_detail(&mut text);
-                *output = Value::String(text);
-            } else if let Ok(mut text) = serde_json::to_string(output)
-                && text.len() > DETAIL_MAX
-            {
-                bound_detail(&mut text);
-                *output = Value::String(text);
+        // One 256 KiB budget for a tool's output and its arguments together (lane E): the output
+        // first, the arguments get what is left (at least the marker's room).
+        TurnItemBody::DynamicTool { input, output, .. } => {
+            let used = output
+                .as_mut()
+                .map_or(0, |output| bound_value(output, DETAIL_MAX));
+            if !input.is_null() {
+                bound_value(
+                    input,
+                    DETAIL_MAX
+                        .saturating_sub(used)
+                        .max(DETAIL_MARKER.len() + 64),
+                );
             }
         }
         TurnItemBody::FileChange { patch, .. }

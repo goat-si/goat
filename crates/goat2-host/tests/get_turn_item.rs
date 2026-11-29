@@ -284,3 +284,136 @@ async fn omitted_output_is_read_from_the_live_session() {
         TurnItemBody::CommandExecution { input, output: Some(output), output_omitted: None, .. }
             if input == "echo detail" && output == "the whole output"));
 }
+
+/// A goat_call is logged with only its target ({path}); expanding it shows the engine's full
+/// arguments (lane B 13b; v1's detail view returned the whole input).
+#[tokio::test]
+async fn the_engines_full_input_replaces_the_logged_target() {
+    let f = Fixture::new().await;
+    f.host
+        .command(ClientFrame::SendInput {
+            req_id: "go".into(),
+            client_request_id: "go".into(),
+            thread_id: f.thread.clone(),
+            text: "go".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": {"path": "html.render"}, "outputOmitted": true
+    }))
+    .unwrap();
+    f.append(
+        f.item("call", logged),
+        Some(EngineItemLocator {
+            turn_id: "turn-1".into(),
+            item_id: "native-call".into(),
+        }),
+    );
+    let full_input =
+        serde_json::json!({"path": "html.render", "args": {"title": "Report", "height": 240}});
+    f.fake.set_read_item(
+        "turn-1",
+        "native-call",
+        f.item(
+            "call",
+            serde_json::from_value(serde_json::json!({
+                "type": "dynamic_tool", "toolName": "goat.goat_call", "input": full_input, "output": {"status": "ok"}
+            }))
+            .unwrap(),
+        ),
+    );
+    let mut got = None;
+    for n in 0..100 {
+        match f.get_keyed("call", &format!("k{n}")).await {
+            Ok(v) => {
+                got = v.turn_item;
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+    let Some(TurnItemBody::DynamicTool { input, output, .. }) = got.map(|i| i.body) else {
+        panic!("dynamic tool read through the live session")
+    };
+    assert_eq!(input, full_input);
+    assert_eq!(output, Some(serde_json::json!({"status": "ok"})));
+}
+
+/// Shared setup for the goat_call read cases: a live session and a call logged with its target.
+async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
+    let f = Fixture::new().await;
+    f.host
+        .command(ClientFrame::SendInput {
+            req_id: "go".into(),
+            client_request_id: "go".into(),
+            thread_id: f.thread.clone(),
+            text: "go".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": {"path": "html.render"}, "outputOmitted": true
+    }))
+    .unwrap();
+    f.append(
+        f.item("call", logged),
+        Some(EngineItemLocator {
+            turn_id: "turn-1".into(),
+            item_id: "native-call".into(),
+        }),
+    );
+    f.fake.set_read_item(
+        "turn-1",
+        "native-call",
+        f.item("call", serde_json::from_value(engine_body).unwrap()),
+    );
+    for n in 0..100 {
+        if let Ok(v) = f.get_keyed("call", &format!("k{n}")).await {
+            return v.turn_item.unwrap().body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no live session read")
+}
+
+/// An engine read without arguments keeps the logged target.
+#[tokio::test]
+async fn an_engine_read_without_input_keeps_the_logged_target() {
+    let body = goat_call_read(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": null, "output": {"status": "ok"}
+    }))
+    .await;
+    let TurnItemBody::DynamicTool { input, .. } = body else {
+        panic!("dynamic tool")
+    };
+    assert_eq!(input, serde_json::json!({"path": "html.render"}));
+}
+
+/// Arguments and output share one 256 KiB budget (lane E): both large still fit in it.
+#[tokio::test]
+async fn arguments_and_output_share_the_detail_budget() {
+    let big = "a".repeat(200 * 1024);
+    let body = goat_call_read(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "goat.goat_call",
+        "input": {"path": "html.render", "args": {"html": big}}, "output": big
+    }))
+    .await;
+    let TurnItemBody::DynamicTool { input, output, .. } = body else {
+        panic!("dynamic tool")
+    };
+    let size = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string().len(), str::len);
+    let total = size(&input) + size(&output.unwrap());
+    assert!(total <= 256 * 1024, "{total}");
+    assert!(
+        input
+            .as_str()
+            .is_some_and(|s| s.ends_with("output truncated for transport"))
+    );
+}
