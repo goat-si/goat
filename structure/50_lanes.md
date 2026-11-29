@@ -82,8 +82,8 @@ Dev Claude turn left).
 | R-C contracts = lane C | `goat2_contracts_p4` · `~/Developer/goat2_contracts_p4` | juns-macbook-pro | C5 | lane C thread (brief sent 2026-11-29 12:05 KST, starts after C5's remaining slices) |
 | P3-K cursor | `goat2_agent_cursor` · `~/Developer/goat2_agent_cursor` | juns-macbook-pro | P3-C | `mcp:37802b11-f986-44dc-88ea-2bf846adb5f9` |
 | P3-V secrets 0-2 | `goat2_secrets` · `~/Developer/goat2_secrets` | mac-studio (moved from macbookpro2: its disk was 1% free, 2026-11-29 11:05 KST) | P3-C | `mcp:06b858fe-38ed-4b06-aeb3-01faa598410d (mac-studio)` |
-| P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C + lane F thread view | not launched |
-| P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C + lane F thread view | not launched |
+| P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C (e701739) + lane F thread view (03c48d8, ca9776b) | `mcp:b5205b7a-8265-4cb0-aebc-53ff30b424ce (mac-studio)` |
+| P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C (e701739) + lane F thread view (03c48d8, ca9776b) | `mcp:2bda242e-c993-474d-841f-b3e0ebf8a9a5 (mac-studio)` |
 | P5-S search | `goat2_search` · `~/Developer/goat2_search` | macbookpro2 | P5-T | not launched |
 | P5-K fork + merge back | `goat2_fork` · `~/Developer/goat2_fork` | mac-studio | P5-W | not launched |
 | P5-U coding UI | `goat2_coding_ui` · `~/Developer/goat2_coding_ui` | mac-studio | lane F thread view + P5-T | not launched |

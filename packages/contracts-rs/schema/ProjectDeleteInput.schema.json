@@ -6,6 +6,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "`project.delete` parameters (tools.ts:113-117). A project with threads needs `force: true`; its\nthreads are deleted first, the repository directory stays. The result is the deleted [Project].",
   "properties": {
     "clientRequestId": {

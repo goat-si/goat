@@ -115,3 +115,24 @@ it("keeps the last output and displays the host error if core recovery fails", (
     expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
   });
 });
+
+it("a refused write or resize is shown but leaves a live terminal live so typing still works", () => {
+  withTerminal(({ emit, status, error, subId, terminalId, sent, replay }) => {
+    const refusal = { type: "error", code: "terminal_error", message: `${terminalId}: terminal core rpc failed: busy` } as const;
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 2 }, data: "$ " });
+    expect(status()).toBe("running");
+    emit(refusal);
+    expect(status()).toBe("running");
+    expect(error()).toBe(refusal.message);
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 3 }, data: "x" });
+    expect(replay()).toBe("$ x");
+    expect(error()).toBeNull();
+    emit(refusal);
+    expect(status()).toBe("running");
+    expect(error()).toBe(refusal.message);
+    expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
+
+    emit({ type: "error", subId, code: "terminal_error", message: `${terminalId}: could not attach again` });
+    expect(status()).toBe("error");
+  });
+});

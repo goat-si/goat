@@ -429,7 +429,7 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
         let raw = ThreadOrganizeInputRaw::deserialize(d)
             .map_err(|_| de::Error::custom("invalid input"))?;
         if raw.action == ThreadOrganizeAction::Snooze && raw.snoozed_until.is_none() {
-            return Err(de::Error::custom("snooze requires snoozedUntil"));
+            return Err(de::Error::custom("invalid input"));
         }
         Ok(Self {
             thread_id: raw.thread_id.map(|id| ThreadId::new(id.as_str())),

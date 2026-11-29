@@ -3,5 +3,6 @@ import type { ProjectId } from "./ProjectId.ts";
 
 /**
  * Why a recorded call was rejected (v1 `ProjectMutationError` causes).
+ * Tags are snake_case like every GOAT 2 persisted tag; v1 encoded them as ProjectWorkspaceConflictError / ProjectCommandMissingProjectError / ProjectCommandInvariantError (ProjectService.ts:338-350).
  */
 export type KnownProjectReceiptError = { "type": "workspace_conflict", workspaceRoot: string, conflictingProjectId: ProjectId, } | { "type": "missing_project" } | { "type": "invariant", detail: string, };

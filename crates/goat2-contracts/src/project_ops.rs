@@ -16,11 +16,152 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use ts_rs::TS;
 
 use crate::card::ThreadEnvModeKnown;
-use crate::ids::ProjectId;
-use crate::model::ModelSelection;
+use crate::ids::{ProjectId, ProviderInstanceId};
+use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
 use crate::project::{
     KnownProjectIcon, Project, ProjectScript, ProjectText, SourceControlProviderKind, text_type,
 };
+use crate::project::{
+    ProjectEmoji, ProjectIconColor, ProjectLucideIconName, ProjectMonogramText, ProjectScriptIcon,
+};
+
+// Input-only schema companions: persisted project records remain forward compatible.
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum ClosedOptionValue {
+    Text(ProjectText),
+    Flag(bool),
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClosedProviderOptionSelection {
+    pub id: ProjectText,
+    pub value: ClosedOptionValue,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClosedModelSelection {
+    pub instance_id: ProviderInstanceId,
+    pub model: ProjectText,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<ClosedProviderOptionSelection>")]
+    pub options: Option<Vec<ClosedProviderOptionSelection>>,
+}
+impl From<ClosedModelSelection> for ModelSelection {
+    fn from(value: ClosedModelSelection) -> Self {
+        Self {
+            instance_id: value.instance_id,
+            model: value.model.as_str().to_owned(),
+            options: value.options.map(|options| {
+                options
+                    .into_iter()
+                    .map(|option| ProviderOptionSelection {
+                        id: option.id.as_str().to_owned(),
+                        value: match option.value {
+                            ClosedOptionValue::Text(text) => {
+                                ProviderOptionSelectionValue::Text(text.as_str().to_owned())
+                            }
+                            ClosedOptionValue::Flag(flag) => {
+                                ProviderOptionSelectionValue::Flag(flag)
+                            }
+                        },
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClosedProjectScript {
+    pub id: ProjectText,
+    pub name: ProjectText,
+    pub command: ProjectText,
+    pub icon: ProjectScriptIcon,
+    pub run_on_worktree_create: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    pub run_on_settle: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    pub stop_on_settle: Option<bool>,
+    /// Runs when a thread's run completes; GOAT records its exit code beside the reported tests.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    pub run_as_check: Option<bool>,
+    /// Lets the check also run for threads in the shared checkout.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    pub check_in_shared_checkout: Option<bool>,
+    #[serde(
+        rename = "async",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(rename = "async", with = "bool")]
+    pub run_async: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "ProjectText")]
+    pub preview_url: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    pub auto_open_preview: Option<bool>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum ClosedProjectIcon {
+    Lucide {
+        name: ProjectLucideIconName,
+        color: ProjectIconColor,
+    },
+    Emoji {
+        emoji: ProjectEmoji,
+    },
+    Monogram {
+        text: ProjectMonogramText,
+        color: ProjectIconColor,
+    },
+}
+fn closed_icon<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<KnownProjectIcon>>, D::Error> {
+    let icon = Option::<ClosedProjectIcon>::deserialize(d)?;
+    Ok(Some(icon.map(|v| match v {
+        ClosedProjectIcon::Lucide { name, color } => KnownProjectIcon::Lucide { name, color },
+        ClosedProjectIcon::Emoji { emoji } => KnownProjectIcon::Emoji { emoji },
+        ClosedProjectIcon::Monogram { text, color } => KnownProjectIcon::Monogram { text, color },
+    })))
+}
 
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -46,8 +187,8 @@ fn list_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> 
 }
 
 /// `project.list` parameters (tools.ts:74-78).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectListInput {
     #[serde(
         default,
@@ -98,8 +239,8 @@ pub struct ProjectListResult {
 }
 
 /// `project.read` parameters (tools.ts:89).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectReadInput {
     pub project_id: ProjectId,
     #[serde(
@@ -132,8 +273,8 @@ pub struct ProjectReadResult {
 /// `project.create` parameters (tools.ts:96-101; `ProjectCreatePayload` project.ts:194-200 with
 /// `workspaceRoot` optional: without it GOAT creates a Git repository from the title in its own
 /// projects folder).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectCreateInput {
     pub title: ProjectText,
     #[serde(
@@ -155,6 +296,7 @@ pub struct ProjectCreateInput {
     /// Absent or null: no default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
+    #[schemars(with = "Option<ClosedModelSelection>")]
     pub default_model_selection: Option<ModelSelection>,
     #[serde(
         default,
@@ -162,7 +304,7 @@ pub struct ProjectCreateInput {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
-    #[schemars(with = "Vec<ProjectScript>")]
+    #[schemars(with = "Vec<ClosedProjectScript>")]
     pub scripts: Option<Vec<ProjectScript>>,
     #[serde(
         default,
@@ -194,8 +336,8 @@ pub struct ProjectCreateResult {
 
 /// `project.update` parameters (tools.ts:108; `ProjectUpdatePayload` project.ts:203-222). Omitted fields
 /// stay unchanged. The result is the updated [Project].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectUpdateInput {
     pub project_id: ProjectId,
     #[serde(
@@ -220,7 +362,7 @@ pub struct ProjectUpdateInput {
         deserialize_with = "crate::serde_util::present_nullable"
     )]
     #[ts(optional)]
-    #[schemars(with = "Option<ModelSelection>")]
+    #[schemars(with = "Option<ClosedModelSelection>")]
     pub default_model_selection: Option<Option<ModelSelection>>,
     #[serde(
         default,
@@ -237,7 +379,7 @@ pub struct ProjectUpdateInput {
         deserialize_with = "crate::serde_util::present_nullable"
     )]
     #[ts(optional)]
-    #[schemars(with = "Option<KnownProjectIcon>")]
+    #[schemars(with = "Option<ClosedProjectIcon>")]
     pub project_icon: Option<Option<KnownProjectIcon>>,
     #[serde(
         default,
@@ -261,7 +403,7 @@ pub struct ProjectUpdateInput {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
-    #[schemars(with = "Vec<ProjectScript>")]
+    #[schemars(with = "Vec<ClosedProjectScript>")]
     pub scripts: Option<Vec<ProjectScript>>,
     /// Pinned projects lead project pickers.
     #[serde(
@@ -285,8 +427,8 @@ pub struct ProjectUpdateInput {
 
 /// `project.delete` parameters (tools.ts:113-117). A project with threads needs `force: true`; its
 /// threads are deleted first, the repository directory stays. The result is the deleted [Project].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectDeleteInput {
     pub project_id: ProjectId,
     #[serde(
@@ -308,7 +450,7 @@ pub struct ProjectDeleteInput {
 }
 
 /// v1 `SourceControlCloneProtocol` (sourceControl.ts:51), a tool input, so closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceControlCloneProtocol {
     Auto,
@@ -316,10 +458,23 @@ pub enum SourceControlCloneProtocol {
     Https,
 }
 
+impl<'de> Deserialize<'de> for SourceControlCloneProtocol {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value =
+            String::deserialize(d).map_err(|_| de::Error::custom("invalid clone protocol"))?;
+        match value.as_str() {
+            "auto" => Ok(Self::Auto),
+            "ssh" => Ok(Self::Ssh),
+            "https" => Ok(Self::Https),
+            _ => Err(de::Error::custom("invalid clone protocol")),
+        }
+    }
+}
+
 /// `project.clone` parameters (v1 `SourceControlCloneRepositoryInput`, sourceControl.ts:69-75). It only
 /// clones; register the returned `cwd` with `project.create`. A nonempty destination is refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectCloneInput {
     #[serde(
         default,
@@ -401,4 +556,293 @@ pub fn project_args_digest<T: Serialize>(input: &T) -> Result<String, serde_json
     }
     let bytes = serde_json::to_vec(&sort(value))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+impl<'de> Deserialize<'de> for ProjectListInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub host: Option<McpHost>,
+            /// Offset into the current project snapshot (v1 NonNegativeInt).
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                with = "crate::serde_util::safe_u64_opt"
+            )]
+            pub cursor: Option<u64>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "list_limit"
+            )]
+            pub limit: Option<u32>,
+        }
+        let mut unknown = false;
+        let raw: Raw = serde_ignored::deserialize(deserializer, |_| unknown = true)
+            .map_err(|_| de::Error::custom("invalid project input"))?;
+        if unknown {
+            return Err(de::Error::custom("invalid project input"));
+        }
+        Ok(Self {
+            host: raw.host,
+            cursor: raw.cursor,
+            limit: raw.limit,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectReadInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            pub project_id: ProjectId,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub host: Option<McpHost>,
+        }
+        let mut unknown = false;
+        let raw: Raw = serde_ignored::deserialize(deserializer, |_| unknown = true)
+            .map_err(|_| de::Error::custom("invalid project input"))?;
+        if unknown {
+            return Err(de::Error::custom("invalid project input"));
+        }
+        Ok(Self {
+            project_id: raw.project_id,
+            host: raw.host,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectCreateInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            pub title: ProjectText,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub workspace_root: Option<ProjectText>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub create_workspace_root_if_missing: Option<bool>,
+            /// Absent or null: no default model.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub default_model_selection: Option<ClosedModelSelection>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub scripts: Option<Vec<ProjectScript>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub client_request_id: Option<KeyedClientRequestId>,
+        }
+        let mut unknown = false;
+        let raw: Raw = serde_ignored::deserialize(deserializer, |_| unknown = true)
+            .map_err(|_| de::Error::custom("invalid project input"))?;
+        if unknown {
+            return Err(de::Error::custom("invalid project input"));
+        }
+        Ok(Self {
+            title: raw.title,
+            workspace_root: raw.workspace_root,
+            create_workspace_root_if_missing: raw.create_workspace_root_if_missing,
+            default_model_selection: raw.default_model_selection.map(Into::into),
+            scripts: raw.scripts,
+            client_request_id: raw.client_request_id,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectUpdateInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            pub project_id: ProjectId,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub title: Option<ProjectText>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub workspace_root: Option<ProjectText>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nullable"
+            )]
+            pub default_model_selection: Option<Option<ClosedModelSelection>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub auto_pull: Option<bool>,
+            /// v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "closed_icon"
+            )]
+            pub project_icon: Option<Option<KnownProjectIcon>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nullable"
+            )]
+            pub favicon_path: Option<Option<ProjectText>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nullable"
+            )]
+            pub default_thread_env_mode: Option<Option<ThreadEnvModeKnown>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub scripts: Option<Vec<ProjectScript>>,
+            /// Pinned projects lead project pickers.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub pinned: Option<bool>,
+            /// Archived projects leave pickers; threads and files are kept.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub archived: Option<bool>,
+        }
+        let mut unknown = false;
+        let raw: Raw = serde_ignored::deserialize(deserializer, |_| unknown = true)
+            .map_err(|_| de::Error::custom("invalid project input"))?;
+        if unknown {
+            return Err(de::Error::custom("invalid project input"));
+        }
+        Ok(Self {
+            project_id: raw.project_id,
+            title: raw.title,
+            workspace_root: raw.workspace_root,
+            default_model_selection: raw.default_model_selection.map(|v| v.map(Into::into)),
+            auto_pull: raw.auto_pull,
+            project_icon: raw.project_icon,
+            favicon_path: raw.favicon_path,
+            default_thread_env_mode: raw.default_thread_env_mode,
+            scripts: raw.scripts,
+            pinned: raw.pinned,
+            archived: raw.archived,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectDeleteInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            pub project_id: ProjectId,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub force: Option<bool>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub client_request_id: Option<KeyedClientRequestId>,
+        }
+        let mut unknown = false;
+        let raw: Raw = serde_ignored::deserialize(deserializer, |_| unknown = true)
+            .map_err(|_| de::Error::custom("invalid project input"))?;
+        if unknown {
+            return Err(de::Error::custom("invalid project input"));
+        }
+        Ok(Self {
+            project_id: raw.project_id,
+            force: raw.force,
+            client_request_id: raw.client_request_id,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectCloneInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub provider: Option<SourceControlProviderKind>,
+            /// owner/name on the provider.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub repository: Option<ProjectText>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub remote_url: Option<ProjectText>,
+            pub destination_path: ProjectText,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub protocol: Option<SourceControlCloneProtocol>,
+        }
+        let mut unknown = false;
+        let raw: Raw = serde_ignored::deserialize(deserializer, |_| unknown = true)
+            .map_err(|_| de::Error::custom("invalid project input"))?;
+        if unknown {
+            return Err(de::Error::custom("invalid project input"));
+        }
+        Ok(Self {
+            provider: raw.provider,
+            repository: raw.repository,
+            remote_url: raw.remote_url,
+            destination_path: raw.destination_path,
+            protocol: raw.protocol,
+        })
+    }
 }

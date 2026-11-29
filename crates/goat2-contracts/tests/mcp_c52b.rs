@@ -2,6 +2,14 @@ use goat2_contracts::*;
 use serde_json::json;
 
 #[test]
+fn snooze_missing_time_uses_fixed_input_error() {
+    let error = serde_json::from_value::<ThreadOrganizeInput>(json!({"action":"snooze"}))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "invalid input");
+}
+
+#[test]
 fn handoff_normalizes_git_refs_and_rejects_unknown_fields() {
     let value: WorktreeMcpHandoffInput =
         serde_json::from_value(json!({"branch":"  topic  "})).unwrap();

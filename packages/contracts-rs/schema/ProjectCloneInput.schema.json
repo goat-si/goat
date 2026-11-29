@@ -11,6 +11,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "`project.clone` parameters (v1 `SourceControlCloneRepositoryInput`, sourceControl.ts:69-75). It only\nclones; register the returned `cwd` with `project.create`. A nonempty destination is refused.",
   "properties": {
     "destinationPath": {

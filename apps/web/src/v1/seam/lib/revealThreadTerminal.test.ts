@@ -3,8 +3,8 @@ import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { beforeEach, expect, it } from "vite-plus/test";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { revealThreadTerminal } from "./revealThreadTerminal";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { revealThreadTerminal } from "../../lib/revealThreadTerminal";
 
 const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("settled-thread"));
 const remoteRef = scopeThreadRef(EnvironmentId.make("remote"), threadRef.threadId);

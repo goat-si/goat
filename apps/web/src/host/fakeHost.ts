@@ -247,7 +247,7 @@ export class FakeHost implements Transport {
     const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
     const seen = this.terminalOpens.get(clientRequestId);
     if (seen) {
-      if (seen.args === args) this.emit({ ...seen.result, reqId });
+      if (seen.args === args) this.emit({ ...this.ok({ ...seen.result.value, deduped: true }), reqId });
       else this.emit({ type: "command_result", reqId, ok: false, error: {
         code: "conflict", reason: "idempotency_conflict",
         message: "This request id was already used for a different terminal open.", retryable: false,

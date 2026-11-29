@@ -1,0 +1,13 @@
+{
+  "title": "x",
+  "defaultModelSelection": {
+    "instanceId": "p",
+    "model": "m",
+    "options": [
+      {
+        "id": "i",
+        "value": "  "
+      }
+    ]
+  }
+}
