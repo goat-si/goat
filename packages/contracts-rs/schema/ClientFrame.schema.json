@@ -375,6 +375,28 @@
       ],
       "type": "string"
     },
+    "TerminalCursor": {
+      "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "position"
+      ],
+      "type": "object"
+    },
     "ThreadCursor": {
       "description": "Position in one thread's `goat.jsonl`.",
       "properties": {
@@ -1090,6 +1112,207 @@
         "type",
         "subId",
         "itemId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`\n(program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shell": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_open",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and\n`terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "End a terminal this GOAT owns.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_close",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "terminalId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Stream a terminal's output: the buffer from `after` (the start when absent or from another\nattach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_terminal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a\nfailure comes back as an `error` frame naming the terminal.",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_input",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "terminalId",
+        "data"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The view's size in cells. No `command_result`, as `terminal_input`.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resize",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "terminalId",
+        "cols",
+        "rows"
       ],
       "type": "object"
     },

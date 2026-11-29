@@ -112,6 +112,7 @@ export declare const BotModelSettings: ComponentType<{
  * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
  * projected turn items; every row, markdown included, is v1's.
  */
+export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;

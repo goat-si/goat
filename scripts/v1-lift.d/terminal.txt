@@ -25,3 +25,23 @@ packages/client-runtime/src/state/terminalSession.ts
 native/libghostty-vt/LICENSE
 native/libghostty-vt/VERSION
 native/libghostty-vt/include/ghostty/vt/key/event.h
+
+# P3-T wp3: the real drawer, state, shortcuts, and unit tests.
+apps/web/src/components/ThreadTerminalDrawer.tsx
+apps/web/src/components/ThreadTerminalDrawer.test.ts
+apps/web/src/components/chat/ChatTerminalDrawers.tsx
+apps/web/src/terminalUiStateStore.ts
+apps/web/src/terminalUiStateStore.test.ts
+apps/web/src/state/terminalSessions.ts
+apps/web/src/state/terminalSessions.test.ts
+apps/web/src/lib/terminalFocus.ts
+apps/web/src/lib/terminalCloseConfirm.ts
+apps/web/src/lib/terminalCloseConfirm.test.ts
+apps/web/src/lib/terminalCloseShortcut.ts
+apps/web/src/lib/terminalCloseShortcut.test.ts
+apps/web/src/lib/revealThreadTerminal.ts
+packages/client-runtime/src/state/terminalSession.test.ts
+apps/web/src/components/ui/panel-tab-close-button.tsx
+apps/web/src/lib/previewFocus.ts
+apps/web/src/panelAnimations.ts
+apps/web/src/contextMenuFallback.ts

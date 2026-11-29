@@ -10,6 +10,7 @@ export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
 export type DraftId = typeof DraftId.Type;
 
 interface Goat2DraftStoreState {
+  readonly draftThreadsByThreadKey: Readonly<Record<string, { environmentId: EnvironmentId; threadId: ThreadId }>>;
   readonly setProviderModelOptions: (...args: ReadonlyArray<unknown>) => void;
   readonly getDraftSession: (
     draftId: DraftId,
@@ -17,6 +18,7 @@ interface Goat2DraftStoreState {
 }
 
 const state: Goat2DraftStoreState = {
+  draftThreadsByThreadKey: {},
   setProviderModelOptions: () => {
     throw new Error("GOAT 2 has no v1 composer drafts; pass onModelOptionsChange to TraitsPicker.");
   },
