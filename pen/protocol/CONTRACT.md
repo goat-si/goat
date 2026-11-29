@@ -134,9 +134,12 @@ relay sees only ciphertext, so the dialer declares the channel outside Noise.
   metered sessions again.
 - Counts are kept per account and survive the node's sockets: a reconnect resets neither the month's bytes nor the
   control allowance. An account that metered nothing this month and whose allowance is full is dropped when its last
-  socket goes. With `--meter-state <file>` the relay saves every other account (month, day, bytes, allowance left) to a
-  0600 file every minute when they changed and once more at shutdown, and restores it at start, so a clean restart
-  loses nothing and a crash at most a minute of counts; a file it cannot read whole stops the relay instead of
+  socket goes. With `--meter-state <file>` the relay restores every account that is not idle (month, day, bytes,
+  allowance left) from a 0600 file at start and writes it right away, again each minute in which an account was
+  charged (or after a failed write), and once more at shutdown; serve exits with an error when that last write fails.
+  A clean restart loses nothing; a crash loses what was counted since the last successful write (at most a minute
+  while writes succeed). A file it cannot read whole or whose values it could not have counted (a month or day after
+  now, an allowance above the burst, a count near a wrap), or a path it cannot write, stops the relay instead of
   starting from zero. Without it a restart starts every count at zero and the relay says so on stderr.
   The relay keeps at most 2^20 accounts, forgetting idle ones first (a full map is scanned for them at most once a
   minute); while it has no room for a node's

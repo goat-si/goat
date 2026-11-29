@@ -1,9 +1,11 @@
 package relayserver
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"time"
 
@@ -12,19 +14,23 @@ import (
 
 // Meter persistence: a relay that meters saves its accounts so a restart resets neither the
 // month's bytes nor the control allowance (contract "Relay metering"; owner 2026-11-30: counts
-// persist before metering is ever on by default). The relay package only builds and reads the
-// snapshot; goat2-pen relay serve --meter-state writes it to a file.
+// persist before metering is ever on by default). The relay package writes and reads the
+// snapshot; goat2-pen relay serve --meter-state keeps it in a file.
 
-// meterStateVersion is the snapshot's "v".
-const meterStateVersion = 1
+// meterStateVersion is the snapshot's "v". Version 2 lists accounts in an array, streamed.
+const meterStateVersion = 2
+
+// maxCount bounds a restored byte count: far above any month of traffic, far below a wrap.
+const maxCount = 1 << 62
 
 type meterState struct {
-	V        int                     `json:"v"`
-	Accounts map[string]accountState `json:"accounts"`
+	V        int            `json:"v"`
+	Accounts []accountState `json:"accounts"`
 }
 
 // accountState is one account as saved: its month and day counts and its control allowance.
 type accountState struct {
+	ID          string  `json:"id"`
 	Month       string  `json:"month"`
 	Day         int64   `json:"day"` // UTC days since the Unix epoch
 	Used        uint64  `json:"used"`
@@ -36,38 +42,59 @@ type accountState struct {
 	RefilledMs  int64   `json:"refilledMs"`
 }
 
-// MeterSnapshot is the accounts that would lose something if forgotten, as JSON, and whether
-// any account was charged since the last snapshot (changed is false and b nil when metering is
-// off). It takes the meter's locks briefly and never a room's.
-func (s *Server) MeterSnapshot() (b []byte, changed bool, err error) {
-	if !s.metering() {
-		return nil, false, nil
+// TakeMeterChange reports whether any account was charged since the last call, and clears the
+// mark; MarkMeterChanged sets it again (after a save that failed).
+func (s *Server) TakeMeterChange() bool { return s.meterDirty.Swap(false) }
+
+// MarkMeterChanged marks the meter as changed.
+func (s *Server) MarkMeterChanged() { s.meterDirty.Store(true) }
+
+// WriteMeter streams the accounts that would lose something if forgotten to w as JSON. It holds
+// the meter's lock only to copy the account pointers, then reads each account under its own lock,
+// so admissions and room teardown never wait for the encoding or for w.
+func (s *Server) WriteMeter(w io.Writer) error {
+	type entry struct {
+		id string
+		a  *account
 	}
-	changed = s.meterDirty.Swap(false)
-	now := s.traffic.clock()
-	st := meterState{V: meterStateVersion, Accounts: map[string]accountState{}}
 	s.meterMu.Lock()
+	all := make([]entry, 0, len(s.accounts))
 	for id, a := range s.accounts {
+		all = append(all, entry{id, a})
+	}
+	s.meterMu.Unlock()
+	now := s.traffic.clock()
+	bw := bufio.NewWriterSize(w, 64<<10)
+	fmt.Fprintf(bw, "{\"v\":%d,\"accounts\":[", meterStateVersion)
+	first := true
+	for _, e := range all {
+		a := e.a
 		if a.idle(now, s.Meter) {
 			continue
 		}
 		a.mu.Lock()
 		u := a.usage
-		st.Accounts[id] = accountState{Month: u.Month, Day: a.day, Used: u.Used, ToNode: u.ToNode, FromNode: u.FromNode,
+		st := accountState{ID: e.id, Month: u.Month, Day: a.day, Used: u.Used, ToNode: u.ToNode, FromNode: u.FromNode,
 			ControlFree: u.ControlFree, ControlOver: u.ControlOver, Tokens: a.tokens, RefilledMs: a.refilled.UnixMilli()}
 		a.mu.Unlock()
+		b, err := json.Marshal(st)
+		if err != nil {
+			return err
+		}
+		if !first {
+			bw.WriteByte(',')
+		}
+		first = false
+		bw.Write(b)
 	}
-	s.meterMu.Unlock()
-	b, err = json.Marshal(st)
-	if err != nil {
-		// Put the mark back so the next snapshot is not skipped.
-		s.meterDirty.Store(changed || s.meterDirty.Load())
-	}
-	return b, changed, err
+	bw.WriteString("]}\n")
+	return bw.Flush()
 }
 
-// RestoreMeter loads a MeterSnapshot. Call it before the relay serves; it refuses a snapshot it
-// cannot read whole, so a damaged file never starts the relay with counts silently at zero.
+// RestoreMeter loads a snapshot WriteMeter wrote. Set Meter first and call it before the relay
+// serves. It refuses a snapshot it cannot read whole or whose values could not have been
+// counted (a month or refill after now, an allowance above the burst, a count near a wrap), so a
+// damaged file never starts the relay with counts silently at zero or a cap that no longer holds.
 func (s *Server) RestoreMeter(b []byte) error {
 	var st meterState
 	if err := json.Unmarshal(b, &st); err != nil {
@@ -79,23 +106,40 @@ func (s *Server) RestoreMeter(b []byte) error {
 	if len(st.Accounts) > MaxAccounts {
 		return fmt.Errorf("meter state: %d accounts, more than %d", len(st.Accounts), MaxAccounts)
 	}
+	now := s.traffic.clock()
+	_, burst := (&account{}).refillLocked(now, s.Meter)
 	accounts := make(map[string]*account, len(st.Accounts))
-	for id, a := range st.Accounts {
-		var y, m int
+	for _, a := range st.Accounts {
+		id := a.ID
+		bad := func(what string) error { return fmt.Errorf("meter state: account %q: %s", id, what) }
 		if !ident.ValidNodeID(id) {
-			return fmt.Errorf("meter state: bad account %q", id)
+			return bad("bad id")
 		}
+		if accounts[id] != nil {
+			return bad("listed twice")
+		}
+		var y, m int
 		if n, err := fmt.Sscanf(a.Month, "%04d-%02d", &y, &m); err != nil || n != 2 || m < 1 || m > 12 ||
 			fmt.Sprintf("%04d-%02d", y, m) != a.Month {
-			return fmt.Errorf("meter state: account %s: bad month %q", id, a.Month)
+			return bad("bad month")
 		}
-		if a.Tokens < 0 || math.IsNaN(a.Tokens) || math.IsInf(a.Tokens, 0) || a.Day < 0 {
-			return errors.New("meter state: account " + id + ": bad allowance or day")
+		month := y*12 + m - 1
+		if month > monthOf(now) || a.Day < 0 || a.Day > now.Unix()/86400 {
+			return bad("month or day after now")
 		}
-		acct := &account{month: y*12 + m - 1, day: a.Day, tokens: a.Tokens,
+		if math.IsNaN(a.Tokens) || a.Tokens < 0 || a.Tokens > burst {
+			return bad("control allowance outside 0..burst")
+		}
+		for _, c := range []uint64{a.Used, a.ToNode, a.FromNode, a.ControlFree, a.ControlOver} {
+			if c > maxCount {
+				return bad("count out of range")
+			}
+		}
+		acct := &account{month: month, day: a.Day, tokens: a.Tokens,
 			usage: Usage{Month: a.Month, Used: a.Used, ToNode: a.ToNode, FromNode: a.FromNode, ControlFree: a.ControlFree, ControlOver: a.ControlOver}}
 		if a.RefilledMs != 0 {
-			acct.refilled = time.UnixMilli(a.RefilledMs)
+			// A refill time after now would never let the allowance refill: start it from now.
+			acct.refilled = time.UnixMilli(min(a.RefilledMs, now.UnixMilli()))
 		}
 		accounts[id] = acct
 	}

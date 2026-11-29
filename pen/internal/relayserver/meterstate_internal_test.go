@@ -1,11 +1,24 @@
 package relayserver
 
 import (
+	"bytes"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
+
+// snapshot is what WriteMeter streams now.
+func snapshot(t *testing.T, s *Server) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := s.WriteMeter(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
 
 // A restarted relay that restores the snapshot keeps an account past its cap past it, and keeps
 // what its control allowance has left (owner 2026-11-30: a restart must not reset counts).
@@ -15,13 +28,13 @@ func TestARestoredRelayKeepsTheCapAndTheControlAllowance(t *testing.T) {
 	n := lv.uplink(id, true)
 	lv.answered(t, n, false, 100)
 	lv.answered(t, n, true, 3000)
-	b, changed, err := lv.s.MeterSnapshot()
-	if err != nil || !changed {
-		t.Fatalf("snapshot: changed %v, %v", changed, err)
+	if !lv.s.TakeMeterChange() {
+		t.Fatal("charges did not mark the meter changed")
 	}
-	if _, again, _ := lv.s.MeterSnapshot(); again {
-		t.Fatal("a second snapshot with nothing charged in between reports a change")
+	if lv.s.TakeMeterChange() {
+		t.Fatal("the change mark survived being taken")
 	}
+	b := snapshot(t, lv.s)
 	before := usage(t, lv.s, n)
 
 	next, nclk := meterLive(t, 100)
@@ -48,29 +61,61 @@ func TestARestoredRelayKeepsTheCapAndTheControlAllowance(t *testing.T) {
 	}
 }
 
-// A snapshot the relay cannot read whole is refused, so a damaged file never zeroes the counts.
+// restoring is a metering relay whose clock reads 2026-11-30 12:00 UTC.
+func restoring() *Server {
+	s := New(DefaultLimits())
+	s.Meter = Meter{Cap: 100, ControlRate: 1000, ControlBurst: 4000}
+	s.traffic.now = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+	return s
+}
+
+// A snapshot the relay cannot read whole, or whose values it could not have counted, is refused:
+// a damaged file never zeroes the counts or lifts the cap (review P3: a huge allowance or a count
+// near a wrap would).
 func TestRestoreRefusesADamagedSnapshot(t *testing.T) {
 	id := newID(t).NodeID()
-	good := `{"month":"2026-11","day":20787,"used":5,"tokens":1,"refilledMs":1}`
+	const today = 20787 // 2026-11-30 UTC
+	acct := func(fields string) string {
+		return fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d%s}]}`, id, today, fields)
+	}
 	for name, b := range map[string]string{
-		"not JSON":      `{"v":1,"accounts":`,
-		"other version": `{"v":2,"accounts":{}}`,
-		"bad node id":   `{"v":1,"accounts":{"x":` + good + `}}`,
-		"bad month":     `{"v":1,"accounts":{"` + id + `":{"month":"2026-13","used":5}}}`,
-		"bad allowance": `{"v":1,"accounts":{"` + id + `":{"month":"2026-11","tokens":-1}}}`,
+		"not JSON":             `{"v":2,"accounts":`,
+		"version 1":            `{"v":1,"accounts":[]}`,
+		"bad id":               strings.Replace(acct(""), id, "x", 1),
+		"bad month":            strings.Replace(acct(""), "2026-11", "2026-13", 1),
+		"month after now":      strings.Replace(acct(""), "2026-11", "2026-12", 1),
+		"day after now":        strings.Replace(acct(""), fmt.Sprint(today), fmt.Sprint(today+1), 1),
+		"allowance over burst": acct(`,"tokens":4001`),
+		"negative allowance":   acct(`,"tokens":-1`),
+		"count near a wrap":    acct(`,"used":9223372036854775807`),
+		"listed twice": fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d},{"id":%q,"month":"2026-11","day":%d}]}`,
+			id, today, id, today),
 	} {
-		s := New(DefaultLimits())
-		s.Meter = Meter{Cap: 100}
-		if err := s.RestoreMeter([]byte(b)); err == nil {
+		if err := restoring().RestoreMeter([]byte(b)); err == nil {
 			t.Fatalf("%s: restored", name)
 		}
 	}
-	s := New(DefaultLimits())
-	s.Meter = Meter{Cap: 100}
-	if err := s.RestoreMeter([]byte(`{"v":1,"accounts":{"` + id + `":` + good + `}}`)); err != nil {
+	s := restoring()
+	if err := s.RestoreMeter([]byte(acct(`,"used":5,"tokens":4000,"refilledMs":1`))); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RestoreMeter([]byte(`{"v":1,"accounts":{}}`)); err == nil || !strings.Contains(err.Error(), "after") {
+	if err := s.RestoreMeter([]byte(`{"v":2,"accounts":[]}`)); err == nil || !strings.Contains(err.Error(), "after") {
 		t.Fatalf("a second restore over live counts: %v", err)
+	}
+}
+
+// A refill time after now (a damaged file, or a clock set back) starts refilling from now, so the
+// allowance is not frozen.
+func TestARestoredRefillTimeAfterNowStartsFromNow(t *testing.T) {
+	s := restoring()
+	id := newID(t).NodeID()
+	future := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	b := fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":20787,"used":1,"tokens":0,"refilledMs":%d}]}`, id, future)
+	if err := s.RestoreMeter([]byte(b)); err != nil {
+		t.Fatal(err)
+	}
+	a := s.accounts[id]
+	if !a.refilled.Equal(s.traffic.clock()) {
+		t.Fatalf("refill time %v, want now", a.refilled)
 	}
 }

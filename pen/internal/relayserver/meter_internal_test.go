@@ -203,7 +203,6 @@ func TestANewMonthOpensMeteredSessionsAgain(t *testing.T) {
 	}
 }
 
-// An account's counts outlive its node's sockets, so reconnecting resets neither the cap nor the
 // Review round 2 P2: node ids are free to mint, so the account map can be filled with accounts
 // that metered a byte. A full map then refuses new nodes' metered sessions (4429) but scans for
 // idle accounts at most once per PruneEvery, so new rooms never each scan it under the relay lock.
