@@ -43,6 +43,7 @@ pub mod stop_agents;
 pub mod subscribe;
 pub mod terminal;
 pub mod text;
+pub mod tool_output;
 pub mod tool_output_meta;
 pub mod turn_item;
 pub mod usage;
