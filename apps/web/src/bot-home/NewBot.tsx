@@ -7,8 +7,8 @@ import { V1BotFaceAt } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { plannedProps } from "../planned/Planned.tsx";
 import { useClient } from "../host/HostProvider.tsx";
-import { useProviderEntries } from "../providers/context.tsx";
-import { defaultSelection, noModelReason } from "../providers/ModelChip.tsx";
+import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
+import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
 
 const input = { all: "unset", display: "block", width: "100%", color: "#111113", fontFamily: '"Inter", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" } as const;
 const btn = (label: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } });
@@ -16,6 +16,7 @@ const btn = (label: string, onClick: () => void): P.El => ({ role: "button", tab
 export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (botId: string) => void; initial?: Partial<{ name: string; purpose: string; face: Face }> | undefined }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
+  const providersRefused = useProvidersRefused();
   const [name, setName] = useState(initial?.name ?? "");
   const [purpose, setPurpose] = useState(initial?.purpose ?? "");
   const [face, setFace] = useState<Face>({ ...(initial?.face ?? { shape: "squircle", color: "goat" }), goat: false });
@@ -28,9 +29,10 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
     if (busy) return;
     if (!name.trim()) { setError("Give the bot a name."); return; }
     setBusy(true); setError(null);
-    const modelSelection = defaultSelection(providerEntries);
-    if (!modelSelection) { setBusy(false); setError(noModelReason); return; }
-    const r = await client.command({ type: "create_bot", name: name.trim(), purpose: purpose.trim(), face, modelSelection });
+    // The bot's model must be one an enabled provider lists now (startableSelection); otherwise say why.
+    const startable = startableSelection(defaultSelection(providerEntries), providerEntries, providersRefused);
+    if (!startable.ok) { setBusy(false); setError(startable.reason); return; }
+    const r = await client.command({ type: "create_bot", name: name.trim(), purpose: purpose.trim(), face, modelSelection: startable.selection });
     setBusy(false);
     if (r.ok && r.value?.botId) onCreated(r.value.botId);
     else setError(r.error?.message ?? "The host did not create the bot.");

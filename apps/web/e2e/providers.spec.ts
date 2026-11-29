@@ -552,3 +552,43 @@ test("new thread: with no enabled provider that reports a model it says so and s
   await expect(page.getByText("No provider has a model to run. Turn one on or add one in Settings > Providers.")).toBeVisible();
   expect(await sent(page, "start_thread")).toEqual([]);
 });
+
+test("new thread: a picked model whose provider was turned off since is refused with the reason, nothing starts", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.getByRole("button", { name: "New thread", exact: true }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
+  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
+  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
+  await page.evaluate(() => {
+    const fp = (window as unknown as { __goat2FakeProviders: { entries: Array<{ instanceId: string; enabled: boolean }>; changed: () => void } }).__goat2FakeProviders;
+    fp.entries.find((e) => e.instanceId === "cursor")!.enabled = false;
+    fp.changed();
+  });
+  await page.getByRole("textbox", { name: "Message" }).fill("hello");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("composer-2 is not available from Cursor any more. Pick another model.")).toBeVisible();
+  expect(await sent(page, "start_thread")).toEqual([]);
+});
+
+test("new bot: created on the Codex catalog's default model; with no usable model it says so and creates nothing (gap G14)", async ({ page }) => {
+  await page.goto("/?fake=2PU-1");
+  const setModels = (keep: "terra" | "none") => page.evaluate((k) => {
+    const fp = (window as unknown as { __goat2FakeProviders: { entries: Array<{ instanceId: string; probe: { models: Array<{ slug: string; isDefault?: boolean }> } }>; changed: () => void } }).__goat2FakeProviders;
+    for (const e of fp.entries) {
+      e.probe.models = k === "none" ? [] : e.instanceId.startsWith("codex")
+        ? e.probe.models.filter((m) => m.slug !== "gpt-6.1-sol").map((m) => ({ ...m, isDefault: m.slug === "gpt-6.1-terra" })) : e.probe.models;
+    }
+    fp.changed();
+  }, keep);
+  await setModels("none");
+  await page.getByLabel("Name", { exact: true }).fill("Triage");
+  await page.getByLabel("Create bot").click();
+  await expect(page.getByText("No provider has a model to run. Turn one on or add one in Settings > Providers.")).toBeVisible();
+  expect(await sent(page, "create_bot")).toEqual([]);
+  await page.reload();
+  await setModels("terra");
+  await page.getByLabel("Name", { exact: true }).fill("Triage");
+  await page.getByLabel("Create bot").click();
+  await expect.poll(() => sent(page, "create_bot")).toEqual([expect.objectContaining({ modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" } })]);
+});

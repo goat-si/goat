@@ -1,6 +1,6 @@
 // defaultSelection (ModelChip.tsx): what a new thread or bot runs until the person picks.
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SELECTION, defaultSelection } from "./ModelChip.tsx";
+import { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection } from "./ModelChip.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const entry = (instanceId: string, driver: string, slugs: Array<[string, boolean?]>, enabled = true) => ({
@@ -23,5 +23,19 @@ describe("defaultSelection", () => {
     expect(defaultSelection([])).toBeNull();
     expect(defaultSelection([entry("codex", "codex", [["x", true]], false)])).toBeNull();
     expect(defaultSelection([entry("codex", "codex", [])])).toBeNull();
+  });
+});
+
+describe("startableSelection", () => {
+  const list = [entry("codex", "codex", [["gpt-6.1-terra", true]]), entry("cursor", "cursor", [["composer-2"]], false)];
+  it("starts only on a model an enabled provider lists now", () => {
+    expect(startableSelection({ instanceId: "codex", model: "gpt-6.1-terra" }, list, null)).toEqual({ ok: true, selection: { instanceId: "codex", model: "gpt-6.1-terra" } });
+    expect(startableSelection({ instanceId: "codex", model: "gpt-6.1-sol" }, list, null)).toMatchObject({ ok: false });
+    expect(startableSelection({ instanceId: "cursor", model: "composer-2" }, list, null)).toMatchObject({ ok: false }); // turned off since the pick
+    expect(startableSelection(null, list, null)).toEqual({ ok: false, reason: noModelReason });
+  });
+  it("waits for the provider list; a host that refused it decides itself", () => {
+    expect(startableSelection(DEFAULT_SELECTION, null, null)).toEqual({ ok: false, reason: modelsLoadingReason });
+    expect(startableSelection(DEFAULT_SELECTION, null, "not_available")).toEqual({ ok: true, selection: DEFAULT_SELECTION });
   });
 });
