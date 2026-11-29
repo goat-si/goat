@@ -1493,3 +1493,54 @@ fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
         instance: None,
     }
 }
+
+/// P2-M: two windows can pick the same registry instance id for two agents; the second add
+/// must be refused instead of turning the first agent's instance (config, secrets, home) into
+/// another agent. Re-adding the same agent stays an update.
+#[tokio::test]
+async fn an_instance_keeps_its_driver_and_agent() {
+    let s = setup(&[]).await;
+    command(&s.host, add_agent("example-agent")).await;
+    let before = current_row(&s.host, "acp-example-agent");
+
+    let mut other = add_agent("example-agent");
+    if let ClientFrame::SetProviderInstance { acp_agent_id, .. } = &mut other {
+        *acp_agent_id = Some("other-agent".into());
+    }
+    let refused = s.host.command(other).await.unwrap_err();
+    assert_eq!(
+        refused.reason,
+        goat2_host::api::Reason::InvalidRequest.as_str()
+    );
+    assert_eq!(
+        refused.message,
+        "acp-example-agent already runs agent example-agent; it cannot become other-agent"
+    );
+
+    let mut codex = add_agent("example-agent");
+    if let ClientFrame::SetProviderInstance {
+        driver,
+        acp_agent_id,
+        ..
+    } = &mut codex
+    {
+        *driver = "codex".into();
+        *acp_agent_id = None;
+    }
+    let refused = s.host.command(codex).await.unwrap_err();
+    assert_eq!(
+        refused.message,
+        "acp-example-agent uses driver acpRegistry; it cannot change to codex"
+    );
+
+    // Nothing changed, and the same agent can still be turned off and on again.
+    let after = current_row(&s.host, "acp-example-agent");
+    assert_eq!(after.driver, before.driver);
+    assert_eq!(after.acp_agent_id, before.acp_agent_id);
+    let mut off = add_agent("example-agent");
+    if let ClientFrame::SetProviderInstance { enabled, .. } = &mut off {
+        *enabled = false;
+    }
+    command(&s.host, off).await;
+    command(&s.host, add_agent("example-agent")).await;
+}
