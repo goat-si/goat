@@ -130,6 +130,8 @@ pub enum GitFailureReason {
     OutputTooLarge,
     /// Machine-readable output was not read to its end.
     OutputIncomplete,
+    /// Not enough free disk space for a new worktree.
+    DiskSpace,
     /// A branch a new worktree should create already exists and cannot be reused.
     BranchAlreadyExists,
     InvalidInput,
