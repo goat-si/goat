@@ -42,7 +42,17 @@ else
   elif ! version_ge "$version" "$min_version"; then
     add "kache $version is older than $min_version" "cargo install kache --locked --force"
   fi
-  command -v kache-engine >/dev/null 2>&1 || add "kache-engine is not on PATH (it comes with kache 2.x)" "cargo install kache --locked --force"
+  # kache-engine must come with this kache: beside the kache PATH finds, or beside the binary it
+  # links to (an engine from another installation elsewhere on PATH does not count).
+  kache_path="$(command -v kache)"
+  kache_real="$kache_path"
+  while [ -L "$kache_real" ]; do
+    link="$(readlink "$kache_real")"
+    case "$link" in /*) kache_real="$link" ;; *) kache_real="$(dirname "$kache_real")/$link" ;; esac
+  done
+  if [ ! -x "$(dirname "$kache_path")/kache-engine" ] && [ ! -x "$(dirname "$kache_real")/kache-engine" ]; then
+    add "kache-engine is not beside $kache_path (it comes with kache 2.x)" "cargo install kache --locked --force"
+  fi
   if ! kache daemon status --json 2>/dev/null | grep -q '"daemon_running": *true'; then
     add "the kache daemon is not running" "kache daemon install && kache daemon start"
   fi

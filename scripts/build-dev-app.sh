@@ -321,11 +321,14 @@ echo "==> $APP_NAME from $BRANCH $COMMIT$DIRTY_MARK"
 
 # AGENTS.md section 4 and 7, on the machine that builds: enough free space, and kache 2.4.0+ with its
 # daemon and cache settings (disk-preflight.sh runs dev-machine-check.sh). Refuses before any build.
-if [[ -x scripts/disk-preflight.sh ]]; then
+if [[ -x scripts/disk-preflight.sh && -x scripts/dev-machine-check.sh ]]; then
   echo "==> checks: disk-preflight on $(hostname -s)"
   scripts/disk-preflight.sh || { echo "disk-preflight refused on $(hostname -s): not building $APP_NAME" >&2; exit 1; }
+elif [[ -x scripts/disk-preflight.sh ]]; then
+  echo "==> checks: disk-preflight on $(hostname -s); $COMMIT predates scripts/dev-machine-check.sh, so kache is NOT checked"
+  scripts/disk-preflight.sh || { echo "disk-preflight refused on $(hostname -s): not building $APP_NAME" >&2; exit 1; }
 else
-  echo "==> checks: no scripts/disk-preflight.sh at $COMMIT; skipping the machine check"
+  echo "==> checks: $COMMIT has no scripts/disk-preflight.sh: free space and kache are NOT checked"
 fi
 
 echo "==> pnpm install"
