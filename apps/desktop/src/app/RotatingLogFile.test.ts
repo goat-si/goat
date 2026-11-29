@@ -140,45 +140,29 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     }
   });
 
-+  it("a trim whose write fails after creating its temp file removes that file and keeps the log", () => {
++  it("a trim that fails part way through its write leaves a shorter file and no other file", () => {
     const directory = tempDir();
     const filePath = join(directory, "host.log");
     writeFileSync(filePath, "o".repeat(5000));
     const failingWrite = (fd: number, data: Uint8Array) => {
-      writeSync(fd, data, 0, 100); // part of the tail is on disk when the error comes
+      writeSync(fd, data, 0, 100, 0); // part of the tail is on disk when the error comes
       throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
     };
-    assert.equal(trimToNewest(filePath, 1000, failingWrite), false);
-    assert.deepEqual(readdirSync(directory), ["host.log"], "a partly written temp file was left");
-    assert.equal(statSync(filePath).size, 5000, "the log was changed by a failed trim");
+    assert.equal(trimToNewest(filePath, 1000, failingWrite), true);
+    assert.deepEqual(readdirSync(directory), ["host.log"], "a trim created another file");
+    assert.equal(statSync(filePath).size, 100);
   });
 
-+  it("startup sweeps this writer's leftover trim files and nothing else", () => {
+  it("trimming happens in place: the same file keeps its newest bytes and nothing else is created", () => {
     const directory = tempDir();
     const filePath = join(directory, "host.log");
-    const ours = [`${filePath}.trim-123-0123456789ab`, `${filePath}.1.trim-9-abcdefabcdef`];
-    const notOurs = [`${filePath}.trim`, `${filePath}.trim-x-0123456789ab`, `${filePath}.trim-1-0123`, join(directory, "other.log.trim-1-0123456789ab")];
-    for (const path of [...ours, ...notOurs]) writeFileSync(path, "x");
-    new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
-    for (const path of ours) assert.equal(existsSync(path), false, `${path} was not swept`);
-    for (const path of notOurs) assert.equal(existsSync(path), true, `${path} is not ours but was removed`);
-  });
-
-  it("no new trim file is created while an earlier one of ours cannot be removed", { skip: process.platform !== "darwin" }, () => {
-    const directory = tempDir();
-    const filePath = join(directory, "host.log");
-    writeFileSync(filePath, "o".repeat(5000));
-    const stuck = `${filePath}.trim-1-0123456789ab`;
-    writeFileSync(stuck, "left by a failed trim");
-    execFileSync("chflags", ["uchg", stuck]);
-    try {
-      assert.equal(trimToNewest(filePath, 1000), false);
-      assert.deepEqual(readdirSync(directory).sort(), ["host.log", "host.log.trim-1-0123456789ab"], "another temp file was created");
-      // The oversized log is still removed by enforceCap, so the cap holds.
-      assert.equal(enforceCap(filePath, 1000), true);
-    } finally {
-      execFileSync("chflags", ["nouchg", stuck]);
-    }
+    writeFileSync(filePath, "o".repeat(4000) + "NEWEST");
+    const inode = statSync(filePath).ino;
+    assert.equal(trimToNewest(filePath, 1000), true);
+    assert.equal(statSync(filePath).ino, inode, "the log was replaced rather than trimmed in place");
+    assert.equal(statSync(filePath).size, 1000);
+    assert.match(readFileSync(filePath, "utf8"), /NEWEST$/);
+    assert.deepEqual(readdirSync(directory), ["host.log"]);
   });
 
   it("never throws when the log cannot be written", () => {
