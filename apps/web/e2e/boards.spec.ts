@@ -888,22 +888,39 @@ test("launch groups follow v1 useLaunchGroups: a group on the open thread's path
 
 test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrderKey)", async ({ page }) => {
   await open(page, "1NEM-1");
+  // Two idle threads that never rank in Priority: t-copy and a copy of it without an answer (seen with none).
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const base = fake.world.threads["t-copy"]!;
+    const card = { ...base.card, id: "t-copy2", title: "Update onboarding copy (second pass)", latestAnswerExcerpt: "", cardSeq: 1 };
+    fake.world.threads["t-copy2"] = { ...base, card };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
-  for (const id of ["t-copy", "t-cron"]) {
+  // The rows under the Pinned header, in order (up to the next section header).
+  const pinnedRows = () => page.locator('[data-testid=sidebar-pinned-header], [data-testid=sidebar-priority-header], [data-testid=sidebar-settled-header], [data-sidebar-row][data-testid=sidebar-row-card]')
+    .evaluateAll((els) => {
+      const out: string[] = [];
+      let inPinned = false;
+      for (const el of els) {
+        const id = el.getAttribute("data-testid");
+        if (id === "sidebar-pinned-header") { inPinned = true; continue; }
+        if (id === "sidebar-priority-header" || id === "sidebar-settled-header") { inPinned = false; continue; }
+        if (inPinned) out.push(el.getAttribute("data-sidebar-row") ?? "");
+      }
+      return out;
+    });
+  for (const id of ["t-copy", "t-copy2"]) {
     await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
     await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
-    await expect.poll(async () => (await received(page, "pin_thread")).map((f) => f.threadId)).toContain(id);
-    await expect.poll(() => page.evaluate((i) => Boolean((window as unknown as { __goat2Fake: { world: { threads: Record<string, { card: { pinnedAt?: string } }> } } }).__goat2Fake.world.threads[i]?.card.pinnedAt), id)).toBe(true);
-    await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+    // The next pin reads the shown pins (v1 does too), so wait for this one to be shown.
+    await expect.poll(pinnedRows).toContain(`goat2-local:${id}`);
   }
   const keys = (await received(page, "pin_thread")).map((f) => f.orderKey);
   expect(keys).toHaveLength(2);
   for (const k of keys) expect(k).toMatch(/^[a-z]+$/);
   expect(String(keys[1]) < String(keys[0])).toBe(true);
-  await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
-  const order = await page.locator('[data-testid=sidebar-pinned-header], [data-sidebar-row][data-testid=sidebar-row-card]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
-  const at = order.indexOf("sidebar-pinned-header");
-  expect(order.slice(at + 1, at + 3)).toEqual(["goat2-local:t-cron", "goat2-local:t-copy"]);
+  expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
 });
 
 test("thread composer is v1's footer: one model control, one effort control, attachments Planned, runtime mode changes the thread", async ({ page }) => {
