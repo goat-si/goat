@@ -15,6 +15,7 @@ members = [
   "crates/goat2-fleet",
   "crates/goat2-control",
   "crates/goat2-mesh",
+  "crates/goat2-screen-cell",
 ]
 
 [workspace.package]

@@ -1,0 +1,12 @@
+[package]
+name = "goat2-screen-cell"
+version = "0.0.0"
+description = "Bounded QuickJS evaluation core for a GOAT screen cell child"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rquickjs = "=0.15.0"
+serde_json.workspace = true

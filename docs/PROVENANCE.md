@@ -4,6 +4,11 @@
 |---|---|---|
 | `crates/goat2-contracts/src/card.rs` `ThreadCard.active_run_id` | `apps/server/src/orchestration-v2/ProjectionAwareness.ts:6-15,27-33` @ `502ef3875c5028cdcdacfe1491b498f99cded29a` | GOAT 2-only card field; v1 derived per-thread run state from its projection. Store refresh is lane A's follow-up. |
 | `crates/goat2-contracts/src/card.rs` `ThreadFence`, `ThreadCard.fenced` | none | GOAT 2-only wire contract for the in-memory write fence; v1 had no thread write fence. The host's fence originates at `crates/goat2-host/src/core/actor.rs` `trip_fence` (base `4c5452e446a`). Publishing the field is lane E's follow-up. |
+## P3-S screen cell evaluation core
+
+| GOAT 2 path | Source (goat-si/goat @ `916b5ccc1b2`) | How |
+|---|---|---|
+| `crates/goat2-screen-cell/src/lib.rs` | `apps/server/src/screenCode/ScreenRunChild.ts:128-131,158-160,295-301,354-367,493-526,543-547,580-601,610-629`; `ScreenRunLimits.ts:3`; `ScreenTargetPrelude.ts:869,891`; `packages/contracts/src/screenCode.ts:118-128` | Adapted from the earlier standalone core at `4952f8eb` (which cited v1 `25cd07b7ba5`), checked against the pinned v1 source: retained state, reset, UTF-8 limits, interrupts, bounded console/errors/results and job settlement. This internal core has no pipe, host calls, OS sandbox, or v1 declaration-saver; its QuickJS heap cap is 16 MiB per structure/00_map.md. |
 
 All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece6965b056be2345277` (2026-11-28), read with
 `git show origin/dev:<path>`. GOAT is MIT, forked from T3 Code; see `LICENSE` / `NOTICE`.
