@@ -171,6 +171,12 @@ impl Tx {
     fn has_burst_room(&self) -> bool {
         self.queued.load(Ordering::SeqCst) <= self.cap / 2
     }
+    /// Treat this subscription as behind: it resets once the client has caught up.
+    fn mark_behind(&self) {
+        if let Some(dropped) = &self.dropped {
+            dropped.store(true, Ordering::SeqCst);
+        }
+    }
     /// A frame of this subscription was dropped over the cap.
     fn behind(&self) -> bool {
         self.dropped
@@ -196,6 +202,26 @@ fn send(tx: &Tx, frame: impl serde::Serialize) {
         tracing::error!("a frame failed to serialize and was not sent");
         return;
     };
+    send_text(tx, text);
+}
+
+/// A live frame larger than one flush piece (a big log line) goes out whole, like a large
+/// text flush, while the queue is under half the cap; otherwise through the capped sender. So a
+/// client that keeps up is not reset by one large line (perf review r5 P3).
+fn send_whole_if_large(tx: &Tx, full: &Tx, frame: impl serde::Serialize) {
+    let Ok(text) = serde_json::to_string(&frame) else {
+        tracing::error!("a frame failed to serialize and was not sent");
+        return;
+    };
+    if text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room() {
+        send_text(full, text);
+        tx.burst_done();
+    } else {
+        send_text(tx, text);
+    }
+}
+
+fn send_text(tx: &Tx, text: String) {
     if let Some(dropped) = &tx.dropped
         && (dropped.load(Ordering::SeqCst)
             || tx.queued.load(Ordering::SeqCst) + text.len()
@@ -304,7 +330,9 @@ async fn connection(socket: WebSocket, app: App) {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || store.read_page(&id,before,limit as usize)).await;
-                                    match result { Ok(Ok((lines,has_more))) => send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}), Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    // A page the client asked for is a burst: its unread rest does not
+                                    // count against the subscriptions' live frames.
+                                    match result { Ok(Ok((lines,has_more))) => { send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); tx.burst_done(); } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
@@ -508,6 +536,9 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         if tx.behind() {
             // Dropped over the cap: every card again once the client caught up.
             tx.wait_drained().await;
+            // A fresh receiver: the old one may have overflowed again while the queue drained,
+            // which would send a second full list right after this one.
+            rx = host.watch_cards();
             seen = cards_reset(&host, &tx.unbounded(), &sub_id);
             tx.burst_done();
             continue;
@@ -552,6 +583,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 tx.wait_drained().await;
+                rx = host.watch_cards();
                 seen = cards_reset(&host, &tx.unbounded(), &sub_id);
                 tx.burst_done();
             }
@@ -800,23 +832,29 @@ async fn thread(
                     if let Some(item_id) = requested
                         && let Some(stream) = streams.texts.get(&item_id)
                     {
-                        // The whole item, asked for by the client: a burst like a snapshot.
-                        send(&full, HostFrame::TextAppend {
-                            sub_id: sub.clone(),
-                            thread_id: id.clone(),
-                            item_id,
-                            offset: 0,
-                            stream_kind: wire_kind(stream.kind),
-                            text: stream.text.clone(),
-                        });
-                        tx.burst_done();
+                        // The whole item, asked for by the client: a burst like a snapshot while
+                        // the queue has room; otherwise the subscription resets (a client that
+                        // repeats resync_item without reading cannot grow the queue).
+                        if tx.has_burst_room() && !tx.behind() {
+                            send(&full, HostFrame::TextAppend {
+                                sub_id: sub.clone(),
+                                thread_id: id.clone(),
+                                item_id,
+                                offset: 0,
+                                stream_kind: wire_kind(stream.kind),
+                                text: stream.text.clone(),
+                            });
+                            tx.burst_done();
+                        } else {
+                            tx.mark_behind();
+                        }
                     }
                 }
                 update = rx.recv() => match update {
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
                         streams.flush(&tx, &full, &sub, &id);
                         last = line.seq;
-                        send(&tx, HostFrame::ThreadEvent {
+                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent {
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             line: Box::new((*line).clone()),
@@ -1645,6 +1683,104 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["line"]["seq"], 2);
     }
+    /// Perf review r5 P3: a live log line larger than the room left always went through the
+    /// capped sender, dropped, and forced a reset and a replay on a client that keeps up.
+    #[tokio::test]
+    async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 16 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let result = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    input_id: goat2_contracts::InputId::new("in_large"),
+                    from: goat2_contracts::InputSource::User,
+                    mode: goat2_contracts::InputMode::Followup,
+                    text: "w".repeat(40 * 1024),
+                    attachments: Vec::new(),
+                    client_request_id: "large".into(),
+                })],
+            )
+            .unwrap();
+        let seq = result.lines[0].seq;
+        assert!(serde_json::to_string(&result.lines[0]).unwrap().len() > 32 * 1024);
+        host.lines
+            .send(ThreadLive::Line(Arc::new(result.lines[0].clone())))
+            .unwrap();
+        loop {
+            let v = read(&mut ws).await;
+            assert_ne!(v["type"], "thread_reset", "no reset for one large line");
+            if v["type"] == "thread_event" && v["line"]["seq"] == seq {
+                break;
+            }
+        }
+    }
+
+    /// Perf review r5 P3: each resync answer queued the whole item outside the cap, so a client
+    /// that kept asking without reading grew the queue without bound.
+    #[tokio::test]
+    async fn repeated_resync_requests_without_reading_reset_instead_of_queueing() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let big = "r".repeat(20 * 1024);
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("item"),
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                offset: 5,
+                text: big.clone(),
+            })
+            .unwrap();
+        let mut got = 0;
+        while got < big.len() {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                got += v["text"].as_str().unwrap().len();
+            }
+        }
+        // The client stops reading and asks for the item 300 times (about 6 MB of answers).
+        for _ in 0..300 {
+            write(
+                &mut ws,
+                json!({"type":"resync_item","subId":"s","itemId":"item"}),
+            )
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (mut bytes, mut reset) = (0usize, false);
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let raw = msg.to_text().unwrap();
+            bytes += raw.len();
+            let v: Value = serde_json::from_str(raw).unwrap();
+            if v["type"] == "thread_reset" {
+                reset = true;
+            }
+            if reset && v["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            bytes < 2 * 1024 * 1024,
+            "{bytes} bytes for 300 resync answers"
+        );
+    }
+
     #[test]
     fn utf16_snapshot_deduplication() {
         assert!(text_matches_at("A😀B", 1, "😀"));
