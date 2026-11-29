@@ -5,13 +5,22 @@
 use std::collections::HashSet;
 
 use goat2_contracts::{
-    KnownProjectIcon, ModelSelection, Project, ProjectIcon, ProjectId, ProjectScript, ProjectText,
-    ThreadEnvMode,
+    KeyedClientRequestId, KnownProjectIcon, ModelSelection, Project, ProjectIcon, ProjectId,
+    ProjectScript, ProjectText, ProjectUpdateInput, ThreadEnvMode,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 /// v1 MAX_SCRIPT_ID_LENGTH (`packages/contracts/src/keybindings.ts:7`).
 pub const MAX_SCRIPT_ID_LENGTH: usize = 24;
+
+/// The retry key of a keyed call (C5-2a receipts): the caller's `clientRequestId` and
+/// `goat2_contracts::project_args_digest` of the tool input it decoded. The MCP layer computes the
+/// digest; a retry replays only when the key, tool, project and digest all match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectKey {
+    pub client_request_id: KeyedClientRequestId,
+    pub args_digest: String,
+}
 
 /// Input of [crate::projects::Projects::create] (v1 ProjectCreateInput / ProjectCreatePayload).
 #[derive(Debug, Clone)]
@@ -23,6 +32,8 @@ pub struct ProjectCreate {
     /// v1 `createWorkspaceRootIfMissing`.
     pub create_workspace_root_if_missing: bool,
     pub scripts: Option<Vec<ProjectScript>>,
+    /// A retry with the same key and arguments replays the first outcome.
+    pub key: Option<ProjectKey>,
 }
 
 /// v1 ProjectMetaUpdateCommand (ProjectCommands.ts:28-42). `None` leaves a field as it is; for the
@@ -41,6 +52,8 @@ pub struct ProjectPatch {
     pub scripts: Option<Vec<ProjectScript>>,
     pub pinned: Option<bool>,
     pub archived: Option<bool>,
+    /// A retry with the same key and arguments replays the first outcome.
+    pub key: Option<ProjectKey>,
 }
 
 impl ProjectPatch {
@@ -58,6 +71,30 @@ impl ProjectPatch {
             scripts: None,
             pinned: None,
             archived: None,
+            key: None,
+        }
+    }
+}
+
+/// The MCP `project.update` arguments (C5-2a ProjectUpdateInput, v1 ProjectUpdatePayload): absent leaves a
+/// field, null clears the nullable ones.
+impl From<ProjectUpdateInput> for ProjectPatch {
+    fn from(input: ProjectUpdateInput) -> Self {
+        Self {
+            project_id: input.project_id,
+            title: input.title,
+            workspace_root: input.workspace_root.map(|root| root.as_str().to_owned()),
+            default_model_selection: input.default_model_selection,
+            default_thread_env_mode: input
+                .default_thread_env_mode
+                .map(|mode| mode.map(ThreadEnvMode::from)),
+            auto_pull: input.auto_pull,
+            favicon_path: input.favicon_path,
+            project_icon: input.project_icon,
+            scripts: input.scripts,
+            pinned: input.pinned,
+            archived: input.archived,
+            key: None,
         }
     }
 }
@@ -71,7 +108,7 @@ pub enum ProjectCommand {
         workspace_root: String,
         scripts: Option<Vec<ProjectScript>>,
     },
-    MetaUpdate(ProjectPatch),
+    MetaUpdate(Box<ProjectPatch>),
     Delete {
         project_id: ProjectId,
     },
@@ -169,6 +206,7 @@ pub fn plan(
             Ok(Project {
                 id: project_id.clone(),
                 title: title.clone(),
+                has_custom_title: None,
                 workspace_root: root_text(workspace_root)?,
                 repository_identity: None,
                 favicon_path: None,
@@ -222,7 +260,9 @@ pub fn plan(
             }
             let mut next = project.clone();
             if let Some(title) = &patch.title {
+                // A title given by a person or agent is custom from now on (ProjectStore.ts:273, 189-194).
                 next.title = title.clone();
+                next.has_custom_title = Some(true);
             }
             if let Some(root) = new_root {
                 next.workspace_root = root_text(root)?;

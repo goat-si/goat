@@ -8,6 +8,12 @@
 //! `projects.json` through a temporary file and a rename, and only then becomes the in-memory state.
 //! One instance owns the file: it holds an exclusive lock on `projects.json.lock` while it lives.
 //!
+//! Keyed calls (a `clientRequestId` with the digest of their arguments, C5-2a) leave a [ProjectReceipt] in
+//! the same write as their change, or alone when the change was refused. A retry with the same key, tool,
+//! project and arguments returns the stored result or refusal without running again, also after a
+//! restart; the same key with anything else is refused (v1 command receipts, ProjectService.ts:276-355,
+//! and ToolAdmission keys). Receipts are kept 24 hours, at most [PROJECT_RECEIPTS_MAX], pruned on each write.
+//!
 //! Calls do blocking file I/O (a stat per claimed root, one small file write per change): async
 //! callers run them on a blocking thread.
 
@@ -18,11 +24,12 @@ use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
 use goat2_contracts::{
-    PROJECTS_FILE_VERSION, Project, ProjectId, ProjectText, ProjectsFile, ThreadId,
+    KnownProjectReceiptError, PROJECTS_FILE_VERSION, Project, ProjectCreateResult, ProjectId,
+    ProjectReceipt, ProjectReceiptError, ProjectReceiptStatus, ProjectReceiptStatusKnown,
+    ProjectReceiptTool, ProjectReceiptToolKnown, ProjectText, ProjectsFile, ThreadId,
 };
-use serde::Serialize;
 
-use super::commands::{self, ProjectCommand, ProjectCreate, ProjectPatch, Rejection};
+use super::commands::{self, ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
 use super::paths::{self, WorkspaceRootError};
 
 /// `<dataDir>/projects.json`.
@@ -32,6 +39,10 @@ pub const DELETED_PROJECT_RETENTION_DAYS: i64 = 30;
 /// A forced delete lists the project's threads again after deleting them, at most this many times,
 /// so a thread created meanwhile is deleted too instead of left on a deleted project.
 const DELETE_CASCADE_ROUNDS: usize = 3;
+/// Receipts older than this are dropped on the next write (C5-2a, ProjectsFile.receipts).
+pub const PROJECT_RECEIPT_RETENTION_HOURS: i64 = 24;
+/// At most this many receipts are kept, the newest (C5-2a; the reader refuses more).
+pub const PROJECT_RECEIPTS_MAX: usize = 200;
 
 /// v1 ProjectServiceError (ProjectService.ts:64-131), plus a `projects.json` this build cannot read or
 /// that another instance holds.
@@ -103,8 +114,9 @@ impl ProjectsOptions {
 
 pub struct Projects {
     options: ProjectsOptions,
-    /// Every row, deleted ones included, ordered by `createdAt` then id (ProjectStore.ts:145).
-    rows: Mutex<Vec<Project>>,
+    /// The file as stored: rows (deleted ones included) ordered by `createdAt` then id
+    /// (ProjectStore.ts:145), and receipts oldest first.
+    file: Mutex<ProjectsFile>,
     /// Held for each whole change; reads take only `rows`.
     ops: Mutex<()>,
     /// Exclusive lock on `projects.json.lock`, released when this instance drops.
@@ -121,14 +133,88 @@ fn sort_rows(rows: &mut [Project]) {
     });
 }
 
+fn empty_file() -> ProjectsFile {
+    ProjectsFile {
+        version: PROJECTS_FILE_VERSION,
+        projects: Vec::new(),
+        receipts: Vec::new(),
+    }
+}
+
+fn older_than(at: &str, now: DateTime<Utc>, limit: chrono::Duration) -> bool {
+    DateTime::parse_from_rfc3339(at).is_ok_and(|at| now.signed_duration_since(at) > limit)
+}
+
 fn expired(project: &Project, now: DateTime<Utc>) -> bool {
-    project
-        .deleted_at
-        .as_deref()
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-        .is_some_and(|at| {
-            now.signed_duration_since(at) > chrono::Duration::days(DELETED_PROJECT_RETENTION_DAYS)
-        })
+    project.deleted_at.as_deref().is_some_and(|at| {
+        older_than(
+            at,
+            now,
+            chrono::Duration::days(DELETED_PROJECT_RETENTION_DAYS),
+        )
+    })
+}
+
+fn prune_receipts(receipts: &mut Vec<ProjectReceipt>, now: DateTime<Utc>) {
+    let limit = chrono::Duration::hours(PROJECT_RECEIPT_RETENTION_HOURS);
+    receipts.retain(|r| !older_than(&r.at, now, limit));
+    if receipts.len() > PROJECT_RECEIPTS_MAX {
+        let extra = receipts.len() - PROJECT_RECEIPTS_MAX;
+        receipts.drain(..extra);
+    }
+}
+
+fn receipt_tool(command: &ProjectCommand) -> ProjectReceiptToolKnown {
+    match command {
+        ProjectCommand::Create { .. } => ProjectReceiptToolKnown::Create,
+        ProjectCommand::MetaUpdate(_) => ProjectReceiptToolKnown::Update,
+        ProjectCommand::Delete { .. } => ProjectReceiptToolKnown::Delete,
+    }
+}
+
+fn receipt_error(rejection: &Rejection) -> KnownProjectReceiptError {
+    match rejection {
+        Rejection::WorkspaceConflict {
+            workspace_root,
+            conflicting_project_id,
+        } => match ProjectText::parse(workspace_root) {
+            Ok(root) => KnownProjectReceiptError::WorkspaceConflict {
+                workspace_root: root,
+                conflicting_project_id: conflicting_project_id.clone(),
+            },
+            // Stored roots are absolute paths, never empty; keep the refusal if one ever is.
+            Err(_) => KnownProjectReceiptError::Invariant {
+                detail: format!(
+                    "Active project '{conflicting_project_id}' already exists for workspace root '{workspace_root}'."
+                ),
+            },
+        },
+        Rejection::MissingProject => KnownProjectReceiptError::MissingProject,
+        Rejection::Invariant { detail } => KnownProjectReceiptError::Invariant {
+            detail: detail.clone(),
+        },
+    }
+}
+
+/// v1 commit's mapping from a rejection to the service error (ProjectService.ts:338-353).
+fn rejection_error(project_id: &ProjectId, rejection: Rejection) -> ProjectsError {
+    match rejection {
+        Rejection::WorkspaceConflict {
+            workspace_root,
+            conflicting_project_id,
+        } => ProjectsError::Conflict {
+            project_id: project_id.clone(),
+            workspace_root,
+            conflicting_project_id,
+        },
+        Rejection::MissingProject => ProjectsError::NotFound {
+            project_id: project_id.clone(),
+        },
+        Rejection::Invariant { detail } => ProjectsError::Invalid {
+            project_id: project_id.clone(),
+            detail,
+        },
+    }
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -194,13 +280,6 @@ fn atomic_write(
     Ok(())
 }
 
-/// [ProjectsFile] borrowed, so a write serializes the rows without copying them.
-#[derive(Serialize)]
-struct ProjectsFileRef<'a> {
-    version: u32,
-    projects: &'a [Project],
-}
-
 /// Take the exclusive owner lock beside `path`.
 fn take_owner_lock(path: &Path) -> Result<fs::File, ProjectsError> {
     let unreadable = |e: io::Error| ProjectsError::Unreadable {
@@ -238,16 +317,14 @@ impl Projects {
     /// [Projects::open] with the clock fixed, for the retention sweep.
     pub fn open_at(options: ProjectsOptions, now: DateTime<Utc>) -> Result<Self, ProjectsError> {
         let owner = take_owner_lock(&options.path)?;
-        let mut rows = match fs::read(&options.path) {
-            Ok(bytes) => {
-                serde_json::from_slice::<ProjectsFile>(&bytes)
-                    .map_err(|e| ProjectsError::Unreadable {
-                        path: options.path.clone(),
-                        detail: e.to_string(),
-                    })?
-                    .projects
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        let mut file = match fs::read(&options.path) {
+            Ok(bytes) => serde_json::from_slice::<ProjectsFile>(&bytes).map_err(|e| {
+                ProjectsError::Unreadable {
+                    path: options.path.clone(),
+                    detail: e.to_string(),
+                }
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => empty_file(),
             Err(e) => {
                 return Err(ProjectsError::Unreadable {
                     path: options.path.clone(),
@@ -255,21 +332,22 @@ impl Projects {
                 });
             }
         };
-        let before = rows.len();
-        rows.retain(|p| !expired(p, now));
-        sort_rows(&mut rows);
+        let before = file.projects.len();
+        file.projects.retain(|p| !expired(p, now));
+        sort_rows(&mut file.projects);
         let this = Self {
             options,
-            rows: Mutex::new(Vec::new()),
+            file: Mutex::new(empty_file()),
             ops: Mutex::new(()),
             _owner: owner,
             #[cfg(test)]
             fail_dir_sync: std::sync::atomic::AtomicBool::new(false),
         };
-        if rows.len() != before {
-            this.write(&rows, "purge-deleted", None)?;
+        if file.projects.len() != before {
+            prune_receipts(&mut file.receipts, now);
+            this.write(&file, "purge-deleted", None)?;
         }
-        *this.lock() = rows;
+        *this.lock() = file;
         Ok(this)
     }
 
@@ -277,9 +355,9 @@ impl Projects {
         &self.options.path
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<Project>> {
+    fn lock(&self) -> MutexGuard<'_, ProjectsFile> {
         // The rows change only after the file holds them, so a panic elsewhere never leaves them half done.
-        self.rows.lock().unwrap_or_else(|p| p.into_inner())
+        self.file.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn op_lock(&self) -> MutexGuard<'_, ()> {
@@ -291,7 +369,7 @@ impl Projects {
     /// write counts as done: the caller then takes the rows into memory, keeping memory equal to disk.
     fn write(
         &self,
-        rows: &[Project],
+        file: &ProjectsFile,
         operation: &'static str,
         project_id: Option<&ProjectId>,
     ) -> Result<(), ProjectsError> {
@@ -300,11 +378,7 @@ impl Projects {
             project_id: project_id.cloned(),
             detail,
         };
-        let mut bytes = serde_json::to_vec_pretty(&ProjectsFileRef {
-            version: PROJECTS_FILE_VERSION,
-            projects: rows,
-        })
-        .map_err(|e| fail(e.to_string()))?;
+        let mut bytes = serde_json::to_vec_pretty(file).map_err(|e| fail(e.to_string()))?;
         bytes.push(b'\n');
         #[cfg(test)]
         let fail_dir_sync = self.fail_dir_sync.load(std::sync::atomic::Ordering::SeqCst);
@@ -333,6 +407,7 @@ impl Projects {
     /// Active projects (or every row with `include_deleted`), oldest first (ProjectStore.ts:145).
     pub fn list(&self, include_deleted: bool) -> Vec<Project> {
         self.lock()
+            .projects
             .iter()
             .filter(|p| include_deleted || p.deleted_at.is_none())
             .cloned()
@@ -342,6 +417,7 @@ impl Projects {
     /// ProjectService.getById (ProjectService.ts:369-374).
     pub fn get(&self, project_id: &ProjectId, include_deleted: bool) -> Option<Project> {
         self.lock()
+            .projects
             .iter()
             .find(|p| &p.id == project_id && (include_deleted || p.deleted_at.is_none()))
             .cloned()
@@ -364,6 +440,78 @@ impl Projects {
         Ok(f(&project))
     }
 
+    /// The stored receipts, oldest first.
+    pub fn receipts(&self) -> Vec<ProjectReceipt> {
+        self.lock().receipts.clone()
+    }
+
+    /// The first outcome of a keyed call, if one is recorded: its stored result or refusal when the
+    /// tool, project and arguments match, a refusal when they do not (C5-2a; v1 ProjectService.ts:331-354
+    /// and ToolAdmission's argument check). Callers hold the operations lock.
+    fn replay(
+        &self,
+        key: &ProjectKey,
+        tool: ProjectReceiptToolKnown,
+        project_id: &ProjectId,
+    ) -> Option<Result<Project, ProjectsError>> {
+        let file = self.lock();
+        let receipt = file
+            .receipts
+            .iter()
+            .rev()
+            .find(|r| r.client_request_id == key.client_request_id)?;
+        let refused = |detail: String| ProjectsError::Operation {
+            operation: "dispatch-project-command",
+            project_id: Some(project_id.clone()),
+            detail,
+        };
+        if receipt.tool != ProjectReceiptTool::from(tool) || &receipt.project_id != project_id {
+            return Some(Err(refused(format!(
+                "Command {} was already used by {} for {}.",
+                key.client_request_id.as_str(),
+                receipt.tool.as_str(),
+                receipt.project_id
+            ))));
+        }
+        if receipt.args_digest != key.args_digest {
+            return Some(Err(refused(format!(
+                "Command {} was already used with other arguments.",
+                key.client_request_id.as_str()
+            ))));
+        }
+        if receipt.status == ProjectReceiptStatus::from(ProjectReceiptStatusKnown::Accepted) {
+            return Some(match &receipt.result {
+                Some(result) => Ok(result.project.clone()),
+                None => Err(refused(
+                    "The accepted command has no stored result.".to_owned(),
+                )),
+            });
+        }
+        let rejection = match &receipt.error {
+            Some(ProjectReceiptError::Known(KnownProjectReceiptError::WorkspaceConflict {
+                workspace_root,
+                conflicting_project_id,
+            })) => Rejection::WorkspaceConflict {
+                workspace_root: workspace_root.as_str().to_owned(),
+                conflicting_project_id: conflicting_project_id.clone(),
+            },
+            Some(ProjectReceiptError::Known(KnownProjectReceiptError::MissingProject)) => {
+                Rejection::MissingProject
+            }
+            Some(ProjectReceiptError::Known(KnownProjectReceiptError::Invariant { detail })) => {
+                Rejection::Invariant {
+                    detail: detail.clone(),
+                }
+            }
+            _ => {
+                return Some(Err(refused(
+                    "The command was previously rejected.".to_owned(),
+                )));
+            }
+        };
+        Some(Err(rejection_error(project_id, rejection)))
+    }
+
     fn normalize(&self, raw: &str, create_if_missing: bool) -> Result<String, ProjectsError> {
         Ok(paths::normalize_workspace_root(
             raw,
@@ -383,6 +531,7 @@ impl Projects {
         let normalized = self.normalize(raw, false)?;
         Ok(self
             .lock()
+            .projects
             .iter()
             .find(|p| {
                 (include_deleted || p.deleted_at.is_none())
@@ -391,56 +540,87 @@ impl Projects {
             .cloned())
     }
 
-    /// Plan and store one command (ProjectService.commit, ProjectService.ts:276-355). Callers hold the
-    /// operations lock.
-    fn commit(&self, command: ProjectCommand) -> Result<Project, ProjectsError> {
+    /// Plan and store one command (ProjectService.commit, ProjectService.ts:276-355). With a key, the
+    /// outcome is recorded in the same write: an accepted change with its receipt, a refusal alone; an
+    /// unkeyed refusal writes nothing. Callers hold the operations lock.
+    fn commit(
+        &self,
+        command: ProjectCommand,
+        key: Option<&ProjectKey>,
+    ) -> Result<Project, ProjectsError> {
         let project_id = command.project_id().clone();
-        let mut rows = self.lock();
-        let project = rows.iter().find(|p| p.id == project_id);
+        let mut file = self.lock();
+        let project = file.projects.iter().find(|p| p.id == project_id);
         let owner = command.workspace_root().and_then(|root| {
-            rows.iter().find(|p| {
+            file.projects.iter().find(|p| {
                 p.deleted_at.is_none() && paths::same_folder(p.workspace_root.as_str(), root)
             })
         });
-        let now = crate::util::now_rfc3339();
-        let next =
-            commands::plan(&command, project, owner, &now).map_err(
-                |rejection| match rejection {
-                    Rejection::WorkspaceConflict {
-                        workspace_root,
-                        conflicting_project_id,
-                    } => ProjectsError::Conflict {
-                        project_id: project_id.clone(),
-                        workspace_root,
-                        conflicting_project_id,
-                    },
-                    Rejection::MissingProject => ProjectsError::NotFound {
-                        project_id: project_id.clone(),
-                    },
-                    Rejection::Invariant { detail } => ProjectsError::Invalid {
-                        project_id: project_id.clone(),
-                        detail,
-                    },
-                },
-            )?;
-        let mut staged = rows.clone();
-        match staged.iter_mut().find(|p| p.id == project_id) {
-            Some(row) => *row = next.clone(),
-            None => staged.push(next.clone()),
+        let now = Utc::now();
+        let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let planned = commands::plan(&command, project, owner, &at);
+        if key.is_none() && planned.is_err() {
+            return planned.map_err(|rejection| rejection_error(&project_id, rejection));
         }
-        sort_rows(&mut staged);
+        let mut staged = ProjectsFile {
+            version: PROJECTS_FILE_VERSION,
+            projects: file.projects.clone(),
+            receipts: file.receipts.clone(),
+        };
+        if let Ok(next) = &planned {
+            match staged.projects.iter_mut().find(|p| p.id == project_id) {
+                Some(row) => *row = next.clone(),
+                None => staged.projects.push(next.clone()),
+            }
+            sort_rows(&mut staged.projects);
+        }
+        if let Some(key) = key {
+            let (status, result, error) = match &planned {
+                Ok(next) => (
+                    ProjectReceiptStatusKnown::Accepted,
+                    Some(ProjectCreateResult {
+                        project: next.clone(),
+                        commit_error: None,
+                    }),
+                    None,
+                ),
+                Err(rejection) => (
+                    ProjectReceiptStatusKnown::Rejected,
+                    None,
+                    Some(ProjectReceiptError::Known(receipt_error(rejection))),
+                ),
+            };
+            staged.receipts.push(ProjectReceipt {
+                client_request_id: key.client_request_id.clone(),
+                tool: receipt_tool(&command).into(),
+                project_id: project_id.clone(),
+                args_digest: key.args_digest.clone(),
+                at: at.clone(),
+                status: status.into(),
+                result,
+                error,
+            });
+        }
+        prune_receipts(&mut staged.receipts, now);
         self.write(&staged, "dispatch-project-command", Some(&project_id))?;
-        *rows = staged;
-        Ok(next)
+        *file = staged;
+        planned.map_err(|rejection| rejection_error(&project_id, rejection))
     }
 
     /// ProjectService.create (ProjectService.ts:457-480).
+    /// A keyed retry replays the first outcome before the folder is looked at again.
     pub fn create(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
         let _op = self.op_lock();
         self.create_locked(input)
     }
 
     fn create_locked(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
+        if let Some(key) = &input.key
+            && let Some(replayed) =
+                self.replay(key, ProjectReceiptToolKnown::Create, &input.project_id)
+        {
+            return replayed;
+        }
         let raw =
             ProjectText::parse(&input.workspace_root).map_err(|_| ProjectsError::Invalid {
                 project_id: input.project_id.clone(),
@@ -448,12 +628,15 @@ impl Projects {
             })?;
         let workspace_root =
             self.normalize(raw.as_str(), input.create_workspace_root_if_missing)?;
-        self.commit(ProjectCommand::Create {
-            project_id: input.project_id,
-            title: input.title,
-            workspace_root,
-            scripts: input.scripts,
-        })
+        self.commit(
+            ProjectCommand::Create {
+                project_id: input.project_id,
+                title: input.title,
+                workspace_root,
+                scripts: input.scripts,
+            },
+            input.key.as_ref(),
+        )
     }
 
     /// ProjectService.bootstrap (ProjectService.ts:531-537): the active project of that folder, or a
@@ -470,6 +653,13 @@ impl Projects {
     /// a move at all is decided against the current row when the change is planned.
     pub fn update(&self, mut patch: ProjectPatch) -> Result<Project, ProjectsError> {
         let _op = self.op_lock();
+        let key = patch.key.take();
+        if let Some(key) = &key
+            && let Some(replayed) =
+                self.replay(key, ProjectReceiptToolKnown::Update, &patch.project_id)
+        {
+            return replayed;
+        }
         if self.get(&patch.project_id, false).is_none() {
             return Err(ProjectsError::NotFound {
                 project_id: patch.project_id,
@@ -482,21 +672,27 @@ impl Projects {
             })?;
             patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
         }
-        self.commit(ProjectCommand::MetaUpdate(patch))
+        self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())
     }
 
     /// ProjectService.delete (ProjectService.ts:589-662): a project with threads needs `force`, and its
     /// threads are deleted (newest first, one at a time) before the project, so a failed cascade can be
     /// retried. The whole delete holds the operations lock, and the threads are listed again before the
     /// project is marked deleted. The row keeps `deletedAt` until the retention sweep drops it; its folder
-    /// stays.
+    /// stays. A keyed retry of a completed delete returns the deleted project (ProjectService.test.ts:593).
     pub fn delete(
         &self,
         project_id: &ProjectId,
         force: bool,
+        key: Option<&ProjectKey>,
         threads: &dyn ProjectThreads,
     ) -> Result<Project, ProjectsError> {
         let _op = self.op_lock();
+        if let Some(key) = key
+            && let Some(replayed) = self.replay(key, ProjectReceiptToolKnown::Delete, project_id)
+        {
+            return replayed;
+        }
         let Some(existing) = self.get(project_id, true) else {
             return Err(ProjectsError::NotFound {
                 project_id: project_id.clone(),
@@ -536,8 +732,11 @@ impl Projects {
                 }
             }
         }
-        self.commit(ProjectCommand::Delete {
-            project_id: project_id.clone(),
-        })
+        self.commit(
+            ProjectCommand::Delete {
+                project_id: project_id.clone(),
+            },
+            key,
+        )
     }
 }

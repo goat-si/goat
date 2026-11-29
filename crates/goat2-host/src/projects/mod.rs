@@ -19,12 +19,12 @@ pub mod goat_file;
 pub mod paths;
 pub mod service;
 
-pub use commands::{ProjectCommand, ProjectCreate, ProjectPatch, Rejection};
+pub use commands::{ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
 pub use goat_file::load_goat_project_file;
 pub use paths::WorkspaceRootError;
 pub use service::{
-    DELETED_PROJECT_RETENTION_DAYS, PROJECTS_FILE_NAME, ProjectThreads, Projects, ProjectsError,
-    ProjectsOptions,
+    DELETED_PROJECT_RETENTION_DAYS, PROJECT_RECEIPT_RETENTION_HOURS, PROJECT_RECEIPTS_MAX,
+    PROJECTS_FILE_NAME, ProjectThreads, Projects, ProjectsError, ProjectsOptions,
 };
 
 #[cfg(test)]

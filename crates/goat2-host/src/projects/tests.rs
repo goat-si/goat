@@ -63,6 +63,7 @@ fn create(id: &str, root: &Path) -> ProjectCreate {
         workspace_root: root.display().to_string(),
         create_workspace_root_if_missing: false,
         scripts: None,
+        key: None,
     }
 }
 
@@ -418,11 +419,11 @@ fn delete_needs_force_with_threads_then_hides_the_project() {
         ..Default::default()
     };
     assert!(matches!(
-        projects.delete(&pid("p1"), false, &threads),
+        projects.delete(&pid("p1"), false, None, &threads),
         Err(ProjectsError::NotEmpty { .. })
     ));
     assert!(threads.deleted.lock().unwrap().is_empty());
-    let deleted = projects.delete(&pid("p1"), true, &threads).unwrap();
+    let deleted = projects.delete(&pid("p1"), true, None, &threads).unwrap();
     assert_eq!(*threads.deleted.lock().unwrap(), threads.ids);
     assert!(deleted.deleted_at.is_some());
     assert!(root.is_dir(), "the folder stays on disk");
@@ -430,7 +431,7 @@ fn delete_needs_force_with_threads_then_hides_the_project() {
     assert!(projects.list(false).is_empty());
     assert_eq!(projects.list(true), vec![deleted.clone()]);
     assert!(matches!(
-        projects.delete(&pid("p1"), true, &threads),
+        projects.delete(&pid("p1"), true, None, &threads),
         Err(ProjectsError::NotFound { .. })
     ));
     let patch = ProjectPatch {
@@ -459,7 +460,7 @@ fn a_failed_thread_delete_keeps_the_project_for_a_retry() {
         ..Default::default()
     };
     assert!(matches!(
-        projects.delete(&pid("p1"), true, &threads),
+        projects.delete(&pid("p1"), true, None, &threads),
         Err(ProjectsError::Operation {
             operation: "delete-thread",
             ..
@@ -467,7 +468,7 @@ fn a_failed_thread_delete_keeps_the_project_for_a_retry() {
     ));
     assert!(projects.get(&pid("p1"), false).is_some());
     threads.fail_on = None;
-    projects.delete(&pid("p1"), true, &threads).unwrap();
+    projects.delete(&pid("p1"), true, None, &threads).unwrap();
     assert_eq!(*threads.deleted.lock().unwrap(), threads.ids);
 }
 
@@ -479,10 +480,10 @@ fn deleted_rows_are_dropped_thirty_days_after_deletion() {
     projects.create(create("recent", &env.repo("b"))).unwrap();
     projects.create(create("live", &env.repo("c"))).unwrap();
     projects
-        .delete(&pid("old"), false, &FakeThreads::default())
+        .delete(&pid("old"), false, None, &FakeThreads::default())
         .unwrap();
     projects
-        .delete(&pid("recent"), false, &FakeThreads::default())
+        .delete(&pid("recent"), false, None, &FakeThreads::default())
         .unwrap();
     drop(projects);
     // Backdate "old" to 31 days and "recent" to 29 days ago.
@@ -696,7 +697,7 @@ fn a_forced_delete_also_deletes_a_thread_created_during_the_cascade() {
         appear_once: Mutex::new(Some(ThreadId::new("late"))),
         ..Default::default()
     };
-    projects.delete(&pid("p1"), true, &threads).unwrap();
+    projects.delete(&pid("p1"), true, None, &threads).unwrap();
     assert_eq!(
         *threads.deleted.lock().unwrap(),
         vec![ThreadId::new("t1"), ThreadId::new("late")]
@@ -714,8 +715,8 @@ fn concurrent_deletes_cascade_once() {
         ..Default::default()
     };
     let results: Vec<_> = std::thread::scope(|s| {
-        let a = s.spawn(|| projects.delete(&pid("p1"), true, &threads));
-        let b = s.spawn(|| projects.delete(&pid("p1"), true, &threads));
+        let a = s.spawn(|| projects.delete(&pid("p1"), true, None, &threads));
+        let b = s.spawn(|| projects.delete(&pid("p1"), true, None, &threads));
         vec![a.join().unwrap(), b.join().unwrap()]
     });
     assert_eq!(
@@ -741,7 +742,7 @@ fn while_live_runs_only_for_a_live_project() {
         .unwrap();
     assert_eq!(title, "p1");
     projects
-        .delete(&pid("p1"), false, &FakeThreads::default())
+        .delete(&pid("p1"), false, None, &FakeThreads::default())
         .unwrap();
     assert!(matches!(
         projects.while_live(&pid("p1"), |_| ()),
@@ -766,4 +767,292 @@ fn an_update_naming_the_current_root_is_no_move() {
         })
         .unwrap();
     assert_eq!(updated.workspace_root, created.workspace_root);
+}
+
+// Keyed calls: ProjectsFile receipts (C5-2a) carry v1's command receipts (ProjectService.ts:276-355).
+
+fn key(k: &str, args: &str) -> ProjectKey {
+    ProjectKey {
+        client_request_id: serde_json::from_value(json!(k)).unwrap(),
+        args_digest: goat2_contracts::project_args_digest(&json!({ "args": args })).unwrap(),
+    }
+}
+
+fn keyed_create(id: &str, root: &Path, k: &str) -> ProjectCreate {
+    ProjectCreate {
+        key: Some(key(k, &format!("create {id}"))),
+        ..create(id, root)
+    }
+}
+
+// v1 ProjectService.test.ts:309 "commits the event, the row and the receipt together, once per command id".
+#[test]
+fn a_keyed_create_is_replayed_after_a_restart_without_running_again() {
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    let first = projects.create(keyed_create("p1", &root, "k1")).unwrap();
+    drop(projects);
+    let on_disk: ProjectsFile =
+        serde_json::from_slice(&std::fs::read(env.data.join(PROJECTS_FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(on_disk.receipts.len(), 1);
+    assert_eq!(on_disk.receipts[0].status.as_str(), "accepted");
+    assert_eq!(on_disk.receipts[0].tool.as_str(), "project.create");
+    assert_eq!(on_disk.receipts[0].result.as_ref().unwrap().project, first);
+
+    // After a restart the retry returns the stored result, even though the folder is gone now.
+    std::fs::remove_dir(&root).unwrap();
+    let reopened = env.open();
+    assert_eq!(
+        reopened.create(keyed_create("p1", &root, "k1")).unwrap(),
+        first
+    );
+    assert_eq!(reopened.list(true).len(), 1);
+    assert_eq!(reopened.receipts().len(), 1);
+}
+
+#[test]
+fn an_accepted_retry_returns_the_result_as_first_stored() {
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    let first = projects.create(keyed_create("p1", &root, "k1")).unwrap();
+    projects
+        .update(ProjectPatch {
+            title: Some(text("Renamed")),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    let replayed = projects.create(keyed_create("p1", &root, "k1")).unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(replayed.title.as_str(), "p1");
+}
+
+// v1 ProjectService.test.ts:357 "replays a rejected receipt instead of re-planning the command" and
+// :563 "replays a workspace conflict after the workspace frees up".
+#[test]
+fn a_keyed_refusal_is_recorded_and_replayed_after_the_folder_frees_up() {
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    projects.create(create("p1", &root)).unwrap();
+    let conflict = projects.create(keyed_create("p2", &root, "k2"));
+    assert!(
+        matches!(conflict, Err(ProjectsError::Conflict { .. })),
+        "{conflict:?}"
+    );
+    let receipts = projects.receipts();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].status.as_str(), "rejected");
+    assert!(receipts[0].result.is_none());
+    projects
+        .delete(&pid("p1"), false, None, &FakeThreads::default())
+        .unwrap();
+    drop(projects);
+    let reopened = env.open();
+    match reopened.create(keyed_create("p2", &root, "k2")) {
+        Err(ProjectsError::Conflict {
+            conflicting_project_id,
+            ..
+        }) => assert_eq!(conflicting_project_id, pid("p1")),
+        other => panic!("{other:?}"),
+    }
+    // An unkeyed call plans again and succeeds.
+    reopened.create(create("p2", &root)).unwrap();
+}
+
+#[test]
+fn an_unkeyed_refusal_writes_nothing() {
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    projects.create(create("p1", &root)).unwrap();
+    let path = env.data.join(PROJECTS_FILE_NAME);
+    let before = std::fs::read(&path).unwrap();
+    assert!(projects.create(create("p2", &root)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(projects.receipts().is_empty());
+}
+
+// v1 ProjectService.ts:331-335 (a command id belongs to one command) and ToolAdmission's argument check.
+#[test]
+fn a_key_reused_for_another_tool_project_or_arguments_is_refused() {
+    let env = env();
+    let projects = env.open();
+    projects
+        .create(keyed_create("p1", &env.repo("a"), "k"))
+        .unwrap();
+    match projects.create(ProjectCreate {
+        key: Some(key("k", "create p1")),
+        ..create("p2", &env.repo("b"))
+    }) {
+        Err(ProjectsError::Operation { detail, .. }) => {
+            assert_eq!(
+                detail,
+                "Command k was already used by project.create for p1."
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    let other_tool = projects.update(ProjectPatch {
+        title: Some(text("x")),
+        key: Some(key("k", "create p1")),
+        ..ProjectPatch::new(pid("p1"))
+    });
+    assert!(
+        matches!(other_tool, Err(ProjectsError::Operation { .. })),
+        "{other_tool:?}"
+    );
+    match projects.create(ProjectCreate {
+        key: Some(key("k", "other arguments")),
+        ..create("p1", &env.repo("a"))
+    }) {
+        Err(ProjectsError::Operation { detail, .. }) => {
+            assert_eq!(detail, "Command k was already used with other arguments.")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(projects.get(&pid("p2"), true).is_none());
+    assert_eq!(
+        projects.get(&pid("p1"), false).unwrap().title.as_str(),
+        "p1"
+    );
+}
+
+// v1 ProjectService.test.ts:593 "returns the deleted project when a completed delete is retried".
+#[test]
+fn a_keyed_delete_retried_returns_the_deleted_project() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let threads = FakeThreads::default();
+    let deleted = projects
+        .delete(&pid("p1"), false, Some(&key("d1", "delete")), &threads)
+        .unwrap();
+    drop(projects);
+    let projects = env.open();
+    let retried = projects
+        .delete(&pid("p1"), false, Some(&key("d1", "delete")), &threads)
+        .unwrap();
+    assert_eq!(retried, deleted);
+    // A new key on the deleted project is "not found", as in v1 (:622).
+    assert!(matches!(
+        projects.delete(&pid("p1"), false, Some(&key("d2", "delete")), &threads),
+        Err(ProjectsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn receipts_are_kept_a_day_and_at_most_two_hundred() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    for i in 0..(PROJECT_RECEIPTS_MAX + 5) {
+        projects
+            .update(ProjectPatch {
+                pinned: Some(i % 2 == 0),
+                key: Some(key(&format!("u{i}"), "pin")),
+                ..ProjectPatch::new(pid("p1"))
+            })
+            .unwrap();
+    }
+    let receipts = projects.receipts();
+    assert_eq!(receipts.len(), PROJECT_RECEIPTS_MAX);
+    assert_eq!(
+        receipts[0].client_request_id.as_str(),
+        "u5",
+        "the oldest go first"
+    );
+    drop(projects);
+
+    // Age every receipt past 24 hours: the next write drops them, and keeps its own.
+    let path = env.data.join(PROJECTS_FILE_NAME);
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let old = (Utc::now() - Duration::hours(25)).to_rfc3339();
+    for r in file["receipts"].as_array_mut().unwrap() {
+        r["at"] = json!(old);
+    }
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let projects = env.open();
+    assert_eq!(
+        projects.receipts().len(),
+        PROJECT_RECEIPTS_MAX,
+        "pruned on write, not on open"
+    );
+    projects
+        .update(ProjectPatch {
+            title: Some(text("t")),
+            key: Some(key("fresh", "rename")),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    let left: Vec<_> = projects
+        .receipts()
+        .into_iter()
+        .map(|r| r.client_request_id.as_str().to_owned())
+        .collect();
+    assert_eq!(left, vec!["fresh".to_string()]);
+}
+
+#[test]
+fn an_unkeyed_change_keeps_the_receipts() {
+    let env = env();
+    let projects = env.open();
+    projects
+        .create(keyed_create("p1", &env.repo("a"), "k1"))
+        .unwrap();
+    projects
+        .update(ProjectPatch {
+            pinned: Some(true),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    drop(projects);
+    assert_eq!(env.open().receipts().len(), 1);
+}
+
+// v1 ProjectStore.ts:189-194, 273: a rename makes the title custom, and it stays custom.
+#[test]
+fn a_rename_marks_the_title_custom() {
+    let env = env();
+    let projects = env.open();
+    let created = projects.create(create("p1", &env.repo("a"))).unwrap();
+    assert_eq!(created.has_custom_title, None);
+    projects
+        .update(ProjectPatch {
+            title: Some(text("Named")),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    let pinned = projects
+        .update(ProjectPatch {
+            pinned: Some(true),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    assert_eq!(pinned.has_custom_title, Some(true));
+    drop(projects);
+    assert_eq!(
+        env.open().get(&pid("p1"), false).unwrap().has_custom_title,
+        Some(true)
+    );
+}
+
+#[test]
+fn the_mcp_update_arguments_become_a_patch() {
+    let input: goat2_contracts::ProjectUpdateInput = serde_json::from_value(json!({
+        "projectId": "p1", "title": "T", "defaultModelSelection": null,
+        "defaultThreadEnvMode": "worktree", "pinned": true
+    }))
+    .unwrap();
+    let patch = ProjectPatch::from(input);
+    assert_eq!(patch.title.unwrap().as_str(), "T");
+    assert_eq!(patch.default_model_selection, Some(None));
+    assert_eq!(
+        patch.default_thread_env_mode,
+        Some(Some(ThreadEnvMode::from(ThreadEnvModeKnown::Worktree)))
+    );
+    assert_eq!(patch.pinned, Some(true));
+    assert!(patch.archived.is_none() && patch.workspace_root.is_none());
 }
