@@ -667,6 +667,7 @@ test("Restart GOAT host refuses a host it cannot prove its own, says why, and si
     ["no owner log line", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_OWNER_LOG: "skip" }, /owner log names another server start/],
     ["another data dir on /health", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_HEALTH_DATA_DIR: "/nonexistent/elsewhere" }, /does not report the start/],
     ["no process group (Windows shape)", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_PGID: "0" }, /process group cannot be proven/],
+    ["another process identity (reused pid)", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_IDENTITY: "Mon Jan  1 00:00:00 2001 bogus" }, /not running as recorded/],
   ];
   for (const [name, env, reason] of cases) {
     const dir = tempDir();
@@ -725,4 +726,72 @@ test("a queued Restart GOAT host can be cancelled and leaves the host running", 
   assert.equal(alive(old.pid!), true);
   assert.equal(spawned(), 0);
   assert.equal(supervisor.state.replaceQueued, false);
+});
+
+// Final review 72d03cd886 finding 4: the host decides idle itself; work that started after the
+// app's proof saw none makes stop-if-idle refuse, and nothing is signalled or started.
+test("Restart GOAT host leaves the host running when it refuses as busy after an idle proof", async () => {
+  const dir = tempDir();
+  let signals = 0;
+  const { old, supervisor, spawned } = await attachedToOld(
+    dir,
+    { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_STOP_IDLE_BUSY: "1" },
+    {
+      killGroup: async () => {
+        signals += 1;
+        return true;
+      },
+    },
+  );
+  const outcome = await supervisor.replaceAttached("install-a");
+  assert.equal(outcome.kind, "busy");
+  await pause(100);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(signals, 0);
+  assert.equal(spawned(), 0);
+  assert.equal(supervisor.state.mode, "attached");
+});
+
+// Final review 72d03cd886 finding 3: a queued restart whose host goes away (stopped by hand) ends
+// quietly; the app's own host is not reported as "can't restart".
+test("a queued Restart GOAT host ends quietly when its host is stopped meanwhile", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  writeFileSync(busyFile, "1");
+  const { old, supervisor } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile }, { idleRetryMs: 50 });
+  const later = supervisor.replaceAttachedWhenIdle("install-a");
+  await until(() => supervisor.state.replaceQueued);
+  process.kill(old.pid!, "SIGTERM");
+  const outcome = await later;
+  assert.deepEqual(outcome, { kind: "refused", reason: "cancelled." });
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.replaceQueued, false);
+});
+
+// Final review 206415dfe1 finding 1: the host and the app read ps identity in different locales and
+// time zones (the host gets the login shell's LANG/TZ, an app opened from Finder none); the identity
+// is compared in one fixed form, so a host that is ours is still proven and replaced.
+test("Restart GOAT host proves its host across different locales and time zones", async () => {
+  const dir = tempDir();
+  const saved = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, TZ: process.env.TZ };
+  process.env.LANG = "ko_KR.UTF-8";
+  delete process.env.LC_ALL;
+  process.env.TZ = "Asia/Seoul";
+  try {
+    const { old, supervisor, spawned } = await attachedToOld(dir, {
+      GOAT2_APP_OWNER_ID: "install-a",
+      LANG: "ja_JP.UTF-8",
+      TZ: "America/New_York",
+    });
+    const outcome = await supervisor.replaceAttached("install-a");
+    assert.equal(outcome.kind, "replaced", JSON.stringify(outcome));
+    await until(() => !alive(old.pid!));
+    await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+    assert.equal(spawned(), 1);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
