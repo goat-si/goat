@@ -466,7 +466,10 @@ pub mod drive {
     };
     use crate::{
         goat2_map::{AliasMap, alias_stamps},
-        scenario::{AwaitCond, LoadedScenario, SendMode, Step, step_id, terminal_step},
+        scenario::{
+            AutoSettleAfter, AwaitCond, HostStop, LoadedScenario, SendMode, Step, step_id,
+            terminal_step,
+        },
         trace::{ObservedEvent, ObservedTrace, Outcome, StreamReport, TerminalRefusal, TraceEvent},
     };
     use goat2_contracts::{
@@ -487,6 +490,11 @@ pub mod drive {
     use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
     const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+    /// How long a host gets to stop by itself after its stdin closes (restart_host `clean`).
+    const CLEAN_STOP: Duration = Duration::from_secs(10);
+    /// How long the host must stay silent before the runner counts it as done (after a restart
+    /// and at the end of a run).
+    const QUIET: Duration = Duration::from_millis(800);
     /// The host answers a refused terminal frame at once; this only bounds a missing answer.
     const TERMINAL_REPLY: Duration = Duration::from_secs(10);
     /// After a terminal frame's first reply, how long a second reply to it is waited for.
@@ -664,6 +672,10 @@ pub mod drive {
         generation: u64,
         max_key: Key,
         last_change: Option<Instant>,
+        /// Wall-clock start (ms) of each host, in order, for a settle's [SettledAt] place.
+        host_starts: Vec<i64>,
+        /// Threads whose subscription to the current host has caught up.
+        caught_up: BTreeSet<ThreadId>,
     }
     impl Session {
         fn ws(&mut self) -> &mut WebSocket<MaybeTlsStream<TcpStream>> {
@@ -745,6 +757,7 @@ pub mod drive {
                 Some("thread_event") => self.line(thread(), &frame["line"]),
                 // Subscribing replays from the latest checkpoint; read the lines before it.
                 Some("thread_caught_up") => {
+                    self.caught_up.insert(thread());
                     if let Some(seq) = frame["cursor"]["seq"].as_u64() {
                         let thread_id = thread();
                         let _ = self.send(&ClientFrame::ReadPage {
@@ -913,7 +926,43 @@ pub mod drive {
         ))
     }
 
-    fn start_host(base: &Path, transcript: Option<&Path>) -> Result<Host, String> {
+    /// Wall clock in milliseconds since the epoch.
+    fn wall_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64)
+    }
+
+    /// Stop a host the way an app leaving does: close the socket and its stdin, then wait for
+    /// it to exit by itself. A host that does not, or exits with a failure, fails the run.
+    fn stop_cleanly(host: &mut Host) -> Result<(), String> {
+        let _ = host.ws.close(None);
+        let _ = host.ws.flush();
+        drop(host.child.stdin.take());
+        let deadline = Instant::now() + CLEAN_STOP;
+        loop {
+            match host.child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => return Err(format!("the host stopped with {status}")),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Ok(None) => {
+                    return Err(format!(
+                        "the host did not stop within {} s of its stdin closing",
+                        CLEAN_STOP.as_secs()
+                    ));
+                }
+                Err(e) => return Err(format!("waiting for the host: {e}")),
+            }
+        }
+    }
+
+    fn start_host(
+        base: &Path,
+        transcript: Option<&Path>,
+        auto_settle_after: Option<&AutoSettleAfter>,
+    ) -> Result<Host, String> {
         let host_bin = std::env::var_os("GOAT2_HOST_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-host"));
@@ -947,6 +996,11 @@ pub mod drive {
             .env("GOAT2_PARITY_FAKE_DIR", base.join("fake"))
             .env("GOAT2_PARITY_FAKE_HOLD", "1")
             .envs(terminal_isolation(base));
+        // Absent: the host's own default (7 days), whatever this process's environment says.
+        match auto_settle_after {
+            Some(after) => command.env("GOAT2_AUTO_SETTLE_AFTER_SECS", after.env_value()),
+            None => command.env_remove("GOAT2_AUTO_SETTLE_AFTER_SECS"),
+        };
         // Without a recording no engine turn may start; a fake that is started anyway fails.
         command.env(
             "GOAT2_PARITY_FAKE_TRANSCRIPT",
@@ -1133,8 +1187,10 @@ pub mod drive {
             .map(|alias| (alias.clone(), AliasMap::default()))
             .collect();
         let mut failure: Option<String> = None;
+        let first_start = wall_ms();
         let mut session = Session {
-            host: Some(start_host(base, transcript.as_deref())?),
+            host: Some(start_host(base, transcript.as_deref(), None)?),
+            host_starts: vec![first_start],
             ..Session::default()
         };
         session.send(&ClientFrame::SubscribeCards {
@@ -1174,27 +1230,71 @@ pub mod drive {
                 break;
             }
             previous = Some(step_id(step));
-            if let Step::RestartHost { .. } = step {
-                // A crash, as v1's restart scenarios model it (snapshot before teardown): kill the
-                // host without letting it settle anything, then start it on the same data dir.
+            if let Step::RestartHost {
+                id,
+                stop,
+                pause_ms,
+                auto_settle_after_secs,
+            } = step
+            {
                 if let Some(mut host) = session.host.take() {
-                    let _ = host.child.kill();
-                    let _ = host.child.wait();
+                    if stop.as_ref() == Some(&HostStop::Clean) {
+                        if let Err(e) = stop_cleanly(&mut host) {
+                            failure = Some(format!("{id}: {e}"));
+                            // Back in place, so the end of the run reads it (its Drop kills it).
+                            session.host = Some(host);
+                            break;
+                        }
+                    } else {
+                        // A crash, as v1's restart scenarios model it (snapshot before
+                        // teardown): kill the host without letting it settle anything.
+                        let _ = host.child.kill();
+                        let _ = host.child.wait();
+                    }
                 }
+                // Time passes while no host runs (a quiet period longer than a quiet time).
+                std::thread::sleep(Duration::from_millis(pause_ms.unwrap_or(0)));
                 let key = session.max_key;
                 for (_, thread) in started(&session) {
                     let after = session.latest.get(&thread).copied().unwrap_or(0);
                     session.seen.push(Seen::Restarted { thread, after, key });
                 }
                 session.generation += 1;
-                session.host = Some(start_host(base, transcript.as_deref())?);
+                session.host_starts.push(wall_ms());
+                session.host = Some(start_host(
+                    base,
+                    transcript.as_deref(),
+                    auto_settle_after_secs.as_ref(),
+                )?);
+                session.cards_caught_up = false;
+                session.caught_up.clear();
                 session.send(&ClientFrame::SubscribeCards {
                     sub_id: "cards".into(),
                     after: None,
                 })?;
+                if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
+                    failure = Some(format!(
+                        "{id}: the restarted host never sent cards_caught_up"
+                    ));
+                    break;
+                }
                 for (alias, _) in started(&session) {
                     session.subscribe(&alias)?;
                 }
+                // Let the new host's start work land before the next step (the auto-settle
+                // sweep writes at start): every thread caught up, then quiet for a moment.
+                let threads: Vec<ThreadId> =
+                    started(&session).into_iter().map(|(_, t)| t).collect();
+                if !session.pump(Instant::now() + STEP_TIMEOUT, |s| {
+                    threads.iter().all(|t| s.caught_up.contains(t))
+                }) {
+                    failure = Some(format!("{id}: a thread subscription never caught up"));
+                    break;
+                }
+                session.last_change = Some(Instant::now());
+                session.pump(Instant::now() + STEP_TIMEOUT, |s| {
+                    s.last_change.is_some_and(|t| t.elapsed() > QUIET)
+                });
                 continue;
             }
             if let Step::Await {
@@ -1421,13 +1521,12 @@ pub mod drive {
         release(u64::MAX);
         // Let the host finish: every thread that took input idle, and quiet for a moment, or
         // give up after the step timeout.
-        let quiet = Duration::from_millis(800);
         session.pump(Instant::now() + STEP_TIMEOUT, |s| {
             s.folds
                 .values()
                 .filter(|f| !f.inputs.is_empty())
                 .all(Fold::idle)
-                && s.last_change.is_some_and(|t| t.elapsed() > quiet)
+                && s.last_change.is_some_and(|t| t.elapsed() > QUIET)
         });
         if let Some(contact) = core_contact(base, previous) {
             failure.get_or_insert(contact);
@@ -1449,6 +1548,9 @@ pub mod drive {
             map.register_workspace(workspace_text.clone());
             for (id, alias) in &by_id {
                 map.register_thread(id.to_string(), alias.clone());
+            }
+            for start in &session.host_starts {
+                map.register_host_start(*start);
             }
         }
         // Each thread's evidence in its own order (log seq; a card change, refusal or restart

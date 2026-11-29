@@ -66,6 +66,25 @@ string_enum!(TerminalRefusal {
     CwdNotFound,
     Other
 });
+// A thread's explicit settle choice (GOAT 2 card and v1 thread `settledOverride`): `none` is null.
+string_enum!(SettleOverride {
+    Settled,
+    Active,
+    None
+});
+/// Where a thread's `settledAt` lies, so a trace never holds a clock time. `lastActivity`: the
+/// thread's last activity in its own log (the latest user input accepted, run started or run
+/// finished; v1's inactivity time, the start of the quiet period). Otherwise against the start
+/// of the host that wrote the settle: `beforeHostStart` or `sinceHostStart`. `unknown`: the
+/// runner knows no host start for the line; an expectation never holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SettledAt {
+    LastActivity,
+    BeforeHostStart,
+    SinceHostStart,
+    Unknown,
+}
 /// How a request ended, with the host's literals (v1 `ProviderApprovalDecision` for approvals).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +138,8 @@ pub enum TraceKind {
     NeedsCount,
     #[serde(rename = "terminal.refused")]
     TerminalRefused,
+    #[serde(rename = "thread.state")]
+    ThreadState,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -266,6 +287,18 @@ pub enum TraceEvent {
         code: TerminalRefusal,
         #[serde(skip_serializing_if = "Option::is_none")]
         terminal: Option<String>,
+    },
+    /// The thread's settle state changed (GOAT 2 `thread.changed` with `settledOverride` or
+    /// `settledAt`): `settled` when it has a `settledAt`, `override` its explicit choice and
+    /// `settledAt` where that time lies (absent when not settled).
+    #[serde(rename = "thread.state")]
+    ThreadState {
+        thread: String,
+        settled: bool,
+        #[serde(rename = "override")]
+        settled_override: SettleOverride,
+        #[serde(rename = "settledAt", skip_serializing_if = "Option::is_none")]
+        settled_at: Option<SettledAt>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Serialize)]

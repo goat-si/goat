@@ -396,6 +396,89 @@ fn unsupported_steps_are_worker_or_bot_starts_of_thread_scenarios_on_v1_only() {
 /// One edit of a scenario's JSON.
 type Edit = Box<dyn Fn(&mut serde_json::Value)>;
 
+/// restart_host host settings and thread.state expectations (auto_settle_at_host_start): each
+/// loader rule refuses a scenario that breaks it, and the committed scenarios load.
+#[test]
+fn restart_host_settings_and_thread_states_are_checked() {
+    const T: &str = "auto_settle_at_host_start";
+    LoadedScenario::load(&Fixture::of(T).0).unwrap();
+    LoadedScenario::load(&Fixture::of("auto_settle_at_host_start_held").0).unwrap();
+    let quiet = "autoSettleAfterSecs: expected a positive whole number of seconds or \"off\"";
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            quiet,
+            Box::new(|v| v["steps"][2]["autoSettleAfterSecs"] = 0.into()),
+        ),
+        (
+            quiet,
+            Box::new(|v| v["steps"][2]["autoSettleAfterSecs"] = (-1).into()),
+        ),
+        (
+            quiet,
+            Box::new(|v| v["steps"][2]["autoSettleAfterSecs"] = 1.5.into()),
+        ),
+        (
+            quiet,
+            Box::new(|v| v["steps"][2]["autoSettleAfterSecs"] = "7d".into()),
+        ),
+        (
+            quiet,
+            Box::new(|v| v["steps"][2]["autoSettleAfterSecs"] = "1".into()),
+        ),
+        (
+            "unknown variant `gentle`",
+            Box::new(|v| v["steps"][2]["stop"] = "gentle".into()),
+        ),
+        (
+            "restart1: pauseMs is longer than 60000",
+            Box::new(|v| v["steps"][2]["pauseMs"] = 60_001.into()),
+        ),
+        (
+            "unknown field env",
+            Box::new(|v| v["steps"][2]["env"] = serde_json::json!({"X": "1"})),
+        ),
+        (
+            "restart1: stop, pauseMs and autoSettleAfterSecs are GOAT 2 host settings the v1 runner does not apply",
+            Box::new(|v| v["targets"]["v1"] = serde_json::json!({"status": "supported"})),
+        ),
+        (
+            "e5: a settled thread has a settledAt, an unsettled one none",
+            Box::new(|v| v["expect"]["threads"]["t1"][4]["settled"] = false.into()),
+        ),
+        (
+            "e5: a settled thread has a settledAt, an unsettled one none",
+            Box::new(|v| {
+                v["expect"]["threads"]["t1"][4]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("settledAt");
+            }),
+        ),
+        (
+            "e5: an expectation names its settledAt",
+            Box::new(|v| v["expect"]["threads"]["t1"][4]["settledAt"] = "unknown".into()),
+        ),
+        (
+            "invalid expected event e5",
+            Box::new(|v| {
+                v["expect"]["exhaustive"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|k| k != "thread.state")
+            }),
+        ),
+    ];
+    for (want, change) in cases {
+        let f = Fixture::of(T);
+        f.edit(|v| change(v));
+        f.fails_with(want);
+    }
+    // Host settings may stay on a scenario whose v1 target is not supported, and "off" is valid.
+    let f = Fixture::of(T);
+    f.edit(|v| v["steps"][2]["autoSettleAfterSecs"] = "off".into());
+    LoadedScenario::load(&f.0).unwrap();
+}
+
 /// The terminal steps and terminal.refused expectations (terminal_frame_bounds): each loader rule
 /// refuses a scenario that breaks it, and the committed scenario loads.
 #[test]

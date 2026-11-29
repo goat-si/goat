@@ -129,6 +129,10 @@ it.effect("replays the parity scenario", () => Effect.scoped(Effect.gen(function
       previous = "await_idle";
       continue;
     } else if (s.do === "restart_host") {
+      // stop, pauseMs and autoSettleAfterSecs are GOAT 2 host settings (the loader refuses them on a
+      // scenario whose v1 target is supported); never drop one silently.
+      const settings = Object.keys(s).filter((k) => k !== "do" && k !== "id");
+      if (settings.length > 0) throw new Error(`restart ${s.id}: the v1 runner does not apply ${settings.join(", ")}`);
       // Idle restart (v1 OrchestratorReplayRecovery.integration.test.ts:294-369) or a crash with a
       // live run (snapshot before teardown, same test :547-600). Once per scenario.
       if (restartAfterSend !== undefined || crashAfterSend !== undefined) throw new Error(`restart ${s.id}: only one restart per scenario is supported`);
