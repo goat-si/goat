@@ -64,3 +64,40 @@ export function scopedProjectKeysOf(groups: ReadonlyArray<SidebarProjectSnapshot
   if (chosen.length === 0) return null;
   return new Set(chosen.flatMap((g) => g.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`)));
 }
+
+/** The rows' project lookups (v1 Sidebar.tsx:649-658): each project, and the display name of the group it belongs to,
+ * by `environmentId:projectId`. A row uses them as v1 does (Sidebar.tsx:2829-2836). */
+export interface SidebarProjectLookup {
+  readonly projectByKey: ReadonlyMap<string, EnvironmentProject>;
+  readonly displayNameByKey: ReadonlyMap<string, string>;
+}
+const lookupCache = new WeakMap<ReadonlyArray<SidebarProjectSnapshot>, SidebarProjectLookup>();
+
+export function sidebarProjectLookupOf(projects: ReadonlyArray<EnvironmentProject>, groups: ReadonlyArray<SidebarProjectSnapshot>): SidebarProjectLookup {
+  const hit = lookupCache.get(groups);
+  if (hit) return hit;
+  const lookup: SidebarProjectLookup = {
+    projectByKey: new Map(projects.map((project) => [`${project.environmentId}:${project.id}`, project] as const)),
+    displayNameByKey: new Map(
+      groups.flatMap((group) => group.memberProjects.map((project) => [`${project.environmentId}:${project.id}`, group.displayName] as const)),
+    ),
+  };
+  lookupCache.set(groups, lookup);
+  return lookup;
+}
+
+/** A row's project (v1 Sidebar.tsx:2829-2836), keyed by the card's own `projectId`. A card without one is never matched
+ * to a host project (its shell's folder-name stand-in could equal a project id) and keeps `fallback`: the folder name. */
+export function rowProjectOf<P>(
+  lookup: SidebarProjectLookup,
+  environmentId: string,
+  projectId: string | null,
+  fallback: { readonly project: P; readonly projectDisplayName: string | null },
+): { readonly project: EnvironmentProject | P; readonly projectDisplayName: string | null } {
+  if (projectId === null) return fallback;
+  const key = `${environmentId}:${projectId}`;
+  return {
+    project: lookup.projectByKey.get(key) ?? fallback.project,
+    projectDisplayName: lookup.displayNameByKey.get(key) ?? fallback.projectDisplayName,
+  };
+}

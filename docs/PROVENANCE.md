@@ -1428,6 +1428,8 @@ Receipts (P5-P slice 2, C5-2a): keyed `create` / `update` / `delete` store a `Pr
 
 Projects feed (P5-P slice 3, C5-2c): the host opens `projects.json` at startup (`core::Inner::projects`; a file it cannot open is never written and the feed answers `not_available` with the reason) and answers `subscribe_projects` with the whole list of live projects in stored order, again after every change (`Projects::subscribe`, a `tokio::sync::watch` set only after the file holds the change). v1 sent project shells inside its shell snapshot (packages/contracts/src/orchestrationProject.ts:8-28) and grouped them in the web (apps/web/src/sidebarProjectGrouping.ts); GOAT 2 sends `Project` rows and the web groups them as v1 does. Tests: `the_live_list_follows_every_change`, `tests/projects_frames.rs`.
 
+Sidebar project names (P5-P G4 step 1, `apps/web/src/v1/seam/goat2/sidebar/`): a row names its project as v1's Activity view does (apps/web/src/components/Sidebar.tsx:649-658 lookups, :2829-2836 per row @ 916b5ccc1b2): the host's project for `environmentId:projectId` and its group's display name (`sidebarProjectLookupOf`). Deliberate difference: a card whose project the host does not know keeps the folder name (v1 shows none), because most GOAT 2 cards carry no projectId yet. The project scope filter was already wired (lane F) and works now that the host serves `subscribe_projects`.
+
 ## Turn checkpoints and Changes tab diffs (lane P3-D, 2026-11-29), from goat-si/goat `916b5ccc1b2`
 
 PRD part3/diff.md (section 2, decisions 2 and 5, lane hand-off) and part3/review-pane.md section 5. Ported to Rust; the host runs the `git` program (no libgit2), as v1 does.

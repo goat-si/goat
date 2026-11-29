@@ -59,7 +59,7 @@ import {
   threadSidebarRouteReveal,
   useThreadSidebarSearch,
 } from "./ThreadSidebarHeader.tsx";
-import { environmentProjectsOf, scopedProjectKeysOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
+import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -197,7 +197,17 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
   const search = useThreadSidebarSearch();
   const isSearching = search.query.trim().length > 0;
-  const chosenKeys = scopedProjectKeysOf(sidebarProjectGroupsOf(environmentProjectsOf(props.projects ?? NO_PROJECTS)), search.scopeKeys);
+  const hostProjects = environmentProjectsOf(props.projects ?? NO_PROJECTS);
+  const projectGroups = sidebarProjectGroupsOf(hostProjects);
+  const chosenKeys = scopedProjectKeysOf(projectGroups, search.scopeKeys);
+  // A row names its project as v1 does (Sidebar.tsx:2829-2836): the host's project and its group's display name. A card
+  // whose project the host does not know keeps the folder name (GOAT 2: most cards carry no projectId yet; v1 shows none).
+  const projectLookup = sidebarProjectLookupOf(hostProjects, projectGroups);
+  const rowProject = (thread: EnvironmentThreadShell, card: Goat2SidebarCard) =>
+    rowProjectOf(projectLookup, thread.environmentId, card.projectId ?? null, {
+      project: projectOf(card),
+      projectDisplayName: projectFolderOf(card) || null,
+    });
   // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open
   // thread is listed (v1 Sidebar.tsx:936-955 resolveSidebarRouteReveal), and the widening is written back.
   const { widensScope } = resolveSidebarRouteReveal({
@@ -353,8 +363,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         environmentLabel={null}
         environmentHueClassName=""
         environmentMachine="server"
-        project={projectOf(card)}
-        projectDisplayName={projectFolderOf(card) || null}
+        {...rowProject(thread, card)}
         providerEntryByInstanceId={providerEntriesOf(props.providers)}
         timestampFormat="locale"
         onThreadClick={(_event, ref) => props.onOpenThread(threadIdOf(ref))}
@@ -461,8 +470,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
                   key={key}
                   isSettled={thread.pinnedAt == null && ownRank(thread) === null}
                   thread={thread}
-                  project={projectOf(card)}
-                  projectDisplayName={projectFolderOf(card) || null}
+                  {...rowProject(thread, card)}
                   environmentLabel={null}
                   environmentMachine="server"
                   providerEntryByInstanceId={providerEntriesOf(props.providers)}
