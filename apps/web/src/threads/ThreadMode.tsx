@@ -147,7 +147,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       if (key === null) return;
       const chats = sideChatsRef.current;
       if (key === "focus-main") {
-        // ChatGPT's "Focus main chat": from anywhere in a side chat tab back to the main composer.
+        // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
         const at = document.activeElement;
         const main = document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]');
         if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;

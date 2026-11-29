@@ -3,7 +3,7 @@
 // components/sideChat/sideChatFromComposer.ts:8-15 (queueSideChatQuestion), ChatView.tsx:919-928 (sideChatAvailable,
 // sideChatOpen, toggleSideChat) and the "sideChat.toggle" binding (packages/shared/src/keybindings.ts:180, mod+/ outside a
 // focused terminal); composerTextIsLocal is v1 ChatComposer.tsx:3776-3785 over the lifted composerSideChatPresentation.ts.
-// PRD part3/side-chat.md sections 5-8 (ChatGPT-style side chat tabs): a new side chat is start_thread {sideChatOf,
+// PRD part3/side-chat.md sections 5-8 (side chat tabs): a new side chat is start_thread {sideChatOf,
 // title "Side N"} in a new tab; "/side q" asks q in a new tab; "/side", mod+/ and the header toggle go to the last viewed
 // tab (v1 findSideChatThread over selectedSideChats), starting Side 1 when there is none; mod+alt+S starts one and focuses
 // its composer; shift+Esc goes back to the main composer; closing a tab (its x, mod+W, the tab menu) archives the side
@@ -321,8 +321,8 @@ const NEW_SIDE_CHAT = parseKeybindingShortcut("mod+alt+s")!;
 
 /**
  * The side chat keys (PRD part3/side-chat.md section 6): v1's sideChat.toggle (mod+/) and rightPanel.close (mod+W),
- * both not while a terminal has focus as in v1; ChatGPT's "Open side chat" (mod+alt+S, free in v1) and "Focus main
- * chat" (shift+Esc).
+ * both not while a terminal has focus as in v1; the PRD's new side chat (mod+alt+S, free in v1) and focus main composer
+ * (shift+Esc).
  */
 export function sideChatKey(event: KeyboardEvent): "toggle" | "close" | "new" | "focus-main" | null {
   if (event.key === "Escape" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) return "focus-main";

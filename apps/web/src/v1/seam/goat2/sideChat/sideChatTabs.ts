@@ -7,7 +7,7 @@ import type { ScopedThreadRef } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
 /**
- * A side chat's tab name. Jun's open point (PRD part3/side-chat.md section 10): fixed "Side N" (built) or ChatGPT's
+ * A side chat's tab name. Jun's open point (PRD part3/side-chat.md section 10): fixed "Side N" (built) or an automatic
  * title after the first answer; this function and sideChatNumber are the one place to change.
  */
 export function sideChatTitle(n: number): string {
@@ -51,14 +51,14 @@ export function nextSideChatTitle(live: ReadonlyArray<{ readonly title: string }
 
 /**
  * What closing a side chat tab does to the side chat. Jun's open point (PRD section 10): archive (built; it can be
- * reopened, and GOAT 2 has no thread delete yet) or delete it as ChatGPT's ephemeral side chats do.
+ * reopened, and GOAT 2 has no thread delete yet) or delete it (an ephemeral side chat).
  */
 export function retireSideChatCommand(threadId: string) {
   return { type: "archive_thread", threadId, archived: true } as const;
 }
 
 /**
- * Whether closing the side chat asks first (ChatGPT asks when the side chat has a conversation): an answer, a run or a
+ * Whether closing the side chat asks first (PRD part3/side-chat.md section 1: when the side chat has a conversation): an answer, a run or a
  * question on the card, a message still in the outbox, or a user message in the lines this client holds.
  */
 export function sideChatHasMessages(
