@@ -460,3 +460,32 @@ fn client_command_future_enums_are_rejected() {
         );
     }
 }
+
+/// `RequestOpened.expiresAt`: the schema pattern checks the RFC 3339 shape; calendar ranges
+/// (month lengths, leap years) are serde's alone, like the UTF-16 bound above. The store's append
+/// check uses the same validator as serde.
+#[test]
+fn expires_at_calendar_dates_are_checked_by_serde() {
+    let line = |expires: &str| {
+        serde_json::json!({"at":"2026-11-28T10:00:00Z","itemId":null,"requestId":"example","runId":null,
+            "seq":1,"summary":"example","type":"request.opened","v":1,"kind":"question","expiresAt":expires})
+    };
+    for ok in ["2028-02-29T00:00:00Z", "2026-11-30T09:00:00.000+09:00"] {
+        assert!(decode("log_line", line(ok)).is_ok(), "{ok}");
+        assert!(validator("log_line").is_valid(&line(ok)), "{ok}");
+    }
+    for impossible in [
+        "2026-02-31T12:00:00Z",
+        "2026-04-31T12:00:00Z",
+        "2026-02-29T00:00:00Z",
+    ] {
+        assert!(
+            decode("log_line", line(impossible)).is_err(),
+            "{impossible}"
+        );
+        assert!(
+            validator("log_line").is_valid(&line(impossible)),
+            "{impossible}"
+        );
+    }
+}

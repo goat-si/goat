@@ -2513,9 +2513,6 @@ async fn a_failed_approval_answer_never_returns_the_engine_text() {
             kind: RequestKind::Approval,
             summary: "Run the command?".into(),
             item: None,
-            origin: None,
-            expires_at: None,
-            secret: None,
         },
     );
     let approval = || {
@@ -4452,9 +4449,6 @@ async fn a_failed_log_write_fences_the_thread() {
             kind: RequestKind::Approval,
             summary: "Run the command?".into(),
             item: None,
-            origin: None,
-            expires_at: None,
-            secret: None,
         },
     );
     eventually("engine stopped", || shut_down(&t, &id)).await;
@@ -4581,9 +4575,6 @@ async fn a_fenced_thread_drops_its_unfinished_streams() {
             kind: RequestKind::Approval,
             summary: "Run the command?".into(),
             item: None,
-            origin: None,
-            expires_at: None,
-            secret: None,
         },
     );
     eventually("engine stopped", || shut_down(&t, &id)).await;
@@ -4629,9 +4620,6 @@ fn session_request(key: &str, summary: &str) -> goat2_host::engine::EngineEvent 
         kind: RequestKind::Approval,
         summary: summary.into(),
         item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
     }
 }
 
@@ -4867,9 +4855,6 @@ async fn a_runless_request_carries_its_card_inline_and_an_oversized_card_never_f
         kind: RequestKind::Question,
         summary: "Pick one".into(),
         item: Some(Box::new(late_text(&id, &format!("card-{key}"), text))),
-        origin: None,
-        expires_at: None,
-        secret: None,
     };
     t.fake.emit(&id, card("k1", "Which branch? main or dev"));
     eventually("filed", || open_requests(&t, &id).len() == 1).await;
@@ -5018,9 +5003,6 @@ async fn an_in_turn_request_for_a_turn_that_is_not_running_is_declined() {
         kind: RequestKind::Approval,
         summary: "Allow?".into(),
         item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
     };
     let declined = |t: &T, key: &str| {
         t.fake.calls().iter().any(|c| {

@@ -193,12 +193,15 @@ fn an_expiry_that_is_not_a_timestamp_is_refused() {
         LogEvent::RequestOpened(o) => o,
         _ => unreachable!(),
     };
-    opened.expires_at = Some("tomorrow".into());
-    assert!(
-        store
-            .append(&t, vec![LogEvent::RequestOpened(opened.clone())])
-            .is_err()
-    );
+    for bad in ["tomorrow", "2026-04-31T12:00:00Z", "2026-02-29T00:00:00Z"] {
+        opened.expires_at = Some(bad.into());
+        assert!(
+            store
+                .append(&t, vec![LogEvent::RequestOpened(opened.clone())])
+                .is_err(),
+            "{bad}"
+        );
+    }
     opened.expires_at = Some("2026-11-30T09:00:00.000Z".into());
     let out = store
         .append(&t, vec![LogEvent::RequestOpened(opened)])

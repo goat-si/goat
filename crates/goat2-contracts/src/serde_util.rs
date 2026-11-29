@@ -815,8 +815,16 @@ pub fn is_rfc3339(s: &str) -> bool {
     {
         return false;
     }
-    if !(1..=12).contains(&num(5..7))
-        || !(1..=31).contains(&num(8..10))
+    let (year, month) = (num(0..4), num(5..7));
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    if !(1..=days_in_month).contains(&num(8..10))
         || num(11..13) > 23
         || num(14..16) > 59
         || num(17..19) > 60
@@ -866,6 +874,41 @@ pub mod rfc3339_opt {
             Some(t) if super::is_rfc3339(&t) => Ok(Some(t)),
             Some(_) => Err(de::Error::custom("not an RFC 3339 timestamp")),
             None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod rfc3339_tests {
+    use super::is_rfc3339;
+
+    #[test]
+    fn calendar_dates_and_offsets_are_checked() {
+        for ok in [
+            "2026-11-30T09:00:00Z",
+            "2026-11-30T09:00:00.123Z",
+            "2028-02-29T00:00:00Z",
+            "2000-02-29T00:00:00+09:00",
+            "2026-12-31T23:59:60-05:30",
+        ] {
+            assert!(is_rfc3339(ok), "{ok}");
+        }
+        for bad in [
+            "2026-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2026-02-31T12:00:00Z",
+            "2026-04-31T12:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-11-00T00:00:00Z",
+            "2026-11-30T24:00:00Z",
+            "2026-11-30T09:00:00",
+            "2026-11-30T09:00:00.Z",
+            "2026-11-30T09:00:00+0900",
+            "2026-11-30 09:00:00Z",
+            "tomorrow",
+        ] {
+            assert!(!is_rfc3339(bad), "{bad}");
         }
     }
 }
