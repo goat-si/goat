@@ -4,11 +4,20 @@
 // recordingCompositor.ts:157-185 @ 916b5ccc1b2 (ring 20 px, 600 ms, primaryColor) with the spec
 // arrow, ripple and name tag, so a recording shows the cursor the panel shows. v1's redraw rule is
 // kept: frames are only needed while something animates (recordingCompositor.ts:142-155).
+import { cubicBezier } from "../motion/index.ts";
 import { cursorSpec } from "../spec.ts";
 
 const arrow = cursorSpec.arrow;
 const ripple = cursorSpec.phases.acting.ripple;
 const label = cursorSpec.label;
+/** The ripple's curve, read from the same CSS cubic-bezier string the DOM layer animates with. */
+const RIPPLE_CURVE = (() => {
+  const n = ripple.easing.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? [];
+  if (!ripple.easing.startsWith("cubic-bezier(") || n.length !== 4) {
+    throw new Error(`cursorSpec ripple easing must be a cubic-bezier(), got ${ripple.easing}`);
+  }
+  return n as [number, number, number, number];
+})();
 const VERTICES: readonly (readonly [number, number])[] = (() => {
   const nums = arrow.path.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? [];
   const out: [number, number][] = [];
@@ -30,13 +39,14 @@ export interface CanvasCursorFrame {
   readonly rippleAgeMs?: number | null;
   readonly label?: string | null;
   readonly needsYou?: boolean;
+  /** This tag's place among the tags drawn at once; each further tag sits one stackStepPx lower (PRD 3-3). */
+  readonly labelStackIndex?: number;
 }
 
-/** The ripple's progress 0..1 with the spec's ease-out, or null once it has ended. */
-function rippleProgress(ageMs: number | null | undefined): number | null {
+/** The ripple's eased progress 0..1 (same curve as the DOM layer), or null once it has ended. */
+export function rippleProgress(ageMs: number | null | undefined): number | null {
   if (ageMs === null || ageMs === undefined || ageMs < 0 || ageMs >= ripple.durationMs) return null;
-  const t = ageMs / ripple.durationMs;
-  return 1 - (1 - t) ** 3;
+  return cubicBezier(...RIPPLE_CURVE, ageMs / ripple.durationMs);
 }
 
 /**
@@ -91,7 +101,7 @@ export function paintAgentCursor(context: CanvasRenderingContext2D, frame: Canva
     const width = textWidth + dot + gap + 2 * label.paddingXPx * scale;
     const height = label.heightPx * scale;
     const left = label.offsetPx.x * scale;
-    const top = label.offsetPx.y * scale;
+    const top = (label.offsetPx.y + (frame.labelStackIndex ?? 0) * label.stackStepPx) * scale;
     context.fillStyle = label.background;
     context.beginPath();
     context.roundRect(left, top, width, height, label.radiusPx * scale);
