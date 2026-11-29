@@ -365,7 +365,7 @@ export class FakeHost implements Transport {
         const run = this.activeRun(t);
         if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
         // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
-        this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now() } : {}) });
+        this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
         return this.ok({ threadId: t.card.id });
       }
       case "resume_queue": {
@@ -659,7 +659,7 @@ export class FakeHost implements Transport {
       this.append(t, { type: "item.completed", runId, item: item(t.card.id, runId, `it-${runId}`, at, { type: "assistant_message", messageId: `m-${runId}`, text: "Demo host: no engine is connected here, so nothing ran.", streaming: false }), engineLocator: null });
       this.append(t, { type: "run.finished", runId, outcome: "completed" });
       const q = this.queued(t);
-      this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at });
+      this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at, latestRunOutcome: "completed" });
       if (q.length) this.startDemoRun(t, [q[0]!]);
     }, this.opts.runStepMs);
   }
