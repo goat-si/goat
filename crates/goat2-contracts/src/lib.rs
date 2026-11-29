@@ -45,6 +45,7 @@ pub mod turn_item;
 pub mod usage;
 pub mod vcs;
 pub mod workspace;
+pub mod workspace_files;
 pub mod worktrees_directory;
 
 pub use attention::*;
@@ -77,4 +78,5 @@ pub use turn_item::*;
 pub use usage::*;
 pub use vcs::*;
 pub use workspace::*;
+pub use workspace_files::*;
 pub use worktrees_directory::*;

@@ -6,6 +6,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
+import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
   BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, HostSettings, LogLine, ThreadCard, TurnItem,
@@ -68,9 +69,12 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
   } as TurnItem;
 }
 
-/** A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). */
+/**
+ * A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). The clock's stamp is
+ * first written with milliseconds, so a stamp without them still differs from a direct archive's.
+ */
 function cascadeStamp(at: string): string {
-  return at.replace(/\.(\d{3})Z$/, ".$1000000Z");
+  return new Date(at).toISOString().replace(/\.(\d{3})Z$/, ".$1000000Z");
 }
 
 export class FakeHost implements Transport {
@@ -208,6 +212,13 @@ export class FakeHost implements Transport {
       case "subscribe_terminal":
         this.terminals.subscribe(frame);
         return;
+      case "subscribe_workspace": {
+        // The demo tree never changes, so a watch only confirms which folders exist.
+        const directories = frame.directories.filter(demoFolderExists);
+        const failed = frame.directories.filter((d) => !demoFolderExists(d));
+        this.emit({ type: "workspace_watching", subId: frame.subId, directories, ...(failed.length > 0 ? { failed } : {}) });
+        return;
+      }
       case "terminal_resize":
       case "terminal_input":
         this.terminals.input(frame);
@@ -228,6 +239,14 @@ export class FakeHost implements Transport {
     }
     if (frame.type === "terminal_list" || frame.type === "terminal_close") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
+    if (frame.type === "workspace_list_entries") {
+      const listing = demoListing(frame.directoryPath);
+      this.emit({
+        ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
+        reqId: frame.reqId,
+      } as CommandResult);
       return;
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
@@ -298,7 +317,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
       case "terminal_open_tui":
@@ -404,7 +423,8 @@ export class FakeHost implements Transport {
             const sides = Object.values(this.world.threads).filter((x) => x.card.sideChatOf === t.card.id);
             const was = t.card.archivedAt;
             const cascade = cascadeStamp(now);
-            // Side chats first, as the host does, so a failure leaves the main thread open for a retry.
+            // Side chats first, in the host's order (where a failure part way leaves the main thread open for a retry;
+            // the demo host never fails part way).
             for (const side of sides) {
               if (frame.archived && side.card.archivedAt === null) setArchived(side, cascade);
               if (!frame.archived && was !== null && side.card.archivedAt === was) setArchived(side, null);

@@ -1,13 +1,13 @@
 // P3-T: one side chat tab, adapted from v1 apps/web/src/components/sideChat/SideChatSurface.tsx @ 916b5ccc1b2 and redone
 // ChatGPT-style (PRD part3/side-chat.md sections 3, 5 and 7, goat2-design 56928eb). Kept from v1: the parent status
-// (sideChat.logic.ts sideChatParentStatus, its tones), and the "/side" question asked once the side chat exists
-// (:129-149), now keyed by the side thread (v1 sideChatStore pendingPrompts). GOAT 2 differences: no header row (v1
+// (sideChat.logic.ts sideChatParentStatus, its tones). The "/side" question v1 asks from here once the side chat exists
+// (:129-149) is asked by sideChatPort.ts useSideChats instead, keyed by the side thread (v1 sideChatStore
+// pendingPrompts), since only the active tab of the shown thread is mounted. GOAT 2 differences: no header row (v1
 // :166-226, "Side chat of", status, start over, open as a full thread): the tab row is the head; the tab shows exactly
 // one side chat, its threadId, which sideChatPort.ts started with start_thread {sideChatOf, title "Side N"} (the host adds
 // v1's side-chat note and the parent's context to every side input, so v1's fork of the parent's last turn, :78-91, and
 // its inherited rows never exist); before the first message the timeline area holds one line, "Ask on the side. The
-// main thread keeps going.", and the parent status under it; the question goes out through the client outbox under the
-// side thread's follow-up rule (host/followUpMode.ts); the embedded thread is GOAT 2's thread column, passed in as
+// main thread keeps going.", and the parent status under it; the embedded thread is GOAT 2's thread column, passed in as
 // renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is ChatGPT's "Close side chat?" with
 // "Don't ask again", in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
 import { ThreadId } from "@goat/contracts";
@@ -16,7 +16,6 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { useClient } from "../../../../host/HostProvider.tsx";
-import { followUpModeOf } from "../../../../host/followUpMode.ts";
 import { MessagesSquareIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
@@ -62,9 +61,7 @@ export function V1SideChatSurface({
   /** Draws the side thread; empty is what its timeline area shows before the first message. */
   readonly renderThread: (threadId: string, empty: ReactNode) => ReactNode;
 }) {
-  const client = useClient();
   const card = cards[threadId];
-  const sideKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)));
   const parentKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(parent.id)));
 
   // The last viewed side chat of the main thread (v1 selectedSideChats): "/side", mod+/ and the toggle come back here.
@@ -72,17 +69,7 @@ export function V1SideChatSurface({
     useSideChatStore.getState().selectSideChat(parentKey, ThreadId.make(threadId));
   }, [parentKey, threadId]);
 
-  // "/side <question>" asks once the side chat exists.
-  const pendingPrompt = useSideChatStore((state) => state.pendingPrompts[sideKey] ?? null);
-  const sideMode = followUpModeOf(card);
   const ready = card !== undefined;
-  useEffect(() => {
-    if (pendingPrompt === null || !ready) return;
-    const prompt = useSideChatStore.getState().takePendingPrompt(sideKey);
-    if (prompt === null) return;
-    client.sendMessage({ threadId }, prompt, sideMode);
-  }, [client, sideKey, pendingPrompt, ready, threadId, sideMode]);
-
   const parentShell = cardShell(parent, cards);
   const parentStatus = sideChatParentStatus(parentShell ?? IDLE_PARENT);
   const parentTone = PARENT_TONE_CLASSES[parentStatus.tone];

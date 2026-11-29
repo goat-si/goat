@@ -75,10 +75,6 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
     for (frame, sub) in [
         (json!({"type":"subscribe_inbox","subId":"inbox"}), "inbox"),
         (
-            json!({"type":"subscribe_host_status","subId":"host"}),
-            "host",
-        ),
-        (
             json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
             "att",
         ),
@@ -91,6 +87,21 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         .await;
         assert_eq!(err["code"], "not_available", "{err}");
     }
+
+    // Lane E's host status feed: the whole value at once (no fixed run cap on the real host).
+    ws.send(Message::text(
+        json!({"type":"subscribe_host_status","subId":"host"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let status = until(&mut ws, &mut all, |f| {
+        f["type"] == "host_status" && f["subId"] == "host"
+    })
+    .await;
+    assert!(status["pressure"]["level"].is_string(), "{status}");
+    assert!(status["disk"]["totalBytes"].as_u64().is_some(), "{status}");
+    assert!(status["admission"]["maxRuns"].is_null(), "{status}");
+    assert_eq!(status["admission"]["running"], 0, "{status}");
 
     ws.send(Message::text(
         json!({"type":"update_settings","reqId":"u1","clientRequestId":"cu1","goatBotAlerts":"off"})

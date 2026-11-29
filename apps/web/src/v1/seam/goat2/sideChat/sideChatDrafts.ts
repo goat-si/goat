@@ -1,6 +1,7 @@
 // P3-T: each side chat's unsent composer text, kept per side thread id outside its tab. Only the active tab is mounted
 // (P3-W renders the active surface only), so a side chat's column unmounts when another tab is shown; its draft waits
-// here until the tab shows again. Sending empties it, and closing the tab (archiving the side chat) drops it.
+// here until the tab shows again. Sending empties it, and this client closing the tab (archiving the side chat) drops it;
+// a side chat archived another way (its main thread's cascade, another client) keeps its draft in memory.
 // Listed in docs/PROVENANCE.md (P3-T side chat).
 import { create } from "zustand";
 import { useStore } from "zustand";

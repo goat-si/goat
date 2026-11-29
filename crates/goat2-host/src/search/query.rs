@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
 use rusqlite::types::Value;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use super::rules::{
     self, MATCH_SCAN_LIMIT, MESSAGE_CANDIDATE_LIMIT, MESSAGE_HIT_LIMIT, MESSAGE_SCAN_LIMIT,
@@ -15,12 +15,26 @@ use super::{
     status_from, status_text,
 };
 
+/// The title with curly apostrophes straight, for matching (the shown title keeps them).
+const TITLE_STRAIGHT: &str = "replace(replace(t.title, '’', ''''), '‘', '''')";
+
 impl SearchIndex {
     /// Search titles and finished messages (v1 `ThreadSearch.search` hit rules, `matchThreads`
     /// order): one best match per thread, threads newest first, at most 1,000 threads.
     pub fn search(&self, req: &SearchRequest) -> SearchResult<SearchResults> {
         let conn = lock(&self.read);
-        let (index_complete, progress) = self.status();
+        // One read transaction: completeness and every row come from the same snapshot, so a
+        // rebuild emptying the index (one write transaction that also clears `complete`) is seen
+        // either wholly or not at all.
+        let snapshot = conn.unchecked_transaction()?;
+        let complete: Option<String> = snapshot
+            .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let index_complete = complete.as_deref() == Some("1");
+        let progress = (!index_complete).then(|| self.backfill_progress());
+        let conn = &*snapshot;
         let empty = SearchResults {
             matches: Vec::new(),
             total: 0,
@@ -32,12 +46,12 @@ impl SearchIndex {
         let eligible = Eligibility::new(req);
         let (mut found, order, message_rows_capped) =
             match rules::build_message_search(&req.query, true) {
-                Some(messages) => word_matches(&conn, req, &messages, &eligible)?,
+                Some(messages) => word_matches(conn, req, &messages, &eligible)?,
                 // v1 `matchThreads` (ThreadSearch.ts:703-771, 783): a query of at least two
                 // characters with no word long enough for messages (two Latin letters such as
                 // "CI") still finds titles holding it, ASCII case ignored.
                 None if req.query.trim().chars().count() >= 2 => {
-                    short_title_matches(&conn, req.query.trim(), &eligible)?
+                    short_title_matches(conn, req.query.trim(), &eligible)?
                 }
                 None => return Ok(empty),
             };
@@ -387,7 +401,8 @@ fn title_hits(
     eligible: &Eligibility,
 ) -> SearchResult<Vec<ThreadRow>> {
     let mut params: Vec<Value> = eligible.params.clone();
-    let narrow = narrowing("t.title", search, &mut params);
+    // Curly apostrophes straight, as the query and the stored message text have them.
+    let narrow = narrowing(TITLE_STRAIGHT, search, &mut params);
     let sql = format!(
         "SELECT {THREAD_COLUMNS} FROM threads AS t WHERE {} AND {narrow}",
         eligible.sql

@@ -859,6 +859,17 @@ export const client_frame__subscribe_thread = {
   "type": "subscribe_thread"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_workspace = {
+  "cwd": "/Users/jun/Developer/goat2",
+  "directories": [
+    "",
+    "apps",
+    "apps/web"
+  ],
+  "subId": "example",
+  "type": "subscribe_workspace"
+} satisfies ClientFrame;
+
 export const client_frame__terminal_close = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -948,6 +959,14 @@ export const client_frame__update_settings = {
   "goatBotAlerts": "needs_you_and_results",
   "reqId": "r",
   "type": "update_settings"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_list_entries = {
+  "clientRequestId": "k1",
+  "cwd": "/Users/jun/Developer/goat2",
+  "directoryPath": "apps/web",
+  "reqId": "r1",
+  "type": "workspace_list_entries"
 } satisfies ClientFrame;
 
 export const client_frame__write_bot_notes = {
@@ -1504,6 +1523,32 @@ export const host_frame__command_result_terminal = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_workspace_listing = {
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceListing": {
+      "entries": [
+        {
+          "kind": "directory",
+          "path": "apps/web/src"
+        },
+        {
+          "ignored": true,
+          "kind": "directory",
+          "path": "apps/web/node_modules"
+        },
+        {
+          "kind": "file",
+          "path": "apps/web/package.json"
+        }
+      ],
+      "truncated": false
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__error = {
   "code": "example",
   "message": "example",
@@ -1926,6 +1971,33 @@ export const host_frame__thread_usage = {
     "totalProcessedTokens": 24,
     "usedTokens": 12
   }
+} satisfies HostFrame;
+
+export const host_frame__workspace_changed = {
+  "directories": [
+    "apps"
+  ],
+  "subId": "example",
+  "type": "workspace_changed"
+} satisfies HostFrame;
+
+export const host_frame__workspace_changed_overflow = {
+  "directories": [],
+  "overflow": true,
+  "subId": "example",
+  "type": "workspace_changed"
+} satisfies HostFrame;
+
+export const host_frame__workspace_watching = {
+  "directories": [
+    "",
+    "apps"
+  ],
+  "failed": [
+    "apps/gone"
+  ],
+  "subId": "example",
+  "type": "workspace_watching"
 } satisfies HostFrame;
 
 export const host_pressure__canonical = {
