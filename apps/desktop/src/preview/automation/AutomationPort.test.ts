@@ -9,12 +9,14 @@ import {
   checkLeaseCall,
   createBoundedQueue,
   createReceiptLedger,
+  createTabSecretMemory,
+  EFFECTING_CDP_METHODS,
   guardCdpPayload,
   type AgentTabRef,
   type AutomationEvent,
   type FieldLikeNode,
 } from "./AutomationPort.ts";
-import { dottedPattern, maskSecrets } from "./pageSecrets.ts";
+import { dottedPattern, maskSecrets, protectedNumbers } from "./pageSecrets.ts";
 
 const ref: AgentTabRef = { threadId: "t1", tabId: "tab1", generation: 3 };
 const live: { threadId: string; generation: number; controller: "agent" | "human" | "none"; devtoolsOpen: boolean } = { threadId: "t1", generation: 3, controller: "agent", devtoolsOpen: false };
@@ -26,11 +28,12 @@ const attrsOf = (node: FieldLikeNode): Record<string, string> => {
   for (let i = 0; i + 1 < list.length; i += 2) out[list[i] as string] = list[i + 1] as string;
   return out;
 };
-// The page's current secrets: a password with no pattern, a one-time code, a session cookie.
-const PAGE_FIELD_VALUES = ["hunter2", "481516"];
+// The tab's known secrets: a password with no pattern, a one-time code with a leading zero, a 3-digit PIN, a session cookie.
+const PAGE_FIELD_VALUES = ["hunter2", "481516", "012345", "123"];
 const PAGE_COOKIES = [{ name: "sid", value: "s3ssionCookieValue42" }];
-const rules = (axSensitive: ReadonlySet<number> = new Set()) => ({
-  maskDynamic: maskSecrets(dottedPattern(PAGE_FIELD_VALUES), PAGE_COOKIES),
+const rules = (axSensitive: ReadonlySet<number> = new Set(), known: ReadonlyArray<string> = PAGE_FIELD_VALUES) => ({
+  maskDynamic: maskSecrets(dottedPattern(known), PAGE_COOKIES),
+  protectedNumbers: protectedNumbers(known),
   redactText,
   replacement: REDACTION_REPLACEMENT,
   isSensitiveNode: (node: FieldLikeNode) =>
@@ -193,3 +196,76 @@ test("a sensitive node's object value keeps no raw sibling or nested field (P3-S
     assert.ok(!text.includes(secret), secret + " in " + text);
 });
 
+
+test("P1-1: a protected number in a typed value (console arg, AX value) or a digit run is masked, leading zeros too", () => {
+  const payload = {
+    method: "Runtime.consoleAPICalled",
+    params: { args: [{ type: "number", value: 481516 }, { type: "number", value: 12345, description: "12345" }, { type: "string", value: "code 12345 sent" }] },
+  };
+  const out = guardCdpPayload(payload, rules());
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!text.includes("481516") && !text.includes("12345"), text);
+  // Protocol numbers outside a typed value object stay (node ids, timestamps).
+  const meta = guardCdpPayload({ nodeId: 481516, timestamp: 12345 }, rules());
+  assert.ok(meta.ok && JSON.stringify(meta.payload).includes("481516"));
+});
+
+test("P1-2: an image or video data URL anywhere in a string refuses the payload", () => {
+  for (const value of ["thumbnail=data:image/png;base64,AAAA", "background:url(data:image/jpeg;base64,AAAA)", "x DATA:VIDEO/webm;base64,AA"]) {
+    const out = guardCdpPayload({ style: value }, rules());
+    assert.ok(!out.ok && out.refusal.reason === "pixel_readback", value);
+  }
+});
+
+test("P1-3: a short known value is masked inside other text", () => {
+  const out = guardCdpPayload({ text: "prefix123suffix" }, rules());
+  assert.ok(out.ok && !JSON.stringify(out.payload).includes("123"), JSON.stringify(out.ok && out.payload));
+});
+
+test("P1-4: a sensitive TEXTAREA or AX node keeps only protocol metadata; text children and old values go", () => {
+  const doc = {
+    root: {
+      nodeName: "BODY",
+      children: [
+        {
+          nodeId: 5,
+          nodeName: "TEXTAREA",
+          attributes: ["name", "api_key", "value", "old"],
+          children: [{ nodeId: 6, nodeName: "#text", nodeValue: "previous-secret-not-current" }],
+          name: "previous-secret-not-current",
+        },
+      ],
+    },
+  };
+  const out = guardCdpPayload(doc, rules());
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!text.includes("previous-secret-not-current") && !text.includes('"old"'), text);
+  assert.ok(text.includes('"nodeId":5') && text.includes("TEXTAREA"), text);
+  const ax = { nodes: [{ backendDOMNodeId: 9, nodeId: "9", role: { type: "role", value: "textbox" }, name: { type: "computedString", value: "earlier: zebra42" }, properties: [{ name: "x", value: { type: "string", value: "zebra42" } }] }] };
+  const axOut = guardCdpPayload(ax, rules(new Set([9])));
+  assert.ok(axOut.ok && !JSON.stringify(axOut.payload).includes("zebra42"), JSON.stringify(axOut.ok && axOut.payload));
+});
+
+test("P1-5: the tab's secret memory masks an earlier value after the field changed, and forgets nothing until cleared", () => {
+  const memory = createTabSecretMemory(3);
+  memory.add("first-pass");
+  memory.add("filled-secret");
+  memory.add("cookie-before-rotation");
+  // The field now holds a new value; the earlier one echoes in the console.
+  memory.add("second-pass");
+  const out = guardCdpPayload({ log: "was filled-secret and second-pass" }, rules(new Set(), memory.values()));
+  assert.ok(out.ok && !/filled-secret|second-pass/.test(JSON.stringify(out.payload)), JSON.stringify(out.ok && out.payload));
+  assert.equal(memory.size, 3);
+  memory.clear();
+  assert.equal(memory.size, 0);
+});
+
+test("P1-6: effecting lease methods need a requestId; reads do not", () => {
+  for (const method of EFFECTING_CDP_METHODS) assert.ok(CDP_ALLOWED_METHODS.has(method), method);
+  assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "Input.dispatchMouseEvent" })?.reason, "request_id_required");
+  assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "Input.dispatchMouseEvent", requestId: "r9" }), null);
+  assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "Page.reload" })?.reason, "request_id_required");
+  assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "DOM.getDocument" }), null);
+});

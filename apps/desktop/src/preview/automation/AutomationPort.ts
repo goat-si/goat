@@ -10,12 +10,19 @@
 //    controller and lease.
 // 2. Typed refusals (AutomationRefusal); bounded per-subscriber event queues (overflow -> one "overflow" notice, then
 //    the subscription ends); explicit disconnect/teardown: dispose() ends every lease and subscription of that client.
-// 3. fillSecret's value is a transient argument: origin and field are re-checked right before filling; the value is
-//    never stored, logged, emitted in an event or returned (receipts carry no value).
+// 3. fillSecret's value is a call argument: origin and field are re-checked right before filling; afterwards it lives
+//    only in the tab's in-memory secret memory (createTabSecretMemory) so a later echo is still masked, until the tab
+//    closes; it is never persisted, logged, emitted in an event or returned (receipts carry no value).
 // 4. State events carry generation, surfaceGeneration (new document or guest), controller and navStatus, with a reset
 //    reason so P3-S can invalidate refs; observation numbering and ref(n) stay P3-S's.
 // 5. Every effecting call returns a receipt that tells refused (nothing sent) from dispatched or unknown, and
-//    receipt(requestId) answers again after a lost channel.
+//    receipt(requestId) answers again after a lost channel. Effecting CDP methods (EFFECTING_CDP_METHODS: input,
+//    reload, history, dialogs, scroll) need a requestId on the lease and get a receipt in the same ledger.
+//
+// Delta after review FAIL on 937f254 (pool lane-cc-01): protected numbers masked in typed values and digit runs;
+// data URLs refused anywhere in a string; short known values masked anywhere (pageSecrets change); a sensitive node
+// keeps only protocol metadata; the tab's secret memory keeps earlier field values, filled values and rotated cookie
+// values for the tab's life; effecting lease calls carry request ids and receipts.
 //
 // Delta after P3-S review of 053e86579c:
 // - Dynamic masking (blocker 1): every outgoing string first goes through maskDynamic, built by the implementation
@@ -59,6 +66,7 @@ export type AutomationRefusalReason =
   | "origin_mismatch"
   | "field_mismatch"
   | "redaction_refused"
+  | "request_id_required"
   | "disconnected";
 
 export interface AutomationRefusal {
@@ -100,8 +108,16 @@ export type AutomationEvent =
 export interface CdpLease {
   readonly leaseId: string;
   readonly ref: AgentTabRef;
-  /** Allowed methods only; the result passed guardCdpPayload. */
-  send(method: string, params?: Record<string, unknown>): Promise<{ readonly result: unknown } | AutomationRefusal>;
+  /**
+   * Allowed methods only; the result passed guardCdpPayload. An effecting method (EFFECTING_CDP_METHODS) needs a
+   * requestId and answers with its receipt; a read needs none. A repeated requestId answers the ledger's receipt
+   * without sending again.
+   */
+  send(
+    method: string,
+    params?: Record<string, unknown>,
+    requestId?: string,
+  ): Promise<{ readonly result: unknown; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
   end(): void;
 }
 
@@ -119,7 +135,7 @@ export interface AutomationPort {
   navigate(requestId: string, ref: AgentTabRef, url: string): Promise<AutomationReceipt>;
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;
-  /** The value is transient: never stored, logged, emitted or returned. */
+  /** The value stays only in the tab's in-memory secret memory (masking) until the tab closes; never persisted, logged, emitted or returned. */
   fillSecret(
     requestId: string,
     ref: AgentTabRef,
@@ -172,6 +188,19 @@ export const CDP_ALLOWED_EVENTS: ReadonlySet<string> = new Set([
   "Runtime.exceptionThrown",
 ]);
 
+/** Lease methods with an effect on the page: they need a requestId and get a receipt (review FAIL on 937f254, P1-6). */
+export const EFFECTING_CDP_METHODS: ReadonlySet<string> = new Set([
+  "DOM.scrollIntoViewIfNeeded",
+  "Input.dispatchDragEvent",
+  "Input.dispatchKeyEvent",
+  "Input.dispatchMouseEvent",
+  "Input.dispatchTouchEvent",
+  "Input.insertText",
+  "Page.handleJavaScriptDialog",
+  "Page.navigateToHistoryEntry",
+  "Page.reload",
+]);
+
 export const refusal = (reason: AutomationRefusalReason, message: string): AutomationRefusal => ({
   kind: "refused",
   reason,
@@ -185,6 +214,7 @@ export function checkLeaseCall(input: {
   readonly current: { readonly threadId: string; readonly generation: number; readonly controller: AutomationController; readonly devtoolsOpen: boolean } | null;
   readonly leaseLive: boolean;
   readonly method?: string;
+  readonly requestId?: string;
 }): AutomationRefusal | null {
   const { ref, current } = input;
   if (current === null) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
@@ -195,11 +225,32 @@ export function checkLeaseCall(input: {
   if (current.controller === "human") return refusal("user_in_control", "The person has control of this tab.");
   if (input.method !== undefined && !CDP_ALLOWED_METHODS.has(input.method))
     return refusal("method_not_allowed", `${input.method} is not available on an automation lease.`);
+  if (input.method !== undefined && EFFECTING_CDP_METHODS.has(input.method) && !input.requestId)
+    return refusal("request_id_required", `${input.method} changes the page and needs a requestId for its receipt.`);
   return null;
 }
 
-const PIXEL_DATA_URL = /^data:(?:image|video)\//i;
+// An image or video data URL anywhere in a string (a CSS background, a thumbnail field) is pixel readback.
+const PIXEL_DATA_URL = /data:(?:image|video)\//i;
 const FIELD_NODE_NAMES: ReadonlySet<string> = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+/**
+ * The only keys of a sensitive node that leave the port as they are (walked like everything else): protocol identity
+ * and structure, never content. Every other key of a sensitive node (value, nodeValue, children, name, description,
+ * properties, ...) is replaced: its strings and objects by the marker, its arrays by [] (review FAIL on 937f254, P1-4).
+ */
+const SENSITIVE_NODE_SAFE_KEYS: ReadonlySet<string> = new Set([
+  "backendDOMNodeId",
+  "backendNodeId",
+  "childNodeCount",
+  "frameId",
+  "ignored",
+  "localName",
+  "nodeId",
+  "nodeName",
+  "nodeType",
+  "parentId",
+  "role",
+]);
 
 /** A DOM node (DOM.getDocument / describeNode shape) or an AX node (backendDOMNodeId) that may carry a field value. */
 export type FieldLikeNode = Readonly<Record<string, unknown>>;
@@ -209,59 +260,92 @@ const isFieldLike = (value: Readonly<Record<string, unknown>>): boolean =>
   (typeof value["nodeName"] === "string" && FIELD_NODE_NAMES.has(value["nodeName"].toUpperCase()));
 
 /**
- * What a CDP result or event may carry out of the port: every string through redactText; the value of a field the
- * implementation's isSensitiveNode marks (it decides with @goat2/secret-redaction isSensitiveField from the node's
- * DOM attributes) replaced by the redaction marker: the "value" attribute pair of a DOM node, and value / nodeValue
- * of the node object; an image or video data URL anywhere refuses the whole payload as pixel readback.
+ * What a CDP result or event may carry out of the port (fail closed):
+ * - every string: the page's known secrets masked wherever they stand (maskDynamic: current and earlier sensitive
+ *   field values, filled secrets, cookie values incl. rotated ones, short values included), digit runs equal to a
+ *   protected number masked, then P3-V redactText;
+ * - a number or bigint inside a typed value object (a remote object or AX value, `{ type, value }`) equal to a
+ *   protected number (the Number() of a masked field's digits: an OTP, a card number; leading zeros included) is
+ *   masked (P1-1);
+ * - a node the implementation marks sensitive keeps only SENSITIVE_NODE_SAFE_KEYS; its "value" attribute pair is
+ *   masked and every other key replaced (P1-4: textarea text children, AX descendants, old values);
+ * - an image or video data URL anywhere refuses the whole payload as pixel readback (P1-2).
  */
 export function guardCdpPayload(
   payload: unknown,
   rules: {
-    /**
-     * The page's current secrets (sensitive field values, cookie values, filled secrets) masked wherever they stand:
-     * pageSecrets.maskSecrets(dottedPattern(fieldValues), cookies), built per call by the implementation.
-     */
+    /** pageSecrets.maskSecrets(dottedPattern(knownFieldValues), cookies), built per call from the tab's secret memory. */
     readonly maskDynamic: (text: string) => string;
     readonly redactText: (text: string) => string;
+    /** isSensitiveField on the node's DOM attributes, or a field shown masked by CSS (-webkit-text-security). */
     readonly isSensitiveNode: (node: FieldLikeNode) => boolean;
+    /** pageSecrets.protectedNumbers(knownFieldValues). */
+    readonly protectedNumbers: ReadonlySet<number>;
     readonly replacement: string;
   },
 ): { readonly ok: true; readonly payload: unknown } | { readonly ok: false; readonly refusal: AutomationRefusal } {
   let readback = false;
-  const walk = (value: unknown): unknown => {
-    if (typeof value === "string") {
-      if (PIXEL_DATA_URL.test(value.trimStart())) readback = true;
-      // Protocol keys are never masked (they are CDP's, not the page's); every string value is.
-      return rules.redactText(rules.maskDynamic(value));
-    }
-    if (Array.isArray(value)) return value.map(walk);
-    if (value !== null && typeof value === "object") {
-      const node = value as Record<string, unknown>;
-      const sensitive = isFieldLike(node) && rules.isSensitiveNode(node);
-      return Object.fromEntries(
-        Object.entries(node).map(([key, entry]) => {
-          if (sensitive && key === "attributes" && Array.isArray(entry)) {
-            const attrs = [...entry];
-            for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i] === "value") attrs[i + 1] = rules.replacement;
-            return [key, walk(attrs)];
-          }
-          if (sensitive && (key === "value" || key === "nodeValue")) {
-            // AX values are { type, value, ... } objects; DOM nodeValue is a string. Every other field of the object
-            // goes through the guard too (P3-S probe on c7bf24b: a nested description kept a raw secret).
-            if (entry !== null && typeof entry === "object" && !Array.isArray(entry))
-              return [key, { ...(walk(entry) as Record<string, unknown>), value: rules.replacement }];
-            return [key, rules.replacement];
-          }
-          return [key, walk(entry)];
-        }),
-      );
-    }
-    return value;
+  const maskNumbersInText = (text: string) =>
+    rules.protectedNumbers.size === 0
+      ? text
+      : text.replace(/\d+/g, (digits) => (rules.protectedNumbers.has(Number(digits)) ? rules.replacement : digits));
+  const text = (value: string) => {
+    if (PIXEL_DATA_URL.test(value)) readback = true;
+    return rules.redactText(maskNumbersInText(rules.maskDynamic(value)));
+  };
+  const walk = (value: unknown, typedParent = false): unknown => {
+    if (typeof value === "string") return text(value);
+    if ((typeof value === "number" || typeof value === "bigint") && typedParent && rules.protectedNumbers.has(Number(value)))
+      return rules.replacement;
+    if (Array.isArray(value)) return value.map((each) => walk(each));
+    if (value === null || typeof value !== "object") return value;
+    const node = value as Record<string, unknown>;
+    const typed = typeof node["type"] === "string";
+    const sensitive = isFieldLike(node) && rules.isSensitiveNode(node);
+    return Object.fromEntries(
+      Object.entries(node).map(([key, entry]) => {
+        if (!sensitive) return [key, walk(entry, typed)];
+        if (key === "attributes" && Array.isArray(entry)) {
+          const attrs = entry.map((each) => walk(each));
+          for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i] === "value") attrs[i + 1] = rules.replacement;
+          return [key, attrs];
+        }
+        if (SENSITIVE_NODE_SAFE_KEYS.has(key)) return [key, walk(entry, typed)];
+        return [key, Array.isArray(entry) ? [] : rules.replacement];
+      }),
+    );
   };
   const guarded = walk(payload);
   return readback
     ? { ok: false, refusal: refusal("pixel_readback", "Pixels leave the browser only through capture().") }
     : { ok: true, payload: guarded };
+}
+
+/**
+ * The secret values a tab has shown or been given, kept in memory for the life of the tab so an earlier value echoed
+ * later is still masked (P1-5): sensitive field values the port observed (current and previous), values filled with
+ * fillSecret, cookie values before and after rotation. Bounded; the oldest goes first. Never persisted, logged,
+ * emitted or returned; cleared when the tab closes.
+ */
+export function createTabSecretMemory(limit = 512) {
+  const values = new Set<string>();
+  return {
+    add(value: string): void {
+      if (value === "") return;
+      values.delete(value);
+      values.add(value);
+      while (values.size > limit) values.delete(values.values().next().value as string);
+    },
+    values(): ReadonlyArray<string> {
+      return [...values];
+    },
+    clear(): void {
+      values.clear();
+    },
+    get size(): number {
+      return values.size;
+    },
+  };
 }
 
 /** A subscriber's bounded queue: past maxQueued, one overflow notice is delivered and the subscription ends. */
@@ -325,4 +409,3 @@ export function createReceiptLedger(limit = 1024) {
     },
   };
 }
-

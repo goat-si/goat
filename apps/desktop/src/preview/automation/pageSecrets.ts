@@ -5,6 +5,9 @@
 // redactValue (:117-146), dottedPattern (:361-385). Dropped: the Playwright readers (frameUrls, tabCookies,
 // rememberSecret, openReaders), which P3-B's implementation replaces with CDP reads behind the port, and v1's
 // ServerBrowserOperationError (a plain Error with v1's message here).
+// GOAT 2 change in dottedPattern (review FAIL on 937f254, P1-3): v1 matched values shorter than four characters only
+// as whole words, so "prefix123suffix" kept a sensitive "123"; here every known value masks wherever it stands
+// (over-masking ordinary text that contains a short secret, never under-masking).
 import { redactCookieValues, type Span } from "./cookieValues.ts";
 import { playwrightQuoted } from "./secretForms.ts";
 
@@ -84,7 +87,7 @@ export const dottedPattern = (values: ReadonlyArray<string>) => {
       const json = JSON.stringify(value).slice(1, -1);
       const quoted = playwrightQuoted(value);
       const forms = [value, json, quoted].flatMap((form) => [form, form.replaceAll("'", "''")]);
-      return [...new Set(forms)].map((form) => ({ form, word: value.length < 4 }));
+      return [...new Set(forms)].map((form) => ({ form, word: false }));
     })
     // Longest first, so a form inside another never leaves the rest showing.
     .toSorted((a, b) => b.form.length - a.form.length)
@@ -103,4 +106,3 @@ export const dottedPattern = (values: ReadonlyArray<string>) => {
   }
   return pattern;
 };
-
