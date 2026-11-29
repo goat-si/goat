@@ -93,6 +93,8 @@ struct Shared {
     steer_results: HashMap<ThreadId, VecDeque<SteerResult>>,
     /// When set, start_continuation answers Declined (the engine no longer holds the key).
     decline_continuations: bool,
+    /// The driver the fake reports in its EngineRef (default Codex).
+    driver: Option<EngineDriver>,
     /// When set, start_continuation answers Unknown (no answer from the engine).
     unknown_continuations: bool,
     /// How long start_continuation takes before it answers.
@@ -211,6 +213,11 @@ impl FakeEngine {
     /// Make start_continuation answer Declined (the engine no longer holds the key).
     pub fn decline_continuations(&self, decline: bool) {
         self.shared.lock().expect("fake").decline_continuations = decline;
+    }
+
+    /// Report `driver` in the EngineRef of later starts (the fake stands in for any driver).
+    pub fn set_driver(&self, driver: EngineDriver) {
+        self.shared.lock().expect("fake").driver = Some(driver);
     }
 
     /// Make start_continuation answer Unknown (no answer from the engine).
@@ -598,7 +605,13 @@ impl EngineFactory for FakeEngine {
             }),
             events: rx,
             engine_ref: EngineRef {
-                driver: EngineDriver::Codex,
+                driver: self
+                    .shared
+                    .lock()
+                    .expect("fake")
+                    .driver
+                    .clone()
+                    .unwrap_or(EngineDriver::Codex),
                 id: engine_id,
             },
         })

@@ -66,14 +66,14 @@
                     </div>
                   </div>
                 </div>
-                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '4px', height: '22px', paddingLeft: '12px', paddingRight: '8px', width: '100%' }}>
+                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', columnGap: '4px', display: 'flex', flexShrink: '0', flexWrap: 'wrap', minHeight: '22px', paddingLeft: '12px', paddingRight: '8px', rowGap: '2px', width: '100%' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
                     <path d="M9 5L15 12L9 19" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                   <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
                     3 threads · 1 running · 1 needs you
                   </div>
-                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', justifyContent: 'end', marginLeft: 'auto', minWidth: '0px', overflow: 'clip', paddingLeft: '4px' }}>
+                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '2px', justifyContent: 'end', marginLeft: 'auto', overflow: 'visible', paddingLeft: '4px' }}>
                     <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ borderColor: '#5D5D5D', borderRadius: 'calc(infinity * 1px)', borderStyle: 'solid', borderWidth: '1.25px', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ backgroundColor: '#00BC7D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
@@ -192,14 +192,14 @@
                     </div>
                   </div>
                 </div>
-                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '4px', height: '22px', paddingLeft: '12px', paddingRight: '8px', width: '100%' }}>
+                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', columnGap: '4px', display: 'flex', flexShrink: '0', flexWrap: 'wrap', minHeight: '22px', paddingLeft: '12px', paddingRight: '8px', rowGap: '2px', width: '100%' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
                     <path d="M19 9L12 15L5 9" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                   <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
                     7 threads · 2 running · 1 needs you
                   </div>
-                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', justifyContent: 'end', marginLeft: 'auto', minWidth: '0px', overflow: 'clip', paddingLeft: '4px' }}>
+                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '2px', justifyContent: 'end', marginLeft: 'auto', overflow: 'visible', paddingLeft: '4px' }}>
                     <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ borderColor: '#5D5D5D', borderRadius: 'calc(infinity * 1px)', borderStyle: 'solid', borderWidth: '1.25px', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ borderColor: '#5D5D5D', borderRadius: 'calc(infinity * 1px)', borderStyle: 'solid', borderWidth: '1.25px', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
@@ -468,14 +468,14 @@
                     </div>
                   </div>
                 </div>
-                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '4px', height: '22px', paddingLeft: '12px', paddingRight: '8px', width: '100%' }}>
+                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', columnGap: '4px', display: 'flex', flexShrink: '0', flexWrap: 'wrap', minHeight: '22px', paddingLeft: '12px', paddingRight: '8px', rowGap: '2px', width: '100%' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
                     <path d="M9 5L15 12L9 19" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                   <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
                     3 threads · 1 running · 1 needs you
                   </div>
-                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', justifyContent: 'end', marginLeft: 'auto', minWidth: '0px', overflow: 'clip', paddingLeft: '4px' }}>
+                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '2px', justifyContent: 'end', marginLeft: 'auto', overflow: 'visible', paddingLeft: '4px' }}>
                     <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ borderColor: '#5D5D5D', borderRadius: 'calc(infinity * 1px)', borderStyle: 'solid', borderWidth: '1.25px', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ backgroundColor: '#00BC7D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
@@ -951,14 +951,14 @@
                     </div>
                   </div>
                 </div>
-                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '4px', height: '22px', paddingLeft: '12px', paddingRight: '8px', width: '100%' }}>
+                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', columnGap: '4px', display: 'flex', flexShrink: '0', flexWrap: 'wrap', minHeight: '22px', paddingLeft: '12px', paddingRight: '8px', rowGap: '2px', width: '100%' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
                     <path d="M9 5L15 12L9 19" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                   <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
                     3 threads
                   </div>
-                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', justifyContent: 'end', marginLeft: 'auto', minWidth: '0px', overflow: 'clip', paddingLeft: '4px' }}>
+                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '2px', justifyContent: 'end', marginLeft: 'auto', overflow: 'visible', paddingLeft: '4px' }}>
                     <div style={{ backgroundColor: '#00BC7D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ backgroundColor: '#00BC7D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ backgroundColor: '#00BC7D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />

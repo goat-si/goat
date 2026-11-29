@@ -60,3 +60,47 @@ origin reaches remote lanes with `host: "mac-studio"` / `"macbookpro2"`.
 | P2-A claude | macbookpro2 | `mcp:bec49cbe-29a2-426a-b558-a1657206253b` |
 | P2-B acp | macbookpro2 | `mcp:5d3069d9-f333-401e-b574-2f7769420f44` |
 | P2-S sdk | macbookpro2 | `mcp:4c976b5d-0958-4759-bb4b-6550df12a103` |
+
+## Parts 3-5 planned lanes (2026-11-29; briefs `docs/lanes/PART3.md`, `PART4.md`, `PART5.md`; not launched)
+
+Goal: when Part 5 is done, GOAT 2 (Dev) replaces GOAT v1 on `juns-macbook-pro` for daily coding (acceptance list:
+https://goat2.lidgeai.com/prd/standalone). Order and gates: https://goat2.lidgeai.com/prd/roadmap#병렬-실행-순서.
+Heavy-lane caps (Rust builds, Playwright): mac-studio 5, macbookpro2 4, juns-macbook-pro 3 (incl. existing lanes).
+Part 1/2 slots already free: A store (Part 1-2 done), B codex (done), P2-A claude (driver + sign-in merged; only the
+Dev Claude turn left).
+
+| Lane | Branch · worktree | Machine | Wave / gate | GOAT thread |
+|---|---|---|---|---|
+| P3-C contracts | `goat2_contracts_p3` · `~/Developer/goat2_contracts_p3` | juns-macbook-pro | 1 (now) | `mcp:10b44c8e-ca0f-4d80-b876-37b05cff4e11` |
+| C5 contracts = lane C | `goat2_contracts_p5` · `~/Developer/goat2_contracts_p5` | juns-macbook-pro | 1 (after step 3i) | lane C thread |
+| R-L one server per machine | `goat2_lifecycle` · `~/Developer/goat2_lifecycle` | macbookpro2 | 1 (now) | `mcp:6f52e876-4295-414e-945b-78ea807eca76` |
+| P3-T terminal + side chat | `goat2_terminal` · `~/Developer/goat2_terminal` | macbookpro2 | 1 (now; tab move after P3-C + P3-W) | `mcp:6108c262-d9a4-4ea0-a15e-6ee0cee0c1ee` |
+| P5-W worktrees | `goat2_worktree` · `~/Developer/goat2_worktree` | mac-studio | 1 (now; card wiring after C5) | `mcp:5c96640d-331f-4fee-9ba1-88bff7c12648 (mac-studio)` |
+| R-0 relay measure (light) | `goat2_relay_measure` · `~/Developer/goat2_relay_measure` | juns-macbook-pro | 1 (now) | `mcp:01eabaca-c497-426d-9d2e-81138b92e823` |
+| P5-P projects | `goat2_projects` · `~/Developer/goat2_projects` | mac-studio | C5 | not launched |
+| P5-T thread actions | `goat2_thread_actions` · `~/Developer/goat2_thread_actions` | macbookpro2 | C5 | not launched |
+| R-C contracts = lane C | `goat2_contracts_p4` · `~/Developer/goat2_contracts_p4` | juns-macbook-pro | C5 | lane C thread |
+| P3-K cursor | `goat2_agent_cursor` · `~/Developer/goat2_agent_cursor` | juns-macbook-pro | P3-C | not launched |
+| P3-V secrets 0-2 | `goat2_secrets` · `~/Developer/goat2_secrets` | macbookpro2 | P3-C | not launched |
+| P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C + lane F thread view | not launched |
+| P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C + lane F thread view | not launched |
+| P5-S search | `goat2_search` · `~/Developer/goat2_search` | macbookpro2 | P5-T | not launched |
+| P5-K fork + merge back | `goat2_fork` · `~/Developer/goat2_fork` | mac-studio | P5-W | not launched |
+| P5-U coding UI | `goat2_coding_ui` · `~/Developer/goat2_coding_ui` | mac-studio | lane F thread view + P5-T | not launched |
+| P5-N notifications | `goat2_notifications` · `~/Developer/goat2_notifications` | mac-studio | P5-T | not launched |
+| P3-F files | `goat2_files` · `~/Developer/goat2_files` | macbookpro2 | P3-W tab frame | not launched |
+| P3-D diff + checkpoints | `goat2_diff` · `~/Developer/goat2_diff` | macbookpro2 | P3-W tab frame | not launched |
+| P3-B built-in browser | `goat2_browser` · `~/Developer/goat2_browser` | mac-studio | P3-W + P3-K | not launched |
+| R-E Fleet / Machines UI | `goat2_fleet_ui` · `~/Developer/goat2_fleet_ui` | mac-studio | R-C | not launched |
+| R-D mesh (+ `pen/` import) | `goat2_mesh` · `~/Developer/goat2_mesh` | macbookpro2 | R-C + R-L | not launched |
+| P3-S `screen_run` + engines | `goat2_screen_run` · `~/Developer/goat2_screen_run` | macbookpro2 | P3-B + P3-V | not launched |
+| P3-A agents list | `goat2_agents_view` · `~/Developer/goat2_agents_view` | mac-studio | P3-R + P3-W | not launched |
+| P3-G forge + PR + commit/push | `goat2_forge` · `~/Developer/goat2_forge` | macbookpro2 | P3-D + P3-V | not launched |
+| P5-M MCP for coding | `goat2_mcp_coding` · `~/Developer/goat2_mcp_coding` | juns-macbook-pro | P5-P + P5-W + P5-T | not launched |
+| P3-U computer use | `goat2_computer_use` · `~/Developer/goat2_computer_use` | macbookpro2 | P3-S + P3-K | not launched |
+| R-A Pen 2 direct paths | `goat2_pen2` · `~/Developer/goat2_pen2` | macbookpro2 | R-D `pen/` import | not launched |
+| R-B relay | `goat2_relay` · `~/Developer/goat2_relay` | mac-studio | R-D `pen/` import + R-0 | not launched |
+| R-I Home + control record | `goat2_control` · `~/Developer/goat2_control` | mac-studio | R-D | not launched |
+| R-H resilience + placement | `goat2_fleet_place` · `~/Developer/goat2_fleet_place` | macbookpro2 | R-I | not launched |
+| P3-M mobile browser (not a standalone gate) | `goat2_mobile_browser` · `~/Developer/goat2_mobile_browser` | mac-studio | P3-B + P3-U | not launched |
+| P3-D2 / R-G / P5-D parity = lane D | `goat2_parity` | juns-macbook-pro | throughout | lane D thread |
