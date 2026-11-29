@@ -287,7 +287,7 @@ pub struct ProjectScript {
 }
 
 /// A project icon this build knows (v1 ProjectIconOverride, project.ts:88-113).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum KnownProjectIcon {
     Lucide {
@@ -301,6 +301,32 @@ pub enum KnownProjectIcon {
         text: ProjectMonogramText,
         color: ProjectIconColor,
     },
+}
+
+impl<'de> Deserialize<'de> for KnownProjectIcon {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum Raw {
+            Lucide {
+                name: ProjectLucideIconName,
+                color: ProjectIconColor,
+            },
+            Emoji {
+                emoji: ProjectEmoji,
+            },
+            Monogram {
+                text: ProjectMonogramText,
+                color: ProjectIconColor,
+            },
+        }
+        let raw = Raw::deserialize(d).map_err(|_| de::Error::custom("invalid project icon"))?;
+        Ok(match raw {
+            Raw::Lucide { name, color } => Self::Lucide { name, color },
+            Raw::Emoji { emoji } => Self::Emoji { emoji },
+            Raw::Monogram { text, color } => Self::Monogram { text, color },
+        })
+    }
 }
 
 const KNOWN_ICON_KINDS: [&str; 3] = ["lucide", "emoji", "monogram"];

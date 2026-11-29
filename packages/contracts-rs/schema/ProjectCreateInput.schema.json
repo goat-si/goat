@@ -1,7 +1,7 @@
 {
   "$defs": {
-    "ModelSelection": {
-      "description": "v1 `ModelSelection`: provider instance, model and model options.",
+    "ClosedModelSelection": {
+      "additionalProperties": false,
       "properties": {
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
@@ -11,7 +11,7 @@
         },
         "options": {
           "items": {
-            "$ref": "#/$defs/ProviderOptionSelection"
+            "$ref": "#/$defs/ClosedProviderOptionSelection"
           },
           "type": [
             "array",
@@ -25,8 +25,8 @@
       ],
       "type": "object"
     },
-    "ProjectScript": {
-      "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
+    "ClosedProjectScript": {
+      "additionalProperties": false,
       "properties": {
         "async": {
           "type": "boolean"
@@ -84,6 +84,22 @@
       ],
       "type": "object"
     },
+    "ClosedProviderOptionSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProviderOptionSelectionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
     "ProjectScriptIcon": {
       "anyOf": [
         {
@@ -106,22 +122,6 @@
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
     },
-    "ProviderOptionSelection": {
-      "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "value": {
-          "$ref": "#/$defs/ProviderOptionSelectionValue"
-        }
-      },
-      "required": [
-        "id",
-        "value"
-      ],
-      "type": "object"
-    },
     "ProviderOptionSelectionValue": {
       "anyOf": [
         {
@@ -135,6 +135,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "`project.create` parameters (tools.ts:96-101; `ProjectCreatePayload` project.ts:194-200 with\n`workspaceRoot` optional: without it GOAT creates a Git repository from the title in its own\nprojects folder).",
   "properties": {
     "clientRequestId": {
@@ -149,7 +150,7 @@
     "defaultModelSelection": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ModelSelection"
+          "$ref": "#/$defs/ClosedModelSelection"
         },
         {
           "type": "null"
@@ -159,7 +160,7 @@
     },
     "scripts": {
       "items": {
-        "$ref": "#/$defs/ProjectScript"
+        "$ref": "#/$defs/ClosedProjectScript"
       },
       "type": "array"
     },

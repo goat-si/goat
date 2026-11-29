@@ -596,26 +596,60 @@ fn project_receipt_write_refuses_missing_accepted_result() {
 #[test]
 fn project_inputs_reject_unknown_fields_without_echoing_them() {
     let cases = [
-        ("project_list_input", serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"})),
-        ("project_read_input", serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"})),
-        ("project_create_input", serde_json::json!({"title":"x","SENTINEL_FIELD":"SENTINEL_VALUE"})),
-        ("project_update_input", serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"})),
-        ("project_delete_input", serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"})),
-        ("project_clone_input", serde_json::json!({"destinationPath":"x","SENTINEL_FIELD":"SENTINEL_VALUE"})),
-        ("project_create_input", serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}})),
-        ("project_create_input", serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","options":[{"id":"x","value":true,"SENTINEL_FIELD":"SENTINEL_VALUE"}]}})),
-        ("project_create_input", serde_json::json!({"title":"x","scripts":[{"id":"a","name":"a","command":"a","icon":"play","runOnWorktreeCreate":false,"SENTINEL_FIELD":"SENTINEL_VALUE"}]})),
-        ("project_update_input", serde_json::json!({"projectId":"p","projectIcon":{"kind":"emoji","emoji":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}})),
+        (
+            "project_list_input",
+            serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_read_input",
+            serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_delete_input",
+            serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_clone_input",
+            serde_json::json!({"destinationPath":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","options":[{"id":"x","value":true,"SENTINEL_FIELD":"SENTINEL_VALUE"}]}}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","scripts":[{"id":"a","name":"a","command":"a","icon":"play","runOnWorktreeCreate":false,"SENTINEL_FIELD":"SENTINEL_VALUE"}]}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","projectIcon":{"kind":"emoji","emoji":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}}),
+        ),
     ];
     let mut failures = Vec::new();
     for (root, value) in cases {
         let result = decode(root, value.clone());
         match result {
             Ok(_) => failures.push(format!("{root}: serde accepted unknown field")),
-            Err(e) if e.contains("SENTINEL_FIELD") || e.contains("SENTINEL_VALUE") => failures.push(format!("{root}: error exposed sentinel")),
+            Err(e) if e.contains("SENTINEL_FIELD") || e.contains("SENTINEL_VALUE") => {
+                failures.push(format!("{root}: error exposed sentinel"))
+            }
             Err(_) => {}
         }
-        if validator(root).is_valid(&value) { failures.push(format!("{root}: schema accepted unknown field")); }
+        if validator(root).is_valid(&value) {
+            failures.push(format!("{root}: schema accepted unknown field"));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
@@ -623,11 +657,44 @@ fn project_inputs_reject_unknown_fields_without_echoing_them() {
 #[test]
 fn project_closed_enums_do_not_echo_unknown_values() {
     for (root, value) in [
-        ("project_clone_input", serde_json::json!({"destinationPath":"x","protocol":"SENTINEL_VALUE"})),
-        ("project_update_input", serde_json::json!({"projectId":"p","defaultThreadEnvMode":"SENTINEL_VALUE"})),
-        ("project_update_input", serde_json::json!({"projectId":"p","projectIcon":{"kind":"SENTINEL_VALUE"}})),
+        (
+            "project_clone_input",
+            serde_json::json!({"destinationPath":"x","protocol":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","defaultThreadEnvMode":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","projectIcon":{"kind":"SENTINEL_VALUE"}}),
+        ),
     ] {
         let error = decode(root, value).unwrap_err();
-        assert!(!error.contains("SENTINEL_VALUE"), "{root}: error exposed sentinel");
+        assert!(
+            !error.contains("SENTINEL_VALUE"),
+            "{root}: error exposed sentinel"
+        );
+    }
+}
+
+#[test]
+fn project_closed_types_never_echo_bad_values_and_reject_duplicate_keys() {
+    let sentinel = "SENTINEL_VALUE";
+    for error in [
+        serde_json::from_str::<SourceControlCloneProtocol>(&format!("\"{sentinel}\""))
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<ThreadEnvModeKnown>(&format!("\"{sentinel}\""))
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<KnownProjectIcon>(&format!("{{\"kind\":\"{sentinel}\"}}"))
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<ProjectCreateInput>(r#"{"title":"a","title":"b"}"#)
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(!error.contains(sentinel));
     }
 }

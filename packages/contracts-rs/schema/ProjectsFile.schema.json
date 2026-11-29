@@ -1,7 +1,7 @@
 {
   "$defs": {
     "KnownProjectReceiptError": {
-      "description": "Why a recorded call was rejected (v1 `ProjectMutationError` causes).",
+      "description": "Why a recorded call was rejected (v1 `ProjectMutationError` causes).\nTags are snake_case like every GOAT 2 persisted tag; v1 encoded them as ProjectWorkspaceConflictError / ProjectCommandMissingProjectError / ProjectCommandInvariantError (ProjectService.ts:338-350).",
       "oneOf": [
         {
           "description": "Another project already holds this workspace.",
