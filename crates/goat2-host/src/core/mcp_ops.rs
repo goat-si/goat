@@ -391,7 +391,10 @@ impl McpHost for Host {
                             .unwrap_or_else(|| parent.engine.model_selection.model.clone()),
                         ..parent.engine.model_selection.clone()
                     },
-                    runtime_mode: parent.engine.runtime_mode,
+                    runtime_mode: crate::core::commands::start_runtime_mode(
+                        None,
+                        Some(&parent.engine.runtime_mode),
+                    ),
                     cwd: args
                         .cwd
                         .clone()

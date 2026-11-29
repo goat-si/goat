@@ -70,7 +70,7 @@ pub enum LogEvent {
     #[serde(rename = "thread.created")]
     ThreadCreated(ThreadCreated),
     #[serde(rename = "thread.changed")]
-    ThreadChanged(ThreadChanged),
+    ThreadChanged(Box<ThreadChanged>),
     #[serde(rename = "input.accepted")]
     InputAccepted(InputAccepted),
     #[serde(rename = "input.changed")]
@@ -84,7 +84,7 @@ pub enum LogEvent {
     #[serde(rename = "run.accepted")]
     RunAccepted(RunAccepted),
     #[serde(rename = "item.completed")]
-    ItemCompleted(ItemCompleted),
+    ItemCompleted(Box<ItemCompleted>),
     #[serde(rename = "request.opened")]
     RequestOpened(RequestOpened),
     #[serde(rename = "request.resolved")]
@@ -98,7 +98,7 @@ pub enum LogEvent {
     #[serde(rename = "user.notified")]
     UserNotified(UserNotified),
     #[serde(rename = "checkpoint")]
-    Checkpoint(Checkpoint),
+    Checkpoint(Box<Checkpoint>),
 }
 
 impl LogEvent {
@@ -198,6 +198,96 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<String>")]
     pub archived_at: Option<Option<String>>,
+    /// Pin timestamp; null clears it (v1 orchestrationV2.ts:2061).
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub pinned_at: Option<Option<String>>,
+    /// Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub pin_order_key: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ThreadWorkspace>")]
+    pub workspace: Option<Option<crate::ThreadWorkspace>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub snoozed_until: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub snoozed_at: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub settled_at: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub unsettled_at: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::SettledOverride>")]
+    pub settled_override: Option<Option<crate::SettledOverride>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub auto_settle_disabled_at: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ForkedFrom>")]
+    pub forked_from: Option<Option<crate::ForkedFrom>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::TitleSource>")]
+    pub title_source: Option<Option<crate::TitleSource>>,
 }
 
 /// Who put an input in the mailbox.

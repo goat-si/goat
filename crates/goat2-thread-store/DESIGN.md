@@ -12,6 +12,7 @@ v1 rules this crate carries over are listed in `docs/PROVENANCE.md` (section goa
   cards.sqlite                 card index (cache). WAL, synchronous=NORMAL, user_version = 1
   threads/<threadId>/
     goat.jsonl                 header {"v":1,"epoch":uuid}, then one LogLine per line {v, seq, at, type, ...}
+    goat.<first>-<last>.jsonl.zst  sealed history of a compacted log (zstd, lines first..last, no header)
     card.json                  CardFile {"v":1,"card","fold"}, temp file + rename
     blobs/<itemId>-<8hex>.txt  one externalized item field, or a host attachment (put_blob)
     goat.jsonl.torn-<n>        bytes cut by tail repair, kept for inspection
@@ -180,7 +181,10 @@ else stay queued. Host contract for a run the engine could not start (start fail
 start): append `request.opened {kind: resend, requestId: resend:<runId>, runId, summary}` and then
 `run.finished {failed}`, with no per-input declined deliveries, so its inputs wait for resend or drop
 instead of staying queued forever. The store refuses a resend request for the active run when it has
-no inputs left to hold, and a turn-declined delivery once that request is open. A resend request
+no inputs left to hold, and a turn-declined delivery once that request is open. A run with no inputs
+(its only input was cancelled while the engine started) writes no request; the host writes no run for
+it at all. A declined continuation is never resent and keeps its declined deliveries, with no
+request. Pending steers of a run that fails to start join the same hold. A resend request
 must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
 repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
 request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
@@ -206,6 +210,38 @@ active run -> running; queued inputs -> queued; last run failed -> failed; else 
 Every thread read returns cursor (epoch, head). Subscriptions register their channel under the same
 lock as appends, so nothing falls between replay and live. A full channel (1024) drops the subscriber;
 the client resubscribes with its last cursor.
+
+## Compaction (PRD perf finding 9)
+
+`goat.jsonl` only grows, so a long thread is compacted. Once the hot file holds more than
+`StoreOptions::compact_bytes` (64 MiB) of lines, the next checkpoint the store writes after `run.finished`
+is a cut: no run is active and the checkpoint carries the whole fold.
+
+1. Without the thread lock (the hot file only grows past the cut), the lines before the cut are
+   compressed into `goat.<first>-<last>.jsonl.zst.partial`, synced, renamed to
+   `goat.<first>-<last>.jsonl.zst`, and the directory synced. A failure before the rename changes
+   nothing; a failed directory sync after it poisons the thread until a reopen reconciles it. A
+   compaction starts only on a clean layout, and a delete of the thread waits until it ends.
+2. Under the thread lock, `goat.jsonl` is rewritten as its header + the checkpoint + everything after it
+   (`goat.jsonl.partial`, synced, renamed, directory synced); the writer is reopened and the offset
+   hints dropped. A failed swap poisons the thread like a failed sync.
+3. Segments and the hot file tile the seqs exactly: the first segment starts at 1, each starts right
+   after the previous one, and the last ends right before the hot file's first line. Anything else is
+   CorruptLog (fail closed, no file is deleted). The epoch and every seq stay the same, so cursors
+   stay valid.
+4. Recovery, when a thread's log is first opened (first touch, dirty-row recovery, rebuild): leftover
+   `.partial` files are removed; a last segment that starts where the hot file starts means step 2 did
+   not happen, and the swap is redone at seq `last + 1`, which must be a complete checkpoint.
+5. A compacted log starts with that checkpoint instead of `thread.created`: a full replay (rebuild
+   without card.json) starts from it, and a cached card older than the cut continues from it.
+6. Reads: replay (`read` with a cursor) never decompresses; a cursor older than the hot file's first
+   line gets reset `too_far_behind` with a snapshot. `read_page` pages back into the segments, newest
+   first, decompressing one segment at a time and keeping the 1 MiB page budget; `read_raw` counts
+   lines across segments and the hot file. Segments are read after the thread lock is released (they
+   never change once written), and only the lines that end up on a page are decoded. Startup never
+   touches segments; an append writes one only when it compacts.
+7. Older builds that do not know segments would see a log that starts at a checkpoint and report it
+   corrupt on rebuild: covered by the no-downgrade rule.
 
 ## Blobs
 

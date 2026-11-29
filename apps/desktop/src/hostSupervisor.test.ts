@@ -261,7 +261,7 @@ test("restart() replaces the host and its whole group, and is not a crash", asyn
   await h.supervisor.stop();
 });
 
-+test("start() during restart() waits for the old group and starts exactly one new host", async () => {
+test("start() during restart() waits for the old group and starts exactly one new host", async () => {
   // The agent ignores SIGTERM, so ending the old group takes the full grace period.
   const h = await harness("grandchild,ignore-term", { stopGraceMs: 600 });
   h.supervisor.start();
@@ -285,7 +285,7 @@ test("restart() replaces the host and its whole group, and is not a crash", asyn
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
 });
 
-+test("restart() holds the replacement while the old group survives SIGKILL, then starts exactly one", async () => {
+test("restart() holds the replacement while the old group survives SIGKILL, then starts exactly one", async () => {
   const h = await harness("grandchild,ignore-term", { killGroup: survivesFirstKill(), stuckRetryMs: 150 });
   h.supervisor.start();
   await h.reached("ready");
@@ -326,7 +326,7 @@ test("crash recovery holds the restart while the crashed group survives SIGKILL"
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
 });
 
-+test("stop() returns when the host itself survives SIGKILL and never reports its exit", async () => {
+test("stop() returns when the host itself survives SIGKILL and never reports its exit", async () => {
   const h = await harness("grandchild,ignore-term", { killGroup: survivesFirstKill() });
   h.supervisor.start();
   await h.reached("ready");
@@ -357,7 +357,7 @@ test("stop() while an old group is stuck returns without waiting out the retry i
   process.kill(-oldHost, "SIGKILL");
 });
 
-+test("restart() during a stuck crash cleanup keeps showing the stuck state", async () => {
+test("restart() during a stuck crash cleanup keeps showing the stuck state", async () => {
   const h = await harness("grandchild,crash-first-after-ready", { killGroup: survivesFirstKill(), stuckRetryMs: 400 });
   h.supervisor.start();
   await h.reached("stuck");

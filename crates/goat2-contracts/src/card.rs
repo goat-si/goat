@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMMARY_MAX_CHARS};
 use crate::log::Fold;
 use crate::model::{ModelSelection, RuntimeMode};
@@ -142,6 +142,72 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Workspace mode (v1 environment.ts:65 @ 916b5ccc1b2).
+    pub enum ThreadEnvMode => ThreadEnvModeKnown {
+        Local => "local",
+        Worktree => "worktree",
+    }
+}
+crate::open_enum! {
+    /// State of workspace preparation.
+    pub enum WorktreePreparation => WorktreePreparationKnown {
+        Ready => "ready",
+        Preparing => "preparing",
+        Failed => "failed",
+    }
+}
+crate::open_enum! {
+    /// Explicit settlement override.
+    pub enum SettledOverride => SettledOverrideKnown {
+        Settled => "settled",
+        Active => "active",
+    }
+}
+crate::open_enum! {
+    /// Origin of the title; v1 titleRenamed true maps to person.
+    pub enum TitleSource => TitleSourceKnown {
+        Auto => "auto",
+        Person => "person",
+        Agent => "agent",
+    }
+}
+
+/// Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadWorkspace {
+    pub mode: ThreadEnvMode,
+    pub root: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub worktree_path: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub base_ref: Option<String>,
+    pub managed: bool,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<WorktreePreparation>")]
+    pub preparation: Option<WorktreePreparation>,
+}
+
+/// Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkedFrom {
+    pub thread_id: ThreadId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub seq: u64,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<RunId>")]
+    pub run_id: Option<RunId>,
+}
+
 /// One row per thread. Every text field is bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +232,43 @@ pub struct ThreadCard {
     /// v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.
     /// Archived cards stay in the index.
     pub archived_at: Option<String>,
+    /// v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed
+    /// {pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_at: Option<String>,
+    /// v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section
+    /// (drag order); omitted when unset. Cleared on unpin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_order_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub workspace: Option<ThreadWorkspace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub snoozed_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub snoozed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub settled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub unsettled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub settled_override: Option<SettledOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub auto_settle_disabled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub forked_from: Option<ForkedFrom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title_source: Option<TitleSource>,
     /// RFC 3339 UTC timestamp.
     pub updated_at: String,
     /// Generation of this thread's `goat.jsonl`.

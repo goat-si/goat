@@ -147,3 +147,64 @@ pub struct ThreadTokenUsageSnapshot {
     #[ts(optional)]
     pub cost: Option<TokenUsageCost>,
 }
+
+crate::open_enum! {
+    /// v1 `ServerProviderUsageWindow.kind`.
+    pub enum UsageWindowKind {
+    Session => "session",
+    Weekly => "weekly",
+    Monthly => "monthly",
+    Other => "other",
+    }
+}
+
+/// v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. "Weekly".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUsageWindow {
+    /// Stable per provider, so a sparse update merges with a full probe.
+    pub id: String,
+    pub kind: UsageWindowKind,
+    pub label: String,
+    /// When present, this limit applies only to these provider model ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_ids: Option<Vec<String>>,
+    /// 0 to 100.
+    #[serde(with = "crate::serde_util::percent")]
+    #[ts(as = "f64")]
+    #[schemars(with = "f64", range(min = 0.0, max = 100.0))]
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resets_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(as = "Option<u64>", optional)]
+    #[schemars(with = "Option<u64>")]
+    pub window_duration_mins: Option<u64>,
+    /// The engine's own verdict; `false` wins over a full percentage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exhausted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub observed_at: Option<String>,
+}
+
+/// The latest rate limits the host saw for one provider instance (and account), from engine
+/// events only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the
+/// composer usage ring; nothing is fetched when a menu opens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUsageSnapshot {
+    pub provider_instance_id: crate::ids::ProviderInstanceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_id: Option<String>,
+    pub checked_at: String,
+    pub windows: Vec<ProviderUsageWindow>,
+}

@@ -1,0 +1,9 @@
+{
+  "scripts": [
+    {
+      "name": "A",
+      "command": "a",
+      "icon": null
+    }
+  ]
+}

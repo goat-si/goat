@@ -2,7 +2,7 @@
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
-import type { ComponentType, HTMLAttributes, SVGProps } from "react";
+import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
 
 /** The [data-v1] boundary a lifted v1 surface renders inside (v1 CSS is scoped to it). */
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
@@ -12,6 +12,22 @@ export declare const V1Fixture: ComponentType;
 export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 /** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
 export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
+/** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
+export declare const ThreadTitlebarControls: ComponentType<{
+  readonly sidebarOpen: boolean;
+  readonly onToggleSidebar: () => void;
+  readonly onOpenGoat: () => void;
+  /** Open sidebar: the row's width (to the sidebar's right edge) and the bell + needs-you count at its end. */
+  readonly width?: number | undefined;
+  readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+}>;
+/** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
+ * row). Render `probe` (invisible) inside a V1Boundary. */
+export declare function useThreadSidebarWidth(input: {
+  readonly insetLeft: number;
+  readonly railWidth: number;
+  readonly bellCount: number;
+}): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode };
 
 /** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
  * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */
@@ -92,25 +108,24 @@ export declare const BotModelSettings: ComponentType<{
   error?: string | null;
 }>;
 
-/** One message row of the v1 timeline, drawn by GOAT 2 until v1 MessagesTimeline is lifted (wp7). */
-export interface V1TimelineMessage {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly text: string;
-  readonly streaming: boolean;
-  readonly createdAt: string;
-}
 /**
- * A GOAT 2 thread drawn with v1's timeline (lane F, wp6): the thread's log lines and streaming text become v1 rows;
- * work log, working and fold rows are v1's components, message rows come back through renderMessage.
+ * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
+ * projected turn items; every row, markdown included, is v1's.
  */
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
-  renderMessage: (message: V1TimelineMessage) => import("react").ReactNode;
   onOpenThread: (threadId: string) => void;
+  /** Rows after the last entry (GOAT 2's outbox). */
+  footer?: import("react").ReactNode;
+  /** Older log pages (v1 TimelineHistoryControl). */
+  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
+  cwd?: string | undefined;
+  awaitingUser?: "approval" | "input" | null;
+  /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
+  pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

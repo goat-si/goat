@@ -1,0 +1,131 @@
+{
+  "$defs": {
+    "AgentCursorOwner": {
+      "description": "v1 `AgentCursorOwner`: who owns the cursor and which update this is.",
+      "properties": {
+        "environmentId": {
+          "description": "The machine (v1 `EnvironmentId`).",
+          "type": "string"
+        },
+        "generation": {
+          "description": "Bumped when the owner changes; a lower generation is stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "sequence": {
+          "description": "Bumped on every update within a generation; a lower sequence is stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetId": {
+          "description": "The tab or app window the cursor is drawn over.",
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "environmentId",
+        "runId",
+        "turnId",
+        "targetId",
+        "generation",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "AgentCursorPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "moving",
+            "acting",
+            "thinking",
+            "resting",
+            "yielded",
+            "hidden"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AgentCursorPoint": {
+      "description": "v1 `ComputerUseOverlayPoint`: the cursor's place as a fraction (0 to 1) of the target's\nwidth and height. Each surface (browser panel, phone letterbox, recording, native overlay) maps\nit onto its own size, so all of them draw the same point.",
+      "properties": {
+        "fx": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fy": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "fx",
+        "fy"
+      ],
+      "type": "object"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "v1 `AgentCursorSnapshot` plus the GOAT 2 point, label and needs-you flag.",
+  "properties": {
+    "identity": {
+      "$ref": "#/$defs/AgentCursorOwner"
+    },
+    "label": {
+      "description": "Short text beside the cursor (the bot or agent name).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "needsYou": {
+      "description": "The agent is waiting on a person; drawn in the needs-you colour.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "phase": {
+      "$ref": "#/$defs/AgentCursorPhase"
+    },
+    "point": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentCursorPoint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Absent while hidden or yielded, or before the first action."
+    }
+  },
+  "required": [
+    "identity",
+    "phase"
+  ],
+  "title": "AgentCursorSnapshot",
+  "type": "object"
+}

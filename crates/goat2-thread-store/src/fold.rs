@@ -34,6 +34,17 @@ pub fn initial(
         children: ChildCounts::default(),
         follow_up_mode: created.follow_up_mode.clone(),
         archived_at: None,
+        pinned_at: None,
+        pin_order_key: None,
+        workspace: None,
+        snoozed_until: None,
+        snoozed_at: None,
+        settled_at: None,
+        unsettled_at: None,
+        settled_override: None,
+        auto_settle_disabled_at: None,
+        forked_from: None,
+        title_source: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
         applied_seq: seq,
@@ -121,6 +132,39 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(archived_at) = &e.archived_at {
                 card.archived_at = archived_at.clone();
             }
+            if let Some(value) = &e.pinned_at {
+                card.pinned_at = value.clone();
+            }
+            if let Some(value) = &e.pin_order_key {
+                card.pin_order_key = value.clone();
+            }
+            if let Some(value) = &e.workspace {
+                card.workspace = value.clone();
+            }
+            if let Some(value) = &e.snoozed_until {
+                card.snoozed_until = value.clone();
+            }
+            if let Some(value) = &e.snoozed_at {
+                card.snoozed_at = value.clone();
+            }
+            if let Some(value) = &e.settled_at {
+                card.settled_at = value.clone();
+            }
+            if let Some(value) = &e.unsettled_at {
+                card.unsettled_at = value.clone();
+            }
+            if let Some(value) = &e.settled_override {
+                card.settled_override = value.clone();
+            }
+            if let Some(value) = &e.auto_settle_disabled_at {
+                card.auto_settle_disabled_at = value.clone();
+            }
+            if let Some(value) = &e.forked_from {
+                card.forked_from = value.clone();
+            }
+            if let Some(value) = &e.title_source {
+                card.title_source = value.clone();
+            }
         }
         LogEvent::InputAccepted(e) => {
             fold.counters.inputs += 1;
@@ -183,7 +227,8 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             DeliveryOutcome::Declined => {
                 fold.active_run_input_ids.retain(|id| id != &e.input_id);
                 // Declined in its send window: back to the FRONT of the queue with its original
-                // mode, where it was before input.steering took it out.
+                // mode (the agreed contract: it was the input being delivered, so it goes next). Its
+                // old queue position is not kept; with [a, b] and b steered, a declined b gives [b, a].
                 let pending = if e.delivered_as == DeliveredAs::Steer {
                     take_pending_steer(fold, &e.input_id)
                 } else {

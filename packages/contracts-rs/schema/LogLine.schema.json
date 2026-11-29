@@ -179,6 +179,73 @@
       ],
       "type": "object"
     },
+    "CheckpointFileSummary": {
+      "description": "v1 `OrchestrationV2CheckpointFileSummary`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "CheckpointFileTotals": {
+      "description": "v1 `OrchestrationV2CheckpointFileTotals`: sent only when `files` is a prefix of the full list.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "CheckpointId": {
+      "description": "A turn checkpoint (v1 `CheckpointId`).",
+      "type": "string"
+    },
+    "CheckpointScopeId": {
+      "description": "The scope a checkpoint chain belongs to (v1 `CheckpointScopeId`).",
+      "type": "string"
+    },
     "ChildCounts": {
       "description": "Child counts for a parent card.",
       "properties": {
@@ -556,6 +623,42 @@
       ],
       "type": "object"
     },
+    "FileSearchResult": {
+      "description": "v1 `OrchestrationV2FileSearchResult` (Part 3).",
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "fileName"
+      ],
+      "type": "object"
+    },
     "Fold": {
       "description": "Fold state beyond the card: what a reader (or the store after a crash) needs to continue\nfolding from a checkpoint without reading earlier lines.\n\nFold rules (lane A store): `input.accepted` queues; `input.delivered` accepted leaves the\nqueue, declined stays queued and leaves `activeRunInputIds`, unknown moves into the active\nrun's hold. At `run.finished`, run inputs still queued are delivered if\n`activeRunReachedEngine`, held if the outcome is `unknown`, else stay queued; an `unknown`\noutcome opens request `resend:<runId>` (kind `resend`) holding them.\n\nSteers: `input.delivered {as: steer, outcome: accepted}` moves the input from\n`queuedInputs` to `steeredInputs`. A later `{as: steer, outcome: declined}` for an input in\n`steeredInputs` (the engine dropped an accepted steer, `EngineEvent::SteerUpdated` Cancelled)\nmoves it back to the END of `queuedInputs` with mode `followup`, same inputId, text, source\nand attachments (v1 re-dispatches through the normal queue). A declined steer still queued is\nunchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as\nthe turn ends still requeues.\n\nSteer send boundary: `input.steering` (the input must be queued and `runId` the active run)\nmoves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,\n`input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`\nputs it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,\n`unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the\nstore's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,\nopening that request if needed: a host that dies between `input.steering` and the engine's\nanswer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending\nthe card status follows the usual precedence (`running` unless a request is open); the input\nis in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as\nsending.",
       "properties": {
@@ -692,6 +795,36 @@
           "type": "string"
         }
       ]
+    },
+    "ForkedFrom": {
+      "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
+      "properties": {
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "runId"
+      ],
+      "type": "object"
     },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
@@ -1616,6 +1749,20 @@
         }
       ]
     },
+    "SettledOverride": {
+      "anyOf": [
+        {
+          "enum": [
+            "settled",
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SubagentOrigin": {
       "anyOf": [
         {
@@ -1642,6 +1789,12 @@
         },
         "archivedAt": {
           "description": "v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.\nArchived cards stay in the index.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoSettleDisabledAt": {
           "type": [
             "string",
             "null"
@@ -1698,6 +1851,16 @@
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"
         },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -1735,6 +1898,20 @@
             }
           ]
         },
+        "pinOrderKey": {
+          "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinnedAt": {
+          "description": "v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed\n{pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "projectId": {
           "anyOf": [
             {
@@ -1746,6 +1923,34 @@
           ],
           "description": "Card index column for lookups by project."
         },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/ThreadStatus"
         },
@@ -1753,13 +1958,39 @@
           "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
           "type": "string"
         },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unread": {
           "description": "Derived by the host when it serves a card: the thread's last item not from the person is\nnewer than the `lastReadSeq` that `mark_read` keeps in `~/.goat2/ui-state.json`. Read state\nis UI state, not thread history (PRD model.md, storage.md): the store never sets it, so it\nis never written to `card.json` or `goat.jsonl` and is not part of the frozen format.\nOmitted when false.",
           "type": "boolean"
         },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "updatedAt": {
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1788,10 +2019,26 @@
             "null"
           ]
         },
+        "autoSettleDisabledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "followUpMode": {
           "anyOf": [
             {
               "$ref": "#/$defs/FollowUpMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
             },
             {
               "type": "null"
@@ -1808,6 +2055,20 @@
             }
           ]
         },
+        "pinOrderKey": {
+          "description": "Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinnedAt": {
+          "description": "Pin timestamp; null clears it (v1 orchestrationV2.ts:2061).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "runtimeMode": {
           "anyOf": [
             {
@@ -1818,10 +2079,64 @@
             }
           ]
         },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -1900,6 +2215,20 @@
         "seq"
       ],
       "type": "object"
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -2092,6 +2421,73 @@
         "usedTokens"
       ],
       "type": "object"
+    },
+    "ThreadWorkspace": {
+      "description": "Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreePreparation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "preparation"
+      ],
+      "type": "object"
+    },
+    "TitleSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "person",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "TokenUsageCost": {
       "properties": {
@@ -2494,6 +2890,107 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Part 3: a file search by the engine (v1 `file_search`).",
+          "properties": {
+            "pattern": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "results": {
+              "items": {
+                "$ref": "#/$defs/FileSearchResult"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "file_search",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Part 3: a turn checkpoint and the files it changed (v1 `checkpoint`).",
+          "properties": {
+            "checkpointId": {
+              "$ref": "#/$defs/CheckpointId"
+            },
+            "files": {
+              "items": {
+                "$ref": "#/$defs/CheckpointFileSummary"
+              },
+              "type": "array"
+            },
+            "filesTotal": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CheckpointFileTotals"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scopeId": {
+              "$ref": "#/$defs/CheckpointScopeId"
+            },
+            "type": {
+              "const": "checkpoint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "checkpointId",
+            "scopeId",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Part 3: this thread started another thread (v1 `thread_created`).",
+          "properties": {
+            "targetModel": {
+              "type": "string"
+            },
+            "targetProviderInstanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "targetRunId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RunId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "targetThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "type": {
+              "const": "thread_created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targetThreadId",
+            "targetProviderInstanceId",
+            "targetModel"
           ],
           "type": "object"
         },
@@ -2947,6 +3444,21 @@
         }
       },
       "type": "object"
+    },
+    "WorktreePreparation": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "preparing",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

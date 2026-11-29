@@ -1,0 +1,311 @@
+{
+  "$defs": {
+    "BrowserEngine": {
+      "anyOf": [
+        {
+          "enum": [
+            "aside",
+            "ego",
+            "builtin"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "EngineAttempt": {
+      "description": "GOAT 2: one engine tried while choosing, with why it was not used.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "EngineChoice": {
+      "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
+      "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/EngineAttempt"
+          },
+          "type": "array"
+        },
+        "device": {
+          "description": "The machine the engine runs on.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/BrowserEngine"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "engine",
+        "reason",
+        "attempts"
+      ],
+      "type": "object"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "ScreenRunError": {
+      "description": "v1 `ScreenRunError` (subset). `nextStep` tells the agent what to do next; a surface that is\nnot ready answers with it instead of being hidden (PRD `part3/engines.md`).",
+      "properties": {
+        "callId": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cellId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "$ref": "#/$defs/ScreenRunErrorCode"
+        },
+        "effectStarted": {
+          "description": "Some input of this call may have reached the target.",
+          "type": "boolean"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextStep": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "effectStarted",
+        "nextStep"
+      ],
+      "type": "object"
+    },
+    "ScreenRunErrorCode": {
+      "anyOf": [
+        {
+          "enum": [
+            "invalid_argument",
+            "unsupported",
+            "unavailable",
+            "target_missing",
+            "target_ambiguous",
+            "stale_reference",
+            "permission_denied",
+            "user_interacting",
+            "screen_locked",
+            "blocked_url",
+            "browser_surface_required",
+            "stopped_by_person",
+            "user_intervened",
+            "stopped",
+            "deadline",
+            "resource_exhausted",
+            "runtime_unavailable",
+            "downstream_failure",
+            "unknown_outcome",
+            "source_limit",
+            "wall_limit",
+            "call_limit",
+            "pending_limit",
+            "output_limit",
+            "text_limit",
+            "tree_limit",
+            "image_limit",
+            "live_children_limit",
+            "stale_run",
+            "stale_target",
+            "paused",
+            "private",
+            "cleanup_failed",
+            "context_reset",
+            "not_run"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenRunStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "stopped",
+            "deadline",
+            "resource_exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenSurfaceAvailability": {
+      "description": "v1 `ScreenSurfaceAvailability`.",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ScreenSurfaceKind"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenSurfaceUnavailableReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "available"
+      ],
+      "type": "object"
+    },
+    "ScreenSurfaceKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "app",
+            "tab"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenSurfaceUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "no_lease",
+            "paused",
+            "private",
+            "helper_unavailable",
+            "no_host"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "v1 `ScreenRunResult` (subset) plus the GOAT 2 engine choice.",
+  "properties": {
+    "availability": {
+      "items": {
+        "$ref": "#/$defs/ScreenSurfaceAvailability"
+      },
+      "type": "array"
+    },
+    "cellId": {
+      "type": "string"
+    },
+    "console": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "contractVersion": {
+      "description": "The cell API version (v1 `SCREEN_TARGET_CONTRACT_VERSION`), so a stale copy is noticed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "engine": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EngineChoice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Set when the cell used a browser tab."
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScreenRunError"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "runId": {
+      "$ref": "#/$defs/RunId"
+    },
+    "status": {
+      "$ref": "#/$defs/ScreenRunStatus"
+    },
+    "turnId": {
+      "type": "string"
+    },
+    "value": {
+      "description": "The cell's return value. Absent when the cell returned nothing; an explicit `null` stays."
+    }
+  },
+  "required": [
+    "runId",
+    "turnId",
+    "cellId",
+    "status",
+    "console",
+    "availability"
+  ],
+  "title": "ScreenRunResult",
+  "type": "object"
+}

@@ -29,6 +29,12 @@ pub struct DedupeEntry {
     pub reply: CommandReply,
 }
 
+/// A command running without the command lock: its arguments and, once it answered, its reply.
+pub(crate) struct InFlight {
+    args: Value,
+    reply: tokio::sync::watch::Receiver<Option<CommandReply>>,
+}
+
 const DEDUPE_KEEP: usize = 4096;
 
 fn refusal(r: Refusal) -> crate::api::CommandError {
@@ -99,6 +105,22 @@ pub(crate) fn create_thread(
 
 /// v1 `DEFAULT_RUNTIME_MODE` (`packages/contracts/src/providerPolicy.ts:32`).
 pub(crate) const DEFAULT_RUNTIME_MODE: RuntimeMode = RuntimeMode::FullAccess;
+
+/// The runtime mode a new thread starts with (owner decision 2026-11-29, docs/DECISIONS.md):
+/// the mode the start names, else the parent's when there is one (a child never starts above a
+/// parent a person lowered), else full-access. A parent mode this build does not know counts as
+/// approval-required, never as more.
+pub(crate) fn start_runtime_mode(
+    chosen: Option<RuntimeMode>,
+    parent: Option<&RuntimeMode>,
+) -> RuntimeMode {
+    match (chosen, parent) {
+        (Some(mode), _) => mode,
+        (None, Some(RuntimeMode::Unknown(_))) => RuntimeMode::ApprovalRequired,
+        (None, Some(parent)) => parent.clone(),
+        (None, None) => DEFAULT_RUNTIME_MODE,
+    }
+}
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
@@ -182,7 +204,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             "clientRequestId is empty",
         ));
     }
-    let _guard = host.inner.command_lock.lock().await;
+    let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
     if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
@@ -196,19 +218,111 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    let reply = execute(host, frame).await;
-    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    if dedupe.len() >= DEDUPE_KEEP {
-        dedupe.clear();
+    // The same key still running without the lock: its reply, once it has one (it is recorded
+    // before the lock was let go, so a repeat never runs the command again).
+    let running = host
+        .inner
+        .in_flight
+        .lock()
+        .expect("in flight")
+        .get(&key)
+        .map(|f| (f.args.clone(), f.reply.clone()));
+    if let Some((running_args, mut reply)) = running {
+        if running_args != args {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ));
+        }
+        drop(guard);
+        let reply = match reply.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::Internal,
+                "the command did not answer",
+            )),
+        };
+        return reply.map(|mut v| {
+            v.deduped = Some(true);
+            v
+        });
     }
-    dedupe.insert(
-        key,
-        DedupeEntry {
-            args: Some(args),
-            reply: reply.clone(),
-        },
+    // A registry search or install can take minutes (index fetch, npm, a download): it runs
+    // without the lock, so other commands are not held behind it.
+    let unlocked = matches!(
+        frame,
+        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
     );
+    let (guard, answered) = if unlocked {
+        let (answered, reply) = tokio::sync::watch::channel(None);
+        host.inner.in_flight.lock().expect("in flight").insert(
+            key.clone(),
+            InFlight {
+                args: args.clone(),
+                reply,
+            },
+        );
+        drop(guard);
+        (None, Some(answered))
+    } else {
+        (Some(guard), None)
+    };
+    // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
+    let mut finish = FinishInFlight {
+        host,
+        key: &key,
+        answered,
+    };
+    let reply = execute(host, frame).await;
+    let _guard = match guard {
+        Some(guard) => guard,
+        None => host.inner.command_lock.lock().await,
+    };
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        if dedupe.len() >= DEDUPE_KEEP {
+            dedupe.clear();
+        }
+        dedupe.insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args),
+                reply: reply.clone(),
+            },
+        );
+    }
+    finish.answer(reply.clone());
     reply
+}
+
+/// Ends an in-flight entry: with the reply, or (dropped unanswered) with an error for waiters.
+struct FinishInFlight<'a> {
+    host: &'a Host,
+    key: &'a str,
+    answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+}
+
+impl FinishInFlight<'_> {
+    fn answer(&mut self, reply: CommandReply) {
+        if let Some(answered) = self.answered.take() {
+            self.host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .remove(self.key);
+            let _ = answered.send(Some(reply));
+        }
+    }
+}
+
+impl Drop for FinishInFlight<'_> {
+    fn drop(&mut self) {
+        self.answer(Err(command_error(
+            Reason::Internal,
+            "the command stopped before it answered",
+        )));
+    }
 }
 
 async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> CommandReply {
@@ -272,6 +386,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             let cwd = cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
             let title = title.unwrap_or_else(|| first_line_title(text.as_deref().unwrap_or("")));
             let mut reservation = None;
+            let mut parent_mode = None;
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let parent_card = store
@@ -283,6 +398,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                             "a worker cannot have children (depth 1)",
                         ));
                     }
+                    parent_mode = Some(parent_card.engine.runtime_mode.clone());
                     reservation = host.reserve_child(&parent);
                     if reservation.is_none() {
                         return Err(command_error(
@@ -316,7 +432,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                     parent: parent_ref.clone(),
                     engine: engine_config(
                         &model_selection,
-                        runtime_mode.unwrap_or(DEFAULT_RUNTIME_MODE),
+                        start_runtime_mode(runtime_mode, parent_mode.as_ref()),
                         cwd,
                     ),
                 },
@@ -396,6 +512,64 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..thread_value(&thread_id)
             })
         }
+        Command::PinThread {
+            thread_id,
+            order_key,
+            ..
+        } => {
+            let card = host
+                .inner
+                .store
+                .card(&thread_id)
+                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+            if card.pinned_at.is_some() {
+                Ok(thread_value(&thread_id))
+            } else {
+                change(
+                    host,
+                    &thread_id,
+                    ThreadChanged {
+                        pinned_at: Some(Some(crate::util::now_rfc3339())),
+                        pin_order_key: order_key.map(Some),
+                        ..Default::default()
+                    },
+                )
+            }
+        }
+        Command::UnpinThread { thread_id, .. } => {
+            let card = host
+                .inner
+                .store
+                .card(&thread_id)
+                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+            // v1 Orchestrator.ts:3142-3148 clears both; a key set by a reorder while unpinned is
+            // cleared too, so only a thread with neither is a no-op.
+            if card.pinned_at.is_none() && card.pin_order_key.is_none() {
+                Ok(thread_value(&thread_id))
+            } else {
+                change(
+                    host,
+                    &thread_id,
+                    ThreadChanged {
+                        pinned_at: Some(None),
+                        pin_order_key: Some(None),
+                        ..Default::default()
+                    },
+                )
+            }
+        }
+        Command::ReorderPinnedThread {
+            thread_id,
+            order_key,
+            ..
+        } => change(
+            host,
+            &thread_id,
+            ThreadChanged {
+                pin_order_key: Some(Some(order_key)),
+                ..Default::default()
+            },
+        ),
         Command::ArchiveThread {
             thread_id,
             archived,
@@ -633,10 +807,35 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..Default::default()
             })
         }
-        Command::AcceptAcpRegistryUrlAuth { .. }
-        | Command::SearchAcpRegistry { .. }
-        | Command::PrepareAcpRegistryAgent { .. }
-        | Command::UpdateBot { .. }
+        Command::SearchAcpRegistry { query, limit, .. } => {
+            let found = acp_registry(host)?
+                .search(query, limit)
+                .await
+                .map_err(registry_refusal)?;
+            Ok(CommandValue {
+                registry_search: Some(found),
+                ..Default::default()
+            })
+        }
+        Command::PrepareAcpRegistryAgent { agent_id, .. } => {
+            let prepared = acp_registry(host)?
+                .prepare(agent_id)
+                .await
+                .map_err(registry_refusal)?;
+            Ok(CommandValue {
+                registry_prepare: Some(prepared),
+                ..Default::default()
+            })
+        }
+        Command::AcceptAcpRegistryUrlAuth {
+            instance_id,
+            elicitation_id,
+            ..
+        } => Ok(CommandValue {
+            accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
+            ..Default::default()
+        }),
+        Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
@@ -659,6 +858,77 @@ fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::C
     }
 }
 
+// ---------------------------------------------------------------- ACP registry
+
+#[allow(clippy::result_large_err)]
+fn acp_registry(
+    host: &Host,
+) -> Result<&crate::engine::acp::RegistrySource, crate::api::CommandError> {
+    host.inner.acp_registry.get().ok_or_else(|| {
+        command_error(
+            Reason::NotAvailable,
+            "this command is not available in this host build yet",
+        )
+    })
+}
+
+/// v1 `AcpRegistryOperationError` (its message is the catalog's detail) as a command refusal.
+fn registry_refusal(refusal: crate::engine::acp::RegistryRefusal) -> crate::api::CommandError {
+    use crate::engine::acp::RegistryRefusal as R;
+    use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason as Why;
+    match refusal {
+        R::Invalid(m) => command_error(Reason::InvalidRequest, m),
+        R::Failed(e) => command_error(
+            match e.reason {
+                Why::AgentNotFound => Reason::ProviderNotFound,
+                Why::RegistryUnavailable => Reason::NotAvailable,
+                _ => Reason::DriverUnavailable,
+            },
+            e.detail,
+        ),
+    }
+}
+
+/// v1 `server.acceptAcpRegistryUrlAuth`: true when the person's consent reached the agent. A
+/// registry probe's sign-in waits in the coordinator (v1 `acceptUrlAuthentication`); a session's
+/// is the thread's open `signin` request, whose id the provider row shows as its elicitation id,
+/// and is accepted as that request. Anything else (answered, expired, another instance) is false.
+async fn accept_url_auth(
+    host: &Host,
+    instance_id: &ProviderInstanceId,
+    elicitation_id: &str,
+) -> bool {
+    if host
+        .inner
+        .acp_registry
+        .get()
+        .is_some_and(|r| r.accept_url_auth(instance_id.as_str(), elicitation_id))
+    {
+        return true;
+    }
+    let link = host.signin_links().into_iter().find(|link| {
+        link.request_id.as_str() == elicitation_id
+            && host
+                .inner
+                .store
+                .card(&link.thread_id)
+                .is_some_and(|c| &c.engine.provider_instance_id == instance_id)
+    });
+    let Some(link) = link else {
+        return false;
+    };
+    let resolution = Resolution {
+        request_id: link.request_id,
+        outcome: goat2_contracts::RequestOutcome::Accept,
+        option_id: None,
+        text: None,
+        answers: None,
+    };
+    ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
+        .await
+        .is_ok()
+}
+
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
 // workspace (agent-client-protocol enables it); the reply type is the contract's, kept as is.
 #[allow(clippy::result_large_err)]
@@ -666,7 +936,7 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     if host.inner.store.card(thread_id).is_none() {
         return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     }
-    host.append(thread_id, vec![LogEvent::ThreadChanged(changed)])
+    host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),

@@ -1,0 +1,36 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "type": "file_search",
+    "pattern": "*.rs",
+    "results": [
+      {
+        "fileName": "src/lib.rs",
+        "line": 3,
+        "column": 1,
+        "preview": "pub mod x;"
+      },
+      {
+        "fileName": "src/main.rs"
+      }
+    ]
+  }
+}

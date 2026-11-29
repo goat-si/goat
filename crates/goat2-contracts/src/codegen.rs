@@ -28,7 +28,8 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 19] = [
+pub const ROOTS: [&str; 32] = [
+    "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
     "ChannelAttentionEvent",
@@ -37,13 +38,25 @@ pub const ROOTS: [&str; 19] = [
     "DecisionEscalateInput",
     "DecisionItem",
     "DecisionRequestInput",
+    "DiffScope",
+    "EngineDiagnosis",
     "Fold",
+    "GoatProjectFile",
     "HostFrame",
     "LogEvent",
     "LogHeader",
     "LogLine",
+    "ProjectsFile",
     "ProviderCapabilities",
     "ProviderProbeResult",
+    "ProviderUsageSnapshot",
+    "PullRequestDetailTab",
+    "PullRequestSummary",
+    "RightPanelKind",
+    "ScreenRunResult",
+    "SecretRequest",
+    "SecretRequestAnswerInput",
+    "SecretRequestFailureReason",
     "ServerProviderEntry",
     "ThreadCard",
     "TurnItem",
@@ -124,6 +137,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ServerProviderEntry>(&cfg)?;
         export::<ClientFrame>(&cfg)?;
         export::<Fold>(&cfg)?;
+        export::<GoatProjectFile>(&cfg)?;
+        export::<ProjectsFile>(&cfg)?;
         export::<HostFrame>(&cfg)?;
         export::<LogEvent>(&cfg)?;
         export::<LogHeader>(&cfg)?;
@@ -132,6 +147,17 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadCard>(&cfg)?;
         export::<TurnItem>(&cfg)?;
         export::<TurnItemBody>(&cfg)?;
+        export::<AgentCursorSnapshot>(&cfg)?;
+        export::<DiffScope>(&cfg)?;
+        export::<EngineDiagnosis>(&cfg)?;
+        export::<ProviderUsageSnapshot>(&cfg)?;
+        export::<PullRequestDetailTab>(&cfg)?;
+        export::<PullRequestSummary>(&cfg)?;
+        export::<RightPanelKind>(&cfg)?;
+        export::<ScreenRunResult>(&cfg)?;
+        export::<SecretRequest>(&cfg)?;
+        export::<SecretRequestAnswerInput>(&cfg)?;
+        export::<SecretRequestFailureReason>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -265,6 +291,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ServerProviderEntry>(&mut files, "ServerProviderEntry");
     schema_file::<ClientFrame>(&mut files, "ClientFrame");
     schema_file::<Fold>(&mut files, "Fold");
+    schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
+    schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<LogEvent>(&mut files, "LogEvent");
     schema_file::<LogHeader>(&mut files, "LogHeader");
@@ -273,6 +301,17 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadCard>(&mut files, "ThreadCard");
     schema_file::<TurnItem>(&mut files, "TurnItem");
     schema_file::<TurnItemBody>(&mut files, "TurnItemBody");
+    schema_file::<AgentCursorSnapshot>(&mut files, "AgentCursorSnapshot");
+    schema_file::<DiffScope>(&mut files, "DiffScope");
+    schema_file::<EngineDiagnosis>(&mut files, "EngineDiagnosis");
+    schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
+    schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
+    schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
+    schema_file::<RightPanelKind>(&mut files, "RightPanelKind");
+    schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
+    schema_file::<SecretRequest>(&mut files, "SecretRequest");
+    schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
+    schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     files
 }
 
@@ -315,6 +354,19 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "decision_request_input",
         "provider_probe_result",
         "server_provider_entry",
+        "goat_project_file",
+        "projects_file",
+        "agent_cursor_snapshot",
+        "diff_scope",
+        "engine_diagnosis",
+        "provider_usage_snapshot",
+        "pull_request_detail_tab",
+        "pull_request_summary",
+        "right_panel_kind",
+        "screen_run_result",
+        "secret_request",
+        "secret_request_answer_input",
+        "secret_request_failure_reason",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

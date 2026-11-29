@@ -4,9 +4,14 @@ import type { ApprovalOption } from "./ApprovalOption.ts";
 import type { AssistantDelivery } from "./AssistantDelivery.ts";
 import type { AssistantMessagePhase } from "./AssistantMessagePhase.ts";
 import type { ChatAttachment } from "./ChatAttachment.ts";
+import type { CheckpointFileSummary } from "./CheckpointFileSummary.ts";
+import type { CheckpointFileTotals } from "./CheckpointFileTotals.ts";
+import type { CheckpointId } from "./CheckpointId.ts";
+import type { CheckpointScopeId } from "./CheckpointScopeId.ts";
 import type { CommandAction } from "./CommandAction.ts";
 import type { CreationSource } from "./CreationSource.ts";
 import type { FileChangeDetail } from "./FileChangeDetail.ts";
+import type { FileSearchResult } from "./FileSearchResult.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { MessageId } from "./MessageId.ts";
 import type { NativeItemRef } from "./NativeItemRef.ts";
@@ -14,6 +19,7 @@ import type { NoticeSeverity } from "./NoticeSeverity.ts";
 import type { PlanId } from "./PlanId.ts";
 import type { PlanStep } from "./PlanStep.ts";
 import type { ProviderFailure } from "./ProviderFailure.ts";
+import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderRequestKind } from "./ProviderRequestKind.ts";
 import type { ProviderRetry } from "./ProviderRetry.ts";
 import type { RequestId } from "./RequestId.ts";
@@ -37,7 +43,7 @@ patch?: string, patchOmitted?: boolean, changes?: Array<FileChangeDetail>, } | {
 /**
  * Omitted from the log (`outputOmitted: true`); read it from the engine.
  */
-output?: string, outputOmitted?: boolean, outputIndicatesFailure?: boolean, exitCode?: number, } | { "type": "web_search", patterns?: Array<string>, results?: Array<WebSearchResult>, } | { "type": "dynamic_tool", toolName: string | null, input: JsonValue,
+output?: string, outputOmitted?: boolean, outputIndicatesFailure?: boolean, exitCode?: number, } | { "type": "web_search", patterns?: Array<string>, results?: Array<WebSearchResult>, } | { "type": "file_search", pattern?: string, results?: Array<FileSearchResult>, } | { "type": "checkpoint", checkpointId: CheckpointId, scopeId: CheckpointScopeId, files: Array<CheckpointFileSummary>, filesTotal?: CheckpointFileTotals, } | { "type": "thread_created", targetThreadId: ThreadId, targetRunId: RunId | null, targetProviderInstanceId: ProviderInstanceId, targetModel: string, } | { "type": "dynamic_tool", toolName: string | null, input: JsonValue,
 /**
  * Absent when there is no output; an explicit `null` output is kept as `null`.
  */

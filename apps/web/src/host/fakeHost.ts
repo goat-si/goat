@@ -107,7 +107,9 @@ export class FakeHost implements Transport {
     switch (frame.type) {
       case "subscribe_cards": {
         this.cardSubs.add(frame.subId);
-        this.emit({ type: "cards_reset", subId: frame.subId, reason: "epoch_changed", epoch: this.world.epoch });
+        // As the real host (subscribe.rs): no cursor means every current card from the start, without cards_reset; a
+        // cursor from another epoch gets cards_reset first.
+        if (frame.after && frame.after.epoch !== this.world.epoch) this.emit({ type: "cards_reset", subId: frame.subId, reason: "epoch_changed", epoch: this.world.epoch });
         for (const b of this.world.bots) this.emit({ type: "bot_changed", subId: frame.subId, bot: b });
         let max = 0;
         for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
@@ -273,6 +275,33 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         if (frame.type === "rename_thread") { this.append(t, { type: "thread.changed", title: frame.title }); this.touch(t, { title: frame.title }); }
         else { const archivedAt = frame.archived ? now : null; this.append(t, { type: "thread.changed", archivedAt }); this.touch(t, { archivedAt }); }
+        return this.ok({ threadId: t.card.id });
+      }
+      case "pin_thread":
+      case "unpin_thread":
+      case "reorder_pinned_thread": {
+        // v1 Orchestrator.ts:3126-3157: pin keeps an existing pin, unpin clears time and key,
+        // reorder sets the key.
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const card = t.card;
+        let patch: { pinnedAt?: string | null; pinOrderKey?: string | null } | null = null;
+        if (frame.type === "pin_thread") {
+          if (!card.pinnedAt) patch = frame.orderKey ? { pinnedAt: now, pinOrderKey: frame.orderKey } : { pinnedAt: now };
+        } else if (frame.type === "unpin_thread") {
+          if (card.pinnedAt || card.pinOrderKey) patch = { pinnedAt: null, pinOrderKey: null };
+        } else {
+          patch = { pinOrderKey: frame.orderKey };
+        }
+        if (patch) {
+          this.append(t, { type: "thread.changed", ...patch });
+          // Cleared fields are omitted from the card (they are optional), never set to undefined.
+          const next: ThreadCard = { ...card };
+          if ("pinnedAt" in patch) { if (patch.pinnedAt) next.pinnedAt = patch.pinnedAt; else delete next.pinnedAt; }
+          if ("pinOrderKey" in patch) { if (patch.pinOrderKey) next.pinOrderKey = patch.pinOrderKey; else delete next.pinOrderKey; }
+          t.card = next;
+          this.touch(t, {});
+        }
         return this.ok({ threadId: t.card.id });
       }
       case "start_thread": {

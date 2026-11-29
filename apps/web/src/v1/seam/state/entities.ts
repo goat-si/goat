@@ -31,3 +31,24 @@ export function useThreadShells(): ReadonlyArray<Goat2ThreadShell> {
 export function useThreadShell(_ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   return null;
 }
+
+// wp7 (MessagesTimeline): the shells the lifted rows read. GOAT 2 has no v1 thread/project shells, so they are null;
+// the assistant text comes from the row itself (v1 reads the same text from its atoms).
+export function useQuietThreadShell(_ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
+  return null;
+}
+
+export function readThreadShell(_ref: ScopedThreadRef): EnvironmentThreadShell | null {
+  return null;
+}
+
+export function useProject(_ref: unknown): { readonly repositoryIdentity?: { readonly rootPath?: string } | null; readonly workspaceRoot?: string } | null {
+  return null;
+}
+
+export function useAssistantMessageText(
+  _ref: ScopedThreadRef | null,
+  row: { readonly item: { readonly type: string; readonly text?: string } } | undefined,
+): string | null {
+  return row?.item.type === "assistant_message" ? (row.item.text ?? null) : null;
+}

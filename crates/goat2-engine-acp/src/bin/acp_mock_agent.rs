@@ -80,6 +80,10 @@
 //! - `GOAT_ACP_AUTH_METHODS=<json>`: the raw `authMethods` (env-var and terminal methods); with
 //!   `GOAT_ACP_AUTH_METHOD_ID` unset, `GOAT_ACP_AUTH_REQUIRED=1` makes `session/new` answer -32000.
 //! - `GOAT_ACP_LOGOUT=1`: advertise `agentCapabilities.auth.logout`.
+//! - `GOAT_ACP_AUTH_STATE_PATH=<file>` (GOAT 2): sign-in kept across processes: `authenticate`
+//!   creates the file, `logout` removes it, and `session/new` counts an existing file as signed in.
+//! - `GOAT_ACP_AUTH_ENV_VAR=<name>` (GOAT 2): `session/new` counts a non-empty variable `<name>`
+//!   as signed in (an env_var sign-in method's key).
 //! - `GOAT_ACP_SESSION_MODELS=<json>`: `models` of the `session/new` answer (ACP session models).
 //! - `GOAT_ACP_NO_MODEL_OPTION=1`: no model select among the config options.
 //! - `GOAT_ACP_MODEL_VALUES=<a,b,..>` (GOAT 2): the model select's values, the first current at
@@ -249,6 +253,14 @@ impl Agent {
     }
 }
 
+/// Signed in by `authenticate` on this process, a saved sign-in, or the env_var method's key.
+fn signed_in(agent: &Agent) -> bool {
+    agent.authenticated.load(Ordering::SeqCst)
+        || env("GOAT_ACP_AUTH_STATE_PATH").is_some_and(|p| std::path::Path::new(&p).exists())
+        || env("GOAT_ACP_AUTH_ENV_VAR")
+            .is_some_and(|name| env(&name).is_some_and(|v| !v.is_empty()))
+}
+
 fn log_inbound(message: &Value) {
     if let Some(path) = env("GOAT_ACP_REQUEST_LOG_PATH")
         && let Ok(mut file) = std::fs::OpenOptions::new()
@@ -320,8 +332,18 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
                 );
             } else {
                 agent.authenticated.store(true, Ordering::SeqCst);
+                if let Some(path) = env("GOAT_ACP_AUTH_STATE_PATH") {
+                    let _ = std::fs::write(path, "signed in");
+                }
                 agent.respond(&id, json!({}));
             }
+        }
+        "logout" => {
+            agent.authenticated.store(false, Ordering::SeqCst);
+            if let Some(path) = env("GOAT_ACP_AUTH_STATE_PATH") {
+                let _ = std::fs::remove_file(path);
+            }
+            agent.respond(&id, json!({}));
         }
         "session/new" if flag("GOAT_ACP_URL_ELICITATION_ON_NEW") && sign_in_pending() => {
             let agent2 = Arc::clone(&agent);
@@ -335,7 +357,7 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
         }
         "session/new" => {
             if (env("GOAT_ACP_AUTH_METHOD_ID").is_some() || flag("GOAT_ACP_AUTH_REQUIRED"))
-                && !agent.authenticated.load(Ordering::SeqCst)
+                && !signed_in(&agent)
             {
                 agent.error(&id, -32000, "Authentication required");
                 return;

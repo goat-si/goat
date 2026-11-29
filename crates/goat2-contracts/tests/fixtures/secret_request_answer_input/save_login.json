@@ -1,0 +1,10 @@
+{
+  "threadId": "thread-1",
+  "requestId": "req-1",
+  "answer": {
+    "type": "save_login",
+    "username": "fixture-user",
+    "password": "not-a-password",
+    "authenticatorSetupKey": "NOTAKEY"
+  }
+}

@@ -126,6 +126,41 @@ pub mod safe_i64 {
 }
 
 /// [safe_u64] for `Option<u64>` fields (combine with `default` and `skip_serializing_if`).
+macro_rules! bounded_f64 {
+    ($(#[$meta:meta])* $module:ident, $min:expr, $max:expr) => {
+        $(#[$meta])*
+        pub mod $module {
+            use serde::{Deserialize, Deserializer, Serializer, de::Error, ser};
+
+            fn check(value: f64) -> Result<f64, String> {
+                if value.is_finite() && ($min..=$max).contains(&value) {
+                    Ok(value)
+                } else {
+                    Err(format!("expected a number from {} to {}, got {value}", $min, $max))
+                }
+            }
+
+            pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_f64(check(*value).map_err(<S::Error as ser::Error>::custom)?)
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+                check(f64::deserialize(deserializer)?).map_err(D::Error::custom)
+            }
+        }
+    };
+}
+
+bounded_f64!(
+    /// A finite fraction from 0 to 1 in both directions (v1 `Fraction`, `computerUseOverlay.ts:20`).
+    fraction, 0.0, 1.0
+);
+bounded_f64!(
+    /// A finite percentage from 0 to 100 in both directions (v1 `usedPercent`).
+    percent, 0.0, 100.0
+);
+
+/// [safe_u64] for `Option<u64>` fields (combine with `default` and `skip_serializing_if`).
 pub mod safe_u64_opt {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -723,5 +758,34 @@ pub mod provider_set_names {
         let v = Vec::<String>::deserialize(d)?;
         check(&v).map_err(de::Error::custom)?;
         Ok(v)
+    }
+}
+
+/// A pin order key (v1 orchestrationV2.ts:2998, :3009 `orderKey: TrimmedNonEmptyString`), bounded
+/// here to 128 UTF-16 units like the other v1 operation ids: serde trims ECMAScript whitespace and
+/// returns the trimmed key; the schema describes the trimmed form.
+pub mod pin_order_key {
+    pub use super::auth_operation_id::{deserialize, serialize};
+}
+
+/// [pin_order_key] for an optional field: absent or null reads as no key (the crate's rule for
+/// Option-backed optional fields, packages/contracts-rs/README.md); a present key is validated.
+pub mod pin_order_key_opt {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+    pub fn serialize<S: Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(key) => super::auth_operation_id::serialize(key, s),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        let Some(raw) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        let key = raw.trim_matches(super::is_ecmascript_whitespace).to_owned();
+        if key.is_empty() || key.encode_utf16().count() > 128 {
+            return Err(de::Error::custom("invalid pin order key"));
+        }
+        Ok(Some(key))
     }
 }

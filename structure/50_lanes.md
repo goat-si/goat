@@ -71,17 +71,17 @@ Dev Claude turn left).
 
 | Lane | Branch · worktree | Machine | Wave / gate | GOAT thread |
 |---|---|---|---|---|
-| P3-C contracts | `goat2_contracts_p3` · `~/Developer/goat2_contracts_p3` | juns-macbook-pro | 1 (now) | not launched |
+| P3-C contracts | `goat2_contracts_p3` · `~/Developer/goat2_contracts_p3` | juns-macbook-pro | 1 (now) | `mcp:10b44c8e-ca0f-4d80-b876-37b05cff4e11` |
 | C5 contracts = lane C | `goat2_contracts_p5` · `~/Developer/goat2_contracts_p5` | juns-macbook-pro | 1 (after step 3i) | lane C thread |
-| R-L one server per machine | `goat2_lifecycle` · `~/Developer/goat2_lifecycle` | macbookpro2 | 1 (now) | not launched |
-| P3-T terminal + side chat | `goat2_terminal` · `~/Developer/goat2_terminal` | macbookpro2 | 1 (now; tab move after P3-C + P3-W) | not launched |
-| P5-W worktrees | `goat2_worktree` · `~/Developer/goat2_worktree` | mac-studio | 1 (now; card wiring after C5) | not launched |
-| R-0 relay measure (light) | `goat2_relay_measure` · `~/Developer/goat2_relay_measure` | juns-macbook-pro | 1 (now) | not launched |
+| R-L one server per machine | `goat2_lifecycle` · `~/Developer/goat2_lifecycle` | macbookpro2 | 1 (now) | `mcp:6f52e876-4295-414e-945b-78ea807eca76` |
+| P3-T terminal + side chat | `goat2_terminal` · `~/Developer/goat2_terminal` | macbookpro2 | 1 (now; tab move after P3-C + P3-W) | `mcp:6108c262-d9a4-4ea0-a15e-6ee0cee0c1ee` |
+| P5-W worktrees | `goat2_worktree` · `~/Developer/goat2_worktree` | mac-studio | 1 (now; card wiring after C5) | `mcp:5c96640d-331f-4fee-9ba1-88bff7c12648 (mac-studio)` |
+| R-0 relay measure (light) | `goat2_relay_measure` · `~/Developer/goat2_relay_measure` | juns-macbook-pro | 1 (now) | `mcp:01eabaca-c497-426d-9d2e-81138b92e823` |
 | P5-P projects | `goat2_projects` · `~/Developer/goat2_projects` | mac-studio | C5 | not launched |
 | P5-T thread actions | `goat2_thread_actions` · `~/Developer/goat2_thread_actions` | macbookpro2 | C5 | not launched |
 | R-C contracts = lane C | `goat2_contracts_p4` · `~/Developer/goat2_contracts_p4` | juns-macbook-pro | C5 | lane C thread |
-| P3-K cursor | `goat2_agent_cursor` · `~/Developer/goat2_agent_cursor` | juns-macbook-pro | P3-C | not launched |
-| P3-V secrets 0-2 | `goat2_secrets` · `~/Developer/goat2_secrets` | macbookpro2 | P3-C | not launched |
+| P3-K cursor | `goat2_agent_cursor` · `~/Developer/goat2_agent_cursor` | juns-macbook-pro | P3-C | `mcp:37802b11-f986-44dc-88ea-2bf846adb5f9` |
+| P3-V secrets 0-2 | `goat2_secrets` · `~/Developer/goat2_secrets` | mac-studio (moved from macbookpro2: its disk was 1% free, 2026-11-29 11:05 KST) | P3-C | `mcp:06b858fe-38ed-4b06-aeb3-01faa598410d (mac-studio)` |
 | P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C + lane F thread view | not launched |
 | P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C + lane F thread view | not launched |
 | P5-S search | `goat2_search` · `~/Developer/goat2_search` | macbookpro2 | P5-T | not launched |
