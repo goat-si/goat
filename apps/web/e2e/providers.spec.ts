@@ -396,3 +396,13 @@ test("Details: a path the host refuses stays in the field with the reason", asyn
   await expect(main(page).getByRole("alert")).toContainText("not available in the demo host");
   await expect(main(page).getByLabel("Program path")).toHaveValue("~/bin/codex-dev");
 });
+
+test("catalog: one add at a time, so two registry agents never pick the same instance id", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=800");
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await expect(item("acp:kiro").getByRole("button", { name: "Installing\u2026" })).toBeDisabled();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeDisabled(); // before the host answered
+  await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
+  expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
+});

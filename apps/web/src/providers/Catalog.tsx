@@ -99,14 +99,16 @@ function Group({ title, items, first, primary, busy, copied, onAct }: {
             <div style={text(12, MUTED)}>{i.blurb}</div>
           </div>
           <div style={text(12, i.badge === "Added" ? FAINT : MUTED, 500)}>{i.badge}</div>
-          <ItemAction i={i} primary={primary === i.key} busy={busy === i.key} copied={copied === i.key} onAct={onAct} />
+          <ItemAction i={i} primary={primary === i.key} busy={busy === i.key} locked={busy !== null} copied={copied === i.key} onAct={onAct} />
         </div>
       ))}
     </section>
   );
 }
 
-function ItemAction({ i, primary, busy, copied, onAct }: { i: CatalogItem; primary: boolean; busy: boolean; copied: boolean; onAct: (i: CatalogItem) => void }) {
+// locked: any catalog action is running. One at a time, so two registry agents whose names slug alike never pick the
+// same instance id from the same list (the host would treat the second as an update of the first).
+function ItemAction({ i, primary, busy, locked, copied, onAct }: { i: CatalogItem; primary: boolean; busy: boolean; locked: boolean; copied: boolean; onAct: (i: CatalogItem) => void }) {
   const a = i.action;
   if (a.kind === "none") return a.reason ? <Button disabled title={a.reason}>Add</Button> : null;
   if (a.kind === "copy") return (
@@ -116,6 +118,6 @@ function ItemAction({ i, primary, busy, copied, onAct }: { i: CatalogItem; prima
     </>
   );
   const label = a.kind === "enable" ? "Add" : "Install and add";
-  return <Button primary={primary} onClick={() => onAct(i)} disabled={busy}>{busy ? (a.kind === "enable" ? "Adding\u2026" : "Installing\u2026") : label}</Button>;
+  return <Button primary={primary} onClick={() => onAct(i)} disabled={locked}>{busy ? (a.kind === "enable" ? "Adding\u2026" : "Installing\u2026") : label}</Button>;
 }
 
