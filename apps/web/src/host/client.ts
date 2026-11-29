@@ -1,4 +1,5 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
+import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, presentFenced, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
@@ -318,9 +319,13 @@ export class HostClient {
     this.notify();
   }
   private notify() {
+    const perf = goat2PerfHook();
+    const t0 = perf ? performance.now() : 0;
     // Listeners now see every tool-output delta received so far: a pending batch has nothing left to deliver.
     if (this.toolOutputTimer !== null) { clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
     for (const cb of this.listeners) cb();
+    // mesh-30: how long the listeners (React's store reads and the renders they trigger) took.
+    if (perf) perf("notify", { ms: performance.now() - t0, listeners: this.listeners.size });
   }
   /**
    * A tool-output delta (HostState.toolOutput): listeners wake at most once per TOOL_OUTPUT_BATCH_MS (PRD part3
@@ -489,8 +494,9 @@ export class HostClient {
       if (r) { this.pending.delete(frame.reqId); r(frame); }
       return;
     }
-    if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId && this.snapshot.fromCache) {
-      this.set({ fromCache: false });
+    if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
+      goat2PerfHook()?.("cards_reset");
+      if (this.snapshot.fromCache) this.set({ fromCache: false });
     }
     if (this.applyFullSync(frame)) return;
     const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
@@ -506,6 +512,8 @@ export class HostClient {
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       this.set({ fromCache: false });
+      const perf = goat2PerfHook();
+      if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
       this.saveCache();
       this.flushOutbox();
     }

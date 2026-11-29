@@ -12,6 +12,7 @@
 // - One host, so one environment: no remote parents, owning-bot lookups or decision-feed approvals (:276-345, :589-680).
 // - Bots' threads alert from card changes with v1's bot rules (needs_you / needs_you_and_results / off); the host
 //   attention feed (structure/71 I-2) is not served yet.
+import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import type { CardChanges } from "../host/client.ts";
 import type {
@@ -361,7 +362,15 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // v1 observeThreads (:506-587) over cards; the host's cards are live only after cards_caught_up (v1: a live shell).
   // changes: what HostClient.watchCards says changed since the last wake; absent (a plain subscribe), every card is
   // looked at.
+  // mesh-30 (PRD perf.md #14): a measuring page times each re-check (host/perfHook.ts); nothing runs without its hook.
   const observe = (changes?: CardChanges) => {
+    const perf = goat2PerfHook();
+    if (!perf) return observeNow(changes);
+    const t0 = performance.now();
+    observeNow(changes);
+    perf("notifications.recheck", { ms: performance.now() - t0 });
+  };
+  const observeNow = (changes?: CardChanges) => {
     if (stopped) return;
     const snapshot = source.getSnapshot();
     const { cards, bots } = snapshot.state;

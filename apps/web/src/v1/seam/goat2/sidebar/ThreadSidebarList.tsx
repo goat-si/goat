@@ -11,6 +11,7 @@
 // (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
 // drag or multi-select yet; the row's context menu holds only Pin / Unpin (v1 buildThreadActionMenuItems "Pin" /
 // "Unpin"); launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
+import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
@@ -152,6 +153,7 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
   return pinOrderKeyBetween(null, firstKey);
 }
 
+let sidebarCommits = 0;
 const noop = () => {};
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
@@ -168,6 +170,12 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     shells.push(shell);
     cardByKey.set(keyOf(shell), card);
   }
+  // mesh-30 (PRD perf.md #14, test-only): the commit that rendered this card map, with how many cards it shows: every
+  // thread it lists, as a row or inside a fold's or the settled shelf's count (its shells; side chats live in their main
+  // thread), so the gate can time cards on screen (host/perfHook.ts; nothing runs without the measuring page's hook).
+  useLayoutEffect(() => {
+    goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: ++sidebarCommits });
+  }, [cards]);
   const activeKey = activeThreadId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, activeThreadId as never)) : null;
   const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null =>
     resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
