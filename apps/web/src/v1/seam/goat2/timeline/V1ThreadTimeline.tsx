@@ -13,7 +13,7 @@ import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
-import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import type { TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 
@@ -29,8 +29,6 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly awaitingUser?: "approval" | "input" | null;
   /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
   readonly pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
-  /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
-  readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;
@@ -60,7 +58,7 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, running, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, rowsFilter } = props;
+  const { threadId, lines, streaming, streamKinds, running, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
@@ -128,7 +126,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       liveFollowEnabled
       onIsAtEndChange={noop}
       historyControls={historyControls}
-      {...(rowsFilter ? { rowsFilter } : {})}
       footer={
         footer || undecodable > 0 ? (
           <>
