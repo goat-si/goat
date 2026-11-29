@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { paintAgentCursor, rippleProgress } from "../src/canvas/index.ts";
+import { paintAgentCursor, parseCubicBezier, rippleProgress } from "../src/canvas/index.ts";
 import { cubicBezier } from "../src/motion/index.ts";
 
 /** A 2D context that records the calls and state the painter makes. */
@@ -82,4 +82,22 @@ it("stacks a further name tag one step lower, as the DOM layer does", () => {
   const stacked = recorder();
   paintAgentCursor(stacked.ctx, { x: 0, y: 0, scale: 1, opacity: 1, label: "Writer", labelStackIndex: 2 });
   expect(stacked.calls.some((c) => c.startsWith(`roundRect(14,${18 + 2 * 22},`))).toBe(true);
+});
+
+it("parses cubic-bezier() as CSS does and refuses what a browser would refuse", () => {
+  expect(parseCubicBezier("cubic-bezier(0, 0, 0.58, 1)")).toEqual([0, 0, 0.58, 1]);
+  expect(parseCubicBezier("cubic-bezier(0,0,.58,1)")).toEqual([0, 0, 0.58, 1]);
+  expect(parseCubicBezier(" CUBIC-BEZIER( 0.1 , -2 , 5e-1 , 3 ) ")).toEqual([0.1, -2, 0.5, 3]);
+  for (const bad of [
+    "ease-out",
+    "cubic-bezier(0, 0, 0.58)",
+    "cubic-bezier(0, 0, 0.58, 1, 2)",
+    "cubic-bezier(1.2, 0, 0.58, 1)",
+    "cubic-bezier(0, 0, -0.1, 1)",
+    "cubic-bezier(0 0 0.58 1)",
+    "xcubic-bezier(0, 0, 0.58, 1)",
+    "cubic-bezier(0, 0, 0.58, 1) junk",
+  ]) {
+    expect(() => parseCubicBezier(bad), bad).toThrow(/not a valid CSS cubic-bezier/);
+  }
 });
