@@ -15,11 +15,12 @@ that never happens again. They are not optional.
 - The workspace dev profile (tests inherit it) builds with `debug = false`,
   `split-debuginfo = "unpacked"` and `[profile.dev.package."*"] debug = false` (root `Cargo.toml`).
   Release builds are unchanged.
-- Why not line tables: on macOS **kache itself runs `dsymutil`** for every test or bin executable
-  whose rustc call has any debug info (`line-tables-only` included), whatever `split-debuginfo`
-  says, and stores and restores the `.dSYM` next to the binary (kache 1.0 and 2.4,
-  `wants_debug_bundle`). Only `split-debuginfo = "off"` skips it, and on macOS `off` leaves no
-  line tables anywhere, so it equals `debug = false`. Measured on 2026-11-29 (kache 2.4.0, rustc 1.95,
+- Why not line tables: on macOS, for every test or bin executable whose rustc call has any debug
+  info (`line-tables-only` included), **rustc or kache writes a `.dSYM` that kache stores and
+  restores next to the binary**, unless `split-debuginfo` is `off` or debug is off. With
+  `unpacked` kache runs `dsymutil` itself; with `packed` (rustc's default) rustc writes the bundle
+  (kache 2.4.0 `wants_debug_bundle`, `compiler/platform.rs`). On macOS `off` leaves no line
+  tables anywhere, so it equals `debug = false`. Measured on 2026-11-29 (kache 2.4.0, rustc 1.95,
   clean `cargo test -p goat2-host --no-run`, `.dSYM` count / their size / `target/debug`):
 
   | dev profile | .dSYM | .dSYM size | target/debug | backtrace frames |
@@ -33,12 +34,14 @@ that never happens again. They are not optional.
   row; with `debug = false` only 61 small objects (5 MB) remain, against 263 (271 MB) with line tables.
 - Panic messages keep their `file:line:col` (`#[track_caller]` locations need no debug info), so
   test failures still say where they failed. For file:line in **backtrace frames**, opt in for one run:
-  `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p <crate>` (this run makes `.dSYM` bundles),
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p <crate>` (this run makes `.dSYM` bundles;
+  opt-in backtraces show `/kache/workspace/...` paths: kache's path remap),
   then `cargo clean -p <crate>`. Never set it in a shell profile, a script or a config file, and do
   not pass `-C split-debuginfo=packed` or `RUSTFLAGS` that bring debug info back.
 - Incremental compilation stays off (kache cannot cache incremental crates). Never set
   `CARGO_INCREMENTAL=1` and never override `RUSTC_WRAPPER`.
-- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0.
+- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0
+  on a clean target; old bundles stay until each lane's one-time `cargo clean`.
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)
 
