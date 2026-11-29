@@ -4,6 +4,7 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
+import { FakeTerminals } from "./fakeTerminals.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
   BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, LogLine, ThreadCard, TurnItem,
@@ -41,6 +42,7 @@ export function redactAuthResponse(r: AuthResponse): AuthResponse {
 
 /** A client frame as the test log keeps it: secrets replaced, the shape kept. */
 export function redactFrame(frame: ClientFrame): ClientFrame {
+  if (frame.type === "terminal_input") return { ...frame, data: "<redacted>" };
   if (frame.type === "provider_auth_respond") return { ...frame, response: redactAuthResponse(frame.response) };
   if (frame.type === "set_provider_instance") {
     // Environment values are secrets and config values can be home paths: names only.
@@ -70,7 +72,12 @@ export class FakeHost implements Transport {
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
   private providerSubs = new Map<string, () => void>(); // subId -> stop
+  readonly terminals = new FakeTerminals({
+    schedule: (run) => this.schedule(run),
+    deliver: (frame) => this.deliver(frame),
+  });
   private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
+  private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   private readonly opts: Required<FakeOptions>;
   private closed = false;
   readonly world: FakeWorld;
@@ -86,9 +93,12 @@ export class FakeHost implements Transport {
   // ------------------------------------------------------------ Transport
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  close() { this.closed = true; this.setState("closed"); }
+  close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
-  drop() { this.cardSubs.clear(); this.threadSubs.clear(); this.setState("closed"); }
+  drop() {
+    this.cardSubs.clear(); this.threadSubs.clear(); this.terminals.resetConnection();
+    this.setState("closed");
+  }
   reconnect() { this.setState("open"); }
   private setState(s: ConnectionState) {
     this.state = s;
@@ -96,8 +106,13 @@ export class FakeHost implements Transport {
   }
   private emit(f: HostFrame) {
     if (this.closed || this.state !== "open") return;
-    const deliver = () => { if (this.state === "open") for (const cb of this.frameCbs) cb(f); };
-    if (this.opts.latency > 0) setTimeout(deliver, this.opts.latency); else queueMicrotask(deliver);
+    this.schedule(() => this.deliver(f));
+  }
+  private deliver(f: HostFrame) {
+    if (!this.closed && this.state === "open") for (const cb of this.frameCbs) cb(f);
+  }
+  private schedule(run: () => void) {
+    if (this.opts.latency > 0) setTimeout(run, this.opts.latency); else queueMicrotask(run);
   }
 
   send(frame: ClientFrame) {
@@ -129,6 +144,7 @@ export class FakeHost implements Transport {
       case "unsubscribe":
         this.cardSubs.delete(frame.subId);
         this.threadSubs.delete(frame.subId);
+        this.terminals.unsubscribe(frame.subId);
         this.providerSubs.get(frame.subId)?.();
         this.providerSubs.delete(frame.subId);
         return;
@@ -147,14 +163,15 @@ export class FakeHost implements Transport {
         else emitList([]);
         return;
       }
+      case "subscribe_terminal":
+        this.terminals.subscribe(frame);
+        return;
+      case "terminal_resize":
+      case "terminal_input":
+        this.terminals.input(frame);
+        return;
       case "resync_item":
       case "pong":
-        return;
-      case "subscribe_terminal":
-      case "terminal_input":
-      case "terminal_resize":
-        // The demo host has no terminals yet (lane P3-T's drawer brings a fake shell).
-        this.emit({ type: "error", ...("subId" in frame ? { subId: frame.subId } : {}), code: "terminal_error", message: `${frame.terminalId}: terminals are not available in the demo host.` });
         return;
       default:
         this.command(frame);
@@ -163,6 +180,14 @@ export class FakeHost implements Transport {
 
   // ------------------------------------------------------------ commands
   private command(frame: Extract<ClientFrame, { reqId: string; clientRequestId: string }>) {
+    if (frame.type === "terminal_open") {
+      this.openTerminal(frame);
+      return;
+    }
+    if (frame.type === "terminal_list" || frame.type === "terminal_close") {
+      this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
     // keeps their arguments (and a reused request id gets the refusal, not a conflict). A set_provider_instance
     // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
@@ -188,19 +213,49 @@ export class FakeHost implements Transport {
     this.emit({ ...result, reqId } as CommandResult);
   }
 
+  private openTerminal(frame: Extract<ClientFrame, { type: "terminal_open" }>) {
+    const { reqId, clientRequestId, threadId, cols, rows, shell } = frame;
+    const thread = this.world.threads[threadId];
+    if (!clientRequestId || !cols || !rows) {
+      const message = clientRequestId ? "cols and rows must be at least 1" : "clientRequestId is empty";
+      this.emit({ ...this.fail("invalid_request", message), reqId });
+      return;
+    }
+    if (!thread) {
+      this.emit({ ...this.fail("thread_not_found", "No such thread."), reqId });
+      return;
+    }
+    const cwd = frame.cwd ?? thread.card.engine.cwd;
+    const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
+    const seen = this.terminalOpens.get(clientRequestId);
+    if (seen) {
+      if (seen.args === args) this.emit({ ...seen.result, reqId });
+      else this.emit({ type: "command_result", reqId, ok: false, error: {
+        code: "conflict", reason: "idempotency_conflict",
+        message: "This request id was already used for a different terminal open.", retryable: false,
+      } });
+      return;
+    }
+    if (this.terminalOpens.size >= 256) this.terminalOpens.delete(this.terminalOpens.keys().next().value!);
+    const result = this.ok({ threadId, terminal: this.terminals.open(frame, cwd) });
+    this.terminalOpens.set(clientRequestId, { args, result });
+    this.emit({ ...result, reqId });
+  }
+
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
   private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request", message: string): Omit<CommandResult, "reqId"> {
     const code = reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Extract<ClientFrame, { reqId: string; clientRequestId: string }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
-      case "terminal_open":
       case "terminal_list":
+        return this.ok({ threadId: frame.threadId, terminals: this.terminals.list(frame.threadId) });
       case "terminal_close":
-        return this.unavailable("not_available", "unavailable", "Terminals are not available in the demo host yet.");
+        return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
+          : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
       case "send_input": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");

@@ -386,6 +386,9 @@
       "@goat/shared/standingInstructions": [
         "./src/v1/packages/shared/src/standingInstructions.ts"
       ],
+      "@goat/shared/terminalLabels": [
+        "./src/v1/packages/shared/src/terminalLabels.ts"
+      ],
       "@goat/shared/terminalOutput": [
         "./src/v1/packages/shared/src/terminalOutput.ts"
       ],

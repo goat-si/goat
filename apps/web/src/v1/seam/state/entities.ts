@@ -3,8 +3,17 @@
 // v1 projects, and P2-M does not wire thread shells: both lists are empty.
 // Lane F: the timeline uses useThreadShell only to title and link a "read thread" row; with no v1 shell for other
 // threads it returns null and the row shows its unlinked label (v1's own fallback). Planned: GOAT 2 thread cards.
-import type { EnvironmentId, ProjectId, ProviderInstanceId, ScopedThreadRef, ThreadId } from "@goat/contracts";
+import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { useMemo } from "react";
+import { useHostSelector } from "../../../host/HostProvider.tsx";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+
+export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
+  const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
+  return useMemo(() => Object.keys(cards).map((id) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(id))), [cards]);
+}
 
 export interface Goat2ProjectShell {
   readonly id: ProjectId;
