@@ -44,6 +44,9 @@ export interface FakeOptions {
 let cardSeqCounter = 1000;
 /** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
 const TUI_HOLDS = "This session is open in the terminal. Close it or send from there.";
+/** Where the demo machine's CLIs live: goat2-host lists a TUI terminal's program by the absolute path it resolved
+ * (terminal/service.rs info: hc's [launcher, --terminal-tui, program] shown as program + display args). */
+export const FAKE_TUI_PROGRAMS = { codex: "/opt/homebrew/bin/codex", claudeAgent: "/opt/homebrew/bin/claude" } as const;
 
 type AuthResponse = Extract<ClientFrame, { type: "provider_auth_respond" }>["response"];
 /** Credentials values and terminal data are secrets: keep the shape, never the values. */
@@ -376,9 +379,12 @@ export class FakeHost implements Transport {
     const native = t.card.engineRef;
     if (!native) return this.fail("not_allowed", "Send a message in this thread to create an engine session first.");
     if (native.driver !== "codex" && native.driver !== "claudeAgent") return this.fail("not_available", "This engine has no terminal UI to resume");
-    const shell = native.driver === "codex" ? ["codex", "resume", native.id] : ["claude", "--resume", native.id];
+    // The summary as goat2-host lists it: argv[0] the program's absolute path, then the display arguments ("resume <id>"
+    // for Codex, "--resume <id>" for Claude; tui_tests.rs), and hc's title, empty until the program sets one
+    // (herdr-core v0.1.22 terminals.rs creates the record with an empty title; only an OSC title changes it).
+    const shell = [FAKE_TUI_PROGRAMS[native.driver], native.driver === "codex" ? "resume" : "--resume", native.id];
     const terminal = this.terminals.open({ threadId: t.card.id, cols: frame.cols, rows: frame.rows, shell }, t.card.engine.cwd, {
-      title: shell[0]!, banner: `GOAT demo terminal UI: ${shell.join(" ")}\r\n`,
+      title: "", banner: `GOAT demo terminal UI: ${shell.join(" ")}\r\n`,
     });
     this.tuiTerminals.set(t.card.id, terminal.terminalId);
     return this.ok({ threadId: t.card.id, terminal });
@@ -448,6 +454,8 @@ export class FakeHost implements Transport {
       case "resume_queue": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        // goat2-host keeps the queue held while the session's TUI runs (core/actor.rs ResumeQueue: check_tui_free).
+        if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         const q = this.queued(t);
         if (!this.activeRun(t) && q.length) this.startDemoRun(t, [q[0]!]);
         return this.ok({ threadId: t.card.id });

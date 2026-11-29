@@ -48,7 +48,8 @@ const opening = new WeakSet<ThreadTerminals>();
 /**
  * terminal_open_tui through the thread's terminal registry; the TUI terminal opens as a new active drawer tab, the drawer
  * opens and the terminal takes the focus. One hand-off per thread at a time (a second click while one is pending sends
- * nothing). Resolves the failure (also the drawer's error line), or null once the TUI terminal is placed.
+ * nothing). A click while the drawer lists or opens a terminal waits for it, then sends. Resolves the failure (also the
+ * drawer's error line, also when the host never answered: not connected, the list failed), or null once placed.
  */
 export async function openThreadTuiInDrawer(client: HostClient, threadId: string): Promise<string | null> {
   const registry = threadTerminals(client, threadId);
@@ -57,7 +58,6 @@ export async function openThreadTuiInDrawer(client: HostClient, threadId: string
   // The drawer may be closed (a caller outside it): hold the registry until the drawer has taken the terminal.
   const release = registry.acquire();
   try {
-    if (!(await registry.ready())) return registry.getState().listError ?? TUI_FAILED;
     const threadRef = threadRefOf(threadId);
     const terminal = await registry.launchTui("drawer", ({ terminalId }) => {
       const store = useTerminalUiStateStore.getState();
@@ -65,7 +65,14 @@ export async function openThreadTuiInDrawer(client: HostClient, threadId: string
       store.setTerminalOpen(threadRef, true);
       focusTerminal(threadRef, terminalId);
     });
-    return terminal ? null : (registry.getState().errors.drawer ?? TUI_FAILED);
+    if (terminal) return null;
+    const { errors, listError } = registry.getState();
+    if (errors.drawer !== null) return errors.drawer;
+    // The drawer already shows a list failure; any other failure without a host refusal goes on its error line here.
+    if (client.getSnapshot().connection === "open" && listError !== null) return listError;
+    const failure = client.getSnapshot().connection !== "open" ? TUI_OFFLINE : TUI_FAILED;
+    registry.reportError("drawer", failure);
+    return failure;
   } finally {
     opening.delete(registry);
     queueMicrotask(release);

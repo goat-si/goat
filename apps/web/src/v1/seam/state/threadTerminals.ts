@@ -22,6 +22,12 @@ import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminal
 /** Where an open or close was asked from: each place shows only its own failures. */
 export type TerminalPlace = "drawer" | "panel";
 
+/** queue: wait for an in-flight list or open, then send (a run or hand-off that must not be dropped); otherwise an open
+ * asked while one is in flight is dropped (a repeated click on new / split). */
+export interface LaunchOptions {
+  readonly queue?: boolean;
+}
+
 export interface ThreadTerminalsState {
   /** The host's terminals for the thread, null until the first list answers. */
   readonly summaries: ReadonlyArray<TerminalSummary> | null;
@@ -220,25 +226,33 @@ export class ThreadTerminals {
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
     grid: { cols: number; rows: number } = initialTerminalGrid,
+    options: LaunchOptions = {},
   ): Promise<TerminalSummary | null> {
-    return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }));
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }), options);
   }
 
   /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
-   * time; the host's refusal becomes place's error). The TUI terminal is an ordinary terminal of the thread. */
+   * time, queued behind an in-flight list or open; the host's refusal becomes place's error). The TUI terminal is an
+   * ordinary terminal of the thread. */
   async launchTui(
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
     grid: { cols: number; rows: number } = initialTerminalGrid,
   ): Promise<TerminalSummary | null> {
-    return this.openWith(place, placeTerminal, () => this.client.terminalOpenTui({ threadId: this.threadId, ...grid }));
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpenTui({ threadId: this.threadId, ...grid }), { queue: true });
   }
 
   private async openWith(
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
     request: () => Promise<CommandResult>,
+    options: LaunchOptions,
   ): Promise<TerminalSummary | null> {
+    // ready() resolves on a later microtask: another open may have started by then, so check again and send in the same
+    // turn as the check (several queued opens then go one at a time, none dropped).
+    while (options.queue && (this.listing || this.opening || !this.state.summaries)) {
+      if (!(await this.ready())) return null;
+    }
     if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return null;
     this.opening = true;
     this.update({ opening: true });

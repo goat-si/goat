@@ -9,6 +9,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../t
 import { installTerminalHost } from "../../state/terminal";
 import { threadTerminals } from "../../state/threadTerminals";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { runProjectScriptInDrawer } from "./projectScriptRun";
 import { TUI_BUSY, TUI_NO_SESSION, TUI_OFFLINE, TUI_UNSUPPORTED, openThreadTuiInDrawer, tuiHandoffBlocker } from "./tuiHandoff";
 
 // P3-T TUI hand-off: when the entry is offered, one terminal_open_tui per click placed as a new drawer terminal, and the
@@ -95,6 +96,73 @@ describe("openThreadTuiInDrawer", () => {
       expect(await run).toBe(held);
       expect(threadTerminals(client, threadId).getState().errors.drawer).toBe(held);
       expect(layoutOf(threadId).terminalIds).toEqual([]);
+    } finally {
+      drawer();
+      remove();
+    }
+  });
+
+  it("waits for the drawer's own pending open, then sends the TUI open", async () => {
+    const { client, sent, reply, remove } = host();
+    const threadId = "t-tui-busy";
+    const registry = threadTerminals(client, threadId);
+    const drawer = registry.acquire();
+    try {
+      reply("terminal_list", { ok: true, value: { terminals: [] } });
+      await settle();
+      // The drawer opens its first shell; the click lands while that terminal_open is pending.
+      const shell = registry.launch("/w/web", "drawer", () => {});
+      const run = openThreadTuiInDrawer(client, threadId);
+      await settle();
+      expect(sent.some((frame) => frame.type === "terminal_open_tui")).toBe(false);
+      reply("terminal_open", { ok: true, value: { threadId, terminal: { ...tui(threadId, "t1"), argv: ["/bin/zsh"], title: "zsh" } } });
+      await shell;
+      await settle();
+      expect(sent.filter((frame) => frame.type === "terminal_open_tui")).toHaveLength(1);
+      reply("terminal_open_tui", { ok: true, value: { threadId, terminal: tui(threadId, "t2") } });
+      expect(await run).toBeNull();
+      expect(layoutOf(threadId)).toMatchObject({ terminalOpen: true, activeTerminalId: "t2" });
+    } finally {
+      drawer();
+      remove();
+    }
+  });
+
+  it("sends both a queued project script open and the TUI open, one at a time, when both wait for the list", async () => {
+    const { client, sent, reply, remove } = host();
+    const threadId = "t-tui-queued";
+    const registry = threadTerminals(client, threadId);
+    const drawer = registry.acquire();
+    try {
+      // A project script run and the click both wait for the list: one of them takes the registry first, the other waits.
+      const script = runProjectScriptInDrawer({ client, threadId, cwd: "/w/web", script: { name: "Dev", command: "pnpm dev" } });
+      const run = openThreadTuiInDrawer(client, threadId);
+      const opens = () => sent.filter((frame) => frame.type === "terminal_open" || frame.type === "terminal_open_tui").map(({ type }) => type);
+      reply("terminal_list", { ok: true, value: { terminals: [] } });
+      await settle();
+      expect(opens()).toEqual(["terminal_open_tui"]);
+      reply("terminal_open_tui", { ok: true, value: { threadId, terminal: tui(threadId, "t1") } });
+      expect(await run).toBeNull();
+      await settle();
+      expect(opens()).toEqual(["terminal_open_tui", "terminal_open"]);
+      reply("terminal_open", { ok: true, value: { threadId, terminal: { ...tui(threadId, "t2"), argv: ["/bin/zsh"], title: "zsh" } } });
+      expect(await script).toBeNull();
+      expect(sent).toContainEqual(expect.objectContaining({ type: "terminal_input", terminalId: "t2" }));
+      expect(layoutOf(threadId).terminalIds).toEqual(expect.arrayContaining(["t1", "t2"]));
+    } finally {
+      drawer();
+      remove();
+    }
+  });
+
+  it("shows a failure that has no host refusal (not connected) on the drawer's error line", async () => {
+    const { client, sent, remove } = host("closed");
+    const threadId = "t-tui-offline";
+    const drawer = threadTerminals(client, threadId).acquire();
+    try {
+      expect(await openThreadTuiInDrawer(client, threadId)).toBe(TUI_OFFLINE);
+      expect(threadTerminals(client, threadId).getState().errors.drawer).toBe(TUI_OFFLINE);
+      expect(sent.some((frame) => frame.type === "terminal_open_tui")).toBe(false);
     } finally {
       drawer();
       remove();

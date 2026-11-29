@@ -40,15 +40,19 @@ it("opens the CLI as a thread terminal, refuses sends and a second hand-off whil
   const opened = await command({ type: "terminal_open_tui", threadId: "t-copy", ...grid });
   expect(opened.ok).toBe(true);
   const terminal = opened.value!.terminal!;
-  expect(terminal).toMatchObject({ threadId: "t-copy", argv: ["codex", "resume", "019d-copy"], title: "codex", live: true });
+  // As goat2-host lists it: the program's absolute path and the display arguments, hc's empty title.
+  expect(terminal).toMatchObject({ threadId: "t-copy", argv: ["/opt/homebrew/bin/codex", "resume", "019d-copy"], title: "", live: true });
   expect(host.terminals.list("t-copy")).toEqual([terminal]);
 
   const held = await command({ type: "send_input", threadId: "t-copy", text: "hi", mode: "followup" });
   expect(held.error).toMatchObject({ reason: "not_allowed", message: HELD });
   expect(host.world.threads["t-copy"]!.lines.some((line) => line.type === "input.accepted")).toBe(false);
   expect((await command({ type: "terminal_open_tui", threadId: "t-copy", ...grid })).error).toMatchObject({ reason: "not_allowed", message: HELD });
+  // The queue stays held too (core/actor.rs ResumeQueue checks the TUI first).
+  expect((await command({ type: "resume_queue", threadId: "t-copy" })).error).toMatchObject({ reason: "not_allowed", message: HELD });
 
   expect((await command({ type: "terminal_close", terminalId: terminal.terminalId })).ok).toBe(true);
+  expect((await command({ type: "resume_queue", threadId: "t-copy" })).ok).toBe(true);
   const sent = await command({ type: "send_input", threadId: "t-copy", text: "hi", mode: "followup" });
   expect(sent.ok).toBe(true);
 });
@@ -57,7 +61,7 @@ it("releases the session when the TUI exits on its own (Claude)", async () => {
   const { host, command } = await setup();
   host.setEngineRef("t-cron", { driver: "claudeAgent", id: "s-cron" });
   const terminal = (await command({ type: "terminal_open_tui", threadId: "t-cron", ...grid })).value!.terminal!;
-  expect(terminal.argv).toEqual(["claude", "--resume", "s-cron"]);
+  expect(terminal).toMatchObject({ argv: ["/opt/homebrew/bin/claude", "--resume", "s-cron"], title: "" });
   host.terminals.end(terminal.terminalId, "exited");
   expect((await command({ type: "send_input", threadId: "t-cron", text: "again", mode: "followup" })).ok).toBe(true);
 });

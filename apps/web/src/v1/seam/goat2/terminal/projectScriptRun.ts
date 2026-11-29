@@ -126,7 +126,7 @@ async function runNow(registry: ThreadTerminals, input: Parameters<typeof runPro
     // The drawer opens with the terminal already placed (v1: opening it empty would claim the default terminal id).
     useTerminalUiStateStore.getState().newTerminal(threadRef, terminalId);
     focusTerminal(threadRef, terminalId);
-  }, SCRIPT_TERMINAL_GRID);
+  }, SCRIPT_TERMINAL_GRID, { queue: true });
   if (!terminal) return registry.getState().errors.drawer ?? failed;
   try {
     await client.writeTerminal(terminal.terminalId, projectScriptTerminalInput(script.command));

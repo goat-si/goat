@@ -207,6 +207,9 @@ test("typing into the other split pane right after focusing it sends the text an
 // P3-T TUI hand-off (seam goat2/terminal/tuiHandoff.tsx): the drawer's "Open session in terminal UI" button.
 const HELD = "This session is open in the terminal. Close it or send from there.";
 const handoffButton = (page: Page) => page.locator(drawer).locator("[data-tui-handoff]");
+// The TUI terminal's tab: hc reports no title until the CLI sets one, so the drawer names it by its id (v1 label
+// fallback; the demo host's ids are t<n>), unlike the shell's "Demo Terminal".
+const closeTui = /^Close t\d+$/;
 const setEngineRef = (page: Page, threadId: string, engineRef: { driver: string; id: string }) => page.evaluate(
   ([threadId, engineRef]) => (window as TerminalTestWindow).__goat2Fake!.setEngineRef(threadId, engineRef as never),
   [threadId, engineRef] as const);
@@ -247,8 +250,8 @@ test("an idle Codex thread opens its session as a drawer terminal; sends are ref
   await expect(handoff).not.toHaveAttribute("aria-disabled", "true");
   await handoff.click();
   // A new drawer tab, active (the drawer draws the active tab's panes): the TUI's screen, and the shell's tab beside it.
-  await expect.poll(() => painted(page, "GOAT demo terminal UI: codex resume 019d-copy")).toBe(true);
-  await expect(terminal.getByRole("button", { name: /^Close codex/ })).toHaveCount(1);
+  await expect.poll(() => painted(page, "GOAT demo terminal UI: /opt/homebrew/bin/codex resume 019d-copy")).toBe(true);
+  await expect(terminal.getByRole("button", { name: closeTui })).toHaveCount(1);
   await expect(terminal.getByRole("button", { name: /^Close Demo Terminal/ })).toHaveCount(1);
   expect(await page.evaluate(() => (window as TerminalTestWindow).__goat2Fake!.received
     .filter((frame) => frame.type === "terminal_open_tui"))).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
@@ -265,8 +268,8 @@ test("an idle Codex thread opens its session as a drawer terminal; sends are ref
     .some((line) => line.type === "input.accepted" && line.text === text), text);
   expect(await accepted("while the TUI runs")).toBe(false);
 
-  await terminal.getByRole("button", { name: /^Close codex/ }).click();
-  await expect(terminal.getByRole("button", { name: /^Close codex/ })).toHaveCount(0);
+  await terminal.getByRole("button", { name: closeTui }).click();
+  await expect(terminal.getByRole("button", { name: closeTui })).toHaveCount(0);
   expect(await countFrames(page, "terminal_close")).toBe(1);
   await message.fill("after the TUI");
   await message.press("Enter");
