@@ -104,6 +104,16 @@ impl FakeCore {
         self.state.lock().unwrap().refuse_attach = refuse;
     }
 
+    /// The core gives up on a terminal (keep turned off while it waited for a new shell).
+    pub fn finish(&self, address: &str, reason: &str, exit_code: Option<i32>) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(t) = st.terminals.iter_mut().find(|t| t["address"] == address) {
+            t["state"] = json!("finished");
+            t["reason"] = json!(reason);
+            t["exit_code"] = json!(exit_code);
+        }
+    }
+
     /// A terminal event for subscribers (`restarted`, ...).
     pub fn event(&self, kind: &str, address: &str) {
         let st = self.state.lock().unwrap();

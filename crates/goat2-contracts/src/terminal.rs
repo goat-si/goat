@@ -48,13 +48,15 @@ crate::open_enum! {
     pub enum TerminalExitReason => TerminalExitReasonKnown {
     Exited => "exited",
     Killed => "killed",
-    /// A kept terminal lost its program; the core starts a new shell, subscribe again.
+    /// A kept terminal lost its program; the core starts a new shell and the same subscription
+    /// continues with it (`terminal_output` with `reset`).
     Signaled => "signaled",
     ServerStop => "server_stop",
     HostShutdown => "host_shutdown",
     HolderLost => "holder_lost",
     StoppedByRestart => "stopped_by_restart",
-    /// The host lost its connection to the terminal core; subscribe again.
+    /// The host lost its connection to the terminal core; the subscription reattaches when it can
+    /// (`terminal_output` with `reset`) and ends with an `error` frame when it cannot.
     CoreDisconnected => "core_disconnected",
     /// The terminal no longer carries this GOAT's labels (a person took it over).
     NotOwned => "not_owned",

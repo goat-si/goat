@@ -6281,7 +6281,7 @@
       "type": "object"
     },
     {
-      "description": "Terminal output after `cursor.position - len(data)` bytes, contiguous with the previous frame of\nthis subscription unless `gap` (older output was dropped) or `reset` (a new attach: clear the\nview first). `data` never splits a UTF-8 character; invalid bytes arrive as U+FFFD.",
+      "description": "Terminal output. `cursor.position` is the buffer position after this frame; frames of one\nsubscription are contiguous unless `gap` (older output was dropped, or the client fell behind)\nor `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes\nthat are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count.",
       "properties": {
         "cursor": {
           "$ref": "#/$defs/TerminalCursor"
@@ -6322,7 +6322,7 @@
       "type": "object"
     },
     {
-      "description": "The terminal's stream ended. Its output stays readable; for `signaled` and\n`core_disconnected` subscribe again to reach the new shell or connection.",
+      "description": "The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`\nthe subscription stays open and continues with the new shell (`terminal_output` with `reset`);\nif the core gives up instead, a second `terminal_exited` carries the final reason.",
       "properties": {
         "exitCode": {
           "format": "int32",

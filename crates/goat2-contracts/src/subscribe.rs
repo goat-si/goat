@@ -289,7 +289,8 @@ pub enum ClientFrame {
         cols: u16,
         rows: u16,
     },
-    /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`.
+    /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and
+    /// `terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.
     TerminalList {
         req_id: String,
         client_request_id: String,
@@ -879,9 +880,10 @@ pub enum HostFrame {
         sub_id: String,
         bot_id: BotId,
     },
-    /// Terminal output after `cursor.position - len(data)` bytes, contiguous with the previous frame of
-    /// this subscription unless `gap` (older output was dropped) or `reset` (a new attach: clear the
-    /// view first). `data` never splits a UTF-8 character; invalid bytes arrive as U+FFFD.
+    /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
+    /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
+    /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes
+    /// that are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count.
     TerminalOutput {
         sub_id: String,
         terminal_id: String,
@@ -894,8 +896,9 @@ pub enum HostFrame {
         #[ts(optional)]
         reset: Option<bool>,
     },
-    /// The terminal's stream ended. Its output stays readable; for `signaled` and
-    /// `core_disconnected` subscribe again to reach the new shell or connection.
+    /// The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`
+    /// the subscription stays open and continues with the new shell (`terminal_output` with `reset`);
+    /// if the core gives up instead, a second `terminal_exited` carries the final reason.
     TerminalExited {
         sub_id: String,
         terminal_id: String,

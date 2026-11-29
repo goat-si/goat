@@ -139,7 +139,11 @@ async fn connection(socket: WebSocket, app: App) {
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
     let mut last_seen = Instant::now();
-    let mut terminal_conn = crate::terminal::ws::Conn::default();
+    // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
+    // up from their buffers, never grows this process (lane P3-T).
+    let (terminal_tx, mut terminal_rx) =
+        mpsc::channel::<Value>(crate::terminal::ws::TERMINAL_FRAMES);
+    let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
@@ -196,6 +200,7 @@ async fn connection(socket: WebSocket, app: App) {
                 }
             }
             value = rx.recv() => { let Some(value)=value else { break }; if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
+            Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
                 if silence >= app.options.ping_interval.saturating_mul(3) { break; }
@@ -1182,5 +1187,143 @@ mod tests {
             "{:?}",
             core.log()
         );
+    }
+
+    async fn open_and_watch(ws: &mut Socket) -> String {
+        write(ws, json!({"type":"terminal_open","reqId":"o1","clientRequestId":"k1","threadId":"t","cols":80,"rows":24})).await;
+        let opened = read_until(ws, |f| f["type"] == "command_result" && f["reqId"] == "o1").await;
+        let id = opened["value"]["terminal"]["terminalId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        write(
+            ws,
+            json!({"type":"subscribe_terminal","subId":"s1","terminalId":id,"cols":80,"rows":24}),
+        )
+        .await;
+        let mut shown = String::new();
+        while !shown.contains("PAINT") {
+            shown.push_str(
+                read_until(ws, |f| f["type"] == "terminal_output").await["data"]
+                    .as_str()
+                    .unwrap(),
+            );
+        }
+        id
+    }
+
+    async fn terminal_setup() -> (
+        crate::terminal::fake_core::FakeCore,
+        tempfile::TempDir,
+        String,
+    ) {
+        let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig {
+                data_dir: "/Users/test/.goat2-dev".into(),
+                socket: core.socket.clone(),
+                hc_program: None,
+                history_lines: 5_000,
+                history_bytes: 1 << 20,
+            },
+        ));
+        let (dir, _host, url) = setup_with(Some(terminals)).await;
+        (core, dir, url)
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_loses_goats_labels_ends_its_stream_with_not_owned() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        core.relabel(&id, json!({}));
+        let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(exited["reason"], "not_owned");
+    }
+
+    #[tokio::test]
+    async fn output_split_inside_a_character_arrives_whole() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        core.emit(&id, &[0xEA, 0xB0]);
+        core.emit(&id, &[0x80, b'!']);
+        let mut shown = String::new();
+        while !shown.contains('!') {
+            shown.push_str(
+                read_until(&mut ws, |f| f["type"] == "terminal_output").await["data"]
+                    .as_str()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(shown, "가!");
+    }
+
+    #[tokio::test]
+    async fn a_kept_terminal_reports_its_loss_once_then_follows_the_new_shell() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        core.refuse_attach(true);
+        core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
+        let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(exited["reason"], "signaled");
+        // Several restart waits pass with nothing sent (the test build waits 300 ms each).
+        let quiet = tokio::time::timeout(
+            Duration::from_millis(1_200),
+            read_until(&mut ws, |f| f["type"] != "ping"),
+        )
+        .await;
+        assert!(
+            quiet.is_err(),
+            "nothing while the new shell starts: {quiet:?}"
+        );
+        core.refuse_attach(false);
+        core.event("restarted", &id);
+        let fresh = read_until(&mut ws, |f| f["type"] == "terminal_output").await;
+        assert_eq!(fresh["reset"], true, "{fresh}");
+        assert!(fresh["data"].as_str().unwrap().contains("PAINT"));
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":id,"data":"pwd\r"}),
+        )
+        .await;
+        let echo = read_until(&mut ws, |f| {
+            f["type"] == "terminal_output" && f["data"] != ""
+        })
+        .await;
+        assert_eq!(echo["data"], "echo:pwd\r");
+    }
+
+    #[tokio::test]
+    async fn a_kept_terminal_the_core_gives_up_on_reports_its_final_reason() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        core.refuse_attach(true);
+        core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
+        assert_eq!(
+            read_until(&mut ws, |f| f["type"] == "terminal_exited").await["reason"],
+            "signaled"
+        );
+        core.finish(&id, "exited", Some(0));
+        let last = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(
+            (last["reason"].clone(), last["exitCode"].clone()),
+            (json!("exited"), json!(0))
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribe_with_a_zero_size_is_refused() {
+        let (_core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_terminal","subId":"s9","terminalId":"t1","cols":0,"rows":24}),
+        )
+        .await;
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(err["subId"], "s9");
     }
 }

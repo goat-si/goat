@@ -2,6 +2,7 @@
 //! answered with `command_result`, output streams, and one serialized input queue per connection so
 //! keystrokes and resizes reach the core in the order they were typed.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,11 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use super::service::{TerminalCursor, TerminalError, TerminalEvent, TerminalInfo, TerminalService};
+use super::history::HistoryRead;
+use super::service::{
+    AttachHandle, Subscription, TerminalCursor, TerminalError, TerminalEvent, TerminalInfo,
+    TerminalService,
+};
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
 pub(crate) type Tx = mpsc::UnboundedSender<Value>;
@@ -23,17 +28,38 @@ const REPLAY_CHUNK: usize = 64 << 10;
 /// Keystroke and resize frames waiting for the core, per connection.
 const INPUT_QUEUE: usize = 1024;
 /// How long a stream waits for a kept terminal's new shell before it looks again.
-const RESTART_WAIT: Duration = Duration::from_secs(30);
+const RESTART_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
 
 enum Input {
     Write(String, Vec<u8>),
     Resize(String, u16, u16),
 }
 
+/// Frames of terminal output a connection holds for its socket, across all its subscriptions.
+pub(crate) const TERMINAL_FRAMES: usize = 64;
+
 /// Per-connection terminal state.
-#[derive(Default)]
 pub(crate) struct Conn {
     input: Option<mpsc::Sender<Input>>,
+    /// Terminals whose input was stopped after the queue overflowed: nothing more is typed into them
+    /// (a key lost in the middle of a command line could change what it does) until a new view subscribes.
+    stopped: HashSet<String>,
+    /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
+    frames: mpsc::Sender<Value>,
+}
+
+impl Conn {
+    pub(crate) fn new(frames: mpsc::Sender<Value>) -> Self {
+        Self {
+            input: None,
+            stopped: HashSet::new(),
+            frames,
+        }
+    }
 }
 
 fn send(tx: &Tx, frame: HostFrame) {
@@ -209,12 +235,24 @@ pub(crate) fn handle(
             cols,
             rows,
         } => {
+            if cols == 0 || rows == 0 {
+                error(
+                    tx,
+                    Some(sub_id),
+                    &terminal_id,
+                    "cols and rows must be at least 1",
+                );
+                return None;
+            }
+            // A new view may type again into a terminal whose input was stopped.
+            conn.stopped.remove(&terminal_id);
             let after = after.map(|c| TerminalCursor {
                 epoch: c.epoch,
                 position: c.position,
             });
             let handle = tokio::spawn(stream(
                 service,
+                conn.frames.clone(),
                 tx.clone(),
                 sub_id.clone(),
                 terminal_id,
@@ -300,6 +338,18 @@ async fn open(
 }
 
 fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input) {
+    let id = match &input {
+        Input::Write(id, _) | Input::Resize(id, ..) => id.clone(),
+    };
+    if conn.stopped.contains(&id) {
+        error(
+            tx,
+            None,
+            &id,
+            "input stopped after an overflow; open the terminal view again",
+        );
+        return;
+    }
     let sender = conn.input.get_or_insert_with(|| {
         let (sender, mut rx) = mpsc::channel::<Input>(INPUT_QUEUE);
         let (service, tx) = (service.clone(), tx.clone());
@@ -322,15 +372,13 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
         });
         sender
     });
-    if let Err(mpsc::error::TrySendError::Full(input)) = sender.try_send(input) {
-        let id = match input {
-            Input::Write(id, _) | Input::Resize(id, ..) => id,
-        };
+    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
+        conn.stopped.insert(id.clone());
         error(
             tx,
             None,
             &id,
-            "input dropped: the terminal core is not keeping up",
+            "input stopped: the terminal core is not keeping up; open the terminal view again",
         );
     }
 }
@@ -351,154 +399,291 @@ fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
     }
 }
 
-/// Sends buffered output from `pos` to the end of what the buffer holds.
-fn catch_up(
-    service: &TerminalService,
-    tx: &Tx,
-    sub_id: &str,
-    terminal_id: &str,
-    epoch: u64,
-    pos: &mut u64,
-) -> Result<(), TerminalError> {
-    loop {
-        let read = service.read(
-            terminal_id,
-            Some(TerminalCursor {
-                epoch,
-                position: *pos,
-            }),
-            REPLAY_CHUNK,
-        )?;
-        let read = read.read;
-        if !read.data.is_empty() || read.gap {
-            send(
-                tx,
-                HostFrame::TerminalOutput {
-                    sub_id: sub_id.to_string(),
-                    terminal_id: terminal_id.to_string(),
-                    cursor: WireCursor {
-                        epoch,
-                        position: read.position,
-                    },
-                    data: String::from_utf8_lossy(&read.data).into_owned(),
-                    gap: read.gap.then_some(true),
-                    reset: None,
-                },
-            );
+/// One subscription's frames: through the connection's bounded terminal queue, so a slow client makes
+/// the stream wait (and later catch up from the buffer) instead of growing host memory.
+struct Out {
+    frames: mpsc::Sender<Value>,
+    sub_id: String,
+    terminal_id: String,
+}
+
+impl Out {
+    async fn send(&self, frame: HostFrame) -> bool {
+        match serde_json::to_value(frame) {
+            Ok(value) => self.frames.send(value).await.is_ok(),
+            Err(_) => false,
         }
-        let moved = read.position != *pos;
-        *pos = read.position;
-        if read.eof || !moved {
-            return Ok(());
+    }
+
+    async fn output(&self, epoch: u64, read: &HistoryRead, reset: bool) -> bool {
+        self.send(HostFrame::TerminalOutput {
+            sub_id: self.sub_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            cursor: WireCursor {
+                epoch,
+                position: read.position,
+            },
+            data: String::from_utf8_lossy(&read.data).into_owned(),
+            gap: read.gap.then_some(true),
+            reset: reset.then_some(true),
+        })
+        .await
+    }
+
+    /// Everything the attach's buffer holds after `pos`. Output always comes from the buffer, so a
+    /// frame never splits a character and never mixes attaches.
+    async fn drain(&self, attach: &AttachHandle, pos: &mut u64) -> bool {
+        loop {
+            let read = attach.read(Some(*pos), REPLAY_CHUNK);
+            if (!read.data.is_empty() || read.gap)
+                && !self.output(attach.epoch(), &read, false).await
+            {
+                return false;
+            }
+            let moved = read.position != *pos;
+            *pos = read.position;
+            if read.eof || !moved {
+                return true;
+            }
         }
     }
 }
 
+/// What a stream does after a kept terminal lost its program.
+enum AfterLoss {
+    /// A newer attach to follow (the new shell).
+    Follow(Subscription),
+    /// The core gave up on the terminal: its final record.
+    Finished(TerminalInfo),
+    Stop,
+}
+
+/// Waits for the new shell: on the core's `restarted` (remembered on the attach if it came early), or
+/// by asking the core every [`RESTART_WAIT`]. Sends nothing while it waits.
+async fn wait_for_new_shell(
+    service: &TerminalService,
+    out: &Out,
+    errors: &Tx,
+    attach: &AttachHandle,
+    events: &mut broadcast::Receiver<TerminalEvent>,
+    cols: u16,
+    rows: u16,
+) -> AfterLoss {
+    loop {
+        let restarted = attach.restart_seen()
+            || matches!(
+                tokio::time::timeout(RESTART_WAIT, events.recv()).await,
+                Ok(Ok(TerminalEvent::Restarted))
+            );
+        match service.record(&out.terminal_id).await {
+            Ok(info) if !info.live => return AfterLoss::Finished(info),
+            Ok(_) => {}
+            Err(e) => {
+                error(errors, Some(out.sub_id.clone()), &out.terminal_id, e);
+                return AfterLoss::Stop;
+            }
+        }
+        if restarted || attach.restart_seen() {
+            match service
+                .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
+                .await
+            {
+                Ok(sub) if sub.attach.epoch() != attach.epoch() => return AfterLoss::Follow(sub),
+                Ok(_) => {}
+                Err(e) => {
+                    error(errors, Some(out.sub_id.clone()), &out.terminal_id, e);
+                    return AfterLoss::Stop;
+                }
+            }
+        } else if let Ok(sub) = service
+            .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
+            .await
+            && sub.attach.epoch() != attach.epoch()
+        {
+            // The `restarted` event was missed, but the core lets us attach: follow it.
+            return AfterLoss::Follow(sub);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn stream(
     service: Arc<TerminalService>,
-    tx: Tx,
+    frames: mpsc::Sender<Value>,
+    errors: Tx,
     sub_id: String,
     terminal_id: String,
-    mut after: Option<TerminalCursor>,
+    after: Option<TerminalCursor>,
     cols: u16,
     rows: u16,
 ) {
-    let mut reconnects = 0;
-    'attach: loop {
-        let sub = match service
-            .subscribe(&terminal_id, after, REPLAY_CHUNK, cols, rows)
-            .await
-        {
-            Ok(sub) => sub,
-            Err(e) => return error(&tx, Some(sub_id), &terminal_id, e),
-        };
-        let epoch = sub.read.epoch;
-        let first = sub.read.read;
-        send(
-            &tx,
-            HostFrame::TerminalOutput {
-                sub_id: sub_id.clone(),
-                terminal_id: terminal_id.clone(),
-                cursor: WireCursor {
-                    epoch,
-                    position: first.position,
-                },
-                data: String::from_utf8_lossy(&first.data).into_owned(),
-                gap: first.gap.then_some(true),
-                reset: sub.read.reset.then_some(true),
+    let out = Out {
+        frames,
+        sub_id,
+        terminal_id,
+    };
+    let mut pending: Option<Subscription> = None;
+    let mut after = after;
+    let mut disconnects = 0u32;
+    loop {
+        let sub = match pending.take() {
+            Some(sub) => sub,
+            None => match service
+                .subscribe(&out.terminal_id, after, REPLAY_CHUNK, cols, rows)
+                .await
+            {
+                Ok(sub) => sub,
+                Err(e) => return error(&errors, Some(out.sub_id.clone()), &out.terminal_id, e),
             },
-        );
+        };
+        let attach = sub.attach.clone();
+        // A cursor from before (another attach) makes this a reset for the client.
+        let reset = sub.read.reset || after.is_some_and(|c| c.epoch != attach.epoch());
+        let first = sub.read.read;
+        if !out.output(attach.epoch(), &first, reset).await {
+            return;
+        }
         let mut pos = first.position;
-        if !first.eof && catch_up(&service, &tx, &sub_id, &terminal_id, epoch, &mut pos).is_err() {
+        if !out.drain(&attach, &mut pos).await {
             return;
         }
         let mut events = sub.events;
-        let ended = match sub.exited {
-            Some(reason) => Some(reason),
-            None => loop {
-                match events.recv().await {
-                    Ok(TerminalEvent::Output { start, end, data }) => {
-                        if end <= pos {
-                            continue;
+        let reason = match sub.exited {
+            Some(reason) => reason,
+            None => {
+                disconnects = 0;
+                loop {
+                    match events.recv().await {
+                        Ok(TerminalEvent::Output { .. })
+                        | Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if !out.drain(&attach, &mut pos).await {
+                                return;
+                            }
                         }
-                        if start == pos {
-                            send(
-                                &tx,
-                                HostFrame::TerminalOutput {
-                                    sub_id: sub_id.clone(),
-                                    terminal_id: terminal_id.clone(),
-                                    cursor: WireCursor {
-                                        epoch,
-                                        position: end,
-                                    },
-                                    data: String::from_utf8_lossy(&data).into_owned(),
-                                    gap: None,
-                                    reset: None,
-                                },
-                            );
-                            pos = end;
-                        } else if catch_up(&service, &tx, &sub_id, &terminal_id, epoch, &mut pos)
-                            .is_err()
-                        {
-                            return;
+                        Ok(TerminalEvent::Exited { reason }) => break reason,
+                        Ok(TerminalEvent::Resized { .. } | TerminalEvent::Restarted) => {}
+                        Err(broadcast::error::RecvError::Closed) => {
+                            break json!({"reason": "core_disconnected"});
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if catch_up(&service, &tx, &sub_id, &terminal_id, epoch, &mut pos).is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Ok(TerminalEvent::Exited { reason }) => break Some(reason),
-                    Ok(TerminalEvent::Resized { .. } | TerminalEvent::Restarted) => {}
-                    Err(broadcast::error::RecvError::Closed) => break None,
                 }
-            },
+            }
         };
-        let Some(reason) = ended else { return };
-        // The last output first, then the end.
-        if catch_up(&service, &tx, &sub_id, &terminal_id, epoch, &mut pos).is_err() {
+        // The last output (a held-back character is complete now), then one exit frame for this attach.
+        if !out.drain(&attach, &mut pos).await
+            || !out
+                .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
+                .await
+        {
             return;
         }
-        send(&tx, exit_frame(&sub_id, &terminal_id, &reason));
         after = Some(TerminalCursor {
-            epoch,
+            epoch: attach.epoch(),
             position: pos,
         });
         match reason["reason"].as_str() {
-            // A kept terminal: the core starts a new shell; follow it into the new attach.
-            Some("signaled") => loop {
-                match tokio::time::timeout(RESTART_WAIT, events.recv()).await {
-                    Ok(Ok(TerminalEvent::Restarted)) | Err(_) => continue 'attach,
-                    Ok(Err(broadcast::error::RecvError::Closed)) => continue 'attach,
-                    Ok(_) => {}
+            Some("signaled") => {
+                match wait_for_new_shell(&service, &out, &errors, &attach, &mut events, cols, rows)
+                    .await
+                {
+                    AfterLoss::Follow(sub) => pending = Some(sub),
+                    AfterLoss::Finished(info) => {
+                        let final_reason = json!({"reason": info.reason.as_deref().unwrap_or("exited"),
+                            "exit_code": info.exit_code, "signal": info.signal});
+                        let _ = out
+                            .send(exit_frame(&out.sub_id, &out.terminal_id, &final_reason))
+                            .await;
+                        return;
+                    }
+                    AfterLoss::Stop => return,
                 }
-            },
-            Some("core_disconnected") if reconnects < 3 => {
-                reconnects += 1;
-                continue 'attach;
+            }
+            Some("core_disconnected") if disconnects < 3 => {
+                disconnects += 1;
+                tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
             }
             _ => return,
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::terminal::TerminalConfig;
+    use crate::terminal::fake_core::FakeCore;
+
+    #[tokio::test]
+    async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_gap() {
+        let core = FakeCore::start(vec![]).await;
+        let service = Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 100_000,
+            history_bytes: 64 << 10,
+        }));
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut slow) = mpsc::channel::<Value>(2);
+        let (errors, _e) = mpsc::unbounded_channel();
+        tokio::spawn(stream(
+            service.clone(),
+            frames,
+            errors,
+            "s".into(),
+            info.address.clone(),
+            None,
+            80,
+            24,
+        ));
+        // A fast view proves the core's output keeps flowing while the slow one is stuck.
+        let mut fast = service
+            .subscribe(&info.address, None, 1 << 20, 80, 24)
+            .await
+            .unwrap();
+        let chunk = format!("{}\n", "y".repeat(1023));
+        for _ in 0..2048 {
+            core.emit(&info.address, chunk.as_bytes());
+        }
+        let total = (format!("PAINT {}\r\n", info.address).len() + chunk.len() * 2048) as u64;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), fast.events.recv())
+                .await
+                .unwrap()
+            {
+                Ok(TerminalEvent::Output { end, .. }) if end >= total => break,
+                Err(broadcast::error::RecvError::Lagged(_))
+                    if fast.attach.read(None, 0).position >= total =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // Only now does the slow client read: it gets bounded frames, a gap, and the end.
+        let mut delivered = 0usize;
+        let mut gap = false;
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            delivered += frame["data"].as_str().unwrap().len();
+            gap |= frame["gap"] == true;
+            if frame["cursor"]["position"].as_u64() == Some(total) {
+                break;
+            }
+        }
+        assert!(
+            gap,
+            "older output past the 64 KiB buffer is reported as a gap"
+        );
+        assert!(
+            delivered < 512 << 10,
+            "the slow client got {delivered} bytes, not all 2 MiB"
+        );
     }
 }

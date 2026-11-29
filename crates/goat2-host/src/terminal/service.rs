@@ -98,6 +98,10 @@ pub struct TerminalInfo {
     pub rows: u16,
     pub live: bool,
     pub title: String,
+    /// Why the program ended or is pending (herdr-core `reason`), when it did.
+    pub reason: Option<String>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +148,36 @@ pub struct Subscription {
     pub exited: Option<Value>,
     /// Live events after `read`. On `Lagged`, continue with [`TerminalService::read`] from your cursor.
     pub events: broadcast::Receiver<TerminalEvent>,
+    /// The attach itself: read its buffer by position even after it left the registry (revoked,
+    /// replaced by a newer attach), so a stream never mixes two attaches.
+    pub attach: AttachHandle,
+}
+
+/// One attach, held by a stream.
+#[derive(Clone)]
+pub struct AttachHandle(Arc<Attached>);
+
+impl AttachHandle {
+    pub fn epoch(&self) -> u64 {
+        self.0.epoch
+    }
+
+    /// This attach's buffer from `position` (its retained start when `None`).
+    pub fn read(&self, position: Option<u64>, max_bytes: usize) -> HistoryRead {
+        let state = self.0.state.lock().expect("terminal state");
+        state
+            .history
+            .read(position, max_bytes, state.exited.is_some())
+    }
+
+    pub fn exited(&self) -> Option<Value> {
+        self.0.exited()
+    }
+
+    /// The core reported this terminal's new shell (also when that came before this attach ended).
+    pub fn restart_seen(&self) -> bool {
+        self.0.restart_seen.load(Ordering::Acquire)
+    }
 }
 
 struct AttachedState {
@@ -159,6 +193,8 @@ struct Attached {
     revoked: AtomicBool,
     /// Set once the attach passed its second ownership check; until then nothing reads or writes it.
     ready: AtomicBool,
+    /// herdr-core said `restarted` for this terminal while this attach was current.
+    restart_seen: AtomicBool,
     state: Mutex<AttachedState>,
     events: broadcast::Sender<TerminalEvent>,
 }
@@ -293,6 +329,18 @@ impl Owner {
             rows: u16_of("rows"),
             live: record.get("state").and_then(Value::as_str) == Some("live"),
             title: str_of("title"),
+            reason: record
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            exit_code: record
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok()),
+            signal: record
+                .get("signal")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok()),
         })
     }
 }
@@ -334,11 +382,15 @@ pub struct TerminalService {
     attaching: Arc<tokio::sync::Mutex<()>>,
     next_epoch: Arc<AtomicU64>,
     /// Recent `open_once` results by clientRequestId, with their arguments (oldest first).
-    opens: tokio::sync::Mutex<VecDeque<OpenRecord>>,
+    opens: Mutex<VecDeque<OpenRecord>>,
 }
 
-/// One `open_once` result: clientRequestId, its arguments, the answer.
-type OpenRecord = (String, String, Result<TerminalInfo, TerminalError>);
+/// One `open_once` request: clientRequestId, its arguments, the answer once it is in.
+type OpenRecord = (
+    String,
+    String,
+    Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>,
+);
 
 impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
@@ -354,7 +406,7 @@ impl TerminalService {
             registry: Arc::default(),
             attaching: Arc::default(),
             next_epoch: Arc::new(AtomicU64::new(base)),
-            opens: tokio::sync::Mutex::default(),
+            opens: Mutex::default(),
         }
     }
 
@@ -461,21 +513,27 @@ impl TerminalService {
         rows: u16,
     ) -> Result<TerminalInfo, TerminalError> {
         let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows])).expect("json");
-        let mut opens = self.opens.lock().await;
-        if let Some((_, first_args, result)) = opens.iter().find(|(k, _, _)| k == client_request_id)
-        {
-            return if *first_args == args {
-                result.clone()
-            } else {
-                Err(TerminalError::IdempotencyConflict)
-            };
-        }
-        let result = self.open(thread_id, cwd, argv, cols, rows).await;
-        if opens.len() >= 256 {
-            opens.pop_front();
-        }
-        opens.push_back((client_request_id.to_string(), args, result.clone()));
-        result
+        // One cell per request: a repeat waits for the first open, other requests run alongside.
+        let cell = {
+            let mut opens = self.opens.lock().expect("opens");
+            match opens.iter().find(|(k, _, _)| k == client_request_id) {
+                Some((_, first_args, _)) if *first_args != args => {
+                    return Err(TerminalError::IdempotencyConflict);
+                }
+                Some((_, _, cell)) => cell.clone(),
+                None => {
+                    if opens.len() >= 256 {
+                        opens.pop_front();
+                    }
+                    let cell = Arc::new(tokio::sync::OnceCell::new());
+                    opens.push_back((client_request_id.to_string(), args, cell.clone()));
+                    cell
+                }
+            }
+        };
+        cell.get_or_init(|| self.open(thread_id, cwd, argv, cols, rows))
+            .await
+            .clone()
     }
 
     /// This host's terminals for a thread, live and finished.
@@ -579,7 +637,14 @@ impl TerminalService {
             read: attached.read_locked(&state, from, max_bytes),
             exited: state.exited.clone(),
             events: attached.events.subscribe(),
+            attach: AttachHandle(attached.clone()),
         })
+    }
+
+    /// The core's record of a terminal this host owns.
+    pub async fn record(&self, address: &str) -> Result<TerminalInfo, TerminalError> {
+        let client = self.client().await?;
+        self.owned_record(&client, address).await
     }
 
     /// More buffered output from a cursor (after a lagged subscription, or a large replay).
@@ -717,6 +782,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
         client: t.client.clone(),
         revoked: AtomicBool::new(false),
         ready: AtomicBool::new(false),
+        restart_seen: AtomicBool::new(false),
         state: Mutex::new(AttachedState {
             history: BoundedHistory::new(t.history_lines, t.history_bytes),
             exited: None,
@@ -883,9 +949,9 @@ async fn watch_labels(
                             .get(address)
                             .cloned()
                     });
-                    if let Some(ended) = ended
-                        && ended.exited().is_some()
-                    {
+                    // Remembered on the attach: the stream may see it before or after the close.
+                    if let Some(ended) = ended {
+                        ended.restart_seen.store(true, Ordering::Release);
                         let _ = ended.events.send(TerminalEvent::Restarted);
                     }
                 }

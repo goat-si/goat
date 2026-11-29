@@ -1170,7 +1170,7 @@
       "type": "object"
     },
     {
-      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`.",
+      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and\n`terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.",
       "properties": {
         "clientRequestId": {
           "type": "string"
