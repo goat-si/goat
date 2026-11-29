@@ -33,6 +33,10 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `host.json` (0600) = pid, pgid, port, generation, token (per server start), instance (random per
   start), owner, version, engine groups. `/health` answers `{ok, generation, pid, instance, owner,
   version}` so a client checks it reached that server.
+- `goat2-host service install|status|uninstall|restart [--data-dir D] [--port P] [--no-start]`:
+  launchd (`si.goat.goat2`), systemd user unit (`goat2.service`) or Task Scheduler logon task,
+  running `serve --wait`; other data dirs get a hash suffix. Uninstall keeps the data dir.
+  Headless machines: `scripts/install-goat2-server.sh` (Linux, macOS) and `.ps1` (Windows).
 
 ## Launch contract (lane G)
 

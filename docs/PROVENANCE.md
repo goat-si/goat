@@ -751,3 +751,6 @@ Performance: the attached host is watched by one `/health` request every 5 s (on
 per-thread work); v1's headless attach polled its descriptor every 5 s plus session issue/renew
 (DesktopHeadlessServer.ts:36-40). Replaced v1 hazard: two servers and two stores on one machine
 (double memory, a second event loop, split thread lists).
+| crates/goat2-host/src/service.rs | apps/pen/internal/cli/service.go:19-290, service_task.go:27-130, apps/pen/install/si.goat.pen.plist, pen.service, pen-task.xml | ported to Rust: same managers and commands, escaping (xml text, systemd quoted word, %% ) and refusals ($ in a unit, % in a task); differences: `serve --wait`, any data dir with a hash-suffixed name, PATH written into the unit, launchd bootout waited for before bootstrap (seen failing with "Input/output error" on reinstall), systemd `restart` so reinstalling moves a running unit to the new binary |
+| scripts/install-goat2-server.sh | scripts/install-goat-server.sh:1-80, scripts/install.sh:174-193,265-281 | adapted: option loop, platform/arch names, archive + SHA256SUMS check, service step; new: release URL optional, cargo build of the goat2 branch otherwise (no goat2 releases yet), no pairing (Pen 2 is lane R-D) |
+| scripts/install-goat2-server.ps1 | written new after install-goat2-server.sh | not run (no Windows host reachable) |

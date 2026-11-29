@@ -386,18 +386,38 @@ fn start(manager: Manager, spec: &Spec) -> Result<(), String> {
             write_file(&path, render_plist(spec)?.as_bytes())?;
             let target = format!("{}/{}", gui_domain(), label(data_dir));
             let _ = run("launchctl", &["bootout", &target]);
+            // bootout returns before launchd has removed the job; a bootstrap right after it fails
+            // with "Input/output error". Wait for the job to be gone (10 s at most), then retry.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while run("launchctl", &["print", &target]).is_ok()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             run("launchctl", &["enable", &target])?;
-            run(
-                "launchctl",
-                &["bootstrap", &gui_domain(), &path.to_string_lossy()],
-            )?;
+            let mut tries = 0;
+            loop {
+                match run(
+                    "launchctl",
+                    &["bootstrap", &gui_domain(), &path.to_string_lossy()],
+                ) {
+                    Ok(_) => break,
+                    Err(_) if tries < 10 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         }
         Manager::Systemd => {
             let path = unit_path(data_dir).ok_or("no HOME")?;
             write_file(&path, render_unit(spec)?.as_bytes())?;
             run("systemctl", &["--user", "daemon-reload"])?;
             let unit = format!("{}.service", unit_base(data_dir));
-            run("systemctl", &["--user", "enable", "--now", &unit])?;
+            run("systemctl", &["--user", "enable", &unit])?;
+            // restart, not start: installing again must move a running service to this binary.
+            run("systemctl", &["--user", "restart", &unit])?;
         }
         Manager::Task => {
             let account = account()?;
