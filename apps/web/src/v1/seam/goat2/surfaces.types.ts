@@ -34,6 +34,15 @@ export declare const ThreadSidebarList: ComponentType<{
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+  /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
+  readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+}>;
+/** The thread sidebar's top row from v1 (SidebarThreadHeader + SidebarProjectScope): search, project filter, new thread.
+ * Its search text and project scope are shared with ThreadSidebarList, which lists the results and applies the scope. */
+export declare const ThreadSidebarHeader: ComponentType<{
+  readonly projects: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+  readonly onNewThread: () => void;
+  readonly onOpenThread: (threadId: string) => void;
 }>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
  * row). Render `probe` (invisible) inside a V1Boundary. */

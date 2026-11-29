@@ -41,3 +41,10 @@ apps/web/src/components/sidebar/SidebarListMarkers.tsx
 apps/web/src/components/sidebar/SidebarPriorityHeader.tsx
 apps/web/src/components/ui/collapsible-section-header.tsx
 apps/web/src/components/sidebar/useLaunchGroups.ts
+# owner 2026-11-29 new-thread brief (2): v1 sidebar top row (search + project scope + new thread)
+apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+apps/web/src/components/sidebar/SidebarProjectScope.tsx
+apps/web/src/components/ProjectEnvironmentBadge.tsx
+packages/client-runtime/src/state/projectGrouping.ts
+apps/web/src/sidebarProjectGrouping.ts
+apps/web/src/logicalProject.ts

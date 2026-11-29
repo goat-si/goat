@@ -7,9 +7,10 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1InboxSidebarRow, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, sideChat, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, sideChat, useThreadSidebarWidth } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
+import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
@@ -140,6 +141,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const providers = useProviderEntries();
+  const hostProjects = useHostProjects();
   // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
   const listCards = useMemo(() => {
     const out: Record<string, ThreadCard> = {};
@@ -163,11 +165,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
-      search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
+      search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
+        {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
+        <ThreadSidebarHeader projects={hostProjects.projects} onNewThread={() => setUi({ threadId: null })} onOpenThread={open} />
+      </V1Boundary>}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
-        {/* The needs-you inbox row (v1 DecisionInboxSidebarRow; structure/71), first in the list as in v1 (Sidebar.tsx:3131). */}
-        <V1InboxSidebarRow />
-        <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
+        {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
+        <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           onOpenThread={open}
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}

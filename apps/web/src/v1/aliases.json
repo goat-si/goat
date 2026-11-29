@@ -32,6 +32,7 @@
   "@goat/client-runtime/state/environment-hue": "apps/web/src/v1/packages/client-runtime/src/state/environmentHue.ts",
   "@goat/client-runtime/state/launch-fold": "apps/web/src/v1/packages/client-runtime/src/state/launchFold.ts",
   "@goat/client-runtime/state/models": "apps/web/src/v1/packages/client-runtime/src/state/models.ts",
+  "@goat/client-runtime/state/project-grouping": "apps/web/src/v1/packages/client-runtime/src/state/projectGrouping.ts",
   "@goat/client-runtime/state/provider-instance-display": "apps/web/src/v1/packages/client-runtime/src/state/providerInstanceDisplay.ts",
   "@goat/client-runtime/state/pull-requests": "apps/web/src/v1/seam/packages/client-runtime/src/state/pullRequests.ts",
   "@goat/client-runtime/state/runtime": "apps/web/src/v1/seam/packages/client-runtime/src/state/runtime.ts",

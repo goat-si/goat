@@ -11,7 +11,7 @@
 // (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
 // drag or multi-select yet; the row's context menu holds only Pin / Unpin (v1 buildThreadActionMenuItems "Pin" /
 // "Unpin"); launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
@@ -36,14 +36,26 @@ import {
   type ThreadPriorityRank,
   type ThreadPriorityReadPlan,
 } from "@goat/client-runtime/state/thread-list-priority";
-import { SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
+import { SidebarSearchResultRow, SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
 import { pinOrderKeyBetween, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
+import type { Project as WireProject } from "@goat2/contracts-rs";
+import {
+  activeResultIndex,
+  clearThreadSidebarSearch,
+  environmentProjectsOf,
+  publishThreadSidebarResults,
+  scopedProjectKeysOf,
+  setThreadSidebarHighlight,
+  sidebarProjectGroupsOf,
+  useThreadSidebarSearch,
+} from "./ThreadSidebarHeader.tsx";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -71,6 +83,8 @@ export interface ThreadSidebarListProps {
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
+  /** The host's projects (subscribe_projects), for the header's project scope; empty until the host serves them. */
+  readonly projects?: ReadonlyArray<WireProject>;
 }
 
 /** The provider fields the row reads (GOAT 2 ServerProviderEntry, structurally). */
@@ -138,6 +152,7 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
 }
 
 const noop = () => {};
+const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const { cards, activeThreadId } = props;
@@ -155,7 +170,17 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const activeKey = activeThreadId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, activeThreadId as never)) : null;
   const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null =>
     resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
-  const fold = foldLaunchedThreads({ visible: shells, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
+  // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
+  // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
+  const search = useThreadSidebarSearch();
+  const scopedKeys = scopedProjectKeysOf(sidebarProjectGroupsOf(environmentProjectsOf(props.projects ?? NO_PROJECTS)), search.scopeKeys);
+  const visible = scopedKeys === null ? shells : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
+  const isSearching = search.query.trim().length > 0;
+  const searchResults = isSearching ? searchSidebarThreads(visible, search.query).titleMatches : [];
+  const searchResultIds = searchResults.map((thread) => thread.id as string);
+  const searchResultsKey = searchResultIds.join("\n");
+  useEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
+  const fold = foldLaunchedThreads({ visible, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
 
   const activeRootKey = launchRootKey(fold, activeKey);
   // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
@@ -359,14 +384,42 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     <InThreadSidebar value={true}>
     <DndContext>
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
+      {isSearching ? (
+        // v1 Sidebar.tsx:2803-2902: the search results replace the list while the person searches.
+        searchResults.length > 0 ? (
+          <ul id="sidebar-thread-search-results" role="listbox" aria-label="Thread search results" className="flex flex-col gap-px">
+            {searchResults.map((thread, index) => {
+              const key = keyOf(thread);
+              const card = cardByKey.get(key)!;
+              return (
+                <SidebarSearchResultRow
+                  key={key}
+                  isSettled={thread.pinnedAt == null && ownRank(thread) === null}
+                  thread={thread}
+                  project={projectOf(card)}
+                  projectDisplayName={projectFolderOf(card) || null}
+                  environmentLabel={null}
+                  environmentMachine="server"
+                  providerEntryByInstanceId={providerEntriesOf(props.providers)}
+                  isHighlighted={activeResultIndex(search) === index}
+                  isRouteActive={key === activeKey}
+                  resultId={`sidebar-thread-search-result-${index}`}
+                  searchMatch={null}
+                  searchQuery={search.query}
+                  onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
+                  onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
+                  onContextMenu={(_ref, position) => setMenu({ key, ...position })}
+                  onFileDropThreads={noop}
+                />
+              );
+            })}
+          </ul>
+        ) : (
+          <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">No threads found</p>
+        )
+      ) : (
       <SortableContext items={[]}>
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
-          {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-              <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
-            </li>
-          ) : null}
-          {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader
               key="priority-header"
@@ -378,6 +431,13 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
             />
           ) : null}
           {priorityRows.map((thread) => renderRow(thread, "priority"))}
+          {/* Pinned comes after Priority, as v1 lists them (Sidebar.tsx:3131-3208). */}
+          {pinnedRows.length > 0 ? (
+            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+              <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
+            </li>
+          ) : null}
+          {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
           <SidebarSectionHeader
             key="settled-shelf-header"
             marker="settled-header"
@@ -403,6 +463,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
           ) : null}
         </ul>
       </SortableContext>
+      )}
       {menu && menuThread ? (
         <ThreadRowMenu
           x={menu.x}

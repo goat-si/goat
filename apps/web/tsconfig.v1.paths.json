@@ -104,6 +104,9 @@
       "@goat/client-runtime/state/models": [
         "./src/v1/packages/client-runtime/src/state/models.ts"
       ],
+      "@goat/client-runtime/state/project-grouping": [
+        "./src/v1/packages/client-runtime/src/state/projectGrouping.ts"
+      ],
       "@goat/client-runtime/state/provider-instance-display": [
         "./src/v1/packages/client-runtime/src/state/providerInstanceDisplay.ts"
       ],

@@ -376,3 +376,32 @@ describe("cold start from the cache against the real host", () => {
     expect(cards[gone.id]).toBeUndefined();
   });
 });
+describe("projects feed (subscribe_projects)", () => {
+  const at = "2026-11-29T00:00:00Z";
+  const project = (id: string) => ({ id, title: id, workspaceRoot: "/p/" + id, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });
+  it("delivers the host's list, replays it to a later watcher, drops a stale subscription's list and reports a refusal", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const seen: unknown[] = [];
+    const stop = client.watchProjects((f) => seen.push(f));
+    await tick(5);
+    const subs = (fake as unknown as { projectSubs: Set<string>; emit: (f: unknown) => void });
+    const [subId] = [...subs.projectSubs];
+    expect(seen.at(-1)).toEqual({ projects: [], unavailable: null });
+    subs.emit({ type: "projects", subId, projects: [project("a")] });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ projects: [project("a")], unavailable: null });
+    subs.emit({ type: "projects", subId: "projects-stale", projects: [project("x")] });
+    await tick(5);
+    expect(seen).toHaveLength(2);
+    const late: unknown[] = [];
+    const stopLate = client.watchProjects((f) => late.push(f));
+    expect(late).toEqual([{ projects: [project("a")], unavailable: null }]);
+    // A host whose projects module has not landed refuses the subscription: the feed is empty and says why.
+    subs.emit({ type: "error", subId, code: "not_available", message: "projects are not available on this host" });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ projects: [], unavailable: "projects are not available on this host" });
+    stopLate();
+    stop();
+  });
+});
