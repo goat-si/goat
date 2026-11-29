@@ -8,13 +8,14 @@
 // Window, menu, protocol, single-instance and recovery behaviour are lifted from GOAT v1
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
 import { execFileSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
+import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
   getDesktopScheme,
   getDesktopUrl,
@@ -125,8 +126,11 @@ const windowStateFile = join(app.getPath("userData"), "window-state.json");
 
 const logsDir = join(DATA_DIR, "logs");
 mkdirSync(logsDir, { recursive: true });
-const desktopLog = createWriteStream(join(logsDir, "desktop.log"), { flags: "a" });
-const hostLog = createWriteStream(join(logsDir, "host.log"), { flags: "a" });
+// The shell's logs stay within 100 MB together (owner 2026-11-29, PRD perf.md): 10 MB files (v1
+// DESKTOP_LOG_FILE_MAX_BYTES); desktop.log keeps 1 rotated copy (20 MB), host.log, the host's own
+// stdout/stderr, keeps 7 (80 MB).
+const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
+const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 7 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
 
 // The host's environment: what the app inherited (launchd's minimal one when opened from Finder) plus
@@ -267,6 +271,13 @@ function reveal(win: BrowserWindow): void {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+  // Created with throttling off so the hidden window paints its first frame (v1 DesktopWindow:
+  // "re-enable it after the first reveal"); from the first time it is shown, by any path, hidden
+  // and occluded windows throttle timers and animation frames again (PRD perf.md).
+  if (!win.webContents.getBackgroundThrottling()) {
+    win.webContents.setBackgroundThrottling(true);
+    log("background throttling on (window revealed)");
+  }
 }
 
 /** v1 DesktopWindow.zoomWindow: half-step zoom, buttons follow the scaled top bar. */
@@ -322,7 +333,6 @@ function createWindow(): BrowserWindow {
   win.once("ready-to-show", () => {
     if (saved.mainWindowMaximized) win.maximize();
     reveal(win);
-    win.webContents.setBackgroundThrottling(true);
   });
 
   win.on("page-title-updated", (event) => event.preventDefault());

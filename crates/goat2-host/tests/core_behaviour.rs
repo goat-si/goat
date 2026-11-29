@@ -69,6 +69,79 @@ async fn setup(script: FakeScript) -> T {
     open_at(&path, Some(dir), FakeEngine::new(script), 1).await
 }
 
+#[tokio::test]
+async fn pin_commands_preserve_and_clear_state_and_dedupe() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "pin-start", None).await;
+    let frame = |kind: &str, key: &str, order: Option<&str>| -> ClientFrame {
+        let mut v =
+            serde_json::json!({"type":kind,"reqId":"r","clientRequestId":key,"threadId":id});
+        if let Some(order) = order {
+            v["orderKey"] = order.into();
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    let pin = frame("pin_thread", "pin-1", Some("a0"));
+    t.host.command(pin.clone()).await.unwrap();
+    let first = t.host.store().card(&id).unwrap();
+    let n = count(&t, &id, "thread.changed");
+    t.host.command(pin).await.unwrap();
+    t.host
+        .command(frame("pin_thread", "pin-2", Some("a1")))
+        .await
+        .unwrap();
+    assert_eq!(count(&t, &id, "thread.changed"), n);
+    assert_eq!(
+        serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap()["pinOrderKey"],
+        "a0"
+    );
+    t.host
+        .command(frame("reorder_pinned_thread", "pin-3", Some("a2")))
+        .await
+        .unwrap();
+    t.host
+        .command(frame("unpin_thread", "pin-4", None))
+        .await
+        .unwrap();
+    let card = serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap();
+    assert!(card.get("pinnedAt").is_none());
+    assert!(card.get("pinOrderKey").is_none());
+    assert!(
+        serde_json::to_value(first)
+            .unwrap()
+            .get("pinnedAt")
+            .is_some()
+    );
+    // A key set by a reorder while unpinned is cleared by unpin (v1 clears both).
+    t.host
+        .command(frame("reorder_pinned_thread", "pin-5", Some("b0")))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap()["pinOrderKey"],
+        "b0"
+    );
+    t.host
+        .command(frame("unpin_thread", "pin-6", None))
+        .await
+        .unwrap();
+    let card = serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap();
+    assert!(card.get("pinOrderKey").is_none(), "{card}");
+    // An unknown thread is refused like archive_thread, for all three commands.
+    for kind in ["pin_thread", "unpin_thread", "reorder_pinned_thread"] {
+        let mut v = serde_json::json!({"type":kind,"reqId":"r","clientRequestId":format!("{kind}-missing"),"threadId":"nope"});
+        if kind == "reorder_pinned_thread" {
+            v["orderKey"] = "a0".into();
+        }
+        let err = t
+            .host
+            .command(serde_json::from_value(v).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, "thread_not_found", "{kind}");
+    }
+}
+
 fn manual() -> FakeScript {
     FakeScript {
         auto_finish: false,
@@ -5641,4 +5714,449 @@ async fn a_run_records_the_driver_of_its_own_session() {
         ))
     })
     .await;
+}
+
+fn resend_open(t: &T, id: &ThreadId) -> Option<goat2_contracts::RequestOpened> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .into_iter()
+        .find(|r| r.kind == RequestKind::Resend)
+}
+
+/// Texts of the inputs held behind resend requests.
+fn held_texts(t: &T, id: &ThreadId) -> Vec<String> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .held_inputs
+        .into_iter()
+        .flat_map(|h| h.inputs)
+        .map(|q| q.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_engine_that_cannot_start_waits_for_resend_or_drop() {
+    let t = setup(FakeScript {
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "nostart", Some("hi")).await;
+    eventually("waiting for the person", || {
+        t.host.store().card(&id).unwrap().status == goat2_contracts::ThreadStatus::NeedsYou
+    })
+    .await;
+    let request = resend_open(&t, &id).expect("a resend request");
+    assert_eq!(
+        request.summary,
+        "The engine could not start. Retry or drop?"
+    );
+    // Not retried in a loop.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(count(&t, &id, "run.started"), 1);
+    // The person resends once the engine can start: the inputs run.
+    t.fake.set_script(manual());
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "nostart-resend".into(),
+            thread_id: id.clone(),
+            request_id: request.request_id,
+            outcome: RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("running after resend", || running(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn a_declined_start_waits_for_resend_or_drop() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "declined", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    t.fake.push_turn_result(
+        &id,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &id, "declined-next", "again", InputMode::Followup).await;
+    eventually("waiting for the person", || resend_open(&t, &id).is_some()).await;
+    assert_eq!(
+        resend_open(&t, &id).unwrap().summary,
+        "The engine could not start. Retry or drop?"
+    );
+    assert_eq!(
+        t.host.store().card(&id).unwrap().status,
+        goat2_contracts::ThreadStatus::NeedsYou
+    );
+    assert_eq!(held_texts(&t, &id), vec!["again".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_start_failure_still_waits_for_the_person_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.fake.set_script(FakeScript {
+                fail_start: Some("transport down".into()),
+                ..manual()
+            });
+            let id = start_user_thread(&t, "nostart-restart", Some("hi")).await;
+            eventually("waiting", || resend_open(&t, &id).is_some()).await;
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        resend_open(&t, &id).is_some(),
+        "the request survives a restart"
+    );
+    assert_eq!(held_texts(&t, &id), vec!["hi".to_owned()]);
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "nothing runs until the person decides"
+    );
+}
+
+#[tokio::test]
+async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
+    let t = setup(FakeScript {
+        start_ms: 400,
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "cancelled-start", Some("hi")).await;
+    let input_id = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    // The person cancels the only input while the engine is still starting.
+    eventually("the engine is starting", || {
+        t.fake.max_concurrent_starts() >= 1
+    })
+    .await;
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "r".into(),
+            client_request_id: "cancelled-start-cq".into(),
+            thread_id: id.clone(),
+            input_id,
+        })
+        .await
+        .unwrap();
+    // The start then fails: no run with nothing to hold, no resend request.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(count(&t, &id, "run.started"), 0);
+    assert!(resend_open(&t, &id).is_none());
+    // The thread is not blocked or fenced: the next input runs.
+    t.fake.set_script(manual());
+    send(
+        &t,
+        &id,
+        "cancelled-start-next",
+        "again",
+        InputMode::Followup,
+    )
+    .await;
+    eventually("running", || running(&t, &id)).await;
+}
+
+/// Like [first_generation] on a [FlakyStore]: the closure gets the host and the switch that fails
+/// appends carrying one event type; the runtime is dropped afterwards (a crash, no clean stop).
+fn flaky_first_generation<R: Send + 'static>(
+    path: std::path::PathBuf,
+    f: impl FnOnce(
+        T,
+        Arc<std::sync::Mutex<Option<&'static str>>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send>>
+    + Send
+    + 'static,
+) -> R {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(async move {
+            let fake = FakeEngine::new(manual());
+            let (inner, _) = LaneAStore::open(&path).unwrap();
+            let fail_type = Arc::new(std::sync::Mutex::new(None));
+            let store = FlakyStore {
+                inner,
+                fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                fail_type: fail_type.clone(),
+                folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let host = Host::open(
+                opts(&path, 1),
+                Arc::new(store),
+                Arc::new(fake.clone()),
+                StallRecorder::open(&path).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let t = T {
+                host,
+                fake,
+                _dir: None,
+            };
+            f(t, fail_type).await
+        });
+        drop(rt);
+        out
+    })
+    .join()
+    .unwrap()
+}
+
+fn steers_of(t: &T, id: &ThreadId) -> usize {
+    t.fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_steer_whose_send_boundary_cannot_be_written_is_never_sent() {
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "steer-boundary", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    *fail_type.lock().unwrap() = Some("input.steering");
+    let _ = t
+        .host
+        .command(send_frame(&id, "steer-boundary-2", InputMode::Steer))
+        .await;
+    eventually("engine stopped", || shut_down(&t, &id)).await;
+    assert_eq!(steers_of(&t, &id), 0, "nothing goes to the engine");
+}
+
+#[tokio::test]
+async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = flaky_first_generation(path.clone(), |t, fail_type| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "steer-lost", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            // The engine takes the steer, but its outcome cannot be written.
+            *fail_type.lock().unwrap() = Some("input.delivered");
+            let _ = t
+                .host
+                .command(send_frame(&id, "steer-lost-2", InputMode::Steer))
+                .await;
+            eventually("engine stopped", || shut_down(&t, &id)).await;
+            assert_eq!(steers_of(&t, &id), 1);
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.pending_steers.is_empty());
+    let held: Vec<String> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|q| q.text.clone()))
+        .collect();
+    assert_eq!(
+        held,
+        vec!["steer-lost-2".to_owned()],
+        "held for resend or drop"
+    );
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend),
+        "the person decides"
+    );
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. } | FakeCall::Steer { .. })),
+        "never delivered a second time by itself"
+    );
+    drop(keep);
+}
+
+fn mode_of(t: &T, id: &ThreadId) -> goat2_contracts::RuntimeMode {
+    t.host.store().card(id).unwrap().engine.runtime_mode
+}
+
+fn start_frame(
+    key: &str,
+    kind: ThreadKind,
+    bot_id: Option<&str>,
+    parent: Option<&ThreadId>,
+) -> ClientFrame {
+    ClientFrame::StartThread {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        kind,
+        title: Some(key.into()),
+        bot_id: bot_id.map(goat2_contracts::BotId::new),
+        parent: parent.cloned(),
+        model_selection: selection(),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: None,
+        mode: None,
+    }
+}
+
+async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
+    send(t, parent, key, "work", InputMode::Followup).await;
+    eventually("parent running", || running(t, parent)).await;
+    let me = caller(t, parent).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: key.into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert!(t.fake.finish_turn(parent, "started"));
+    eventually("parent idle", || !running(t, parent)).await;
+    child
+}
+
+#[tokio::test]
+async fn every_start_without_a_mode_is_full_access() {
+    use goat2_contracts::RuntimeMode::FullAccess;
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    assert_eq!(mode_of(&t, &bot), FullAccess, "the main bot");
+    let member = t
+        .host
+        .command(ClientFrame::CreateBot {
+            req_id: "r-fa-member".into(),
+            client_request_id: "fa-member".into(),
+            name: "Member".into(),
+            purpose: "help".into(),
+            face: goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            model_selection: selection(),
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        mode_of(&t, &member),
+        FullAccess,
+        "a bot made with create_bot"
+    );
+    let user = start_user_thread(&t, "fa-user", None).await;
+    assert_eq!(mode_of(&t, &user), FullAccess, "a person's thread");
+    let bot_thread = t
+        .host
+        .command(start_frame("fa-bot", ThreadKind::Bot, Some("goat"), None))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(mode_of(&t, &bot_thread), FullAccess, "a bot thread");
+    let ui_worker = t
+        .host
+        .command(start_frame(
+            "fa-worker",
+            ThreadKind::Worker,
+            None,
+            Some(&bot),
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        mode_of(&t, &ui_worker),
+        FullAccess,
+        "a worker started from the UI"
+    );
+    let child = mcp_child(&t, &bot, "fa-mcp").await;
+    assert_eq!(
+        mode_of(&t, &child),
+        FullAccess,
+        "a child started by MCP thread.start"
+    );
+}
+
+#[tokio::test]
+async fn a_lowered_mode_stays_and_children_never_start_above_it() {
+    use goat2_contracts::RuntimeMode::ApprovalRequired;
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let bot = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            t.host
+                .command(ClientFrame::ChangeThread {
+                    req_id: "r".into(),
+                    client_request_id: "lower".into(),
+                    thread_id: bot.clone(),
+                    model_selection: None,
+                    runtime_mode: Some(ApprovalRequired),
+                    follow_up_mode: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(mode_of(&t, &bot), ApprovalRequired);
+            let ui_worker = t
+                .host
+                .command(start_frame(
+                    "low-worker",
+                    ThreadKind::Worker,
+                    None,
+                    Some(&bot),
+                ))
+                .await
+                .unwrap()
+                .thread_id
+                .unwrap();
+            assert_eq!(
+                mode_of(&t, &ui_worker),
+                ApprovalRequired,
+                "UI worker of a lowered parent"
+            );
+            let child = mcp_child(&t, &bot, "low-mcp").await;
+            assert_eq!(
+                mode_of(&t, &child),
+                ApprovalRequired,
+                "MCP child of a lowered parent"
+            );
+            bot
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    assert_eq!(
+        mode_of(&t, &bot),
+        ApprovalRequired,
+        "the lowered mode survives a restart"
+    );
+    drop(keep);
 }

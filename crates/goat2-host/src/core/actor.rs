@@ -21,9 +21,9 @@ use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
     DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged, InputDelivered,
-    InputId, InputMode, InputSource, ItemCompleted, LogEvent, QueuedInput, RequestId, RequestKind,
-    RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome,
-    RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItemBody,
+    InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent, QueuedInput,
+    RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted,
+    RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItemBody,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -572,6 +572,14 @@ impl Actor {
                 outcome,
             })
         };
+        // The steer's send boundary, on disk before anything goes to the engine: if this write
+        // fails nothing is sent (the thread fences); if the host dies after the engine may have
+        // taken the steer, the store holds it for resend or drop when the run settles, so it is
+        // never delivered a second time by itself.
+        self.write_durable(vec![LogEvent::InputSteering(InputSteering {
+            input_id: q.input_id.clone(),
+            run_id: run_id.clone(),
+        })])?;
         match session.steer(&turn_id, vec![to_engine(q)]).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
@@ -1061,10 +1069,18 @@ impl Actor {
         }
     }
 
-    /// The engine never got the inputs: record a failed run and hold the queue so it is not
-    /// retried in a loop. The next user input or `resume_queue` releases it.
+    /// The engine never got the inputs: record a failed run whose inputs wait behind a resend
+    /// request (resend or drop), visible and kept across a restart, so they are not retried in a
+    /// loop. Resend is safe: nothing reached the engine.
     fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
         let batch = take_batch(&self.pending());
+        // Nothing left to run (the person cancelled the inputs while the engine was starting):
+        // no run is written, as in begin_run. A resend request would have nothing to hold.
+        if batch.is_empty() {
+            drop(permit);
+            self.phase = Phase::Idle;
+            return;
+        }
         let run_id = RunId::new(new_id("run"));
         self.append(vec![
             LogEvent::RunStarted(RunStarted {
@@ -1073,6 +1089,7 @@ impl Actor {
                 generation: self.host.inner.opts.host_generation,
                 engine_ref: None,
             }),
+            start_failed_hold(&run_id),
             LogEvent::RunFinished(RunFinished {
                 token_usage: None,
                 run_id,
@@ -1080,7 +1097,6 @@ impl Actor {
                 reason: Some(reason.to_owned()),
             }),
         ]);
-        self.held = true;
         drop(permit);
         self.phase = Phase::Idle;
     }
@@ -1237,18 +1253,21 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
-                // Declined before anything ran: inputs stay queued; hold so they are not retried
-                // in a loop. The next send or resume_queue releases it.
+                // Declined before anything ran: the inputs wait behind a resend request (resend or
+                // drop), so they are not retried in a loop; nothing reached the engine.
+                // Written like a start that failed (no input.delivered declined): a declined
+                // delivery takes the input off the run, and the store holds only the inputs still
+                // on the run when it finishes. The run's reason records the engine's answer.
                 let run_id_for_report = run_id.clone();
-                let mut events = delivered(DeliveryOutcome::Declined);
-                events.push(LogEvent::RunFinished(RunFinished {
-                    token_usage: None,
-                    run_id,
-                    outcome: RunOutcome::Failed,
-                    reason: Some(reason),
-                }));
-                self.append(events);
-                self.held = true;
+                self.append(vec![
+                    start_failed_hold(&run_id),
+                    LogEvent::RunFinished(RunFinished {
+                        token_usage: None,
+                        run_id,
+                        outcome: RunOutcome::Failed,
+                        reason: Some(reason),
+                    }),
+                ]);
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1353,12 +1372,12 @@ impl Actor {
                     self.host
                         .runtime_update(&self.id, |rt| rt.last_answer = text);
                 }
-                self.append(vec![LogEvent::ItemCompleted(ItemCompleted {
+                self.append(vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
                     run_id,
                     item,
                     engine_locator: locator,
                     blob: None,
-                })]);
+                }))]);
                 self.host.stream_done(&self.id, &item_id);
             }
             EngineEvent::RequestOpened {
@@ -1400,12 +1419,12 @@ impl Actor {
                     let mut item = *item;
                     item.run_id = Some(run_id.clone());
                     item.thread_id = self.id.clone();
-                    events.push(LogEvent::ItemCompleted(ItemCompleted {
+                    events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
                         run_id: run_id.clone(),
                         item,
                         engine_locator: None,
                         blob: None,
-                    }));
+                    })));
                 }
                 events.push(LogEvent::RequestOpened(RequestOpened {
                     request_id,
@@ -2533,6 +2552,24 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
                 .map_or("restart", |r| r.as_str())
         ),
     }
+}
+
+/// The resend request a run that never reached the engine opens (an engine start that failed
+/// or was declined). Written before that run's run.finished in the same append: the store then
+/// holds the run's still-queued inputs behind it (structure: Fold resend rule), and the person
+/// chooses resend (safe, nothing was sent) or drop.
+fn start_failed_hold(run_id: &RunId) -> LogEvent {
+    LogEvent::RequestOpened(RequestOpened {
+        request_id: crate::store::resend_request_id(run_id),
+        run_id: Some(run_id.clone()),
+        item_id: None,
+        kind: RequestKind::Resend,
+        summary: "The engine could not start. Retry or drop?".to_owned(),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+    })
 }
 
 /// Inputs for the next run: an interrupt input alone; else the head, plus following child
