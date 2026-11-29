@@ -5715,3 +5715,284 @@ async fn a_run_records_the_driver_of_its_own_session() {
     })
     .await;
 }
+
+fn resend_open(t: &T, id: &ThreadId) -> Option<goat2_contracts::RequestOpened> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .into_iter()
+        .find(|r| r.kind == RequestKind::Resend)
+}
+
+/// Texts of the inputs held behind resend requests.
+fn held_texts(t: &T, id: &ThreadId) -> Vec<String> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .held_inputs
+        .into_iter()
+        .flat_map(|h| h.inputs)
+        .map(|q| q.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_engine_that_cannot_start_waits_for_resend_or_drop() {
+    let t = setup(FakeScript {
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "nostart", Some("hi")).await;
+    eventually("waiting for the person", || {
+        t.host.store().card(&id).unwrap().status == goat2_contracts::ThreadStatus::NeedsYou
+    })
+    .await;
+    let request = resend_open(&t, &id).expect("a resend request");
+    assert_eq!(
+        request.summary,
+        "The engine could not start. Retry or drop?"
+    );
+    // Not retried in a loop.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(count(&t, &id, "run.started"), 1);
+    // The person resends once the engine can start: the inputs run.
+    t.fake.set_script(manual());
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "nostart-resend".into(),
+            thread_id: id.clone(),
+            request_id: request.request_id,
+            outcome: RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("running after resend", || running(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn a_declined_start_waits_for_resend_or_drop() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "declined", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    t.fake.push_turn_result(
+        &id,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &id, "declined-next", "again", InputMode::Followup).await;
+    eventually("waiting for the person", || resend_open(&t, &id).is_some()).await;
+    assert_eq!(
+        resend_open(&t, &id).unwrap().summary,
+        "The engine could not start. Retry or drop?"
+    );
+    assert_eq!(
+        t.host.store().card(&id).unwrap().status,
+        goat2_contracts::ThreadStatus::NeedsYou
+    );
+    assert_eq!(held_texts(&t, &id), vec!["again".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_start_failure_still_waits_for_the_person_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.fake.set_script(FakeScript {
+                fail_start: Some("transport down".into()),
+                ..manual()
+            });
+            let id = start_user_thread(&t, "nostart-restart", Some("hi")).await;
+            eventually("waiting", || resend_open(&t, &id).is_some()).await;
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        resend_open(&t, &id).is_some(),
+        "the request survives a restart"
+    );
+    assert_eq!(held_texts(&t, &id), vec!["hi".to_owned()]);
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "nothing runs until the person decides"
+    );
+}
+
+#[tokio::test]
+async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
+    let t = setup(FakeScript {
+        start_ms: 400,
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "cancelled-start", Some("hi")).await;
+    let input_id = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    // The person cancels the only input while the engine is still starting.
+    eventually("the engine is starting", || {
+        t.fake.max_concurrent_starts() >= 1
+    })
+    .await;
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "r".into(),
+            client_request_id: "cancelled-start-cq".into(),
+            thread_id: id.clone(),
+            input_id,
+        })
+        .await
+        .unwrap();
+    // The start then fails: no run with nothing to hold, no resend request.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(count(&t, &id, "run.started"), 0);
+    assert!(resend_open(&t, &id).is_none());
+    // The thread is not blocked or fenced: the next input runs.
+    t.fake.set_script(manual());
+    send(
+        &t,
+        &id,
+        "cancelled-start-next",
+        "again",
+        InputMode::Followup,
+    )
+    .await;
+    eventually("running", || running(&t, &id)).await;
+}
+
+/// Like [first_generation] on a [FlakyStore]: the closure gets the host and the switch that fails
+/// appends carrying one event type; the runtime is dropped afterwards (a crash, no clean stop).
+fn flaky_first_generation<R: Send + 'static>(
+    path: std::path::PathBuf,
+    f: impl FnOnce(
+        T,
+        Arc<std::sync::Mutex<Option<&'static str>>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send>>
+    + Send
+    + 'static,
+) -> R {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(async move {
+            let fake = FakeEngine::new(manual());
+            let (inner, _) = LaneAStore::open(&path).unwrap();
+            let fail_type = Arc::new(std::sync::Mutex::new(None));
+            let store = FlakyStore {
+                inner,
+                fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                fail_type: fail_type.clone(),
+                folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let host = Host::open(
+                opts(&path, 1),
+                Arc::new(store),
+                Arc::new(fake.clone()),
+                StallRecorder::open(&path).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let t = T {
+                host,
+                fake,
+                _dir: None,
+            };
+            f(t, fail_type).await
+        });
+        drop(rt);
+        out
+    })
+    .join()
+    .unwrap()
+}
+
+fn steers_of(t: &T, id: &ThreadId) -> usize {
+    t.fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_steer_whose_send_boundary_cannot_be_written_is_never_sent() {
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "steer-boundary", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    *fail_type.lock().unwrap() = Some("input.steering");
+    let _ = t
+        .host
+        .command(send_frame(&id, "steer-boundary-2", InputMode::Steer))
+        .await;
+    eventually("engine stopped", || shut_down(&t, &id)).await;
+    assert_eq!(steers_of(&t, &id), 0, "nothing goes to the engine");
+}
+
+#[tokio::test]
+async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = flaky_first_generation(path.clone(), |t, fail_type| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "steer-lost", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            // The engine takes the steer, but its outcome cannot be written.
+            *fail_type.lock().unwrap() = Some("input.delivered");
+            let _ = t
+                .host
+                .command(send_frame(&id, "steer-lost-2", InputMode::Steer))
+                .await;
+            eventually("engine stopped", || shut_down(&t, &id)).await;
+            assert_eq!(steers_of(&t, &id), 1);
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.pending_steers.is_empty());
+    let held: Vec<String> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|q| q.text.clone()))
+        .collect();
+    assert_eq!(
+        held,
+        vec!["steer-lost-2".to_owned()],
+        "held for resend or drop"
+    );
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend),
+        "the person decides"
+    );
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. } | FakeCall::Steer { .. })),
+        "never delivered a second time by itself"
+    );
+    drop(keep);
+}
