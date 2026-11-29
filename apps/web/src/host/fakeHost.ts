@@ -117,7 +117,13 @@ export class FakeHost implements Transport {
   private projectSubs = new Set<string>();
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
-  private settings: HostSettings = { goatBotAlerts: "needs_you", newWorktreesStartFromOrigin: true };
+  private settings: HostSettings = {
+    goatBotAlerts: "needs_you",
+    newWorktreesStartFromOrigin: true,
+    // v1's default background model (HostSettings.textGenerationModelSelection).
+    textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
+    threadTitleInstructions: "",
+  };
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
     deliver: (frame) => this.deliver(frame),
@@ -755,6 +761,9 @@ export class FakeHost implements Transport {
       case "update_settings": {
         if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
+        if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
+        // The real host trims (v1 TrimmedString); the demo host does the same.
+        if (frame.threadTitleInstructions !== undefined) this.settings = { ...this.settings, threadTitleInstructions: frame.threadTitleInstructions.trim() };
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
         return this.ok({});
       }

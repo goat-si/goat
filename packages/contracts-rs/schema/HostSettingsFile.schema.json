@@ -27,9 +27,85 @@
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
           "type": "boolean"
+        },
+        "textGenerationModelSelection": {
+          "$ref": "#/$defs/ModelSelection",
+          "default": {
+            "instanceId": "codex",
+            "model": "gpt-6-luna",
+            "options": [
+              {
+                "id": "reasoningEffort",
+                "value": "low"
+              }
+            ]
+          },
+          "description": "Model for background text generation such as thread titles (v1\n`textGenerationModelSelection`, packages/contracts/src/settings.ts:1317-1330 @916b5ccc1b2).\nDefault `{instanceId: \"codex\", model: \"gpt-6-luna\", options: [{id: \"reasoningEffort\",\nvalue: \"low\"}]}` (v1 model.ts:134,137), so a settings.json written before this field reads\nas the default; an older build that rewrites the file drops it, and it reads back as the\ndefault."
+        },
+        "threadTitleInstructions": {
+          "default": "",
+          "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points, serde is authoritative).",
+          "maxLength": 4096,
+          "type": "string"
         }
       },
       "type": "object"
+    },
+    "ModelSelection": {
+      "description": "v1 `ModelSelection`: provider instance, model and model options.",
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ProviderOptionSelection"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ProviderOptionSelection": {
+      "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProviderOptionSelectionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionSelectionValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

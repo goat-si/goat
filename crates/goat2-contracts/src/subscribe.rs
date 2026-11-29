@@ -346,6 +346,26 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         new_worktrees_start_from_origin: Option<bool>,
+        /// Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
+        /// invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ModelSelection")]
+        text_generation_model_selection: Option<crate::ModelSelection>,
+        /// Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
+        /// clears it). Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::title_instructions::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(max = 4096))]
+        thread_title_instructions: Option<String>,
     },
     /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking

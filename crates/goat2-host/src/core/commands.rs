@@ -1369,6 +1369,8 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         Command::UpdateSettings {
             goat_bot_alerts,
             new_worktrees_start_from_origin,
+            text_generation_model_selection,
+            thread_title_instructions,
             ..
         } => {
             host.inner
@@ -1379,6 +1381,12 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     }
                     if let Some(on) = new_worktrees_start_from_origin {
                         s.new_worktrees_start_from_origin = on;
+                    }
+                    if let Some(selection) = text_generation_model_selection {
+                        s.text_generation_model_selection = selection;
+                    }
+                    if let Some(text) = thread_title_instructions {
+                        s.thread_title_instructions = text;
                     }
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;

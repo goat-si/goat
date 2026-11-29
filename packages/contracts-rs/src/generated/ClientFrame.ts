@@ -54,7 +54,17 @@ export type ClientFrame = { "type": "open_machine", reqId: string, clientRequest
  * Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;
  * null is invalid.
  */
-newWorktreesStartFromOrigin?: boolean, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+newWorktreesStartFromOrigin?: boolean,
+/**
+ * Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is
+ * invalid.
+ */
+textGenerationModelSelection?: ModelSelection,
+/**
+ * Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; ""
+ * clears it). Absent leaves it; null is invalid.
+ */
+threadTitleInstructions?: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */

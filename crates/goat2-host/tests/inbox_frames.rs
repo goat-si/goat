@@ -244,9 +244,13 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         first["settings"]["newWorktreesStartFromOrigin"], true,
         "{first}"
     );
+    assert_eq!(
+        first["settings"]["textGenerationModelSelection"]["model"], "gpt-6-luna",
+        "{first}"
+    );
     ws.send(Message::text(
         json!({"type":"update_settings","reqId":"u1","clientRequestId":"cu1","goatBotAlerts":"off",
-            "newWorktreesStartFromOrigin":false})
+            "newWorktreesStartFromOrigin":false, "threadTitleInstructions":"  Be brief "})
         .to_string(),
     ))
     .await
@@ -263,6 +267,10 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
     assert_eq!(changed["settings"]["goatBotAlerts"], "off");
     assert_eq!(
         changed["settings"]["newWorktreesStartFromOrigin"], false,
+        "{changed}"
+    );
+    assert_eq!(
+        changed["settings"]["threadTitleInstructions"], "Be brief",
         "{changed}"
     );
     let saved = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();

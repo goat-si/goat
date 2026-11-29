@@ -15,7 +15,15 @@ fn new_worktrees_start_from_origin_defaults_true_and_round_trips() {
     );
     let off = json!({"version": 1, "settings": {"goatBotAlerts": "off", "newWorktreesStartFromOrigin": false}});
     let parsed: HostSettingsFile = serde_json::from_value(off.clone()).unwrap();
-    assert_eq!(serde_json::to_value(parsed).unwrap(), off);
+    let back = serde_json::to_value(parsed).unwrap();
+    assert_eq!(
+        back["settings"]["goatBotAlerts"],
+        off["settings"]["goatBotAlerts"]
+    );
+    assert_eq!(
+        back["settings"]["newWorktreesStartFromOrigin"],
+        json!(false)
+    );
 }
 
 #[test]

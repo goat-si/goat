@@ -1175,6 +1175,15 @@
           "minLength": 1,
           "type": "string"
         },
+        "textGenerationModelSelection": {
+          "$ref": "#/$defs/ModelSelection",
+          "description": "Sets [crate::HostSettings::text_generation_model_selection]. Absent leaves it; null is\ninvalid."
+        },
+        "threadTitleInstructions": {
+          "description": "Sets [crate::HostSettings::thread_title_instructions] (trimmed, bounded the same way; \"\"\nclears it). Absent leaves it; null is invalid.",
+          "maxLength": 4096,
+          "type": "string"
+        },
         "type": {
           "const": "update_settings",
           "type": "string"

@@ -3,5 +3,10 @@
   "reqId": "r",
   "clientRequestId": "c",
   "goatBotAlerts": "needs_you_and_results",
-  "newWorktreesStartFromOrigin": false
+  "newWorktreesStartFromOrigin": false,
+  "textGenerationModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-6-luna"
+  },
+  "threadTitleInstructions": "Be brief"
 }

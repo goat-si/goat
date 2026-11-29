@@ -3,6 +3,17 @@
   "subId": "s",
   "settings": {
     "goatBotAlerts": "needs_you",
-    "newWorktreesStartFromOrigin": true
+    "newWorktreesStartFromOrigin": true,
+    "textGenerationModelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-6-luna",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "low"
+        }
+      ]
+    },
+    "threadTitleInstructions": ""
   }
 }
