@@ -22,7 +22,7 @@ import {
   renameSync,
   rmSync,
   statSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Writable } from "node:stream";
@@ -37,8 +37,22 @@ const fileSize = (path: string): number => {
   }
 };
 
-/** Keeps only the newest maxBytes of a regular file larger than that. False when it is still over. */
-function trimToNewest(path: string, maxBytes: number): boolean {
+/** Writes all of data to fd (the default trim write; tests replace it to fail mid-write). */
+function writeAll(fd: number, data: Uint8Array): void {
+  let written = 0;
+  while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written);
+}
+
+/**
+ * Keeps only the newest maxBytes of a regular file larger than that. False when it is still over.
+ * The temp file is recorded as ours the moment it is created, so a write that fails part way (ENOSPC,
+ * EIO) still removes it (review logcap2-1).
+ */
+export function trimToNewest(
+  path: string,
+  maxBytes: number,
+  write: (fd: number, data: Uint8Array) => void = writeAll,
+): boolean {
   let temporary: string | null = null;
   try {
     const stat = statSync(path);
@@ -56,8 +70,13 @@ function trimToNewest(path: string, maxBytes: number): boolean {
       closeSync(fd);
     }
     const candidate = `${path}.trim-${process.pid}-${randomBytes(6).toString("hex")}`;
-    writeFileSync(candidate, tail.subarray(0, read), { flag: "wx" });
+    const out = openSync(candidate, "wx");
     temporary = candidate;
+    try {
+      write(out, tail.subarray(0, read));
+    } finally {
+      closeSync(out);
+    }
     renameSync(candidate, path);
     temporary = null;
     return true;

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { enforceCap, RotatingLogFile } from "./RotatingLogFile.ts";
+import { enforceCap, RotatingLogFile, trimToNewest } from "./RotatingLogFile.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "goat2-rotating-log-"));
 
@@ -128,6 +128,18 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     } finally {
       execFileSync("chflags", ["nouchg", filePath]);
     }
+  });
+
++  it("a trim whose write fails after creating its temp file removes that file and keeps the log", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    writeFileSync(filePath, "o".repeat(5000));
+    const failingWrite = () => {
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    };
+    assert.equal(trimToNewest(filePath, 1000, failingWrite), false);
+    assert.deepEqual(readdirSync(directory), ["host.log"], "a partly written temp file was left");
+    assert.equal(statSync(filePath).size, 5000, "the log was changed by a failed trim");
   });
 
   it("never throws when the log cannot be written", () => {
