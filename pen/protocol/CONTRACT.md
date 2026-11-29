@@ -411,6 +411,10 @@ learns which path it took.
   finish the close handshake within 2 s; stopping the node closes every direct socket.
 - Counting: the node counts a direct session's stream bytes under the path `direct`, beside its relays (`goat2-pen ls`
   `traffic24h.relays[].url`); a traffic report naming `direct` is counted there too.
+- Racing: a client that knows direct candidates for a member runs the kind 0x01 handshake race of "Several relays"
+  over them first; its relays join after 300 ms, or at once when every direct candidate has failed, and the first
+  verified message 2 wins whichever path it came on. A session won by a direct candidate counts under `direct` on the
+  dialing side too. (Where candidates come from, the `addrs` record and discovery, is not settled yet.)
 - Running it: `GOAT2_PEN_DIRECT` (Dev: `GOAT2_DEV_PEN_DIRECT`) names the listen address, for example `:47021`; unset, no
   listener runs (until discovery and the path race land, nothing dials one). A listener that cannot start is logged
   and the node runs on its relays.

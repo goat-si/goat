@@ -327,6 +327,7 @@ func TestDirectWaitWaitsForAnUpgradeInFlight(t *testing.T) {
 	ln := ds.Listen(tcp)
 	srv := ds.Server()
 	go srv.Serve(ln)
+	defer srv.Close()
 	dialed := make(chan error, 1)
 	go func() {
 		_, _, err := websocket.Dial(ctx, "ws://"+tcp.Addr().String()+"/v1/client/"+directTestNode, nil)
@@ -335,7 +336,15 @@ func TestDirectWaitWaitsForAnUpgradeInFlight(t *testing.T) {
 	select {
 	case <-paused:
 	case err := <-dialed:
-		t.Fatalf("the dial ended before the upgrade paused: %v", err)
+		if err != nil {
+			t.Fatalf("the dial failed before the upgrade paused: %v", err)
+		}
+		// The 101 goes out before the hook runs, so a dial may finish first; the pause still comes.
+		select {
+		case <-paused:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the upgrade never reached the pause")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the upgrade never reached the pause")
 	}

@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"github.com/goat-si/goat/apps/pen/internal/session"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,4 +198,113 @@ func TestDirectListenerClosesAHalfSentRequestWhenTheNodeStops(t *testing.T) {
 	if err == nil || errors.As(err, &ne) && ne.Timeout() {
 		t.Fatalf("the half-sent request's connection is still open after the node stopped (read %v)", err)
 	}
+}
+
+// tcpPaths opens a tcp stream from b to a's echo port over direct candidates and relays, and returns the path that
+// won and every traced event per path.
+func tcpPaths(t *testing.T, ctx context.Context, b *node, a mesh.Member, port int, direct, relays []string) (*session.Secure, string, map[string][]string) {
+	t.Helper()
+	var mu sync.Mutex
+	events := map[string][]string{}
+	tctx := relay.WithTrace(ctx, func(event, u string, _ time.Duration) {
+		mu.Lock()
+		events[u] = append(events[u], event)
+		mu.Unlock()
+	})
+	noise, err := ident.DecodeKey(a.NoisePub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, used, err := openMemberPathsVia(tctx, direct, relays, b.id, a.NodeID, noise, session.Payload{V: 1, Stream: "tcp", Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	out := map[string][]string{}
+	for k, v := range events {
+		out[k] = append([]string(nil), v...)
+	}
+	return sec, used, out
+}
+
+func echoes(t *testing.T, ctx context.Context, sec *session.Secure) {
+	t.Helper()
+	src := []byte("over whichever path won")
+	var got bytes.Buffer
+	if err := stream.Splice(ctx, sec, bytes.NewReader(src), &got, nil); err != nil || !bytes.Equal(got.Bytes(), src) {
+		t.Fatalf("echo %q %v", got.Bytes(), err)
+	}
+}
+
+// A live direct path wins inside its head start, and the relays are never dialed.
+func TestPathRaceTakesTheDirectPathAndNeverDialsTheRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	sec, used, events := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{directURL(a)}, []string{rs.URL})
+	if used != relay.DirectLabel {
+		t.Fatalf("won by %q, want %q", used, relay.DirectLabel)
+	}
+	if ev := events[rs.URL]; len(ev) != 0 {
+		t.Fatalf("the relay was dialed (%v); a direct answer within the head start keeps it out", ev)
+	}
+	echoes(t, ctx, sec)
+}
+
+// A direct candidate that refuses the connection fails fast, and the relays join at once and win.
+func TestPathRaceFallsBackToTheRelayWhenTheDirectPathIsDead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := "ws://" + ln.Addr().String()
+	ln.Close()
+	old := DirectHeadStart
+	DirectHeadStart = time.Hour // only the direct path's failure can let the relay in
+	defer func() { DirectHeadStart = old }()
+	sec, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{dead}, []string{rs.URL})
+	if used != rs.URL {
+		t.Fatalf("won by %q, want the relay", used)
+	}
+	echoes(t, ctx, sec)
+}
+
+// A direct candidate that never answers holds the relays back only for the head start.
+func TestPathRaceLetsTheRelayInAfterTheHeadStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close() // accepts and says nothing
+		}
+	}()
+	start := time.Now()
+	sec, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{"ws://" + silent.Addr().String()}, []string{rs.URL})
+	if used != rs.URL {
+		t.Fatalf("won by %q, want the relay", used)
+	}
+	if d := time.Since(start); d < DirectHeadStart {
+		t.Fatalf("the relay won after %v, before the direct head start of %v", d, DirectHeadStart)
+	}
+	echoes(t, ctx, sec)
 }

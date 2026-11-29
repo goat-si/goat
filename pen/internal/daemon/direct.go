@@ -50,11 +50,12 @@ func (d *Daemon) startDirect(ctx context.Context) {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			d.opt.Logf("direct: %v", err)
 		}
-		// Serve ends when ctx does (srv.Close); every upgraded socket closes on ctx too, so Run waits for them here.
-		<-ctx.Done()
-		ds.Wait()
+		// The listener is gone from here on, whatever ended it.
 		d.direct.mu.Lock()
 		d.direct.addr = ""
 		d.direct.mu.Unlock()
+		// Serve ends when ctx does (srv.Close); every upgraded socket closes on ctx too, so Run waits for them here.
+		<-ctx.Done()
+		ds.Wait()
 	})
 }
