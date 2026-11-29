@@ -255,7 +255,8 @@ pub async fn collect_command(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().map_err(CliError::Spawn)?;
+    let mut child =
+        crate::process::spawn_retrying_text_busy(&mut command).map_err(CliError::Spawn)?;
     let mut guard = GroupGuard { pgid: child.id() };
     let stdout = collect(child.stdout.take());
     let stderr = collect(child.stderr.take());

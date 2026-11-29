@@ -414,11 +414,7 @@ impl ChildProcess {
         );
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = if cfg!(target_os = "linux") {
-            retry_text_busy(|| command.spawn(), pause_for_text_busy)?
-        } else {
-            command.spawn()?
-        };
+        let mut child = spawn_retrying_text_busy(&mut command)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -869,7 +865,8 @@ const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5
 /// and had the same window for raw downloads. The window ends as soon as the forked child reaches
 /// exec (microseconds), so a spawn that fails with ETXTBSY is retried after a yield, then after
 /// [TEXT_BUSY_PAUSES]'s short pause, then the error is returned. Any other error is returned at
-/// once. Linux-only at the call site: macOS does not refuse exec of a file open for writing.
+/// once. Only Linux refuses exec of a file open for writing; elsewhere the first attempt's
+/// result is final, so [spawn_retrying_text_busy] applies it on every platform.
 pub(crate) fn retry_text_busy<T>(
     mut attempt: impl FnMut() -> io::Result<T>,
     mut pause: impl FnMut(Duration),
@@ -888,6 +885,60 @@ fn pause_for_text_busy(wait: Duration) {
         std::thread::yield_now();
     } else {
         std::thread::sleep(wait);
+    }
+}
+
+/// Spawn `command` with [retry_text_busy]. Every spawn of an installed agent binary goes
+/// through here: the agent itself ([ChildProcess]), its probes
+/// ([crate::probe::support::collect_command], which runs grok skill discovery and the version
+/// and model probes) and grok's initialize probe.
+pub(crate) fn spawn_retrying_text_busy(command: &mut Command) -> io::Result<Child> {
+    retry_text_busy(|| spawn_once(command), pause_for_text_busy)
+}
+
+/// One spawn attempt. Tests can make it fail with ETXTBSY ([text_busy_seam]) without a real
+/// fork race.
+fn spawn_once(command: &mut Command) -> io::Result<Child> {
+    #[cfg(all(test, unix))]
+    if text_busy_seam::take() {
+        return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
+    }
+    command.spawn()
+}
+
+/// Test seam: the next `count` spawn attempts on this thread ([spawn_once]) fail with ETXTBSY.
+#[cfg(all(test, unix))]
+pub(crate) mod text_busy_seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static REMAINING: Cell<u32> = const { Cell::new(0) };
+        static ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// Fail the next `count` attempts (`u32::MAX`: every one) and reset the attempt count.
+    pub(crate) fn fail_next(count: u32) {
+        REMAINING.with(|r| r.set(count));
+        ATTEMPTS.with(|a| a.set(0));
+    }
+
+    /// Spawn attempts made on this thread since [fail_next].
+    pub(crate) fn attempts() -> u32 {
+        ATTEMPTS.with(Cell::get)
+    }
+
+    pub(super) fn take() -> bool {
+        ATTEMPTS.with(|a| a.set(a.get() + 1));
+        REMAINING.with(|r| {
+            let left = r.get();
+            if left == 0 {
+                return false;
+            }
+            if left != u32::MAX {
+                r.set(left - 1);
+            }
+            true
+        })
     }
 }
 

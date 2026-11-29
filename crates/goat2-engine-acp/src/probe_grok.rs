@@ -323,7 +323,8 @@ pub async fn acp_initialize_only(
         command.current_dir(cwd);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), false);
-    let mut child = command.spawn().map_err(|e| format!("spawn: {e}"))?;
+    let mut child = crate::process::spawn_retrying_text_busy(&mut command)
+        .map_err(|e| format!("spawn: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params});
