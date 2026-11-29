@@ -81,3 +81,31 @@ it("a terminal tab whose terminal_close fails comes back with the error, after v
     removeHost();
   }
 });
+it("closeListed (a multi-tab close with side chat tabs among the closed) closes the listed terminal tabs' host terminals without asking and leaves other tabs", async () => {
+  const { client, sent, emit, removeHost } = host();
+  const threadId = ThreadId.make("t-close-listed");
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
+  const registry = threadTerminals(client, threadId);
+  const release = registry.acquire();
+  try {
+    emit({ type: "command_result", reqId: reqIdOf(sent.find((frame) => frame.type === "terminal_list")), ok: true,
+      value: { terminals: [summary(threadId, "t1"), summary(threadId, "t2")] } } as HostFrame);
+    await settle();
+    useRightPanelStore.getState().openTerminal(ref, "t1");
+    useRightPanelStore.getState().openTerminal(ref, "t2");
+    useRightPanelStore.getState().openSideChat(ref, { threadId: "side-1", title: "Side 1" });
+    const surfaces = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces;
+    const terminalTabs = surfaces.filter((surface) => surface.kind === "terminal");
+    expect(terminalTabs.flatMap((surface) => surface.terminalIds)).toEqual(["t1", "t2"]);
+
+    terminalSurfaceCloses(ref, registry).closeListed(terminalTabs);
+    await settle();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map(({ id }) => id))
+      .toEqual(["side-chat:side-1"]);
+    expect(sent.filter((frame) => frame.type === "terminal_close").map((frame) => (frame as { terminalId: string }).terminalId).toSorted())
+      .toEqual(["t1", "t2"]);
+  } finally {
+    release();
+    removeHost();
+  }
+});
