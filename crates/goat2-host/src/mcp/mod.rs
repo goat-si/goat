@@ -213,7 +213,7 @@ struct Service {
 }
 
 /// v1 `settlementOf` (envelope.ts:393-408 @916b5ccc1b2): what happens to a keyed call's key.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Settle {
     /// Nothing ran: the key may be used again.
     Release,
@@ -483,17 +483,21 @@ impl Service {
         path: &str,
         args: Value,
         e: &'static Value,
-    ) -> SurfaceResult {
+        settled: Option<Arc<tokio::sync::Notify>>,
+    ) -> (SurfaceResult, Option<watch::Receiver<operations::Snapshot>>) {
         if let Some(kind) = e.get("operation") {
             if !matches!(self.keys(), Keys::Durable(_)) {
-                return storage_failed();
+                return (storage_failed(), None);
             }
             let Ok(kind) = serde_json::from_value::<operations::Kind>(kind.clone()) else {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "invalid_operation_kind",
-                    "Invalid operation kind",
-                    false,
+                return (
+                    SurfaceResult::err(
+                        ErrorCode::Internal,
+                        "invalid_operation_kind",
+                        "Invalid operation kind",
+                        false,
+                    ),
+                    None,
                 );
             };
             let svc = self.clone();
@@ -501,12 +505,12 @@ impl Service {
             let principal = caller.thread_id.to_string();
             return self
                 .operations
-                .start(kind, &principal, async move {
+                .start(kind, &principal, self.host.clone(), settled, async move {
                     dispatch(&svc, &caller, &path, args, e).await
                 })
                 .await;
         }
-        dispatch(self, &caller, path, args, e).await
+        (dispatch(self, &caller, path, args, e).await, None)
     }
     async fn call(&self, grant: McpGrant, path: &str, args: Value) -> SurfaceResult {
         #[cfg(test)]
@@ -716,8 +720,25 @@ impl Service {
                     return;
                 }
                 let held_args = args.clone();
-                let result = svc.execute(caller, &path, args, e).await;
-                let settle = settlement(&result);
+                let settled = Arc::new(tokio::sync::Notify::new());
+                let (result, operation) = svc
+                    .execute(caller, &path, args, e, Some(settled.clone()))
+                    .await;
+                let settle = if let Some(mut operation) = operation {
+                    // Publish the accepted handle immediately; keep the durable reservation and
+                    // the in-process replay until the work supplies a final observation.
+                    tx.send_replace(Some(result.clone()));
+                    loop {
+                        if let Some(settle) = operation.borrow_and_update().settle {
+                            break settle;
+                        }
+                        if operation.changed().await.is_err() {
+                            break Settle::Unknown;
+                        }
+                    }
+                } else {
+                    settlement(&result)
+                };
                 let release = settle == Settle::Release;
                 // A domain that settles its own key does so in its own transaction with its
                 // record: it admitted its accepted answer (replayed by the store while this start
@@ -795,7 +816,10 @@ impl Service {
                         .await
                         .insert(key.clone(), (held_args, unknown));
                 }
-                tx.send_replace(Some(result));
+                settled.notify_one();
+                if tx.borrow().is_none() {
+                    tx.send_replace(Some(result));
+                }
             });
             loop {
                 if let Some(result) = rx.borrow().clone() {
@@ -811,7 +835,7 @@ impl Service {
                 }
             }
         }
-        self.execute(caller, path, args, e).await
+        self.execute(caller, path, args, e, None).await.0
     }
 }
 fn listed_tools(entries: &[Value]) -> Vec<Tool> {

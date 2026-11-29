@@ -451,6 +451,16 @@ pub struct BotNotesChangeArgs {
     pub client_request_id: Option<String>,
 }
 
+/// Durable state of a request behind an operation's human handoff.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandoffObservation {
+    Pending,
+    Cancelled,
+    Unknown,
+    /// A domain may provide a separately persisted execution result.
+    Result(Box<SurfaceResult>),
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -494,6 +504,12 @@ pub trait McpHost: Send + Sync + 'static {
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
     /// `html.render` (P3-R): publish a page into the caller's own thread.
     async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult;
+    /// Read a request from the caller thread's durable store, independently of its actor/run.
+    async fn handoff_read(
+        &self,
+        thread: &ThreadId,
+        handoff_id: &str,
+    ) -> Result<HandoffObservation, SurfaceError>;
     /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
     /// arm come with P5-M.
     async fn thread_organize(
