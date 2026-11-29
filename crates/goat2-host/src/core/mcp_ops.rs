@@ -744,6 +744,7 @@ impl McpHost for Host {
             origin: None,
             expires_at: None,
             secret: None,
+            handoff: None,
         };
         if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
             return internal(e);

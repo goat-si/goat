@@ -3,7 +3,7 @@ import { apply, botRows, emptyState, emptyThread, type HostState } from "./store
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW, TERMINAL_INPUT_STOPPED } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
@@ -62,6 +62,11 @@ export class HostClient {
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
   private lastProviders: ServerProviderEntry[] | null = null;
+  /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
+  private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
+  private settingsSubId: string | null = null;
+  /** The host's settings, or null while unknown or refused (a host without the settings feed). */
+  private lastSettings: HostSettings | null = null;
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
@@ -138,6 +143,7 @@ export class HostClient {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
       if (this.providerWatchers.size > 0) this.subscribeProviders();
+      if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
     } else if (s === "closed") {
       this.terminalSubs.clear();
@@ -181,6 +187,19 @@ export class HostClient {
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
       for (const cb of this.providerRefusalWatchers) cb(frame.message || frame.code);
+      return;
+    }
+    // A host that does not serve settings yet refuses the feed (error {subId, code: not_available}): watchers get null and
+    // keep their own value.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
+      this.lastSettings = null;
+      for (const cb of this.settingsWatchers) cb(null);
+      return;
+    }
+    if (frame.type === "settings") {
+      if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
+      this.lastSettings = frame.settings;
+      for (const cb of this.settingsWatchers) cb(frame.settings);
       return;
     }
     if (frame.type === "providers") {
@@ -441,6 +460,26 @@ export class HostClient {
   private subscribeProviders() {
     this.providersSubId = `providers-${++this.subCounter}`;
     this.send({ type: "subscribe_providers", subId: this.providersSubId });
+  }
+
+  /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host
+   * refuses the feed (the caller keeps its own value then). The last value stays while disconnected; resubscribes on
+   * reconnect. */
+  watchSettings(cb: (settings: HostSettings | null) => void): () => void {
+    this.settingsWatchers.add(cb);
+    if (this.settingsWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeSettings();
+    else cb(this.lastSettings);
+    return () => {
+      this.settingsWatchers.delete(cb);
+      if (this.settingsWatchers.size > 0) return;
+      if (this.settingsSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.settingsSubId });
+      this.settingsSubId = null;
+      this.lastSettings = null;
+    };
+  }
+  private subscribeSettings() {
+    this.settingsSubId = `settings-${++this.subCounter}`;
+    this.send({ type: "subscribe_settings", subId: this.settingsSubId });
   }
 
   /** A provider command (docs/part2/provider-wire.md); resolves with its command_result like command(). */

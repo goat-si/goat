@@ -214,3 +214,18 @@ describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", 
     await tick(5); // the host's late results land on a disposed port without effect
   });
 });
+
+describe("fake host: an instance keeps its driver and agent (lane E's host rule)", () => {
+  it("refuses a change of driver or registry agent on an existing instance and saves nothing", async () => {
+    const { port } = setup();
+    await tick(5);
+    await expect(port.call("goat2.setProviderInstance", { instanceId: "acp-kimi-code", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }))
+      .rejects.toThrow("acp-kimi-code already runs agent kimi-code; it cannot become kiro");
+    await expect(port.call("goat2.setProviderInstance", { instanceId: "grok", driver: "codex", enabled: true }))
+      .rejects.toThrow("grok uses driver grok; it cannot change to codex");
+    const r = await port.call("server.refreshProviders", {}) as { providers: ServerProviderEntry[] };
+    expect(r.providers.find((e) => e.instanceId === "acp-kimi-code")).toMatchObject({ driver: "acpRegistry", acpAgentId: "kimi-code" });
+    // The same agent still updates (switching a registry agent off keeps it).
+    await port.call("goat2.setProviderInstance", { instanceId: "acp-kimi-code", driver: "acpRegistry", acpAgentId: "kimi-code", enabled: false, displayName: "Kimi Code" });
+  });
+});

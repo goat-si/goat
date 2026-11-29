@@ -11,6 +11,7 @@ import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 import { V1ThreadTerminal as ThreadTerminal } from "./V1ThreadTerminal.tsx";
+import { V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
@@ -23,6 +24,8 @@ import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as install
 import { V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
+import { v1Notifications as notificationKit } from "./notifications.ts";
+import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -43,6 +46,8 @@ export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installIn
 export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
 export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
 export const sideChat: typeof Api.sideChat = SideChat;
+export const v1Notifications: typeof Api.v1Notifications = notificationKit;
+export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
@@ -53,6 +58,8 @@ export const ModelPicker: typeof Api.ModelPicker = Goat2ModelPicker;
 export const BotModelSettings: typeof Api.BotModelSettings = BotModel;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
+export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
+export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 
 let current: Required<Api.V1Location> = { pathname: "/settings/providers", hash: "", search: {} };

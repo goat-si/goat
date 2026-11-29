@@ -80,6 +80,12 @@ fn item(item: &TurnItem) -> Option<&'static str> {
 }
 fn request(r: &RequestOpened) -> Option<&'static str> {
     require_known!(r.kind, "kind");
+    // A hand-off target of a kind newer than this build is read-only: never written (3h-1).
+    if let Some(h) = &r.handoff
+        && matches!(h.target, HandoffTarget::Unknown(_))
+    {
+        return Some("handoff.target.kind");
+    }
     if let Some(i) = &r.item {
         return item(i);
     }

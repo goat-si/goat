@@ -158,6 +158,28 @@ export declare const sideChat: {
   readonly isSideChatToggleShortcut: (event: KeyboardEvent) => boolean;
   readonly sideChatShortcutLabel: string | null;
 };
+/** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
+ * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
+ * inside a V1Boundary as the workspace row's last column. */
+export declare const V1ThreadRightPanel: ComponentType<{
+  readonly threadId: string | null;
+  /** The thread's workspace folder (terminal and files need one, as v1's active project). */
+  readonly cwd: string | null;
+  /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
+  readonly container: HTMLElement | null;
+  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
+  readonly sideChat?: ReactNode;
+}>;
+/** The thread's right panel state from v1's rightPanelStore and its toggles (v1 useRightPanelActions.ts). */
+export declare function useThreadRightPanel(threadId: string | null): {
+  readonly open: boolean;
+  readonly maximized: boolean;
+  /** Below 980px (v1 rightPanelLayout.ts) the panel is a sheet over the chat. */
+  readonly sheet: boolean;
+  readonly toggle: () => void;
+  readonly toggleMaximized: () => void;
+  readonly close: () => void;
+};
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
@@ -283,4 +305,73 @@ export declare const V1BotFaceAt: ComponentType<{
   readonly place: "rail" | "list" | "header";
   readonly state: "idle" | "reading" | "working" | "waiting" | "failed" | "finished" | "sleeping";
   readonly title?: string | undefined;
+}>;
+
+/** v1's thread notification mode (packages/contracts/src/settings.ts NotificationMode; default "off"). */
+export type V1NotificationMode = "off" | "notifications" | "sound" | "notifications-and-sound";
+/** The v1 gate's observation of one thread (components/ThreadNotificationCoordinator.logic.ts:15-26). */
+export interface V1NotificationObservation {
+  readonly attention: string | null;
+  readonly requestId?: string | null;
+  readonly settled: boolean;
+  readonly completedAt: number | null;
+  readonly backgroundWake: boolean;
+}
+/** v1 createThreadNotificationGate (logic.ts:42-129): first sightings, archived, quiet and snoozed threads stay silent. */
+export interface V1NotificationGate<Key> {
+  observe(
+    key: Key,
+    prior: V1NotificationObservation | undefined,
+    next: V1NotificationObservation,
+    options: { readonly archived: boolean; readonly quiet: boolean; readonly snoozed?: boolean },
+  ): void;
+  pause(): void;
+  retain(keys: ReadonlySet<Key>): void;
+  clear(): void;
+}
+/** v1 BackgroundThreadSnapshot (components/backgroundThreadAnnouncement.ts:13-25); runStatus is a v1 run status. */
+export interface V1BackgroundThreadSnapshot {
+  readonly key: string;
+  readonly title: string;
+  readonly request: "approval" | "input" | null;
+  readonly requestId: string | null;
+  readonly runId: string | null;
+  readonly runStatus: "queued" | "running" | "completed" | "failed" | "interrupted" | "cancelled" | null;
+  readonly activeRunId: string | null;
+  readonly snoozed: boolean;
+}
+export type V1BackgroundThreadMemory = ReadonlyMap<string, unknown>;
+/** The lifted v1 notification pieces (seam goat2/notifications.ts): mode setting, sounds, tag, gate, announcements. */
+export declare const v1Notifications: {
+  mode(): V1NotificationMode;
+  setMode(mode: V1NotificationMode): Promise<boolean>;
+  /** Called on every v1 client settings change. */
+  subscribe(listener: () => void): () => void;
+  readonly modeLabels: Readonly<Record<V1NotificationMode, string>>;
+  hasDesktopNotifications(mode: V1NotificationMode): boolean;
+  hasNotificationSound(mode: V1NotificationMode): boolean;
+  playSound(kind: "completion" | "input", shouldPlay: () => boolean): Promise<void>;
+  unlockAudio(): void;
+  /** v1 threadNotificationTag for GOAT 2's one environment (short hash, Windows drops long tags). */
+  tag(threadId: string): string;
+  createGate<Key>(notify: (key: Key, kind: "input" | "completion") => void): V1NotificationGate<Key>;
+  nextBackgroundAnnouncement(
+    memory: V1BackgroundThreadMemory,
+    threads: ReadonlyArray<V1BackgroundThreadSnapshot>,
+    openThreadKey: string | null,
+  ): { readonly memory: V1BackgroundThreadMemory; readonly announcement: string | null };
+  /** v1 createLiveRegion (hooks/useLiveRegion.ts): a polite live region written straight to the DOM. */
+  createLiveRegion(): { attach(node: HTMLElement | null): void; announce(text: string): void; clear(): void };
+};
+/** Settings › Notifications (P5-N): v1's Notifications section (SettingsPanels.tsx:818-835: the Thread notifications
+ * row, NotificationSettings.tsx) with GOAT 2's results choice, and v1's Bot alerts section (GoatBotAlertSettings.tsx)
+ * for this computer. */
+export declare const NotificationSettingsScreen: ComponentType<{
+  readonly threadAlerts: "needs_you" | "needs_you_and_results";
+  readonly onThreadAlertsChange: (value: "needs_you" | "needs_you_and_results") => void;
+  readonly botAlerts: "needs_you" | "needs_you_and_results" | "off";
+  readonly onBotAlertsChange: (value: "needs_you" | "needs_you_and_results" | "off") => void;
+  /** A status line under the bot alerts row (a save that failed). */
+  readonly botAlertsStatus: string | null;
+  readonly botAlertsSaving: boolean;
 }>;
