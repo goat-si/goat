@@ -1,7 +1,7 @@
 // GOAT 2's model picker: v1's ProviderModelPicker with the entries and model options derived exactly as v1's GOAT Bot
 // picker derives them (components/goatBot/useGoatBotModel.ts:28-38 at goat 916b5ccc1b2) for GOAT 2's one environment.
 // The GOAT 2 frame owns where the choice goes (change_thread on the thread, docs/part2/provider-wire.md).
-import type { ProviderInstanceId } from "@goat/contracts";
+import type { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
 import { ProviderModelPicker } from "../../components/chat/ProviderModelPicker";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -20,6 +20,10 @@ export interface Goat2ModelPickerProps {
   disabled?: boolean;
   /** The host's refusal of the last choice, shown next to the trigger. */
   error?: string | null;
+  /** A started thread's driver (v1 deriveLockedProvider, ChatView.logic.ts:909-935); null lets every provider through. */
+  lockedProvider?: string | null;
+  /** A registry agent's continuation group, when the lock holds to one agent (v1 lockedContinuationGroupKey). */
+  lockedContinuationGroupKey?: string | null;
 }
 
 export function Goat2ModelPicker(props: Goat2ModelPickerProps) {
@@ -34,7 +38,8 @@ export function Goat2ModelPicker(props: Goat2ModelPickerProps) {
       environmentId={GOAT2_ENVIRONMENT_ID}
       activeInstanceId={instanceId}
       model={props.model}
-      lockedProvider={null}
+      lockedProvider={(props.lockedProvider ?? null) as ProviderDriverKind | null}
+      lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
       instanceEntries={entries}
       modelOptionsByInstance={options}
       isComposerOwned={props.composer === true}

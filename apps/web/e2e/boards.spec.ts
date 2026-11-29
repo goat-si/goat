@@ -241,6 +241,27 @@ test("bot chat shows a streaming answer growing with each delta (no new log line
   await expect(page.getByText("Checking the fallback now.")).toBeVisible();
 });
 
+test("bot chat answers render v1 markdown in the gray bubble (gap G8): bold, list, inline code, table", async ({ page }) => {
+  await open(page, "2R-1");
+  const text = "- **확실한 것:** `goat2` 빌드는 통과\n- 남은 것: 리뷰\n\n| # | 항목 |\n|---|---|\n| 1 | 빌드 |\n";
+  await page.evaluate((t) => {
+    const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const subId = [...fake.threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    fake.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-md", offset: 0, text: t });
+  }, text);
+  const answer = page.locator("[data-bot-markdown]").last();
+  await expect(answer.locator("li")).toHaveCount(2);
+  await expect(answer.locator("strong")).toHaveText("확실한 것:");
+  await expect(answer.locator("code").first()).toHaveText("goat2");
+  await expect(answer.locator("table td").first()).toHaveText("1");
+  // No raw markdown left in the bubble.
+  await expect(answer).not.toContainText("**");
+  await expect(answer).not.toContainText("|---|");
+  // The answer stays in the board's gray bubble.
+  expect(await answer.evaluate((el) => getComputedStyle(el.parentElement!.parentElement!).backgroundColor)).toBe("rgb(240, 240, 240)");
+  await answer.screenshot({ path: "e2e/out/G8-bot-markdown.png" });
+});
+
 // structure/72: a launched child folds under its launcher's row (v1 foldLaunchedThreads), listed once; a child that
 // needs you lifts its launcher into Priority; the Threads fold keeps its open state.
 const addChildCard = (page: Page, patch: Record<string, unknown>) => page.evaluate((p) => {
