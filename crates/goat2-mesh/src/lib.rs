@@ -4,4 +4,5 @@
 //! to other machines' hosts over Pen service streams named `goat2`. This crate knows no other GOAT 2
 //! crate yet; `goat2-host` wires it.
 
+pub mod connect;
 pub mod pen;
