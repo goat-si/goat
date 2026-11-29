@@ -924,6 +924,24 @@ Accepted GOAT 2 limit: a stale session request can appear after a rejected takeo
 
 | crates/goat2-contracts/src/{panel,cursor,screen,secret,vcs,forge}.rs, usage.rs, turn_item.rs (Part 3 first slice) | goat-si/goat @ 916b5ccc1b2: apps/web/src/rightPanelStore.ts:21-34; packages/contracts/src/computerUseOverlay.ts:20-65; screenCode.ts:391-527; orchestrationV2.ts:1213-1227,1417-1453,1557-1663; secretRequest.ts:44-90; secretReference.ts:9-12; providerUsageLimits.ts:12-160; pullRequest.ts:20-93; threadPullRequest.ts:20-82; apps/web/src/diffPanelStore.ts:25-29 | ported to Rust (subsets and GOAT 2 additions listed per row in crates/goat2-contracts/PROVENANCE.md). Perf: v1 re-read usage limits each time the details menu opened (ThreadDetailsLimits.tsx); GOAT 2's ProviderUsageSnapshot is the host's last engine event, pushed, never fetched on open. |
 
+## One server per machine (lane R-L, 2026-11-29)
+
+Source: GOAT v1 `~/Developer/goat` at `916b5ccc1b2` (`git show 916b5ccc1b2:<path>`).
+
+| GOAT 2 path | v1 source @ 916b5ccc1b2 | How |
+|---|---|---|
+| apps/desktop/src/hostAttach.ts (`probeHost`, `processAlive`) | packages/ssh/src/appServer.ts:80-99 (record pid/port, `kill -0`, loopback probe) | adapted to Node: `process.kill(pid, 0)` and `fetch` on 127.0.0.1; the Windows skip at appServer.ts:71-75 is deliberately not repeated |
+| apps/desktop/src/hostAttach.ts (`answersAs`) | apps/desktop/src/backend/DesktopHeadlessServer.ts:22-32 (use only "the listener that reports the runtime record's own server start") | adapted: `host.json` `instance` + pid must equal the `/health` answer |
+| apps/desktop/src/hostSupervisor.ts (attach-or-spawn, exit 75, attached watch) | structure/decisions/ADR-0024-one-host-server.md ("prefer the live server, attach-only; start one only when none can serve") | ported decision; GOAT 2 has one data dir per server, so no managed second store and no idle migration |
+| crates/goat2-host/src/server.rs (`bind_exclusive`, `StartError::AlreadyRunning`, `status`, `/health` identity, `host.json` instance/owner/version/token) | written new | v1 had no guard against 127.0.0.1 beside *:PORT (2026-11-18 401 incident, PRD /lifecycle) |
+| crates/goat2-host/src/config.rs (`serve`, `status`, `version`, `HostOwner`) | written new, after v1 `goat serve` / `goat service status` naming (docs/user/background-service.md:13-18) | |
+| crates/goat2-host/src/lifecycle.rs, apps/desktop/src/main.ts (quit question), hostSupervisor.ts workStatus / detachAndRelease | written new (v1 has no quit question: `git grep -i "keep running\|before-quit" 916b5ccc1b2 -- apps/desktop/src` finds only DesktopLifecycle's shutdown sequencing) | PRD /lifecycle wording: "N threads running on this Mac will stop · Keep Running in Background / Quit and Stop" |
+
+Performance: the attached host is watched by one `/health` request every 5 s (one timer, no
+per-thread work); v1's headless attach polled its descriptor every 5 s plus session issue/renew
+(DesktopHeadlessServer.ts:36-40). Replaced v1 hazard: two servers and two stores on one machine
+(double memory, a second event loop, split thread lists).
+
 ## packages/agent-cursor (lane P3-K, 2026-11-29)
 
 Motion source: `@trycua/cursor-motion` (MIT, Copyright (c) 2025 Cua AI, Inc.), trycua/cua @ `5328bc4d5c9f2cb393256fb13799453aabae1c51`

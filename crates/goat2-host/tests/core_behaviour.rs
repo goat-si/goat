@@ -2108,6 +2108,13 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
         !shut_down(&t, &id),
         "not idle-stopped while the subagent runs"
     );
+    // Quit asks while it runs (lane R-L, final review a20d497715 finding 2): its turn is over, but
+    // stopping the host would end it.
+    assert_eq!(
+        t.host.busy_threads(),
+        1,
+        "a live background subagent is work"
+    );
     // The subagent finishes late: its item lands on the run, then the idle stop follows.
     t.fake.emit(
         &id,
@@ -2119,6 +2126,7 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
     );
     eventually("idle stop after the subagent", || shut_down(&t, &id)).await;
     assert!(item_run(&t, &id, "bg-1-item").is_some());
+    assert_eq!(t.host.busy_threads(), 0);
 }
 
 async fn setup_with(script: FakeScript, tweak: impl FnOnce(&mut HostOptions)) -> T {
@@ -6170,4 +6178,194 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
         "the lowered mode survives a restart"
     );
     drop(keep);
+}
+/// A process in its own group standing in for an engine's process tree (reaped by the caller).
+#[cfg(unix)]
+fn engine_group() -> i32 {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    // Reaped through waitpid on the pid.
+    std::mem::forget(child);
+    pid
+}
+
+/// Waits (up to 2 s) for our own child to end; true when a signal ended it.
+#[cfg(unix)]
+async fn reaped_by_signal(pid: i32) -> bool {
+    let mut status = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: waits for our own child without blocking.
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if rc == pid {
+            return libc::WIFSIGNALED(status);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "engine group {pid} still running"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// True while our own child has not ended (it is not reaped by this check).
+#[cfg(unix)]
+fn still_running(pid: i32) -> bool {
+    let mut status = 0;
+    // SAFETY: a non-blocking wait on our own child.
+    unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) == 0 }
+}
+
+// Lane R-L, final review cdfd3e8de3 finding 2: host shutdown ends every engine within one budget;
+// an engine that does not stop has its process group killed, so none outlives the host. Final
+// review a3d3d2f7ab: only those groups; an engine that stopped cleanly is never signalled.
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_kills_only_the_engines_that_do_not_stop_within_the_budget() {
+    let t = setup_with(manual(), |_| {}).await;
+    let mut stuck = Vec::new();
+    for n in 0..3 {
+        let id = start_user_thread(&t, &format!("stuck {n}"), Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let group = engine_group();
+        t.fake.set_pgid(&id, group);
+        t.fake.hang_shutdown(&id);
+        stuck.push(group);
+    }
+    let id = start_user_thread(&t, "responsive", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let responsive = engine_group();
+    t.fake.set_pgid(&id, responsive);
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        "shutdown took {took:?}"
+    );
+    for group in stuck {
+        assert!(reaped_by_signal(group).await, "{group} ended by a signal");
+    }
+    assert!(
+        shut_down(&t, &id),
+        "the responsive engine was asked to stop"
+    );
+    assert!(
+        still_running(responsive),
+        "the group of an engine that stopped cleanly is not signalled"
+    );
+    // SAFETY: ends our own stand-in process.
+    unsafe {
+        libc::kill(responsive, libc::SIGKILL);
+    }
+    reaped_by_signal(responsive).await;
+}
+
+// Lane R-L, final review a3d3d2f7ab finding 2: once shutdown began nothing launches an engine: a
+// start requested meanwhile is acknowledged but its engine never starts.
+#[tokio::test]
+async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
+    let t = setup_with(manual(), |_| {}).await;
+    let held = start_user_thread(&t, "held", Some("go")).await;
+    eventually("running", || running(&t, &held)).await;
+    // Holds shutdown open (its budget) once it is under way.
+    t.fake.hang_shutdown(&held);
+    let host = t.host.clone();
+    let shutdown = tokio::spawn(async move { host.shutdown().await });
+    eventually("shutdown under way", || shut_down(&t, &held)).await;
+    let late = start_user_thread(&t, "late", Some("go")).await;
+    shutdown.await.unwrap();
+    let starts: Vec<_> = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &late))
+        .collect();
+    assert!(
+        starts.is_empty(),
+        "no engine started after shutdown began: {starts:?}"
+    );
+}
+
+// Lane R-L, final review a3d3d2f7ab finding 2: starts admitted before shutdown are inside it: one
+// launching when shutdown begins is shut down when it finishes, one waiting for a start slot never
+// launches, and shutdown returns within its budget.
+#[tokio::test]
+async fn shutdown_ends_starts_in_flight_and_those_waiting_for_a_slot() {
+    let t = setup_with(
+        FakeScript {
+            auto_finish: false,
+            start_ms: 400,
+            ..FakeScript::default()
+        },
+        |o| o.max_starts = 1,
+    )
+    .await;
+    let launching = start_user_thread(&t, "launching", Some("go")).await;
+    eventually("a start in flight", || t.fake.max_concurrent_starts() == 1).await;
+    let waiting = start_user_thread(&t, "waiting", Some("go")).await;
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    assert!(
+        started.elapsed() < goat2_host::core::ENGINE_SHUTDOWN_BUDGET,
+        "shutdown waited for the in-flight start only, took {:?}",
+        started.elapsed()
+    );
+    let calls = t.fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &launching)),
+        "the start in flight finished launching"
+    );
+    assert!(
+        shut_down(&t, &launching),
+        "and its engine was shut down before shutdown returned"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &waiting)),
+        "the start waiting for a slot never launched"
+    );
+    assert_eq!(
+        t.fake.max_concurrent_starts(),
+        1,
+        "one launch at a time throughout"
+    );
+}
+
+// Lane R-L, final review a3d3d2f7ab finding 2: an engine that finishes launching during shutdown
+// and then does not stop is under the same budget: its process group is killed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_engine_launched_during_shutdown_that_does_not_stop_is_killed() {
+    let t = setup_with(
+        FakeScript {
+            auto_finish: false,
+            start_ms: 300,
+            ..FakeScript::default()
+        },
+        |_| {},
+    )
+    .await;
+    let id = start_user_thread(&t, "launching", Some("go")).await;
+    let group = engine_group();
+    t.fake.set_pgid(&id, group);
+    t.fake.hang_shutdown(&id);
+    eventually("a start in flight", || t.fake.max_concurrent_starts() == 1).await;
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        "shutdown took {took:?}"
+    );
+    assert!(shut_down(&t, &id), "the late engine was asked to stop");
+    assert!(reaped_by_signal(group).await, "and its group was killed");
 }

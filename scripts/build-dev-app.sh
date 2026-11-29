@@ -339,7 +339,9 @@ if ! cargo test --workspace --locked; then
 fi
 
 echo "==> goat2-host, goat2-acp-mcp-bridge (cargo build --release)"
-cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge
+# GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
+# running service host of another build from its own (lane R-L, PRD /lifecycle).
+GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge
 HOST_BIN="$REPO/target/release/goat2-host"
 # Lane P2-B: ACP agents reach GOAT tools through this stdio<->HTTP MCP proxy; the ACP driver looks
 # for it beside the running goat2-host.
