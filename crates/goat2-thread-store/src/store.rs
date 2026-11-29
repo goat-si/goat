@@ -174,6 +174,30 @@ pub struct ThreadRead {
     pub lines: Vec<LogLine>,
     /// `(epoch, head)`; absent when the thread is missing.
     pub cursor: Option<ThreadCursor>,
+    /// The thread's native agent history as of `cursor` (lane C C5-8), taken under the same thread
+    /// lock as `lines`: never newer than the cursor. Readers take it from here (host:
+    /// `thread_caught_up`), never from a checkpoint line, which may leave it out. Empty when the
+    /// thread is missing.
+    pub native_agents: NativeAgents,
+}
+
+/// The fold's native agent history (contract `Fold.nativeAgents` / `nativeAgentsTruncated` /
+/// `nativeAgentsFrom`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeAgents {
+    pub agents: Vec<NativeAgentSummary>,
+    pub truncated: u32,
+    pub from: Option<u64>,
+}
+
+impl NativeAgents {
+    fn of(fold: &Fold) -> Self {
+        Self {
+            agents: fold.native_agents.clone(),
+            truncated: fold.native_agents_truncated,
+            from: fold.native_agents_from,
+        }
+    }
 }
 
 /// Result of `read_page`: oldest first.
@@ -2790,6 +2814,7 @@ impl Store {
                 snapshot: None,
                 lines: Vec::new(),
                 cursor: None,
+                native_agents: NativeAgents::default(),
             });
         };
         let mut slot = lock(&slot);
@@ -2799,6 +2824,7 @@ impl Store {
                 snapshot: None,
                 lines: Vec::new(),
                 cursor: None,
+                native_agents: NativeAgents::default(),
             });
         }
         self.ensure_ready(&mut slot)?;
@@ -2967,6 +2993,7 @@ impl Store {
                     snapshot: None,
                     lines: Vec::new(),
                     cursor,
+                    native_agents: NativeAgents::of(&slot.fold),
                 });
             }
             Some(c) => match self.lines_after(slot, c.seq)? {
@@ -2976,6 +3003,7 @@ impl Store {
                         snapshot: None,
                         lines,
                         cursor,
+                        native_agents: NativeAgents::of(&slot.fold),
                     });
                 }
                 None => Some(ResetReason::TooFarBehind),
@@ -2987,7 +3015,24 @@ impl Store {
             snapshot,
             lines,
             cursor,
+            native_agents: NativeAgents::of(&slot.fold),
         })
+    }
+
+    /// The thread's native agent history as of its head: `(head seq, history)`, read together under
+    /// the thread lock. `None` when the thread is missing. A reader whose cursor is older gets the
+    /// lines in between as live updates; `read` / `subscribe_thread` return the history as of the
+    /// cursor they return.
+    pub fn native_agents(&self, id: &ThreadId) -> Result<Option<(u64, NativeAgents)>> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(None);
+        };
+        let mut slot = lock(&slot);
+        if slot.is_deleted() {
+            return Ok(None);
+        }
+        self.ensure_ready(&mut slot)?;
+        Ok(Some((slot.card.applied_seq, NativeAgents::of(&slot.fold))))
     }
 
     /// Up to `limit` lines with seq < `before`, oldest first.
