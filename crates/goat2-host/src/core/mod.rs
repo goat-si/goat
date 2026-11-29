@@ -180,6 +180,9 @@ pub(crate) struct Inner {
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
+    /// Commands that run without the command lock and have not answered yet, by
+    /// clientRequestId: a repeat waits for the running one's reply.
+    pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub command_lock: tokio::sync::Mutex<()>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
@@ -257,6 +260,7 @@ impl Host {
                 sessions: Mutex::new(HashMap::new()),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
+                in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
                 signin_links: Mutex::new((0, HashMap::new())),

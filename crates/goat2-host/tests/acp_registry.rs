@@ -979,3 +979,39 @@ fn chrono_like(t: &str) -> i64 {
     let sec: f64 = parts.next().unwrap().parse().unwrap();
     ((day * 24 + h) * 60 + m) * 60_000 + (sec * 1000.0).round() as i64
 }
+
+/// Review of bc1835a62c, finding 4: search and prepare run outside the command lock, yet a second
+/// frame with the same clientRequestId while the first runs gets the first one's reply and never
+/// runs again (one npm install).
+#[tokio::test]
+async fn a_repeated_prepare_runs_once() {
+    let s = setup(&[]).await;
+    let frame = prepare("example-agent");
+    let (first, second) =
+        tokio::join!(s.host.command(frame.clone()), s.host.command(frame.clone()));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.registry_prepare, second.registry_prepare);
+    assert_eq!(
+        [first.deduped, second.deduped]
+            .iter()
+            .filter(|d| **d == Some(true))
+            .count(),
+        1,
+        "exactly one reply is the deduped one"
+    );
+    let npm = std::fs::read_to_string(&s.npm_log).unwrap();
+    assert_eq!(npm.matches("install --global").count(), 1, "{npm}");
+    // Another key with other arguments while nothing runs is refused as a conflict.
+    let mut other = prepare("second-agent");
+    if let ClientFrame::PrepareAcpRegistryAgent {
+        client_request_id, ..
+    } = &mut other
+    {
+        *client_request_id = frame.client_request_id().unwrap().to_owned();
+    }
+    let conflict = s.host.command(other).await.unwrap_err();
+    assert_eq!(
+        conflict.reason,
+        goat2_host::api::Reason::IdempotencyConflict.as_str()
+    );
+}

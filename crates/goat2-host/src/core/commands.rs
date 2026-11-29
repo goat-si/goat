@@ -29,6 +29,12 @@ pub struct DedupeEntry {
     pub reply: CommandReply,
 }
 
+/// A command running without the command lock: its arguments and, once it answered, its reply.
+pub(crate) struct InFlight {
+    args: Value,
+    reply: tokio::sync::watch::Receiver<Option<CommandReply>>,
+}
+
 const DEDUPE_KEEP: usize = 4096;
 
 fn refusal(r: Refusal) -> crate::api::CommandError {
@@ -196,35 +202,111 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
+    // The same key still running without the lock: its reply, once it has one (it is recorded
+    // before the lock was let go, so a repeat never runs the command again).
+    let running = host
+        .inner
+        .in_flight
+        .lock()
+        .expect("in flight")
+        .get(&key)
+        .map(|f| (f.args.clone(), f.reply.clone()));
+    if let Some((running_args, mut reply)) = running {
+        if running_args != args {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ));
+        }
+        drop(guard);
+        let reply = match reply.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::Internal,
+                "the command did not answer",
+            )),
+        };
+        return reply.map(|mut v| {
+            v.deduped = Some(true);
+            v
+        });
+    }
     // A registry search or install can take minutes (index fetch, npm, a download): it runs
     // without the lock, so other commands are not held behind it.
     let unlocked = matches!(
         frame,
         Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
     );
-    let guard = if unlocked {
+    let (guard, answered) = if unlocked {
+        let (answered, reply) = tokio::sync::watch::channel(None);
+        host.inner.in_flight.lock().expect("in flight").insert(
+            key.clone(),
+            InFlight {
+                args: args.clone(),
+                reply,
+            },
+        );
         drop(guard);
-        None
+        (None, Some(answered))
     } else {
-        Some(guard)
+        (Some(guard), None)
+    };
+    // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
+    let mut finish = FinishInFlight {
+        host,
+        key: &key,
+        answered,
     };
     let reply = execute(host, frame).await;
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
     };
-    let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    if dedupe.len() >= DEDUPE_KEEP {
-        dedupe.clear();
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        if dedupe.len() >= DEDUPE_KEEP {
+            dedupe.clear();
+        }
+        dedupe.insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args),
+                reply: reply.clone(),
+            },
+        );
     }
-    dedupe.insert(
-        key,
-        DedupeEntry {
-            args: Some(args),
-            reply: reply.clone(),
-        },
-    );
+    finish.answer(reply.clone());
     reply
+}
+
+/// Ends an in-flight entry: with the reply, or (dropped unanswered) with an error for waiters.
+struct FinishInFlight<'a> {
+    host: &'a Host,
+    key: &'a str,
+    answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+}
+
+impl FinishInFlight<'_> {
+    fn answer(&mut self, reply: CommandReply) {
+        if let Some(answered) = self.answered.take() {
+            self.host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .remove(self.key);
+            let _ = answered.send(Some(reply));
+        }
+    }
+}
+
+impl Drop for FinishInFlight<'_> {
+    fn drop(&mut self) {
+        self.answer(Err(command_error(
+            Reason::Internal,
+            "the command stopped before it answered",
+        )));
+    }
 }
 
 async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> CommandReply {
