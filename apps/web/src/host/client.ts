@@ -392,7 +392,7 @@ export class HostClient {
       // (P3-R, gap G12; the same rule as store.apply, which this card path bypasses).
       const view = this.snapshot.state.threads[card.id];
       if (view && cardEndsLive(card)) {
-        const ended = endLiveRows(view, card.updatedAt);
+        const ended = endLiveRows(view, card);
         // Only the thread view changes here; the card draft still publishes on its own cadence, onto this state.
         if (ended !== view) {
           const s = this.snapshot.state;

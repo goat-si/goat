@@ -165,7 +165,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
       // and the host does not resend the start after the answer (review P1 on a273536).
       if (view && cardEndsLive(frame.card)) {
-        const ended = endLiveRows(view, frame.card.updatedAt);
+        const ended = endLiveRows(view, frame.card);
         if (ended !== view) return none({ ...state, cards, threads: { ...state.threads, [frame.card.id]: ended } });
       }
       return none({ ...state, cards });
@@ -397,10 +397,31 @@ export function settleStreams(view: ThreadView, ids: ReadonlyArray<string>, at: 
 
 /** A view once its card says no run is live (idle, queued, failed): tool rows stop running (P3-R) and text still
  * streaming settles (G12). The host may end a run without a line the client sees first (interrupt, session drop). */
-export function endLiveRows(view: ThreadView, at: string): ThreadView {
+export function endLiveRows(view: ThreadView, card: Pick<ThreadCard, "appliedSeq" | "updatedAt">): ThreadView {
   const streams = Object.keys(view.streaming);
-  if (Object.keys(view.running).length === 0 && streams.length === 0) return view;
-  return settleStreams({ ...view, running: {} }, streams, at);
+  const running = Object.keys(view.running);
+  if (running.length === 0 && streams.length === 0) return view;
+  // Cards and thread lines arrive on separate subscriptions, so a card can be older than the thread's newest run: it
+  // ends only rows of runs it has applied (their run.started seq at or below card.appliedSeq). A row with no known run
+  // ends only when the card has applied every line this view holds (G12 review P1 on 12649e8).
+  const lastSeq = view.lines.at(-1)?.seq ?? 0;
+  const applied = (runId: string | null | undefined) => {
+    if (!runId) return card.appliedSeq >= lastSeq;
+    const started = runStartSeqOf(view.lines, runId);
+    return started !== null ? started <= card.appliedSeq : card.appliedSeq >= lastSeq;
+  };
+  const endedStreams = streams.filter((id) => applied(view.streamRuns?.[id]));
+  const keptRunning = Object.fromEntries(Object.entries(view.running).filter(([, item]) => !applied(item.runId)));
+  if (endedStreams.length === 0 && Object.keys(keptRunning).length === running.length) return view;
+  return settleStreams({ ...view, running: keptRunning }, endedStreams, card.updatedAt);
+}
+/** The seq of a run's run.started line in these lines, or null when it is not among them. */
+function runStartSeqOf(lines: ReadonlyArray<LogLine>, runId: string): number | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.type === "run.started" && l.runId === runId) return l.seq;
+  }
+  return null;
 }
 export const cardEndsLive = (card: Pick<ThreadCard, "status">): boolean => card.status === "idle" || card.status === "queued" || card.status === "failed";
 

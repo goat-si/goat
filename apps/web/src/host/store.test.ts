@@ -142,7 +142,10 @@ describe("text_append", () => {
     let s = run(withSub(),
       ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
       { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "1 … 87" });
-    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 9, { status: "idle" }) });
+    // A card that predates the run (cards and lines travel apart) leaves its text live (G12 review P1 on 12649e8).
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 8, { status: "idle", appliedSeq: 0 }) });
+    expect(s.threads.t!.streaming).toEqual({ a: "1 … 87" });
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 9, { status: "idle", appliedSeq: 1 }) });
     expect(s.threads.t!.streaming).toEqual({});
     expect(s.threads.t!.settledStreams?.["a"]).toMatchObject({ text: "1 … 87", runId: "r1" });
     expect(deriveThread(s.threads.t).entries.filter((e) => e.kind === "bot").map((e) => e.kind === "bot" && e.streaming)).toEqual([false]);
@@ -313,7 +316,7 @@ describe("running tool items (P3-R, HostFrame item_started)", () => {
     expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
     s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: "running" }) });
     expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
-    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle" }) });
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle", appliedSeq: 999 }) });
     expect(s.threads.t!.running).toEqual({});
   });
 });
