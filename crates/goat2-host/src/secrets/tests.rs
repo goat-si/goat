@@ -1,0 +1,1640 @@
+//! Ported from GOAT v1 @ 916b5ccc1b2: `apps/server/src/secrets/SecretRequests.test.ts`,
+//! `SecretRequestsCard.test.ts`, `SecretRequestsAuthenticator.test.ts` and the harness in
+//! `SecretRequests.testkit.ts`; plus the GOAT 2 canary test (PRD `secrets.md` done criterion 2).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    RequestId, SecretDelivery, SecretReference, SecretRequest, SecretRequestAnswer,
+    SecretRequestAnswerInput, SecretRequestFailureReason as Reason, SecretRequestKind,
+    SecretRequestStatus, ThreadId,
+};
+
+use super::authenticator::generate_code;
+use super::requests::*;
+use super::store::{FileSecretStore, SecretStore, StoreError};
+
+const THREAD: &str = "thread-orchestrator";
+const REQUEST: &str = "turn-item:secret-request:1";
+const SCOPE: &str = "project-1";
+const ORIGIN: &str = "https://example.com";
+const START: i64 = 1_800_000_000_000;
+
+fn thread() -> ThreadId {
+    THREAD.into()
+}
+fn request_id() -> RequestId {
+    REQUEST.into()
+}
+
+/// v1 testkit's in-memory `ServerSecretStore`.
+#[derive(Default)]
+struct MemoryStore {
+    values: Mutex<BTreeMap<String, Vec<u8>>>,
+    remove_fails: bool,
+    directory: Option<PathBuf>,
+}
+
+impl MemoryStore {
+    fn values(&self) -> Vec<String> {
+        self.values
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| *name != "secret-request-salt")
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+            .collect()
+    }
+    fn len(&self) -> usize {
+        self.values.lock().unwrap().len()
+    }
+}
+
+impl SecretStore for MemoryStore {
+    fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.values.lock().unwrap().get(name).cloned())
+    }
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
+        self.values
+            .lock()
+            .unwrap()
+            .insert(name.into(), value.to_vec());
+        Ok(())
+    }
+    fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
+        let mut values = self.values.lock().unwrap();
+        if values.contains_key(name) {
+            return Err(StoreError::Persist(
+                std::io::ErrorKind::AlreadyExists.into(),
+            ));
+        }
+        values.insert(name.into(), value.to_vec());
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> Result<(), StoreError> {
+        if self.remove_fails {
+            return Err(StoreError::Remove(std::io::Error::other("read-only")));
+        }
+        self.values.lock().unwrap().remove(name);
+        Ok(())
+    }
+    fn names(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self.values.lock().unwrap().keys().cloned().collect())
+    }
+}
+
+/// v1 testkit's `ThreadManagementService` mock: one request, a run, and recorded commands.
+struct FakeLedger {
+    request: Mutex<SecretRequest>,
+    asker_active: bool,
+    recorded: Mutex<Vec<SecretRequest>>,
+    failed_records: AtomicUsize,
+    closed_first: bool,
+}
+
+#[async_trait]
+impl SecretRequestLedger for FakeLedger {
+    async fn load(
+        &self,
+        _thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<Option<LedgerRequest>, LedgerError> {
+        tokio::task::yield_now().await;
+        let request = self.request.lock().unwrap().clone();
+        Ok(
+            (request.request_id == *request_id).then_some(LedgerRequest {
+                request,
+                asker_active: self.asker_active,
+            }),
+        )
+    }
+    async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+        Ok(SCOPE.into())
+    }
+    async fn record(
+        &self,
+        _thread_id: &ThreadId,
+        record: &SecretRequest,
+    ) -> Result<(), LedgerError> {
+        if self
+            .failed_records
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(LedgerError("orchestrator unavailable".into()));
+        }
+        self.recorded.lock().unwrap().push(record.clone());
+        let mut request = self.request.lock().unwrap();
+        if self.closed_first {
+            request.status = SecretRequestStatus::Cancelled;
+        } else if request.status == SecretRequestStatus::Pending {
+            request.status = record.status.clone();
+        }
+        Ok(())
+    }
+}
+
+type ReadFn = dyn Fn(&SecretReference) -> futures_util::future::BoxFuture<'static, Result<SecretValue, ()>>
+    + Send
+    + Sync;
+
+struct FnReader(Box<ReadFn>);
+
+#[async_trait]
+impl ReferenceReader for FnReader {
+    async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
+        (self.0)(reference).await
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    kind: Option<SecretRequestKind>,
+    site_origin: Option<&'static str>,
+    delivery: Option<SecretDelivery>,
+    stopped: bool,
+    remove_fails: bool,
+    closed_first: bool,
+    failed_records: usize,
+    directory: Option<PathBuf>,
+    reader: Option<Arc<dyn ReferenceReader>>,
+}
+
+struct Harness {
+    service: SecretRequests,
+    store: Arc<MemoryStore>,
+    ledger: Arc<FakeLedger>,
+    clock: Arc<AtomicI64>,
+}
+
+impl Harness {
+    fn new(options: Options) -> Self {
+        Self::with_store(
+            options,
+            Arc::new(MemoryStore::default()),
+            Arc::new(AtomicI64::new(START)),
+        )
+    }
+
+    fn with_store(options: Options, store: Arc<MemoryStore>, clock: Arc<AtomicI64>) -> Self {
+        let store = Arc::new(MemoryStore {
+            values: Mutex::new(std::mem::take(&mut *store.values.lock().unwrap())),
+            remove_fails: options.remove_fails,
+            directory: options.directory.clone(),
+        });
+        let ledger = Arc::new(FakeLedger {
+            request: Mutex::new(SecretRequest {
+                request_id: request_id(),
+                kind: options.kind.unwrap_or(SecretRequestKind::Secret),
+                label: "GitHub token".into(),
+                reason: "Used as GH_TOKEN.".into(),
+                placeholder: None,
+                delivery: options.delivery,
+                status: SecretRequestStatus::Pending,
+                site_origin: options.site_origin.map(Into::into),
+                requested_by: thread(),
+                device: None,
+            }),
+            asker_active: !options.stopped,
+            recorded: Mutex::new(Vec::new()),
+            failed_records: AtomicUsize::new(options.failed_records),
+            closed_first: options.closed_first,
+        });
+        let now = clock.clone();
+        let service = SecretRequests::new(
+            store.clone(),
+            ledger.clone(),
+            options.reader,
+            Arc::new(move || now.load(Ordering::SeqCst)),
+        )
+        .unwrap();
+        Self {
+            service,
+            store,
+            ledger,
+            clock,
+        }
+    }
+
+    async fn answer(&self, answer: SecretRequestAnswer) -> Result<(), SecretRequestError> {
+        self.service
+            .answer(SecretRequestAnswerInput {
+                thread_id: thread(),
+                request_id: request_id(),
+                answer,
+            })
+            .await
+    }
+
+    fn saved_ref(&self) -> Option<SecretRef> {
+        self.service.saved_ref(&thread(), &request_id())
+    }
+
+    fn advance(&self, ms: i64) {
+        self.clock.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn recorded(&self) -> Vec<SecretRequest> {
+        self.ledger.recorded.lock().unwrap().clone()
+    }
+}
+
+fn save(secret: &str) -> SecretRequestAnswer {
+    SecretRequestAnswer::Save {
+        secret: secret.into(),
+    }
+}
+
+fn login(username: &str, password: &str, key: Option<&str>) -> SecretRequestAnswer {
+    SecretRequestAnswer::SaveLogin {
+        username: username.into(),
+        password: password.into(),
+        authenticator_setup_key: key.map(Into::into),
+    }
+}
+
+fn reference() -> SecretRequestAnswer {
+    SecretRequestAnswer::Reference {
+        reference: serde_json::from_value(
+            serde_json::json!({"provider": "vault", "reference": "op://vault/item/password"}),
+        )
+        .unwrap(),
+    }
+}
+
+fn reader(values: Vec<Result<&'static str, ()>>) -> Arc<dyn ReferenceReader> {
+    let values = Arc::new(Mutex::new(VecDeque::from(values)));
+    Arc::new(FnReader(Box::new(move |_| {
+        let next = values.lock().unwrap().pop_front().unwrap_or(Err(()));
+        Box::pin(async move { next.map(SecretValue::new) })
+    })))
+}
+
+fn reason<T: std::fmt::Debug>(result: Result<T, SecretRequestError>) -> Reason {
+    result.unwrap_err().reason
+}
+
+fn use_reason<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, UseError<E>>) -> Reason {
+    result
+        .unwrap_err()
+        .reason()
+        .cloned()
+        .expect("a request failure")
+}
+
+fn target<'a>(
+    secret_ref: &'a SecretRef,
+    thread_id: &'a ThreadId,
+    origin: &'a str,
+) -> FillTarget<'a> {
+    FillTarget {
+        secret_ref,
+        thread_id,
+        origin,
+    }
+}
+
+async fn done(delivery: LoginDelivery) -> Result<LoginDelivery, ()> {
+    Ok(delivery)
+}
+
+fn login_options() -> Options {
+    Options {
+        kind: Some(SecretRequestKind::Login),
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    }
+}
+
+#[tokio::test]
+async fn a_saved_answer_becomes_a_one_use_ref_and_the_thread_only_learns_it_was_saved() {
+    let h = Harness::new(Options::default());
+    h.answer(save("ghp_secret")).await.unwrap();
+    let recorded = h.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].status, SecretRequestStatus::Saved);
+    assert!(
+        !serde_json::to_string(&recorded)
+            .unwrap()
+            .contains("ghp_secret")
+    );
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        h.service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "ghp_secret"
+    );
+    assert!(!h.store.values().iter().any(|v| v.contains("ghp_secret")));
+    let again = h.service.consume(&secret_ref, SCOPE).unwrap_err();
+    assert!(again.to_string().contains("already used"));
+}
+
+#[tokio::test]
+async fn a_provider_answer_keeps_one_use_and_origin_restrictions() {
+    let h = Harness::new(Options {
+        site_origin: Some("https://example.test"),
+        reader: Some(reader(vec![Ok("secret-value")])),
+        ..Options::default()
+    });
+    h.answer(reference()).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        reason(
+            h.service
+                .consume_for_origin(&secret_ref, &thread(), "https://other.test")
+                .await
+        ),
+        Reason::OriginMismatch
+    );
+    assert_eq!(
+        h.service
+            .consume_for_origin(&secret_ref, &thread(), "https://example.test")
+            .await
+            .unwrap()
+            .expose(),
+        "secret-value"
+    );
+    assert_eq!(
+        reason(
+            h.service
+                .consume_for_origin(&secret_ref, &thread(), "https://example.test")
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    assert!(
+        !serde_json::to_string(&h.recorded())
+            .unwrap()
+            .contains("secret-value")
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_provider_answer_leaves_the_request_pending_for_retry() {
+    let h = Harness::new(Options {
+        reader: Some(reader(vec![Err(()), Ok("retry-secret")])),
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(reference()).await),
+        Reason::ReferenceUnreadable
+    );
+    assert!(h.recorded().is_empty());
+    h.answer(reference()).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        h.service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "retry-secret"
+    );
+}
+
+#[tokio::test]
+async fn without_a_provider_a_reference_answer_is_unreadable() {
+    let h = Harness::new(Options::default());
+    assert_eq!(
+        reason(h.answer(reference()).await),
+        Reason::ReferenceUnreadable
+    );
+    assert!(h.saved_ref().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provider_answers_queue_after_eight_concurrent_reads() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let reader: Arc<dyn ReferenceReader> = {
+        let started = started.clone();
+        let release = release.clone();
+        Arc::new(FnReader(Box::new(move |_| {
+            started.fetch_add(1, Ordering::SeqCst);
+            let release = release.clone();
+            Box::pin(async move {
+                release.acquire().await.unwrap().forget();
+                Ok(SecretValue::new("fixture-value"))
+            })
+        })))
+    };
+    let h = Arc::new(Harness::new(Options {
+        reader: Some(reader),
+        ..Options::default()
+    }));
+    let tasks: Vec<_> = (0..9)
+        .map(|_| {
+            let h = h.clone();
+            tokio::spawn(async move { h.answer(reference()).await })
+        })
+        .collect();
+    while started.load(Ordering::SeqCst) < 8 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(started.load(Ordering::SeqCst), 8);
+    release.add_permits(9);
+    for task in tasks {
+        let _ = task.await.unwrap();
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 9);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_concurrent_uses_of_one_ref_hand_the_value_out_once() {
+    let h = Arc::new(Harness::new(Options::default()));
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let uses: Vec<_> = (0..2)
+        .map(|_| {
+            let (h, secret_ref) = (h.clone(), secret_ref.clone());
+            std::thread::spawn(move || h.service.consume(&secret_ref, SCOPE).is_ok())
+        })
+        .collect();
+    let mut results: Vec<bool> = uses.into_iter().map(|t| t.join().unwrap()).collect();
+    results.sort();
+    assert_eq!(results, [false, true]);
+}
+
+#[tokio::test]
+async fn a_save_that_loses_to_the_card_closing_deletes_the_value_and_says_so() {
+    let h = Harness::new(Options {
+        closed_first: true,
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(save("ghp_secret")).await),
+        Reason::AgentStopped
+    );
+    assert!(!h.store.values().iter().any(|v| v.contains("ghp_secret")));
+}
+
+#[tokio::test]
+async fn a_save_whose_record_failed_can_be_saved_again() {
+    let h = Harness::new(Options {
+        failed_records: 1,
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(save("ghp_secret")).await),
+        Reason::RecordFailed
+    );
+    assert!(h.store.values().is_empty());
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        h.service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "ghp_secret"
+    );
+}
+
+#[tokio::test]
+async fn a_ref_only_works_in_the_scope_it_was_entered_for() {
+    let h = Harness::new(Options::default());
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let elsewhere = h.service.consume(&secret_ref, "project-other").unwrap_err();
+    assert!(elsewhere.to_string().contains("does not exist"));
+    assert_eq!(
+        h.service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "ghp_secret"
+    );
+}
+
+#[tokio::test]
+async fn declining_stores_nothing_and_a_request_is_answered_once() {
+    let h = Harness::new(Options::default());
+    h.answer(SecretRequestAnswer::Decline).await.unwrap();
+    assert!(h.store.values().is_empty());
+    assert!(h.saved_ref().is_none());
+    let late = h.answer(save("ghp_secret")).await.unwrap_err();
+    assert!(late.to_string().contains("already answered"));
+    assert_eq!(h.recorded().len(), 1);
+    assert_eq!(h.recorded()[0].status, SecretRequestStatus::Declined);
+    assert!(h.store.values().is_empty());
+}
+
+#[tokio::test]
+async fn works_in_threads_with_long_ids_such_as_a_delegated_subagents() {
+    let h = Harness::new(Options::default());
+    let delegated: ThreadId = format!(
+        "thread:delegated-task:command%3Amcp%3A{}%3Adelegate-task%3Arelease-notes-v0.2.0-{}",
+        "a".repeat(36),
+        "b".repeat(40)
+    )
+    .into();
+    h.service
+        .answer(SecretRequestAnswerInput {
+            thread_id: delegated.clone(),
+            request_id: request_id(),
+            answer: save("ghp_secret"),
+        })
+        .await
+        .unwrap();
+    assert!(h.store.names().unwrap().iter().all(|name| name.len() < 100));
+    let secret_ref = h.service.saved_ref(&delegated, &request_id()).unwrap();
+    assert_eq!(
+        h.service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "ghp_secret"
+    );
+}
+
+#[tokio::test]
+async fn refuses_an_answer_once_the_agent_that_asked_has_stopped() {
+    let h = Harness::new(Options {
+        stopped: true,
+        ..Options::default()
+    });
+    let late = h.answer(save("ghp_secret")).await.unwrap_err();
+    assert!(late.to_string().contains("has stopped"));
+    assert!(h.store.values().is_empty());
+    assert!(h.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn a_used_value_that_cannot_be_deleted_is_not_handed_out() {
+    let h = Harness::new(Options {
+        remove_fails: true,
+        ..Options::default()
+    });
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let failed = h.service.consume(&secret_ref, SCOPE).unwrap_err();
+    assert!(failed.to_string().contains("Could not use"));
+}
+
+#[tokio::test]
+async fn a_ref_expires_after_24_hours() {
+    let h = Harness::new(Options::default());
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    h.advance(SECRET_REF_TTL_MS + 1);
+    assert_eq!(
+        reason(h.service.consume(&secret_ref, SCOPE)),
+        Reason::RefExpired
+    );
+    assert!(h.store.values().is_empty());
+}
+
+#[tokio::test]
+async fn a_ref_is_still_usable_at_exactly_24_hours() {
+    let h = Harness::new(Options::default());
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    h.advance(SECRET_REF_TTL_MS);
+    assert!(h.service.consume(&secret_ref, SCOPE).is_ok());
+}
+
+#[tokio::test]
+async fn a_malformed_ref_is_invalid() {
+    let h = Harness::new(Options::default());
+    for bad in [
+        "secret-ref:abc",
+        "secret-ref:../../etc/passwd",
+        "ghp_x",
+        &format!("secret-ref:{}", "A".repeat(32)),
+    ] {
+        assert_eq!(
+            reason(h.service.consume(&SecretRef::new(bad), SCOPE)),
+            Reason::InvalidRef
+        );
+    }
+}
+
+#[tokio::test]
+async fn startup_and_hourly_sweeps_remove_expired_values() {
+    let store = Arc::new(MemoryStore::default());
+    let clock = Arc::new(AtomicI64::new(START));
+    let h = Harness::with_store(Options::default(), store, clock.clone());
+    h.answer(save("ghp_secret")).await.unwrap();
+    assert_eq!(h.service.sweep(), (0, 0));
+    h.advance(SECRET_REF_TTL_MS);
+    assert_eq!(h.service.sweep(), (0, 0));
+    h.advance(1);
+    assert_eq!(h.service.sweep(), (1, 0));
+    assert!(h.store.values().is_empty());
+    // The salt survives every sweep: refs stay stable across restarts.
+    assert_eq!(h.store.len(), 1);
+}
+
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn a_file_request_moves_its_value_to_an_owner_only_file_once() {
+    let directory = temp_dir();
+    let options = || Options {
+        delivery: Some(SecretDelivery::File),
+        directory: Some(directory.path().to_owned()),
+        ..Options::default()
+    };
+    let h = Harness::new(options());
+    h.answer(save("cf_token'$(id)")).await.unwrap();
+    assert_eq!(h.recorded()[0].delivery, Some(SecretDelivery::File));
+    let file = h
+        .service
+        .save_to_file(&thread(), &request_id())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "cf_token'$(id)");
+    assert!(h.store.values().is_empty());
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+    }
+    // A retried request gets the same file; the value is never a ref again.
+    assert_eq!(
+        h.service
+            .save_to_file(&thread(), &request_id())
+            .await
+            .unwrap(),
+        file
+    );
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let reused = SecretRef::new(format!("secret-ref:{name}"));
+    assert_eq!(
+        reason(h.service.consume(&reused, SCOPE)),
+        Reason::RefUnavailable
+    );
+
+    let mtime = std::fs::metadata(&file)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let clock = Arc::new(AtomicI64::new(mtime + SECRET_REF_TTL_MS));
+    Harness::with_store(options(), Arc::new(MemoryStore::default()), clock.clone());
+    assert!(file.exists());
+    clock.store(mtime + SECRET_REF_TTL_MS + 1, Ordering::SeqCst);
+    Harness::with_store(options(), Arc::new(MemoryStore::default()), clock);
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn a_failed_file_write_keeps_the_value_so_the_request_can_retry() {
+    let directory = temp_dir();
+    let h = Harness::new(Options {
+        delivery: Some(SecretDelivery::File),
+        directory: Some(directory.path().to_owned()),
+        ..Options::default()
+    });
+    h.answer(save("cf_token")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let name = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
+    // A non-empty directory where the partial file goes makes the write fail.
+    let partial = directory
+        .path()
+        .join("files")
+        .join(format!("{name}.partial"));
+    std::fs::create_dir_all(partial.join("block")).unwrap();
+    assert_eq!(
+        reason(h.service.save_to_file(&thread(), &request_id()).await),
+        Reason::StoreFailed
+    );
+    std::fs::remove_dir_all(&partial).unwrap();
+    let file = h
+        .service
+        .save_to_file(&thread(), &request_id())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "cf_token");
+}
+
+#[tokio::test]
+async fn a_file_is_not_delivered_while_its_stored_copy_cannot_be_removed() {
+    let directory = temp_dir();
+    let h = Harness::new(Options {
+        delivery: Some(SecretDelivery::File),
+        directory: Some(directory.path().to_owned()),
+        remove_fails: true,
+        ..Options::default()
+    });
+    h.answer(save("cf_token")).await.unwrap();
+    assert_eq!(
+        reason(h.service.save_to_file(&thread(), &request_id()).await),
+        Reason::ConsumeFailed
+    );
+    // A retry finds the file but still will not hand it out until the removal works.
+    assert_eq!(
+        reason(h.service.save_to_file(&thread(), &request_id()).await),
+        Reason::ConsumeFailed
+    );
+}
+
+#[tokio::test]
+async fn a_secret_the_card_promised_to_keep_from_the_agent_is_never_written_to_a_file() {
+    let h = Harness::new(Options::default());
+    h.answer(save("ghp_secret")).await.unwrap();
+    assert_eq!(
+        reason(h.service.save_to_file(&thread(), &request_id()).await),
+        Reason::NotAFileRequest
+    );
+    assert!(h.store.values().iter().any(|v| v.contains("ghp_secret")));
+}
+
+#[tokio::test]
+async fn a_site_bound_answer_is_recorded_with_its_origin_and_consumed_only_once_there() {
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    h.answer(save("pass")).await.unwrap();
+    assert_eq!(h.recorded()[0].site_origin.as_deref(), Some(ORIGIN));
+    assert_eq!(h.recorded()[0].status, SecretRequestStatus::Saved);
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        h.service
+            .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+            .await
+            .unwrap()
+            .expose(),
+        "pass"
+    );
+    assert!(h.store.values().is_empty());
+    assert_eq!(
+        reason(
+            h.service
+                .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+}
+
+#[tokio::test]
+async fn a_mismatched_origin_refuses_a_ref_without_consuming_its_value() {
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    h.answer(save("pass")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        reason(
+            h.service
+                .consume_for_origin(&secret_ref, &thread(), "https://other.example.com")
+                .await
+        ),
+        Reason::OriginMismatch
+    );
+    assert_eq!(
+        h.service
+            .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+            .await
+            .unwrap()
+            .expose(),
+        "pass"
+    );
+}
+
+#[tokio::test]
+async fn browser_consumption_requires_an_origin_bound_ref_and_preserves_an_unbound_value() {
+    let h = Harness::new(Options::default());
+    h.answer(save("pass")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        reason(
+            h.service
+                .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+                .await
+        ),
+        Reason::OriginRequired
+    );
+    assert_eq!(
+        h.service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "pass"
+    );
+}
+
+#[tokio::test]
+async fn generic_consumption_and_file_delivery_refuse_a_bound_ref_without_consuming_it() {
+    let directory = temp_dir();
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        delivery: Some(SecretDelivery::File),
+        directory: Some(directory.path().to_owned()),
+        ..Options::default()
+    });
+    h.answer(save("pass")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        reason(h.service.consume(&secret_ref, SCOPE)),
+        Reason::OriginBound
+    );
+    assert_eq!(
+        reason(h.service.save_to_file(&thread(), &request_id()).await),
+        Reason::OriginBound
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    assert_eq!(
+        h.service
+            .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+            .await
+            .unwrap()
+            .expose(),
+        "pass"
+    );
+}
+
+#[tokio::test]
+async fn a_bound_request_refuses_fewer_than_four_characters_without_storing_or_recording() {
+    let h = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(save("abc")).await),
+        Reason::TooShortForSignIn
+    );
+    assert!(h.store.values().is_empty());
+    assert!(h.recorded().is_empty());
+    assert!(h.saved_ref().is_none());
+}
+
+#[tokio::test]
+async fn rejects_a_single_secret_answer_to_a_login_request_without_storing_it() {
+    let h = Harness::new(login_options());
+    assert_eq!(
+        reason(h.answer(save("test-password")).await),
+        Reason::AnswerMismatch
+    );
+    assert!(h.store.values().is_empty());
+}
+
+#[tokio::test]
+async fn rejects_a_login_answer_to_a_single_secret_request_without_storing_it() {
+    let h = Harness::new(Options::default());
+    assert_eq!(
+        reason(h.answer(login("test-user", "test-password", None)).await),
+        Reason::AnswerMismatch
+    );
+    assert!(h.store.values().is_empty());
+}
+
+#[tokio::test]
+async fn a_code_request_takes_a_one_line_value_bound_to_its_origin() {
+    let h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Code),
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(login("u", "123456", None)).await),
+        Reason::AnswerMismatch
+    );
+    h.answer(save("123456")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        h.service
+            .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+            .await
+            .unwrap()
+            .expose(),
+        "123456"
+    );
+}
+
+#[tokio::test]
+async fn a_kind_from_a_newer_build_accepts_only_a_decline() {
+    let h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Unknown("passkey".into())),
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(save("value")).await),
+        Reason::AnswerMismatch
+    );
+    h.answer(SecretRequestAnswer::Decline).await.unwrap();
+}
+
+#[tokio::test]
+async fn stores_a_login_answer_privately_and_refuses_the_single_secret_consumer() {
+    let h = Harness::new(login_options());
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    assert_eq!(
+        reason(
+            h.service
+                .consume_for_origin(&secret_ref, &thread(), ORIGIN)
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert_eq!(h.store.values().len(), 1);
+    let recorded = serde_json::to_string(&h.recorded()).unwrap();
+    assert!(!recorded.contains("test-user") && !recorded.contains("test-password"));
+}
+
+#[tokio::test]
+async fn a_login_item_is_bound_to_its_requesting_thread_and_origin() {
+    let h = Harness::new(login_options());
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let other: ThreadId = "other-thread".into();
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_login(target(&secret_ref, &other, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    let me = thread();
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_login(target(&secret_ref, &me, "https://other.example"), |_| {
+                    done(LoginDelivery::Complete)
+                })
+                .await
+        ),
+        Reason::OriginMismatch
+    );
+    let delivered = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |item| {
+            assert_eq!(item.username, "test-user");
+            assert_eq!(item.password, "test-password");
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap();
+    assert_eq!(delivered, LoginDelivery::Complete);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_with_no_delivery_stays_available_and_concurrent_complete_fills_use_it_once() {
+    let h = Arc::new(Harness::new(login_options()));
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    assert_eq!(
+        h.service
+            .use_login(target(&secret_ref, &me, ORIGIN), |_| done(
+                LoginDelivery::None
+            ))
+            .await
+            .unwrap(),
+        LoginDelivery::None
+    );
+    let tasks: Vec<_> = (0..2)
+        .map(|_| {
+            let (h, secret_ref) = (h.clone(), secret_ref.clone());
+            tokio::spawn(async move {
+                let me = thread();
+                h.service
+                    .use_login(target(&secret_ref, &me, ORIGIN), |_| async {
+                        tokio::task::yield_now().await;
+                        Ok::<_, ()>(LoginDelivery::Complete)
+                    })
+                    .await
+                    .is_ok()
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for task in tasks {
+        results.push(task.await.unwrap());
+    }
+    results.sort();
+    assert_eq!(results, [false, true]);
+}
+
+#[tokio::test]
+async fn keeps_a_delivered_login_unavailable_if_deleting_its_stored_item_fails() {
+    for delivery in [
+        LoginDelivery::Partial,
+        LoginDelivery::Complete,
+        LoginDelivery::Uncertain,
+    ] {
+        let h = Harness::new(Options {
+            remove_fails: true,
+            ..login_options()
+        });
+        h.answer(login("test-user", "test-password", None))
+            .await
+            .unwrap();
+        let secret_ref = h.saved_ref().unwrap();
+        let me = thread();
+        assert_eq!(
+            use_reason(
+                h.service
+                    .use_login(target(&secret_ref, &me, ORIGIN), |_| done(delivery))
+                    .await
+            ),
+            Reason::ConsumeFailed
+        );
+        assert_eq!(
+            use_reason(
+                h.service
+                    .use_login(target(&secret_ref, &me, ORIGIN), |_| done(
+                        LoginDelivery::Complete
+                    ))
+                    .await
+            ),
+            Reason::RefUnavailable
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_login_fill_removes_the_item() {
+    for remove_fails in [false, true] {
+        let h = Harness::new(Options {
+            remove_fails,
+            ..login_options()
+        });
+        h.answer(login("test-user", "test-password", None))
+            .await
+            .unwrap();
+        let secret_ref = h.saved_ref().unwrap();
+        let me = thread();
+        let failed = h
+            .service
+            .use_login(target(&secret_ref, &me, ORIGIN), |_| async {
+                Err::<LoginDelivery, _>("unknown delivery")
+            })
+            .await;
+        assert!(matches!(failed, Err(UseError::Fill("unknown delivery"))));
+        if !remove_fails {
+            assert!(h.saved_ref().is_none());
+        }
+        assert_eq!(
+            use_reason(
+                h.service
+                    .use_login(target(&secret_ref, &me, ORIGIN), |_| done(
+                        LoginDelivery::Complete
+                    ))
+                    .await
+            ),
+            Reason::RefUnavailable
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_login_fill_dropped_part_way_removes_the_item() {
+    let h = Harness::new(login_options());
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let fill = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| async {
+            std::future::pending::<()>().await;
+            Ok::<_, ()>(LoginDelivery::Complete)
+        });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), fill)
+            .await
+            .is_err()
+    );
+    assert!(h.saved_ref().is_none());
+}
+
+#[tokio::test]
+async fn a_held_login_fill_does_not_block_an_unrelated_secret_and_reserves_its_own_ref() {
+    let h = Arc::new(Harness::new(login_options()));
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let other_ref = SecretRef::new(format!("secret-ref:{}", "a".repeat(32)));
+    h.store
+        .set(
+            &format!("secret-request-{}", "a".repeat(32)),
+            serde_json::json!({"scope": SCOPE, "value": "other-secret", "savedAt": START, "origin": ORIGIN})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let first = {
+        let (h, secret_ref) = (h.clone(), secret_ref.clone());
+        tokio::spawn(async move {
+            let me = thread();
+            h.service
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| async move {
+                    entered_tx.send(()).unwrap();
+                    release_rx.await.unwrap();
+                    Ok::<_, ()>(LoginDelivery::Complete)
+                })
+                .await
+                .unwrap()
+        })
+    };
+    entered_rx.await.unwrap();
+    assert_eq!(
+        h.service
+            .consume_for_origin(&other_ref, &thread(), ORIGIN)
+            .await
+            .unwrap()
+            .expose(),
+        "other-secret"
+    );
+    let me = thread();
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(first.await.unwrap(), LoginDelivery::Complete);
+}
+
+#[tokio::test]
+async fn a_partially_or_uncertainly_delivered_login_is_consumed_and_cannot_be_reused() {
+    for delivery in [LoginDelivery::Partial, LoginDelivery::Uncertain] {
+        let h = Harness::new(login_options());
+        h.answer(login("test-user", "test-password", None))
+            .await
+            .unwrap();
+        let secret_ref = h.saved_ref().unwrap();
+        let me = thread();
+        assert_eq!(
+            h.service
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| done(delivery))
+                .await
+                .unwrap(),
+            delivery
+        );
+        assert!(h.saved_ref().is_none());
+        assert_eq!(
+            use_reason(
+                h.service
+                    .use_login(target(&secret_ref, &me, ORIGIN), |_| done(
+                        LoginDelivery::Complete
+                    ))
+                    .await
+            ),
+            Reason::RefUnavailable
+        );
+    }
+}
+
+// SecretRequestsCard.test.ts
+
+fn card_answer(cvc: &str) -> SecretRequestAnswer {
+    SecretRequestAnswer::SaveCard {
+        number: "1234 5678-9012".into(),
+        expiry_month: "01".into(),
+        expiry_year: "29".into(),
+        cvc: cvc.into(),
+        name: "  Test Name  ".into(),
+    }
+}
+
+fn card_options() -> Options {
+    Options {
+        kind: Some(SecretRequestKind::Card),
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    }
+}
+
+#[tokio::test]
+async fn card_answers_require_the_matching_request_kind() {
+    let h = Harness::new(Options::default());
+    assert_eq!(
+        reason(h.answer(card_answer("003")).await),
+        Reason::AnswerMismatch
+    );
+    let h = Harness::new(login_options());
+    assert_eq!(
+        reason(h.answer(card_answer("003")).await),
+        Reason::AnswerMismatch
+    );
+}
+
+#[tokio::test]
+async fn a_card_request_rejects_invalid_details_without_saving() {
+    let h = Harness::new(card_options());
+    assert_eq!(
+        reason(h.answer(card_answer("x")).await),
+        Reason::InvalidCard
+    );
+    assert!(h.saved_ref().is_none());
+}
+
+#[tokio::test]
+async fn a_card_request_without_an_origin_is_refused() {
+    let h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Card),
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(card_answer("003")).await),
+        Reason::OriginRequired
+    );
+}
+
+#[tokio::test]
+async fn card_items_are_private_bound_to_thread_and_origin_and_refuse_other_consumers() {
+    let h = Harness::new(card_options());
+    for answer in [save("password"), login("name", "password", None)] {
+        assert_eq!(reason(h.answer(answer).await), Reason::AnswerMismatch);
+    }
+    h.answer(card_answer("003")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let other: ThreadId = "other".into();
+    assert_eq!(
+        reason(h.service.consume_for_origin(&secret_ref, &me, ORIGIN).await),
+        Reason::CardRef
+    );
+    assert_eq!(
+        reason(h.service.consume(&secret_ref, SCOPE)),
+        Reason::CardRef
+    );
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_login(target(&secret_ref, &me, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_card(target(&secret_ref, &other, ORIGIN), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::RefUnavailable
+    );
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_card(target(&secret_ref, &me, "https://other.example"), |_| {
+                    done(LoginDelivery::Complete)
+                })
+                .await
+        ),
+        Reason::OriginMismatch
+    );
+    assert_eq!(
+        h.service
+            .use_card(target(&secret_ref, &me, ORIGIN), |card| {
+                assert_eq!(card.number, "123456789012");
+                assert_eq!(card.expiry_month, "01");
+                assert_eq!(card.expiry_year, "2029");
+                assert_eq!(card.cvc, "003");
+                assert_eq!(card.name, "  Test Name  ");
+                done(LoginDelivery::None)
+            })
+            .await
+            .unwrap(),
+        LoginDelivery::None
+    );
+    assert_eq!(
+        h.service
+            .use_card(target(&secret_ref, &me, ORIGIN), |_| done(
+                LoginDelivery::Complete
+            ))
+            .await
+            .unwrap(),
+        LoginDelivery::Complete
+    );
+    assert!(h.saved_ref().is_none());
+}
+
+// SecretRequestsAuthenticator.test.ts
+
+const KEY: &str = "JBSWY3DP";
+
+#[tokio::test]
+async fn rejects_an_invalid_setup_key_without_storing_or_recording_it() {
+    let h = Harness::new(login_options());
+    assert_eq!(
+        reason(h.answer(login("user", "password", Some("invalid1"))).await),
+        Reason::InvalidAuthenticatorSetupKey
+    );
+    assert_eq!(h.store.len(), 1);
+    assert!(h.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn code_survives_login_enforces_its_bindings_and_counts_only_delivered_fills() {
+    let h = Harness::new(login_options());
+    h.answer(login("user", "password", Some(KEY)))
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&h.recorded()).unwrap().contains(KEY));
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let other: ThreadId = "other".into();
+    h.service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap();
+    let code = |thread_id: &ThreadId, origin: &str, result: LoginDelivery| {
+        let (secret_ref, thread_id, origin) =
+            (secret_ref.clone(), thread_id.clone(), origin.to_owned());
+        let service = &h.service;
+        async move {
+            service
+                .use_one_time_code(target(&secret_ref, &thread_id, &origin), |setup| {
+                    assert!(generate_code(&setup, 59_000).is_some());
+                    done(result)
+                })
+                .await
+        }
+    };
+    assert_eq!(
+        use_reason(code(&other, ORIGIN, LoginDelivery::Complete).await),
+        Reason::RefUnavailable
+    );
+    assert_eq!(
+        use_reason(code(&me, "https://elsewhere.example", LoginDelivery::Complete).await),
+        Reason::OriginMismatch
+    );
+    assert_eq!(
+        code(&me, ORIGIN, LoginDelivery::None).await.unwrap(),
+        LoginDelivery::None
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            code(&me, ORIGIN, LoginDelivery::Complete).await.unwrap(),
+            LoginDelivery::Complete
+        );
+    }
+    assert_eq!(
+        use_reason(code(&me, ORIGIN, LoginDelivery::Complete).await),
+        Reason::RefUnavailable
+    );
+}
+
+#[tokio::test]
+async fn code_expires_ten_minutes_after_login_completion() {
+    let h = Harness::new(login_options());
+    h.answer(login("user", "password", Some(KEY)))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    h.advance(60 * 60 * 1000);
+    h.service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap();
+    h.advance(599_000);
+    assert_eq!(
+        h.service
+            .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| done(
+                LoginDelivery::Complete
+            ))
+            .await
+            .unwrap(),
+        LoginDelivery::Complete
+    );
+    h.advance(1_000);
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                    done(LoginDelivery::Complete)
+                })
+                .await
+        ),
+        Reason::RefExpired
+    );
+}
+
+#[tokio::test]
+async fn an_unused_code_expires_after_24_hours() {
+    let h = Harness::new(login_options());
+    h.answer(login("user", "password", Some(KEY)))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    h.advance(SECRET_REF_TTL_MS);
+    assert_eq!(
+        use_reason(
+            h.service
+                .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                    done(LoginDelivery::Complete)
+                })
+                .await
+        ),
+        Reason::RefExpired
+    );
+}
+
+#[tokio::test]
+async fn a_code_without_an_origin_is_refused() {
+    let h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Login),
+        ..Options::default()
+    });
+    assert_eq!(
+        reason(h.answer(login("user", "password", Some(KEY))).await),
+        Reason::OriginRequired
+    );
+}
+
+#[tokio::test]
+async fn a_failed_final_deletion_keeps_the_code_unavailable() {
+    let h = Harness::new(Options {
+        remove_fails: true,
+        ..login_options()
+    });
+    h.answer(login("user", "password", Some(KEY)))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    h.service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap();
+    let code = || {
+        h.service
+            .use_one_time_code(target(&secret_ref, &me, ORIGIN), |_| {
+                done(LoginDelivery::Complete)
+            })
+    };
+    code().await.unwrap();
+    code().await.unwrap();
+    assert_eq!(use_reason(code().await), Reason::ConsumeFailed);
+    assert_eq!(use_reason(code().await), Reason::RefUnavailable);
+}
+
+// Origins (v1 normalizeSecretOrigin).
+
+#[test]
+fn origins_are_http_or_https_origins_only() {
+    assert_eq!(
+        normalize_secret_origin(" https://Example.com:443/login?x=1 ").as_deref(),
+        Some("https://example.com")
+    );
+    assert_eq!(
+        normalize_secret_origin("http://localhost:8080/").as_deref(),
+        Some("http://localhost:8080")
+    );
+    assert_eq!(
+        normalize_secret_origin("https://bücher.example/").as_deref(),
+        Some("https://xn--bcher-kva.example")
+    );
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "not a url",
+        "otpauth://totp/x",
+    ] {
+        assert!(normalize_secret_origin(bad).is_none(), "{bad}");
+    }
+}
+
+// The file store (v1 ServerSecretStore).
+
+#[test]
+fn the_file_store_is_owner_only_and_create_never_replaces() {
+    let directory = temp_dir();
+    let root = directory.path().join("secrets");
+    let store = FileSecretStore::open(&root).unwrap();
+    store.create("a", b"one").unwrap();
+    let error = store.create("a", b"two").unwrap_err();
+    assert!(error.is_already_exists());
+    assert_eq!(store.get("a").unwrap().as_deref(), Some(&b"one"[..]));
+    store.set("a", b"three").unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some(&b"three"[..]));
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join("a.bin")), 0o600);
+    }
+    for bad in ["../x", "a/b", "a\\b", "a\0b", ""] {
+        assert!(matches!(store.get(bad), Err(StoreError::Name)), "{bad:?}");
+    }
+    store.remove("a").unwrap();
+    store.remove("a").unwrap();
+    assert_eq!(store.get("a").unwrap(), None);
+    // No temporary files are left behind.
+    assert!(store.names().unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    let salt = store.get_or_create_random("salt", 32).unwrap();
+    assert_eq!(salt.len(), 32);
+    assert_eq!(store.get_or_create_random("salt", 32).unwrap(), salt);
+    store.set("salt", b"").unwrap();
+    assert_ne!(
+        store.get_or_create_random("salt", 32).unwrap(),
+        Vec::<u8>::new()
+    );
+}
+
+#[tokio::test]
+async fn refs_are_stable_across_restarts_on_the_same_store() {
+    let directory = temp_dir();
+    let open = || -> (SecretRequests, Arc<FakeLedgerHandle>) {
+        let store = Arc::new(FileSecretStore::open(directory.path().join("secrets")).unwrap());
+        let ledger = Arc::new(FakeLedgerHandle::new());
+        let service = SecretRequests::new(store, ledger.clone(), None, Arc::new(|| START)).unwrap();
+        (service, ledger)
+    };
+    let (first, _) = open();
+    first
+        .answer(SecretRequestAnswerInput {
+            thread_id: thread(),
+            request_id: request_id(),
+            answer: save("ghp_secret"),
+        })
+        .await
+        .unwrap();
+    let secret_ref = first.saved_ref(&thread(), &request_id()).unwrap();
+    drop(first);
+    let (second, _) = open();
+    assert_eq!(
+        second.saved_ref(&thread(), &request_id()),
+        Some(secret_ref.clone())
+    );
+    assert_eq!(
+        second.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "ghp_secret"
+    );
+}
+
+/// A [FakeLedger] with default options, for tests that build the service themselves.
+struct FakeLedgerHandle(FakeLedger);
+
+impl FakeLedgerHandle {
+    fn new() -> Self {
+        Self(FakeLedger {
+            request: Mutex::new(SecretRequest {
+                request_id: request_id(),
+                kind: SecretRequestKind::Secret,
+                label: "Token".into(),
+                reason: "Used as TOKEN.".into(),
+                placeholder: None,
+                delivery: None,
+                status: SecretRequestStatus::Pending,
+                site_origin: None,
+                requested_by: thread(),
+                device: None,
+            }),
+            asker_active: true,
+            recorded: Mutex::new(Vec::new()),
+            failed_records: AtomicUsize::new(0),
+            closed_first: false,
+        })
+    }
+}
+
+#[async_trait]
+impl SecretRequestLedger for FakeLedgerHandle {
+    async fn load(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<Option<LedgerRequest>, LedgerError> {
+        self.0.load(thread_id, request_id).await
+    }
+    async fn scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
+        self.0.scope(thread_id).await
+    }
+    async fn record(
+        &self,
+        thread_id: &ThreadId,
+        record: &SecretRequest,
+    ) -> Result<(), LedgerError> {
+        self.0.record(thread_id, record).await
+    }
+}

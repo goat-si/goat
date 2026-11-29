@@ -11,6 +11,7 @@ pub mod core;
 pub mod engine;
 pub mod mcp;
 pub mod providers;
+pub mod secrets;
 pub mod server;
 pub mod stall;
 pub mod store;
