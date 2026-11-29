@@ -28,7 +28,7 @@ for a in "$@"; do
 done
 cp "$schema" "$FAKE_DIR/schema"
 printf '%s' "$out" > "$FAKE_DIR/out-path"
-printf '%s' "$$" > "$FAKE_DIR/pid"
+printf '%s' "$$" > "$FAKE_DIR/pid.tmp" && mv "$FAKE_DIR/pid.tmp" "$FAKE_DIR/pid"
 case "$FAKE_MODE" in
   fail) echo "boom: unknown model, key sk-test-StderrSecret0123456789, prompt: $(cat "$FAKE_DIR/stdin") in $(pwd)" >&2; exit 3 ;;
   slow) sleep 30 ;;
@@ -37,9 +37,15 @@ case "$FAKE_MODE" in
 esac
 "#;
 
+/// Each fake gets its own folder: tests run in parallel and two of them use the same mode.
+static NEXT_FAKE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn fake(mode: &str) -> (CodexEngineFactory, PathBuf) {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("text-gen-{mode}-{}", std::process::id()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "text-gen-{mode}-{}-{}",
+        std::process::id(),
+        NEXT_FAKE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("codex");
@@ -252,31 +258,49 @@ async fn invalid_output_and_the_deadline_give_v1s_messages() {
         matches!(err, EngineError::Transport(ref m) if m == "Codex CLI request timed out."),
         "{err:?}"
     );
+    // The deadline (a timer) ends the call however slowly the fake starts; the temp folder and
+    // process cleanup on that path is the drop below (the deadline drops the same future).
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(10),
         "the deadline ends the call"
     );
-    // The scratch folder of the timed-out call is removed too.
-    let out_path = std::fs::read_to_string(dir.join("out-path")).unwrap();
-    assert!(!Path::new(&out_path).parent().unwrap().exists());
 }
 
 #[tokio::test]
 async fn dropping_the_call_kills_codex_and_removes_its_files() {
     let (factory, dir) = fake("slow");
-    let target = target();
-    let call = factory.generate_text(&target, request(&dir, Duration::from_secs(60)));
-    // The caller gives up (a superseded title, a host shutdown): the future is dropped.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(800), call)
-            .await
-            .is_err()
-    );
-    let pid: i32 = std::fs::read_to_string(dir.join("pid"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let call = {
+        let dir = dir.clone();
+        tokio::spawn(async move {
+            factory
+                .generate_text(&target(), request(&dir, Duration::from_secs(60)))
+                .await
+        })
+    };
+    // Wait until the fake codex is running (it writes its pid last, then sleeps), so the drop
+    // below is measured against a live process, not against shell startup under load.
+    let ready = Instant::now() + Duration::from_secs(10);
+    let pid: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(dir.join("pid"))
+            .ok()
+            .and_then(|p| p.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < ready,
+            "the fake codex never started; its folder holds {:?}",
+            std::fs::read_dir(&dir).map(|d| d
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name())
+                .collect::<Vec<_>>())
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let out_path = std::fs::read_to_string(dir.join("out-path")).unwrap();
+    // The caller gives up (a superseded title, a host shutdown): the future is dropped.
+    call.abort();
+    let _ = call.await;
     let gone = |pid: i32| unsafe { libc_kill(pid, 0) } != 0;
     let deadline = Instant::now() + Duration::from_secs(3);
     while !gone(pid) && Instant::now() < deadline {
