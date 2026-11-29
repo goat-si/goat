@@ -46,6 +46,8 @@ const ACP_REGISTRY: &str = "acpRegistry";
 /// Where `acpRegistry` instances get their factory, one per agent id (built in `engine::acp`).
 pub trait RegistryAgents: Send + Sync {
     fn factory(&self, agent_id: &str) -> Arc<dyn EngineFactory>;
+    /// Whether `agent_id` is a well-formed registry agent id.
+    fn valid_agent_id(&self, agent_id: &str) -> bool;
     /// The instance's sign-in waiting for the person's consent (v1 `auth.action`).
     fn url_auth_action(&self, instance_id: &str) -> Option<AcpRegistryUrlAuthAction>;
 }
@@ -722,6 +724,14 @@ impl Providers {
         {
             return Err(ProviderRefusal::Invalid(
                 "An acpRegistry instance needs its acpAgentId.".into(),
+            ));
+        }
+        if next.driver == ACP_REGISTRY
+            && let Some(registry) = self.registry.get()
+            && !registry.valid_agent_id(next.acp_agent_id.as_deref().unwrap_or_default())
+        {
+            return Err(ProviderRefusal::Invalid(
+                "acpAgentId must be an ACP Registry agent id: lowercase letters, digits, '.', '_' or '-', at most 128 characters.".into(),
             ));
         }
         if self.factory_of(&next).is_none() {

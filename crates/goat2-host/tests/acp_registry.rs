@@ -459,6 +459,26 @@ async fn unknown_and_unprepared_agents_show_v1_messages() {
         refused.reason,
         goat2_host::api::Reason::InvalidRequest.as_str()
     );
+    // Review of bc1835a62c, finding 6: an id that is no registry agent id is refused before it
+    // reaches the per-agent factory cache.
+    for bad in [
+        "Bad-Agent",
+        "../x",
+        " example-agent",
+        "x/y",
+        &"a".repeat(129),
+    ] {
+        let mut frame = add_agent("x");
+        if let ClientFrame::SetProviderInstance { acp_agent_id, .. } = &mut frame {
+            *acp_agent_id = Some(bad.into());
+        }
+        let refused = s.host.command(frame).await.unwrap_err();
+        assert_eq!(
+            refused.reason,
+            goat2_host::api::Reason::InvalidRequest.as_str(),
+            "{bad:?}"
+        );
+    }
 }
 
 /// v1 probe.ts:466-487 with the runtime coordinator: the probe's URL sign-in waits on the row as
@@ -1014,4 +1034,115 @@ async fn a_repeated_prepare_runs_once() {
         conflict.reason,
         goat2_host::api::Reason::IdempotencyConflict.as_str()
     );
+}
+
+/// Review of bc1835a62c, finding 6: a launch a newer prepare replaced is dropped (with its temp
+/// folder lease, v1 registryRuntimeTemp.ts) once nothing runs on it: at once when idle, else when
+/// its last session ends. Antigravity's registry agent is the one with a lease.
+#[tokio::test]
+async fn a_replaced_launch_goes_when_its_last_session_ends() {
+    use goat2_engine_api::{EngineFactory, ProviderTarget};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = root.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let agent = root.join("agent.sh");
+    executable(&agent, &format!("#!/bin/sh\nexec '{MOCK_AGENT}' \"$@\"\n"));
+    let installs = NPM_FIXTURE.replace(
+        r#"printf '#!/bin/sh\n' > "$executable""#,
+        r#"cp "$FAKE_NPM_AGENT" "$executable""#,
+    );
+    let toolchain = root.join("fake-node/bin");
+    executable(&toolchain.join("npm"), &installs);
+    let path = |p: &Path| p.display().to_string();
+    let environment = [
+        ("PATH", format!("{}:/usr/bin:/bin", path(&toolchain))),
+        ("FAKE_NPM_LOG", path(&root.join("npm.log"))),
+        ("FAKE_NPM_PREFIX", path(&root.join("external-npm-global"))),
+        ("FAKE_NPM_AGENT", path(&agent)),
+        (
+            "FAKE_NPM_MANIFEST",
+            json!({"name": "@example/acp", "version": "1.2.3", "bin": {"example-agent": "dist/cli.js"}})
+                .to_string(),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let registry = RegistrySource::with_transports(
+        &data,
+        CatalogOptions {
+            registry_url: Some(REGISTRY_URL.into()),
+            ..CatalogOptions::under(&data)
+        },
+        Arc::new(Index(
+            json!({"version": "1.0.0", "agents": [npx_agent("antigravity-acp", "Antigravity")]})
+                .to_string(),
+        )),
+        Arc::new(NoDownloads),
+        HostContext {
+            environment,
+            ..HostContext::current()
+        },
+    );
+    let leases = || {
+        std::fs::read_dir(data.join("userdata/antigravity-tmp/acp-registry"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    let target = ProviderTarget {
+        instance_id: "acp-antigravity-acp".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    registry.prepare("antigravity-acp".into()).await.unwrap();
+    let engine = registry.factory("antigravity-acp");
+    engine.probe_instance(&target).await.unwrap();
+    assert_eq!(leases(), 1, "the launch holds its temp folder");
+    // Idle: a new prepare drops it.
+    registry.prepare("antigravity-acp".into()).await.unwrap();
+    assert_eq!(leases(), 0, "an unused replaced launch is gone");
+    // In use: kept until the session ends.
+    let mut spec = probe_like_spec(&root);
+    spec.instance = Some(target.clone());
+    let session = engine.start(spec).await.expect("the mock agent starts");
+    assert_eq!(leases(), 1);
+    registry.prepare("antigravity-acp".into()).await.unwrap();
+    assert_eq!(leases(), 1, "the running session keeps its launch");
+    session.session.shutdown().await;
+    drop(session);
+    assert_eq!(leases(), 0, "the last session ended");
+    // One cached factory per well-formed agent id; any other id never enters the cache.
+    assert!(Arc::ptr_eq(&registry.factory("antigravity-acp"), &engine));
+    assert!(!Arc::ptr_eq(
+        &registry.factory("Not An Id"),
+        &registry.factory("Not An Id")
+    ));
+}
+
+fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
+    use goat2_contracts::{EngineConfig, RuntimeMode};
+    goat2_engine_api::SessionSpec {
+        thread_id: "t1".into(),
+        engine: EngineConfig {
+            provider_instance_id: "acp-antigravity-acp".into(),
+            model_selection: ModelSelection {
+                instance_id: "acp-antigravity-acp".into(),
+                model: "default".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            cwd: cwd.to_string_lossy().into_owned(),
+        },
+        resume: None,
+        mcp: goat2_engine_api::McpEndpoint {
+            url: String::new(),
+            bearer_token: String::new(),
+        },
+        host_generation: 1,
+        process_generation: 1,
+        instructions: None,
+        instance: None,
+    }
 }

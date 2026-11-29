@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use async_trait::async_trait;
+use goat2_contracts::{EngineItemLocator, TurnItem};
 use goat2_contracts::{
     ProviderAuthMethod, ProviderAuthPhase, ProviderAuthState, ProviderCapabilities,
     ProviderProbeResult, ProviderSetup, ServerProviderAuthStatus, ServerProviderState,
@@ -49,7 +50,8 @@ use goat2_engine_acp::registry::{
 use goat2_engine_acp::sign_in::{self, SignInFlows};
 use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, AttachmentResolver, LaunchCommand};
 use goat2_engine_api::{
-    EngineError, EngineFactory, EngineHandle, LaunchSpec, ProviderTarget, SessionSpec,
+    EngineError, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
+    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnSettings, TurnStartResult,
 };
 
 /// v1 ProviderDriverKind slugs, as each flavor names its driver.
@@ -368,6 +370,14 @@ impl RegistrySource {
 
     /// The factory of registry agent `agent_id`, one per agent and kept for the host's life.
     pub fn factory(&self, agent_id: &str) -> Arc<RegistryAgentEngine> {
+        // Only a well-formed id gets a cached factory (v1 `agentId`, acpRegistry.ts): anything
+        // else gets a throwaway one whose probe reports it, and never grows the cache.
+        if !valid_agent_id(agent_id) {
+            return Arc::new(RegistryAgentEngine::new(
+                agent_id,
+                Arc::downgrade(&self.inner),
+            ));
+        }
         lock(&self.inner.agents)
             .entry(agent_id.to_owned())
             .or_insert_with(|| {
@@ -384,9 +394,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// v1 `AcpRegistryAgentId` (contracts acpRegistry.ts): lowercase letters, digits, `.`, `_`, `-`,
+/// starting with a letter or digit, at most 128 characters, nothing to trim.
+pub fn valid_agent_id(agent_id: &str) -> bool {
+    let mut checked = agent_id.to_owned();
+    goat2_engine_acp::registry::contracts::check_agent_id(&mut checked).is_ok()
+        && checked == agent_id
+}
+
 impl crate::providers::RegistryAgents for RegistrySource {
     fn factory(&self, agent_id: &str) -> Arc<dyn EngineFactory> {
         RegistrySource::factory(self, agent_id)
+    }
+    fn valid_agent_id(&self, agent_id: &str) -> bool {
+        valid_agent_id(agent_id)
     }
     fn url_auth_action(
         &self,
@@ -425,10 +446,10 @@ pub struct RegistryAgentEngine {
     agent_id: String,
     source: Weak<SourceInner>,
     capabilities: ProviderCapabilities,
-    resolved: tokio::sync::Mutex<Option<RegistryAgentFactory>>,
-    /// Launches replaced by a newer prepare: their temp folders stay leased while sessions started
-    /// from them may still run.
-    retired: Mutex<Vec<RegistryAgentFactory>>,
+    /// The agent's current launch. Every session, probe and sign-in that runs on it holds it, so
+    /// one a newer prepare replaced (and its temp folder lease) goes away when the last of them
+    /// ends.
+    resolved: tokio::sync::Mutex<Option<Arc<RegistryAgentFactory>>>,
     /// v1 setup flags from the agent's latest probe (driverSnapshots.ts:69-79).
     setup: Mutex<ProviderSetup>,
     /// Sign-in methods each instance's agent advertised, with the environment binding they were
@@ -460,7 +481,6 @@ impl RegistryAgentEngine {
             source,
             capabilities,
             resolved: tokio::sync::Mutex::new(None),
-            retired: Mutex::new(Vec::new()),
             setup: Mutex::new(ProviderSetup {
                 can_authenticate: false,
                 can_install: false,
@@ -488,10 +508,10 @@ impl RegistryAgentEngine {
         &self,
         source: &SourceInner,
         allow_install: bool,
-    ) -> Result<AcpEngineFactory, RegistryError> {
+    ) -> Result<Arc<RegistryAgentFactory>, RegistryError> {
         let mut resolved = self.resolved.lock().await;
         if let Some(built) = resolved.as_ref() {
-            return Ok(built.factory.clone());
+            return Ok(Arc::clone(built));
         }
         let built = registry_agent_factory(
             &source.catalog,
@@ -501,15 +521,14 @@ impl RegistryAgentEngine {
             allow_install,
         )
         .await?;
-        let factory = built.factory.clone();
-        *resolved = Some(built);
-        Ok(factory)
+        let built = Arc::new(built);
+        *resolved = Some(Arc::clone(&built));
+        Ok(built)
     }
 
+    /// The next session or probe resolves again; the old launch lives on only in what runs on it.
     async fn forget_resolved(&self) {
-        if let Some(old) = self.resolved.lock().await.take() {
-            lock(&self.retired).push(old);
-        }
+        self.resolved.lock().await.take();
         // Another version may advertise other sign-in methods.
         lock(&self.methods).clear();
     }
@@ -553,7 +572,7 @@ impl RegistryAgentEngine {
             .resolve(source, false)
             .await
             .map_err(|_| EngineError::Unavailable(PREPARE_FIRST.into()))?;
-        let methods = sign_in::discover_methods(&factory, target, &source.data_dir)
+        let methods = sign_in::discover_methods(&factory.factory, target, &source.data_dir)
             .await
             .map_err(EngineError::Unavailable)?;
         lock(&self.methods).insert(instance.to_owned(), (key, methods.clone()));
@@ -606,11 +625,16 @@ fn probe_inspection(inspection: Inspection) -> Option<ProbeInspection> {
 impl EngineFactory for RegistryAgentEngine {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let source = self.source()?;
-        let factory = self
+        let launch = self
             .resolve(&source, true)
             .await
             .map_err(|e| EngineError::StartFailed(e.detail))?;
-        factory.start(spec).await
+        let mut handle = launch.factory.start(spec).await?;
+        handle.session = Box::new(OnLaunch {
+            session: handle.session,
+            _launch: launch,
+        });
+        Ok(handle)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -657,14 +681,15 @@ impl EngineFactory for RegistryAgentEngine {
                 return not_ready(snapshot(&inspection));
             }
         };
-        let factory = match self.resolve(&source, false).await {
-            Ok(factory) => factory,
+        let launch = match self.resolve(&source, false).await {
+            Ok(launch) => launch,
             Err(error) => {
                 return not_ready(snapshot(&ProbeInspection::Failed {
                     message: format!("Could not inspect ACP Registry agent: {}", error.detail),
                 }));
             }
         };
+        let factory = launch.factory.clone();
         let instance_id = target.instance_id.as_str().to_owned();
         let turn = lock(&self.probing)
             .entry(instance_id.clone())
@@ -724,6 +749,7 @@ impl EngineFactory for RegistryAgentEngine {
         };
         let probing = target.clone();
         let mut task = tokio::spawn(async move {
+            let _launch = launch;
             goat2_engine_acp::probe::probe_registry_instance(&factory, &probing).await
         });
         // Dropped with this future (the host's probe deadline): the probe ends with it.
@@ -825,7 +851,8 @@ impl EngineFactory for RegistryAgentEngine {
                 let Some(method) = method else {
                     return Err("The provider did not advertise this sign-in method.".to_owned());
                 };
-                let values = sign_in::sign_in(&factory, &target, &cwd, &method, &flow).await?;
+                let values =
+                    sign_in::sign_in(&factory.factory, &target, &cwd, &method, &flow).await?;
                 let mut env = instance_env(&target);
                 if !values.is_empty() {
                     let store = store.ok_or("This GOAT 2 host cannot keep sign-in values.")?;
@@ -869,7 +896,7 @@ impl EngineFactory for RegistryAgentEngine {
             .resolve(&source, false)
             .await
             .map_err(|_| EngineError::Unavailable(PREPARE_FIRST.into()))?;
-        sign_in::sign_out(&factory, target, &source.data_dir)
+        sign_in::sign_out(&factory.factory, target, &source.data_dir)
             .await
             .map_err(EngineError::Unavailable)?;
         let env = instance_env(target);
@@ -949,6 +976,56 @@ impl RegistryAgentEngine {
             can_install: false,
             documentation_url,
         };
+    }
+}
+
+/// A registry agent's session with the launch it started from: the launch (and its temp folder
+/// lease) stays until the session is dropped.
+struct OnLaunch {
+    session: Box<dyn EngineSession>,
+    _launch: Arc<RegistryAgentFactory>,
+}
+
+#[async_trait]
+impl EngineSession for OnLaunch {
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.session.start_turn(inputs, settings).await
+    }
+    async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
+        self.session.steer(turn_id, inputs).await
+    }
+    async fn start_continuation(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        self.session.start_continuation(key, inputs, settings).await
+    }
+    async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        self.session.interrupt(turn_id).await
+    }
+    async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
+        self.session.answer_request(key, answer).await
+    }
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        self.session.set_config(settings).await
+    }
+    async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
+        self.session.read_item(locator).await
+    }
+    fn group_rss_bytes(&self) -> Option<u64> {
+        self.session.group_rss_bytes()
+    }
+    fn process_group_id(&self) -> Option<i32> {
+        self.session.process_group_id()
+    }
+    async fn shutdown(&self) {
+        self.session.shutdown().await
     }
 }
 
