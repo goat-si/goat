@@ -125,4 +125,3 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
     />
   );
 }
-

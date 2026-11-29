@@ -6,6 +6,7 @@ import type { BotProfile, ThreadCard } from "../../../host/wire.ts";
 import { startThreadNotifications, type NotificationEnv } from "../../../notifications/coordinator.ts";
 import { cardSnoozed, type BotAlerts, type ThreadAlerts } from "../../../notifications/cards.ts";
 import { NotificationPrefs } from "../../../notifications/prefs.ts";
+import { openThreadPatch } from "../../../notifications/ThreadNotifications.tsx";
 import { v1Notifications } from "./notifications.ts";
 
 const T0 = "2026-11-29T00:00:00.000Z";
@@ -99,6 +100,30 @@ describe("thread notifications (P5-N)", () => {
     expect(h.shown.map((n) => n.title)).toEqual(["Approval needed", "Approval needed"]);
     h.push(card("a", ask("question", "Which branch?", 2)));
     expect(h.shown.map((n) => n.title)).toEqual(["Approval needed", "Approval needed", "Input needed"]);
+  });
+
+  it("an ask that replaces another at the same count notifies, also across a reconnect (review r1 P1)", () => {
+    const h = harness();
+    h.push(card("a"));
+    h.push(card("a", ask("question", "Which branch?")));
+    h.connection("closed");
+    h.push(card("a", ask("approval", "Push to main?")));
+    h.connection("open");
+    expect(h.shown.map((n) => [n.title, n.body])).toEqual([["Input needed", "Which branch? · Thread a"], ["Approval needed", "Push to main? · Thread a"]]);
+    // A usage limit showing as the newest request is no new ask; the open ask still counts.
+    h.push(card("a", { ...ask("usage_limit", "Limit reached"), openAsks: 1 }));
+    expect(h.shown).toHaveLength(2);
+  });
+
+  it("a usage limit never masks a real open ask (review r1 P1)", () => {
+    const h = harness();
+    h.push(card("a"));
+    h.push(card("a", { ...ask("usage_limit", "Limit reached"), openAsks: 1 }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Input needed"]);
+    // A limit alone is a result: quiet by default.
+    h.push(card("b"));
+    h.push(card("b", { status: "needs_you", needsYou: { kind: "usage_limit", summary: "Limit reached" } as ThreadCard["needsYou"] }));
+    expect(h.shown).toHaveLength(1);
   });
 
   it("finished and failed threads notify only with results turned on (default: only what needs you)", () => {
@@ -234,6 +259,20 @@ describe("thread notifications (P5-N)", () => {
   });
 });
 
+describe("where a notification opens (P5-N)", () => {
+  it("a bot's own thread opens bot home, work under a bot opens in its right panel, any other thread in thread mode", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const cards = {
+      bot: card("bot", { kind: "bot", botId: "builder" }),
+      w: card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"] }),
+      u: card("u"),
+    };
+    expect(openThreadPatch("bot", { cards, bots })).toEqual({ mode: "bots", botId: "builder", panelThreadId: null });
+    expect(openThreadPatch("w", { cards, bots })).toEqual({ mode: "bots", botId: "builder", panelThreadId: "w", panelOpen: true });
+    expect(openThreadPatch("u", { cards, bots })).toEqual({ mode: "threads", threadId: "u" });
+  });
+});
+
 describe("notification preferences (P5-N)", () => {
   const memory = () => {
     const data = new Map<string, string>();
@@ -262,4 +301,3 @@ describe("notification preferences (P5-N)", () => {
     expect(command).toHaveBeenCalledWith({ type: "update_settings", goatBotAlerts: "needs_you" });
   });
 });
-

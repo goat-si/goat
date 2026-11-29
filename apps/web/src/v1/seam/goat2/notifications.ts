@@ -37,4 +37,3 @@ export const v1Notifications: typeof Api.v1Notifications = {
     ),
   createLiveRegion,
 };
-

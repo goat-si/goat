@@ -38,4 +38,3 @@ export function NotificationsSettingsMain() {
     </V1Boundary>
   );
 }
-

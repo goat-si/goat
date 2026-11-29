@@ -353,4 +353,3 @@ export declare const NotificationSettingsScreen: ComponentType<{
   readonly botAlertsStatus: string | null;
   readonly botAlertsSaving: boolean;
 }>;
-

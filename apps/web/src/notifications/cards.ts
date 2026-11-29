@@ -2,9 +2,10 @@
 // thread shell (apps/web/src/components/ThreadNotificationCoordinator.tsx:506-587 @ 916b5ccc1b2); GOAT 2 has the card
 // only, so the observation the lifted v1 gate reads (ThreadNotificationCoordinator.logic.ts) is built here:
 // - attention: an open ask (card.openAsks + openResends, cardNeedsYouCount) keyed by an ask generation that grows when the
-//   count grows, so each newly opened ask notifies once and an ask closing never does (v1 keys by request id, :548-554 and
-//   logic.ts:186-196; the card carries counts, not ids). A failed run or a usage limit keys by its finish time (v1
-//   runId:status).
+//   count grows, or when the newest open request (card.needsYou, kind + summary) changes while the count does not drop
+//   (one ask replaced by another, also across a reconnect), so each newly opened ask notifies once and an ask closing
+//   never does (v1 keys by request id, :548-554 and logic.ts:186-196; the card carries counts and its newest request, not
+//   ids). A failed run or a usage limit keys by its finish time (v1 runId:status).
 // - completion: idle with a newer latestRunCompletedAt (v1 settled: ready with a completed latest run, :555-568).
 // - snooze: the host's rule on card fields (crates/goat2-host/src/thread_actions/rules.rs is_snoozed, P5-T, ported from
 //   v1 threadSettled.ts:89-165), then v1's completion rule isSnoozedForNotification (logic.ts:31-40).
@@ -32,18 +33,20 @@ export interface CardObservation {
   readonly backgroundWake: boolean;
 }
 
-/** Per thread: open asks last seen and the ask generation (grows by every newly opened ask). */
+/** Per thread: open asks last seen, the newest ask's identity, and the ask generation (grows by every newly opened ask). */
 export interface CardAskMemory {
   readonly asks: number;
+  readonly newest: string | null;
   readonly generation: number;
 }
 
 export function cardAttentionStatus(card: ThreadCard): CardAttentionStatus | null {
   const kind = card.needsYou?.kind;
+  // A usage limit is no ask (structure/71 §1): the host leaves it out of openAsks, so it only stands alone when no ask or
+  // resend is open; with one open, the card's newest request may still be the limit (then the ask's kind is unknown).
   const asks = cardNeedsYouCount(card);
-  // A usage limit is no ask (structure/71 §1); it may still be the one open request the store counts.
-  if (kind === "usage_limit" && asks <= 1 && !card.openResends) return "limited";
   if (asks > 0) return kind === "approval" ? "approval" : "input";
+  if (kind === "usage_limit") return "limited";
   if (card.status === "failed") return "failed";
   return null;
 }
@@ -60,7 +63,13 @@ export function observeCard(
 ): { readonly status: CardAttentionStatus | null; readonly observation: CardObservation; readonly memory: CardAskMemory } {
   const status = cardAttentionStatus(card);
   const asks = status === "approval" || status === "input" ? cardNeedsYouCount(card) : 0;
-  const generation = (before?.generation ?? 0) + Math.max(0, asks - (before?.asks ?? 0));
+  const kind = card.needsYou?.kind;
+  // The newest open ask; a usage limit shown as the newest request is no ask, so the last ask seen stands.
+  const newest = asks === 0 ? null : kind && kind !== "usage_limit" ? kind + ":" + card.needsYou!.summary : (before?.newest ?? null);
+  const priorAsks = before?.asks ?? 0;
+  const grew = Math.max(0, asks - priorAsks);
+  const replaced = grew === 0 && asks === priorAsks && asks > 0 && newest !== null && newest !== (before?.newest ?? null);
+  const generation = (before?.generation ?? 0) + grew + (replaced ? 1 : 0);
   const finished = card.latestRunCompletedAt ?? card.updatedAt;
   const attention =
     status === "approval" || status === "input"
@@ -71,7 +80,7 @@ export function observeCard(
   const completedAt = card.status === "idle" ? ms(card.latestRunCompletedAt) : null;
   return {
     status,
-    memory: { asks, generation },
+    memory: { asks, newest, generation },
     observation: {
       attention,
       requestId: status === "approval" || status === "input" ? String(generation) : null,
@@ -185,4 +194,3 @@ const BOT_MESSAGES: Record<BotAttentionKind, string> = {
 };
 /** v1 goatBotAttentionTitle (attention.ts:32-41). */
 export const botAttentionTitle = (botName: string, kind: BotAttentionKind) => botName + " " + BOT_MESSAGES[kind];
-

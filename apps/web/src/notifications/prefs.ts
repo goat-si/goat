@@ -122,4 +122,3 @@ export class NotificationPrefs {
 }
 
 export const notificationPrefs = new NotificationPrefs(typeof localStorage === "undefined" ? null : localStorage);
-

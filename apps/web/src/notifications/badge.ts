@@ -60,4 +60,3 @@ export function setNotificationBadge(count: number) {
   }
   void bridge?.setNotificationBadge({ count, image }).catch(() => undefined);
 }
-

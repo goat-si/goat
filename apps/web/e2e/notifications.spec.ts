@@ -76,11 +76,9 @@ test("a thread that finishes while the person looks at another app notifies, and
   expect((await notes(page))[0]!.closed).toBe(true);
 });
 
-test("by default only what needs you notifies; the thread on screen stays quiet while the window has focus", async ({ page }) => {
+test("out of the box only what needs you notifies, as a banner; the thread on screen stays quiet while the window has focus", async ({ page }) => {
   await open(page);
-  await page.evaluate(() => localStorage.setItem("goat2:v1-client-settings", JSON.stringify({ notificationMode: "notifications" })));
-  await page.reload();
-  await expect(page.locator('[data-sidebar-row="goat2-local:t-billing"]')).toBeVisible();
+  // No settings changed: GOAT 2's default is banners for what needs you (owner 2026-11-29; v1 defaulted to off).
   await lookAway(page);
   await card(page, "t-copy", { status: "running" });
   await card(page, "t-copy", { status: "idle", latestRunCompletedAt: "2026-11-29T08:00:00.000Z" });
@@ -92,4 +90,3 @@ test("by default only what needs you notifies; the thread on screen stays quiet 
   await page.waitForTimeout(300);
   expect(await notes(page)).toHaveLength(1);
 });
-

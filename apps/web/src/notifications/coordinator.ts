@@ -249,4 +249,3 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     clearPending();
   };
 }
-
