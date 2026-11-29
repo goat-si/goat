@@ -134,7 +134,7 @@ test("archiving the main thread while its side chat is open shows the host's ref
   expect(errors).toEqual([]);
 });
 
-test("/side asks under the side thread's follow-up rule: a collect side chat gets a follow-up, as its composer sends", async ({ page }) => {
+test("/side asks under the side thread's follow-up rule: a collect side chat collects, as its composer sends", async ({ page }) => {
   await openThread(page);
   const side = page.locator(panel);
   const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
@@ -149,7 +149,7 @@ test("/side asks under the side thread's follow-up rule: a collect side chat get
   await mainInput.press("Enter");
   await expect(side.locator("[data-timeline]")).toContainText("collected question?");
   expect((await sendInputs(page)).filter((input) => input.text === "collected question?"))
-    .toEqual([{ threadId: sideId, text: "collected question?", mode: "followup" }]);
+    .toEqual([{ threadId: sideId, text: "collected question?", mode: "collect" }]);
 });
 
 test("Send to main thread follows the main composer: disabled with its reason over an open question, declines an open approval first", async ({ page }) => {
