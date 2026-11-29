@@ -116,9 +116,13 @@ impl FakeCore {
 
     /// A terminal event for subscribers (`restarted`, ...).
     pub fn event(&self, kind: &str, address: &str) {
+        self.event_with(kind, address, json!({}));
+    }
+
+    pub fn event_with(&self, kind: &str, address: &str, data: Value) {
         let st = self.state.lock().unwrap();
         let event = json!({"jsonrpc": "2.0", "method": "event",
-            "params": {"seq": 3, "type": kind, "terminal": address, "data": {}}});
+            "params": {"seq": 3, "type": kind, "terminal": address, "data": data}});
         let mut line = serde_json::to_vec(&event).unwrap();
         line.push(b'\n');
         for (out, channel) in &st.event_streams {

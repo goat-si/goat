@@ -624,14 +624,16 @@ async fn a_live_terminal_whose_stream_the_core_closed_is_attached_again() {
 async fn open_once_is_idempotent_and_keeps_a_terminal_whose_attach_must_wait() {
     let core = FakeCore::start(vec![]).await;
     let terminals = TerminalService::new(config(&core));
-    let first = terminals
+    let (first, deduped) = terminals
         .open_once("k1", "thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let again = terminals
+    assert!(!deduped);
+    let (again, deduped) = terminals
         .open_once("k1", "thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
+    assert!(deduped);
     assert_eq!(first, again);
     assert_eq!(
         terminals
@@ -646,7 +648,7 @@ async fn open_once_is_idempotent_and_keeps_a_terminal_whose_attach_must_wait() {
 
     // The core created the terminal but cannot attach yet: open still answers with it.
     core.refuse_attach(true);
-    let waiting = terminals
+    let (waiting, _) = terminals
         .open_once("k2", "thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();

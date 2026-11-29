@@ -318,7 +318,7 @@ async fn open(
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
     let cwd = cwd.unwrap_or(card.engine.cwd);
-    let info = service
+    let (info, deduped) = service
         .open_once(
             client_request_id,
             thread_id.as_str(),
@@ -332,6 +332,7 @@ async fn open(
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),
         terminal: Some(summary(info)),
+        deduped: deduped.then_some(true),
         ..Default::default()
     })
 }
@@ -464,8 +465,8 @@ impl Out {
 enum AfterLoss {
     /// A newer attach to follow (the new shell).
     Follow(Subscription),
-    /// The core gave up on the terminal: its final record.
-    Finished(TerminalInfo),
+    /// The terminal's end for good (the core finished it, or it is no longer GOAT's): the reason.
+    Final(Value),
     Stop,
 }
 
@@ -483,22 +484,34 @@ async fn wait_for_new_shell(
         // A `restarted` is used once; every later look at the core waits a full RESTART_WAIT (or the
         // next `restarted`), so a core that restarts and loses the shell again is not hammered.
         if !attach.take_restart_seen() {
-            let _ = tokio::time::timeout(RESTART_WAIT, async {
+            let woke = tokio::time::timeout(RESTART_WAIT, async {
                 loop {
                     match events.recv().await {
                         Ok(TerminalEvent::Restarted) | Err(broadcast::error::RecvError::Closed) => {
-                            return;
+                            return None;
+                        }
+                        // The core finished it (keep turned off, the person closed it): final now.
+                        Ok(TerminalEvent::Finished { reason }) => return Some(reason),
+                        // A person took it over while the shell restarted.
+                        Ok(TerminalEvent::Exited { reason }) if reason["reason"] == "not_owned" => {
+                            return Some(reason);
                         }
                         _ => {}
                     }
                 }
             })
             .await;
+            if let Ok(Some(reason)) = woke {
+                return AfterLoss::Final(reason);
+            }
             attach.take_restart_seen();
         }
         match service.record(&out.terminal_id).await {
-            Ok(info) if !info.live => return AfterLoss::Finished(info),
+            Ok(info) if !info.live => return AfterLoss::Final(final_reason(&info)),
             Ok(_) => {}
+            Err(TerminalError::NotOwned(_)) => {
+                return AfterLoss::Final(json!({"reason": "not_owned"}));
+            }
             Err(e) => {
                 out.error(e).await;
                 return AfterLoss::Stop;
@@ -600,7 +613,11 @@ async fn stream(
                             }
                         }
                         Ok(TerminalEvent::Exited { reason }) => break reason,
-                        Ok(TerminalEvent::Resized { .. } | TerminalEvent::Restarted) => {}
+                        Ok(
+                            TerminalEvent::Resized { .. }
+                            | TerminalEvent::Restarted
+                            | TerminalEvent::Finished { .. },
+                        ) => {}
                         Err(broadcast::error::RecvError::Closed) => {
                             break json!({"reason": "core_disconnected"});
                         }
@@ -625,13 +642,9 @@ async fn stream(
             Some("signaled") => {
                 match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
                     AfterLoss::Follow(sub) => pending = Some(sub),
-                    AfterLoss::Finished(info) => {
+                    AfterLoss::Final(reason) => {
                         let _ = out
-                            .send(exit_frame(
-                                &out.sub_id,
-                                &out.terminal_id,
-                                &final_reason(&info),
-                            ))
+                            .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
                             .await;
                         return;
                     }

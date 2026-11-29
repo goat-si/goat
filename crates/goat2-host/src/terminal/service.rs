@@ -123,6 +123,11 @@ pub enum TerminalEvent {
     },
     /// After `Exited` with `signaled`: the core started the kept terminal's new shell; subscribe again.
     Restarted,
+    /// The core finished the terminal (herdr-core `finished` event, also for a kept terminal whose
+    /// new shell never came): its final reason.
+    Finished {
+        reason: Value,
+    },
 }
 
 /// Where a reader is: positions count bytes of one attach's buffer, so they mean nothing in another.
@@ -507,7 +512,7 @@ impl TerminalService {
     }
 
     /// [`Self::open`] once per `client_request_id`: a repeat with the same arguments gets the first
-    /// result, with other arguments [`TerminalError::IdempotencyConflict`].
+    /// result (and `true`: deduped), with other arguments [`TerminalError::IdempotencyConflict`].
     pub async fn open_once(
         &self,
         client_request_id: &str,
@@ -516,9 +521,10 @@ impl TerminalService {
         argv: Vec<String>,
         cols: u16,
         rows: u16,
-    ) -> Result<TerminalInfo, TerminalError> {
+    ) -> Result<(TerminalInfo, bool), TerminalError> {
         let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows])).expect("json");
         // One cell per request: a repeat waits for the first open, other requests run alongside.
+        let mut repeat = true;
         let cell = {
             let mut opens = self.opens.lock().expect("opens");
             match opens.iter().find(|(k, _, _)| k == client_request_id) {
@@ -527,6 +533,7 @@ impl TerminalService {
                 }
                 Some((_, _, cell)) => cell.clone(),
                 None => {
+                    repeat = false;
                     if opens.len() >= 256 {
                         opens.pop_front();
                     }
@@ -536,9 +543,11 @@ impl TerminalService {
                 }
             }
         };
-        cell.get_or_init(|| self.open(thread_id, cwd, argv, cols, rows))
+        let result = cell
+            .get_or_init(|| self.open(thread_id, cwd, argv, cols, rows))
             .await
-            .clone()
+            .clone();
+        result.map(|info| (info, repeat))
     }
 
     /// This host's terminals for a thread, live and finished.
@@ -958,6 +967,21 @@ async fn watch_labels(
                     if let Some(ended) = ended {
                         ended.restart_seen.store(true, Ordering::Release);
                         let _ = ended.events.send(TerminalEvent::Restarted);
+                    }
+                }
+                Some("event") if params["type"] == "finished" => {
+                    let attached = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .expect("registry")
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    if let Some(attached) = attached {
+                        let _ = attached.events.send(TerminalEvent::Finished {
+                            reason: params["data"].clone(),
+                        });
                     }
                 }
                 Some("missed") => {

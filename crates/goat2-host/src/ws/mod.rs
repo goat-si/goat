@@ -1326,4 +1326,70 @@ mod tests {
         let err = read_until(&mut ws, |f| f["type"] == "error").await;
         assert_eq!(err["subId"], "s9");
     }
+
+    #[tokio::test]
+    async fn a_takeover_while_the_shell_restarts_ends_with_not_owned_at_once() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        core.refuse_attach(true);
+        core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
+        assert_eq!(
+            read_until(&mut ws, |f| f["type"] == "terminal_exited").await["reason"],
+            "signaled"
+        );
+        core.relabel(&id, json!({}));
+        let last = tokio::time::timeout(
+            Duration::from_millis(150),
+            read_until(&mut ws, |f| {
+                f["type"] == "terminal_exited" || f["type"] == "error"
+            }),
+        )
+        .await
+        .expect("before the next restart check (300 ms in tests)");
+        assert_eq!(
+            (last["type"].clone(), last["reason"].clone()),
+            (json!("terminal_exited"), json!("not_owned"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_core_finishing_a_restarting_terminal_reports_the_final_reason_at_once() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        core.refuse_attach(true);
+        core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
+        assert_eq!(
+            read_until(&mut ws, |f| f["type"] == "terminal_exited").await["reason"],
+            "signaled"
+        );
+        core.finish(&id, "killed", None);
+        core.event_with(
+            "finished",
+            &id,
+            json!({"reason": "killed", "exit_code": null, "signal": null, "finished_ms": 1}),
+        );
+        let last = tokio::time::timeout(
+            Duration::from_millis(150),
+            read_until(&mut ws, |f| f["type"] == "terminal_exited"),
+        )
+        .await
+        .expect("before the next restart check (300 ms in tests)");
+        assert_eq!(last["reason"], "killed");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_terminal_open_says_deduped() {
+        let (_core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        for (req, deduped) in [("o1", serde_json::Value::Null), ("o2", json!(true))] {
+            write(&mut ws, json!({"type":"terminal_open","reqId":req,"clientRequestId":"same","threadId":"t","cols":80,"rows":24})).await;
+            let reply = read_until(&mut ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == req
+            })
+            .await;
+            assert_eq!(reply["value"]["deduped"], deduped, "{reply}");
+        }
+    }
 }
