@@ -104,3 +104,23 @@ https://goat2.lidgeai.com/prd/worktree-disk), not by a lane deleting files.
 Global user config is the owner's, not a lane's. Lanes never edit `~/.cargo/config.toml`, `~/.npmrc`
 or the kache config. The owner's checklist (kache upgrade, cleanup and free-space settings) is on the
 private PRD page above.
+
+### 8. iOS / Android builds (simulators, emulators, Xcode, Gradle) (owner 2026-11-29)
+
+On 2026-11-29 one Mac held 26 simulators (88 GB, 15 of them task-named clones like "Direction Docs iPhone 18 Pro" or
+"Lane M iPhone SE", 3-8 GB each, never deleted), three simulators left booted for days, 3 Android AVDs with 7.5 GB of
+quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
+
+- **Reuse, never clone per task.** iOS: use `GOAT Dev iPhone` / `GOAT Dev iPad` (create once if missing with
+  `xcrun simctl create`); to get a clean device run `xcrun simctl erase <id>`, never create a new named one. Android: use
+  the one AVD `goat-dev`; never create an AVD per task.
+- **Leave nothing running.** At the end of a task: `xcrun simctl shutdown all`, quit the Android emulator, stop Gradle
+  daemons you started (`./gradlew --stop`). Start emulators with `-no-snapshot-save` (no quick-boot snapshots).
+- **Build output in the fixed scratch folder.** `xcodebuild -derivedDataPath ~/.cache/goat2/derived/<lane>`;
+  Gradle builds inside the worktree. Both are removed with the lane (`scripts/sweep-lane.sh`).
+- **Anything you created, you delete.** A simulator/AVD a task had to create (a specific OS/device not covered by the two
+  shared ones) is deleted by that task when it ends (`xcrun simctl delete <id>`, `avdmanager delete avd -n <name>`).
+- **Weekly sweep (owner routine, every machine):** `xcrun simctl delete unavailable`; delete non-shared named
+  simulators unused for 7 days; erase stock devices with > 200 MB of data unused for 7 days; clear DerivedData older
+  than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator
+  is running. Never deletes the shared devices themselves or a booted/running one.
