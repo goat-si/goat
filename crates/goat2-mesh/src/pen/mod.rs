@@ -4,6 +4,7 @@
 mod control;
 mod home;
 mod key;
+mod listener;
 mod proof;
 mod service;
 mod snapshot;
@@ -14,6 +15,7 @@ pub use control::{
 };
 pub use home::{NodeError, PenChannel, PenNode};
 pub use key::{ServiceKey, decode_key32, encode_key32, valid_service_name};
+pub use listener::{Delivery, DeliveryListener, LiveStream, listen_deliveries};
 pub use proof::{DELIVERY_DEADLINE, DeliveryPin, ProofError, ProvenDelivery, prove_delivery};
 pub use service::{
     SERVICE_LINE1_CAP, SERVICE_LINE3_CAP, ServiceCaller, ServiceIdentity, ServiceLineError,
