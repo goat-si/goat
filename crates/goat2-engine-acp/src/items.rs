@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::{
-    FileChangeDetail, ItemId, MessageId, NativeItemRef, NativeRefStrength, NoticeSeverity, PlanId,
-    PlanStep, PlanStepStatus, ThreadId, TurnItem, TurnItemBody, TurnItemStatus, WebSearchResult,
+    ContentStreamKind, FileChangeDetail, ItemId, MessageId, NativeItemRef, NativeRefStrength,
+    NoticeSeverity, PlanId, PlanStep, PlanStepStatus, ThreadId, TurnItem, TurnItemBody,
+    TurnItemStatus, WebSearchResult,
 };
 use goat2_engine_api::EngineEvent;
 use serde_json::{Map, Value, json};
@@ -741,9 +742,11 @@ impl TurnProjector {
                 }
                 let segment = self.reasoning.as_mut().expect("segment");
                 segment.text.push_str(&text);
-                out.push(EngineEvent::TextDelta {
+                // Reasoning streams as reasoning (live UI, side chat), never as assistant text.
+                out.push(EngineEvent::ContentDelta {
                     turn_id: self.turn_id.clone(),
                     item_id: segment.item_id.clone(),
+                    stream_kind: ContentStreamKind::ReasoningText,
                     text,
                 });
             }
@@ -1206,6 +1209,56 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(p.answer, "Hello");
+    }
+
+    #[test]
+    fn thoughts_stream_as_reasoning_and_close_as_a_reasoning_item() {
+        // Review P3-T: thoughts streamed as assistant text, so the live UI and a side chat's
+        // "(still writing)" answer showed the agent's reasoning.
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Think"}}), &mut out);
+        p.apply(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "ing"}}), &mut out);
+        p.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done"}}), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let reasoning: Vec<(&ItemId, &str)> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ContentDelta {
+                    item_id,
+                    stream_kind: ContentStreamKind::ReasoningText,
+                    text,
+                    ..
+                } => Some((item_id, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning.len(), 2, "{out:?}");
+        assert_eq!((reasoning[0].1, reasoning[1].1), ("Think", "ing"));
+        let assistant: Vec<&str> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(assistant, vec!["Done"]);
+        let completed: Vec<&TurnItem> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => Some(item.as_ref()),
+                _ => None,
+            })
+            .collect();
+        // Reasoning deltas use the reasoning item's id, then that item completes.
+        assert_eq!(&completed[0].id, reasoning[0].0);
+        assert!(
+            matches!(&completed[0].body, TurnItemBody::Reasoning { text, .. } if text == "Thinking")
+        );
+        assert!(
+            matches!(&completed[1].body, TurnItemBody::AssistantMessage { text, .. } if text == "Done")
+        );
+        assert_eq!(p.answer, "Done");
     }
 
     #[test]

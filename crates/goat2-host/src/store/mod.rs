@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
-    ThreadCursor, ThreadId,
+    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, RunId, ThreadCard,
+    ThreadCreated, ThreadCursor, ThreadId,
 };
 use goat2_thread_store::{CardFilter, Store, StoreOptions};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
@@ -109,6 +109,8 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
+    /// Run id of the latest `run.started` line (`None` when the thread never ran).
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>>;
     /// Write batched in-run card updates (called on a timer).
     fn flush(&self) -> StoreResult<()>;
 }
@@ -128,36 +130,26 @@ pub struct LaneAStore {
 const PAGE: u32 = 512;
 
 impl LaneAStore {
-    /// Lines with `seq > after`, oldest first, read forward by raw seq: lines of event types this
-    /// build does not know are skipped (the log format's forward rule); a known type that does not
-    /// parse is a corrupt log.
-    fn read_after_forward(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        let mut out = Vec::new();
-        let mut next = after;
+    /// The newest line `pick` maps to a value, read backwards a page at a time. Pages on by the
+    /// oldest seq scanned (`Page.first_seq`), so a page of only skipped lines (event types this
+    /// build does not know) still moves on to older pages.
+    fn latest_line<T>(
+        &self,
+        id: &ThreadId,
+        pick: impl Fn(&LogLine) -> Option<T>,
+    ) -> StoreResult<Option<T>> {
+        let Some(head) = self.last_seq(id) else {
+            return Ok(None);
+        };
+        let mut before = head + 1;
         loop {
-            let raw = self.store.read_raw(id, next, PAGE)?;
-            if raw.is_empty() {
-                return Ok(out);
+            let page = self.store.read_page(id, before, PAGE)?;
+            if let Some(found) = page.lines.iter().rev().find_map(&pick) {
+                return Ok(Some(found));
             }
-            next += raw.len() as u64;
-            for text in raw {
-                match serde_json::from_str::<LogLine>(&text) {
-                    Ok(line) => out.push(line),
-                    Err(e) => {
-                        let value: serde_json::Value =
-                            serde_json::from_str(&text).unwrap_or_default();
-                        let known = value
-                            .get("type")
-                            .and_then(serde_json::Value::as_str)
-                            .is_none_or(|t| LogEvent::TYPE_TAGS.contains(&t));
-                        if known {
-                            return Err(StoreError::CorruptLog {
-                                thread: id.to_string(),
-                                detail: format!("a line after seq {after} does not parse: {e}"),
-                            });
-                        }
-                    }
-                }
+            match page.first_seq {
+                Some(first) if page.has_more && first < before => before = first,
+                _ => return Ok(None),
             }
         }
     }
@@ -295,13 +287,9 @@ impl ThreadStore for LaneAStore {
         let mut before = head + 1;
         while before > after + 1 {
             let page = self.store.read_page(id, before, PAGE)?;
-            let Some(first) = page.lines.first().map(|l| l.seq) else {
-                // A whole page of event types this build does not know (forward-compatible lines
-                // readers skip): the page says nothing about where it started, so read the rest
-                // forward by raw seq instead of stopping short (P5-S review).
-                if page.has_more {
-                    return self.read_after_forward(id, after);
-                }
+            // The oldest seq scanned, skipped lines included: a page of only lines this build
+            // skips still pages on.
+            let Some(first) = page.first_seq.filter(|f| *f < before) else {
                 break;
             };
             let mut lines: Vec<LogLine> =
@@ -335,25 +323,16 @@ impl ThreadStore for LaneAStore {
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        let Some(head) = self.last_seq(id) else {
-            return Ok(None);
-        };
-        let mut before = head + 1;
-        loop {
-            let page = self.store.read_page(id, before, PAGE)?;
-            if let Some(line) = page
-                .lines
-                .iter()
-                .rev()
-                .find(|l| matches!(l.event, LogEvent::Checkpoint(_)))
-            {
-                return Ok(Some(line.seq));
-            }
-            match page.lines.first() {
-                Some(first) if page.has_more => before = first.seq,
-                _ => return Ok(None),
-            }
-        }
+        self.latest_line(id, |l| {
+            matches!(l.event, LogEvent::Checkpoint(_)).then_some(l.seq)
+        })
+    }
+
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+        self.latest_line(id, |l| match &l.event {
+            LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+            _ => None,
+        })
     }
 
     fn flush(&self) -> StoreResult<()> {

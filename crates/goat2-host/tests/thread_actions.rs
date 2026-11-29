@@ -32,10 +32,15 @@ struct T {
     after_append_if: Hook,
     /// Runs once, right after the next thread creation committed, before the host broadcasts it.
     after_create: Hook,
+    /// Every append the host made through the store seam, as (thread, event types), in order.
+    batches: Batches,
+    /// Makes the store's latest-run lookup fail (a log read error).
+    fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Log reads through the store seam, per thread, since the host opened.
 type Reads = Arc<std::sync::Mutex<std::collections::HashMap<ThreadId, usize>>>;
+type Batches = Arc<std::sync::Mutex<Vec<(ThreadId, Vec<String>)>>>;
 
 type HookFn = Box<dyn FnOnce(&LaneAStore, &ThreadId) + Send>;
 type Hook = Arc<std::sync::Mutex<Option<HookFn>>>;
@@ -50,9 +55,21 @@ struct CountingStore {
     before_append_if: Hook,
     after_append_if: Hook,
     after_create: Hook,
+    batches: Batches,
+    fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CountingStore {
+    fn record(&self, id: &ThreadId, appended: &StoreResult<Option<Appended>>) {
+        if let Ok(Some(appended)) = appended {
+            let tags = appended
+                .lines
+                .iter()
+                .map(|l| l.event.type_tag().to_owned())
+                .collect();
+            self.batches.lock().unwrap().push((id.clone(), tags));
+        }
+    }
     fn read(&self, id: &ThreadId) {
         *self
             .body_reads
@@ -76,7 +93,9 @@ impl ThreadStore for CountingStore {
         out
     }
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.inner.append(id, events)
+        let out = self.inner.append(id, events).map(Some);
+        self.record(id, &out);
+        out.map(|a| a.expect("append writes"))
     }
     fn append_if(
         &self,
@@ -89,6 +108,7 @@ impl ThreadStore for CountingStore {
             hook(&self.inner, id);
         }
         let out = self.inner.append_if(id, expected, events);
+        self.record(id, &out);
         let hook = self.after_append_if.lock().unwrap().take();
         if let Some(hook) = hook {
             hook(&self.inner, id);
@@ -106,7 +126,9 @@ impl ThreadStore for CountingStore {
         if let Some(hook) = hook {
             hook(&self.inner, id);
         }
-        self.inner.append_decided(id, build)
+        let out = self.inner.append_decided(id, build);
+        self.record(id, &out);
+        out
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
         self.inner.card(id)
@@ -150,6 +172,18 @@ impl ThreadStore for CountingStore {
         self.read(id);
         self.inner.latest_checkpoint_seq(id)
     }
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
+        self.read(id);
+        if self
+            .fail_run_lookup
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(goat2_host::store::StoreError::ThreadMissing(format!(
+                "{id} (injected read failure)"
+            )));
+        }
+        self.inner.latest_run_started(id)
+    }
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()
     }
@@ -189,6 +223,8 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
     let before_append_if: Hook = Arc::default();
     let after_append_if: Hook = Arc::default();
     let after_create: Hook = Arc::default();
+    let batches: Batches = Arc::default();
+    let fail_run_lookup: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let host = Host::open(
         opts(path, generation, auto_settle_after),
         Arc::new(CountingStore {
@@ -197,6 +233,8 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
             before_append_if: before_append_if.clone(),
             after_append_if: after_append_if.clone(),
             after_create: after_create.clone(),
+            batches: batches.clone(),
+            fail_run_lookup: fail_run_lookup.clone(),
         }),
         Arc::new(fake.clone()),
         StallRecorder::open(path).unwrap(),
@@ -211,6 +249,8 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
         before_append_if,
         after_append_if,
         after_create,
+        batches,
+        fail_run_lookup,
     }
 }
 
@@ -321,7 +361,13 @@ async fn settle_waits_for_the_run_and_unsettle_reopens() {
     eventually("running", || running(&t, &id)).await;
     let refused = t
         .host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -332,7 +378,13 @@ async fn settle_waits_for_the_run_and_unsettle_reopens() {
     eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
     let settled = t
         .host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
@@ -344,7 +396,13 @@ async fn settle_waits_for_the_run_and_unsettle_reopens() {
     // Settling again writes nothing.
     let writes = changes(&t, &id).len();
     t.host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(changes(&t, &id).len(), writes);
@@ -512,7 +570,13 @@ async fn writes_landing_between_a_decision_and_its_commit() {
     *t.before_append_if.lock().unwrap() = Some(Box::new(pin_now));
     let settled = t
         .host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
@@ -583,7 +647,13 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
                     .await
                     .unwrap();
                 t.host
-                    .organize(&settled, OrganizeOp::Settle { settled_at: None })
+                    .organize(
+                        &settled,
+                        OrganizeOp::Settle {
+                            settled_at: None,
+                            expected_latest_run_id: None,
+                        },
+                    )
                     .await
                     .unwrap();
                 (snoozed, settled, quiet, wake)
@@ -772,7 +842,13 @@ async fn a_new_message_takes_the_thread_out_of_done_and_its_snooze() {
     // Settled by a person: the next message clears the settlement and stamps unsettledAt.
     let id = start_thread(&t, "resume-settled", None).await;
     t.host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap();
     send_text(&t, &id, "resume-settled-1").await;
@@ -1056,31 +1132,57 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
 async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commit() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
-    // An idle thread whose engine session asked a question outside any run.
-    let idle_asking = |key: &'static str| {
+    // An idle thread with a question open outside any run: the agent's own (MCP request.ask,
+    // withdrawable) or the engine session's (settle refused until answered).
+    let idle_asking = |key: &'static str, engine: bool| {
         let t = &t;
         async move {
             let id = start_thread(t, key, Some("hi")).await;
             eventually("running", || running(t, &id)).await;
             assert!(t.fake.finish_turn(&id, "done"));
             eventually("idle", || card(t, &id).status == ThreadStatus::Idle).await;
-            t.fake.emit(
-                &id,
-                EngineEvent::SessionRequestOpened {
-                    key: format!("{key}-q"),
-                    item_id: None,
-                    kind: RequestKind::Question,
-                    summary: "Anything else?".into(),
-                    item: None,
-                },
-            );
+            if engine {
+                t.fake.emit(
+                    &id,
+                    EngineEvent::SessionRequestOpened {
+                        key: format!("{key}-q"),
+                        item_id: None,
+                        kind: RequestKind::Question,
+                        summary: "Anything else?".into(),
+                        item: None,
+                    },
+                );
+            } else {
+                t.host
+                    .store()
+                    .append(
+                        &id,
+                        vec![LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                            opened_at: None,
+                            request_id: format!("{key}-q").into(),
+                            run_id: None,
+                            item_id: None,
+                            kind: RequestKind::Question,
+                            summary: "Anything else?".into(),
+                            context: None,
+                            options: None,
+                            recommended: None,
+                            item: None,
+                            origin: None,
+                            expires_at: None,
+                            secret: None,
+                            handoff: None,
+                        })],
+                    )
+                    .unwrap();
+            }
             eventually("question open", || card(t, &id).open_asks == 1).await;
             id
         }
     };
     // An archive landing just before the decision: refused, and the question is left open
     // (nothing was withdrawn).
-    let id = idle_asking("archive-first").await;
+    let id = idle_asking("archive-first", false).await;
     *t.before_append_if.lock().unwrap() = Some(Box::new(|inner: &LaneAStore, id: &ThreadId| {
         inner
             .append(
@@ -1094,7 +1196,13 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
     }));
     let refused = t
         .host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap_err();
     assert_eq!(refused.message, format!("Thread {id} is archived."));
@@ -1103,27 +1211,63 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
     assert_eq!(c.open_asks, 1, "the question stays open");
     assert_eq!(c.settled_override, None);
 
-    // Without a race: the withdrawal and the settle are one commit, and an engine that fails
-    // to take the withdrawal changes nothing in the log.
-    let id = idle_asking("withdraw-and-settle").await;
+    // The engine's own open question refuses the settle (owner parity decision 2026-11-29, v1
+    // ThreadSettlementAdmission.ts): it stays open and the engine keeps running.
+    let id = idle_asking("engine-asks", true).await;
+    let refused = t
+        .host
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        format!("Thread {id} is waiting on an approval or question. Answer it before settling.")
+    );
+    let c = card(&t, &id);
+    assert_eq!(c.open_asks, 1);
+    assert_eq!(c.settled_override, None);
+    assert!(!shut_down(&t, &id));
+
+    // Without a race: the agent's question is withdrawn and the thread settled in one commit.
+    let id = idle_asking("withdraw-and-settle", false).await;
     let before = t.host.store().last_seq(&id).unwrap();
-    t.fake.fail_answers(true);
     let settled = t
         .host
-        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .organize(
+            &id,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
         .await
         .unwrap();
-    t.fake.fail_answers(false);
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
     assert_eq!(settled.open_asks, 0);
     let lines = t.host.store().read_after(&id, before).unwrap();
     let tags: Vec<&str> = lines.iter().map(|l| l.event.type_tag()).collect();
+    assert_eq!(tags, vec!["request.resolved", "thread.changed"]);
+    // Both in one append through the store seam, not two that happened to be consecutive.
+    let last = t
+        .batches
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(thread, _)| thread == &id)
+        .map(|(_, tags)| tags.clone())
+        .unwrap();
     assert_eq!(
-        tags,
+        last,
         vec!["request.resolved", "thread.changed"],
         "one append"
     );
-    assert!(lines.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
 }
 
 #[tokio::test]
@@ -1171,4 +1315,277 @@ async fn an_approval_landing_before_a_snooze_commits_refuses_the_snooze() {
         format!("Thread {id} has a pending approval and cannot be snoozed.")
     );
     assert_eq!(card(&t, &id).snoozed_until, None);
+}
+fn frame(kind: &str, key: &str, id: &ThreadId, extra: serde_json::Value) -> ClientFrame {
+    let mut v =
+        serde_json::json!({"type": kind, "reqId": "r", "clientRequestId": key, "threadId": id});
+    if let (Some(map), Some(more)) = (v.as_object_mut(), extra.as_object()) {
+        for (k, val) in more {
+            map.insert(k.clone(), val.clone());
+        }
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn the_sidebar_frames_run_the_thread_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "frames", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    let run_id = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find_map(|l| match l.event {
+            LogEvent::RunStarted(r) => Some(r.run_id),
+            _ => None,
+        })
+        .unwrap();
+    // A stale expectedLatestRunId is refused with stale_run (v1 Orchestrator.ts:2801-2806).
+    let stale = t
+        .host
+        .command(frame(
+            "settle_thread",
+            "f-settle-stale",
+            &id,
+            serde_json::json!({"expectedLatestRunId": "run_other"}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.reason, "stale_run");
+    assert_eq!(card(&t, &id).settled_override, None);
+    t.host
+        .command(frame(
+            "settle_thread",
+            "f-settle",
+            &id,
+            serde_json::json!({"expectedLatestRunId": run_id}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        card(&t, &id).settled_override,
+        Some(SettledOverride::Settled)
+    );
+    t.host
+        .command(frame(
+            "unsettle_thread",
+            "f-unsettle",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        card(&t, &id).settled_override,
+        Some(SettledOverride::Active)
+    );
+    let until = format_ms(now_ms() + 3_600_000);
+    t.host
+        .command(frame(
+            "snooze_thread",
+            "f-snooze",
+            &id,
+            serde_json::json!({"snoozedUntil": until}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(card(&t, &id).snoozed_until, Some(until));
+    t.host
+        .command(frame(
+            "unsnooze_thread",
+            "f-unsnooze",
+            &id,
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    let woke = card(&t, &id);
+    assert_eq!(woke.snoozed_until, None);
+    assert!(woke.last_snooze_wake_at.is_some());
+    t.host
+        .command(frame(
+            "set_auto_settle",
+            "f-auto-off",
+            &id,
+            serde_json::json!({"enabled": false}),
+        ))
+        .await
+        .unwrap();
+    assert!(card(&t, &id).auto_settle_disabled_at.is_some());
+    // Refusals keep v1's wording and reach the client as not_allowed.
+    let past = t
+        .host
+        .command(frame(
+            "snooze_thread",
+            "f-snooze-past",
+            &id,
+            serde_json::json!({"snoozedUntil": format_ms(now_ms() - 60_000)}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(past.reason, "not_allowed");
+    assert!(
+        past.message.ends_with("is not in the future."),
+        "{}",
+        past.message
+    );
+    let missing = t
+        .host
+        .command(frame(
+            "unsettle_thread",
+            "f-missing",
+            &ThreadId::from("nope"),
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "thread_not_found");
+}
+
+fn shut_down(t: &T, id: &ThreadId) -> bool {
+    t.fake.calls().iter().any(
+        |c| matches!(c, goat2_host::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == id),
+    )
+}
+
+#[tokio::test]
+async fn a_settle_and_an_automatic_settle_stop_the_idle_engine_session() {
+    // Owner parity decision 2026-11-29 / v1 Orchestrator.ts:2884-2888: settle detaches the
+    // engine session at once (not at the idle timeout).
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let manual = start_thread(&t, "manual", Some("go")).await;
+    let swept = start_thread(&t, "swept", Some("go")).await;
+    for id in [&manual, &swept] {
+        eventually("running", || running(&t, id)).await;
+        t.fake.finish_turn(id, "done");
+        eventually("idle", || card(&t, id).status == ThreadStatus::Idle).await;
+    }
+    assert!(!shut_down(&t, &manual) && !shut_down(&t, &swept));
+    t.host
+        .organize(
+            &manual,
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The reply comes after the session stopped.
+    assert!(shut_down(&t, &manual));
+    assert!(!shut_down(&t, &swept));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(t.host.sweep_auto_settle_after(Duration::ZERO).await, 1);
+    assert_eq!(
+        card(&t, &swept).settled_override,
+        Some(SettledOverride::Settled)
+    );
+    eventually("the swept thread's engine stops", || shut_down(&t, &swept)).await;
+}
+
+#[test]
+fn a_settle_finds_its_run_past_a_page_of_unknown_lines_and_a_failed_read_is_not_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (id, run_id, head) = generation(
+        &path,
+        1,
+        None,
+        Box::new(|t: T| {
+            Box::pin(async move {
+                let id = start_thread(&t, "paged", Some("go")).await;
+                eventually("running", || running(&t, &id)).await;
+                t.fake.finish_turn(&id, "done");
+                eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+                let run_id = t
+                    .host
+                    .store()
+                    .read_after(&id, 0)
+                    .unwrap()
+                    .into_iter()
+                    .rev()
+                    .find_map(|l| match l.event {
+                        LogEvent::RunStarted(r) => Some(r.run_id),
+                        _ => None,
+                    })
+                    .unwrap();
+                let head = t.host.store().last_seq(&id).unwrap();
+                (id, run_id, head)
+            })
+        }),
+    );
+    // A newer build's event types after the run, more than one 512-line page of them: this
+    // build skips them, so the newest page decodes to no lines at all.
+    let mut raw = String::new();
+    for seq in head + 1..=head + 600 {
+        raw.push_str(&format!(
+            "{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-28T10:00:00Z\",\"type\":\"future.event\"}}\n"
+        ));
+    }
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path.join("threads").join(id.to_string()).join("goat.jsonl"))
+            .unwrap()
+            .write_all(raw.as_bytes())
+            .unwrap();
+    }
+    let (stale, failed, settled) = generation(
+        &path,
+        2,
+        None,
+        Box::new(move |t: T| {
+            Box::pin(async move {
+                assert_eq!(t.host.store().last_seq(&id), Some(head + 600));
+                let stale = t
+                    .host
+                    .command(frame(
+                        "settle_thread",
+                        "p-stale",
+                        &id,
+                        serde_json::json!({"expectedLatestRunId": "run_other"}),
+                    ))
+                    .await
+                    .unwrap_err();
+                t.fail_run_lookup
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let failed = t
+                    .host
+                    .command(frame(
+                        "settle_thread",
+                        "p-failed",
+                        &id,
+                        serde_json::json!({"expectedLatestRunId": run_id}),
+                    ))
+                    .await
+                    .unwrap_err();
+                assert_eq!(card(&t, &id).settled_override, None);
+                t.fail_run_lookup
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                t.host
+                    .command(frame(
+                        "settle_thread",
+                        "p-settle",
+                        &id,
+                        serde_json::json!({"expectedLatestRunId": run_id}),
+                    ))
+                    .await
+                    .unwrap();
+                (stale.reason, failed.reason, card(&t, &id).settled_override)
+            })
+        }),
+    );
+    assert_eq!(stale, "stale_run");
+    // A read that failed proves nothing about the run: internal, never stale_run.
+    assert_eq!(failed, "internal");
+    assert_eq!(settled, Some(SettledOverride::Settled));
 }

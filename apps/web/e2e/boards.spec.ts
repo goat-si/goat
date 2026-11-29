@@ -997,10 +997,9 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ threadId: "t-auth", requestId: "req-e2e", outcome: "accept" })]);
   await expect(railInbox).toContainText("2");
   expect({ csv: await subscribes("t-csv"), reviewer: await subscribes("t-reviewer") }).toEqual(before);
-  // The thread sidebar's row (v1 DecisionInboxSidebarRow) says how many wait and opens the inbox.
-  const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "2 decisions waiting" });
-  await expect(row).toBeVisible();
-  await row.click();
+  // Decisions are listed only in the rail Inbox (owner 2026-11-29): the thread sidebar has no decision row.
+  await expect(page.locator("[data-thread-sidebar-list]").getByRole("link", { name: /decisions? waiting/ })).toHaveCount(0);
+  await railInbox.click();
   await expect(items).toHaveCount(2);
   // A bot's own ask opens in bot home, where its chat docks it.
   await items.first().click();
@@ -1020,4 +1019,81 @@ test("an archived thread's open request stays in the inbox until it is answered 
   await page.locator("[data-rail-inbox]").getByRole("button").click();
   await expect(page.locator("[data-goat2-inbox]").getByRole("button", { name: /^Add CSV export to reports: Question/ })).toBeVisible();
   await expect(page.locator("[data-rail-inbox]")).toContainText("3");
+});
+test("thread sidebar top from v1: search, project filter and new thread; title search with v1's keys; Priority above Pinned (owner brief 2026-11-29)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const search = page.getByRole("combobox", { name: "Search threads" });
+  await expect(search).toBeVisible();
+  await expect(page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" })).toBeVisible();
+  // The row spans the sidebar (v1 stacks it full width in SidebarGroup): its width is the wrapper's.
+  const widths = await page.locator("[data-thread-sidebar-header] [data-slot=sidebar-wrapper]").evaluate((wrapper) =>
+    [wrapper.getBoundingClientRect().width, (wrapper.firstElementChild as HTMLElement).getBoundingClientRect().width]);
+  expect(widths[1]).toBeCloseTo(widths[0]!, 0);
+  // No projects from the host yet: v1 shows no project filter.
+  await expect(page.getByLabel("Filter threads by project", { exact: true })).toHaveCount(0);
+  // Search lists v1's title matches in place of the list; Enter opens the highlighted one and clears the search.
+  await search.fill("memory");
+  const results = page.getByRole("listbox", { name: "Thread search results" });
+  await expect(results.getByText("Investigate memory leak in worker")).toBeVisible();
+  await expect(page.getByTestId("sidebar-priority-header")).toHaveCount(0);
+  await search.press("Enter");
+  await expect(search).toHaveValue("");
+  await expect.poll(async () => (await received(page, "subscribe_thread")).map((f) => f.threadId)).toContain("t-mem");
+  await search.fill("no such thread");
+  await expect(page.getByRole("status").filter({ hasText: "No threads found" })).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  // v1's keys: the arrows move the highlight (aria-activedescendant names the result) and wrap.
+  await search.fill("i");
+  await expect(search).toHaveAttribute("aria-activedescendant", "sidebar-thread-search-result-0");
+  await search.press("ArrowDown");
+  await expect(search).toHaveAttribute("aria-activedescendant", "sidebar-thread-search-result-1");
+  await search.press("ArrowUp");
+  await search.press("ArrowUp");
+  const count = await results.getByRole("option").count();
+  await expect(search).toHaveAttribute("aria-activedescendant", `sidebar-thread-search-result-${count - 1}`);
+  await search.press("Escape");
+  await expect(page.getByTestId("sidebar-priority-header")).toBeVisible();
+  // With projects, the project filter appears and scopes finished threads (active work stays listed).
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    const p = (id: string, title: string) => ({ id, title, workspaceRoot: "/Users/you/" + title, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "api-server"), p("web-dashboard", "web-dashboard")] });
+  });
+  // Open a finished api-server thread, then scope to web-dashboard: the person's own choice hides it (v1 widens only on a
+  // route change), finished api-server work leaves, web-dashboard's stays, and active work stays under any filter
+  // (v1 isInSidebarProjectScope): a running api-server thread remains.
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-cron"]').first().click();
+  await page.getByLabel("Filter threads by project", { exact: true }).click();
+  await page.getByRole("option", { name: "web-dashboard" }).click();
+  await expect(page.getByLabel("Filter threads by project: web-dashboard", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-cron"]')).toHaveCount(0);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-mem"]').first()).toBeVisible();
+  // A route change back to the hidden thread widens the scope so the open thread is listed (v1 resolveSidebarRouteReveal).
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click();
+  await page.locator("[data-thread-titlebar]").getByLabel("Go back").click();
+  await expect(page.getByLabel("Filter threads by project", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-cron"]').first()).toBeVisible();
+  // Pinned comes after Priority (v1 Sidebar.tsx:3131-3208).
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+  const order = await page.locator("[data-testid=sidebar-priority-header], [data-testid=sidebar-pinned-header]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+  expect(order).toEqual(["sidebar-priority-header", "sidebar-pinned-header"]);
+});
+test("while the host refuses projects, the project filter shows v1's disabled state with the host's reason", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.projectSubs) fake.emit({ type: "error", subId, code: "not_available", message: "the projects module is not on this host yet" });
+  });
+  const filter = page.getByRole("button", { name: "Filter threads by project (unavailable: the projects module is not on this host yet)", exact: true });
+  await expect(filter).toBeVisible();
+  // The folder button itself is v1's disabled state; the reason shows on hover.
+  await expect(filter.locator("button")).toBeDisabled();
+  await filter.hover();
+  await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
 });

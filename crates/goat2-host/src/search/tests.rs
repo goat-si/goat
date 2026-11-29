@@ -495,6 +495,9 @@ impl ThreadStore for Counting {
         self.count(id);
         self.inner.latest_checkpoint_seq(id)
     }
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()
     }
@@ -1039,6 +1042,9 @@ impl ThreadStore for NoReads {
     fn latest_checkpoint_seq(&self, _: &ThreadId) -> StoreResult<Option<u64>> {
         Ok(None)
     }
+    fn latest_run_started(&self, _: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
+        Ok(None)
+    }
     fn flush(&self) -> StoreResult<()> {
         Ok(())
     }
@@ -1239,6 +1245,9 @@ impl ThreadStore for Blocking {
     }
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
+    }
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
     }
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()

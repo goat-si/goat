@@ -2,7 +2,7 @@
 
 This brief covers app-owned queued runs, queue MCP operations, promotion, queue draining and the queue-relevant part of recovery. It distinguishes a rejected orchestration command from a provider declining an already admitted steer; replay scenarios describe semantic observations, not literal v1 domain-event names.
 
-Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (`/tmp/goat-v1-916b5cc`).
+Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that commit).
 
 ## Rules
 
