@@ -9,6 +9,7 @@ use goat2_thread_store::contract::*;
 
 fn secret_request(id: &str, kind: RequestKind, secret: Option<RequestSecret>) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: RequestId::new(id),
         run_id: None,
         item_id: None,

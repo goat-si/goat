@@ -282,6 +282,47 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub title_source: Option<TitleSource>,
+    /// Oldest counted open ask or resend. An absent derived value is unknown when a card predates
+    /// these fields and has seen no relevant event since. Consumers must choose a conservative
+    /// fallback, not infer no open request. P5-T keeps the request visible.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub needs_you_at: Option<String>,
+    /// Maximum time of a user input or run start/finish. Absent is unknown, not no activity;
+    /// P5-T falls back to updatedAt on older cached cards.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub last_activity_at: Option<String>,
+    /// Time of the last run.finished. Restart settlement uses restart time, not crash time.
+    /// Absent is unknown, not no failed run; P5-T does not failure-wake on an absent value.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub latest_run_completed_at: Option<String>,
+    /// Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
+    /// pinning a snoozed thread, or mark-unread clearing an expired snooze, never on timer wake.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub last_snooze_wake_at: Option<String>,
     /// RFC 3339 UTC timestamp.
     pub updated_at: String,
     /// Generation of this thread's `goat.jsonl`.

@@ -855,6 +855,13 @@
         "kind": {
           "$ref": "#/$defs/RequestKind"
         },
+        "openedAt": {
+          "description": "Fold-only opening time, copied from the log line; absent in old caches means unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "options": {
           "description": "Kind `decision`: the choices offered (v1 `goat_decision_request`).",
           "items": {

@@ -198,6 +198,7 @@ async fn connection(socket: WebSocket, app: App) {
                             // refusal carries the subId so the client can match it.
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
+                            | ClientFrame::SubscribeProjects { sub_id }
                             | ClientFrame::SubscribeSettings { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
                             }

@@ -11,7 +11,11 @@ import type { TurnItem } from "./TurnItem.ts";
 /**
  * `request.opened`: a person is needed.
  */
-export type RequestOpened = { requestId: RequestId, runId: RunId | null,
+export type RequestOpened = {
+/**
+ * Fold-only opening time, copied from the log line; absent in old caches means unknown.
+ */
+openedAt?: string, requestId: RequestId, runId: RunId | null,
 /**
  * The approval/question item, when the request came from the engine.
  */

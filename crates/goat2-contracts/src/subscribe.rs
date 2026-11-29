@@ -108,6 +108,10 @@ pub enum ClientFrame {
     SubscribeSettings {
         sub_id: String,
     },
+    /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
+    SubscribeProjects {
+        sub_id: String,
+    },
     /// Change host settings; absent fields stay as they are. Answered by `command_result`.
     UpdateSettings {
         req_id: String,
@@ -472,6 +476,39 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
+    /// Thread actions are answered by command_result; their effects arrive as thread.changed.
+    SettleThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_latest_run_id: Option<RunId>,
+    },
+    UnsettleThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    SnoozeThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(deserialize_with = "valid_snooze_timestamp")]
+        #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+        snoozed_until: String,
+    },
+    UnsnoozeThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    SetAutoSettle {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        enabled: bool,
+    },
     /// Pin a thread (v1 `thread.pin`, orchestrationV2.ts:2994-2999; Orchestrator.ts:3126-3140):
     /// written as `thread.changed {pinnedAt, pinOrderKey}`. Pinning a pinned thread changes nothing
     /// (it keeps its time and key). `orderKey` is the client's sort key (v1 fractional index); the
@@ -615,6 +652,21 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ArchiveThread {
+                client_request_id, ..
+            }
+            | Self::SettleThread {
+                client_request_id, ..
+            }
+            | Self::UnsettleThread {
+                client_request_id, ..
+            }
+            | Self::SnoozeThread {
+                client_request_id, ..
+            }
+            | Self::UnsnoozeThread {
+                client_request_id, ..
+            }
+            | Self::SetAutoSettle {
                 client_request_id, ..
             }
             | Self::PinThread {
@@ -802,7 +854,8 @@ pub enum AgentSurfaceErrorCode {
 /// refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
 /// arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
 /// `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
-/// `payload_too_large`; `unavailable` / `not_available` (the command's host module has not
+/// `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
+/// settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
 /// landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -827,6 +880,11 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Whole list of live projects in the host's stored order; no host field.
+    Projects {
+        sub_id: String,
+        projects: Vec<crate::Project>,
+    },
     Providers {
         sub_id: String,
         providers: Vec<ServerProviderEntry>,
@@ -986,6 +1044,15 @@ pub enum HostFrame {
         #[ts(optional)]
         signal: Option<i32>,
     },
+}
+
+fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if crate::serde_util::is_rfc3339(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("not an RFC 3339 timestamp"))
+    }
 }
 
 impl HostFrame {

@@ -597,6 +597,14 @@ export const client_frame__send_input = {
   "type": "send_input"
 } satisfies ClientFrame;
 
+export const client_frame__set_auto_settle = {
+  "clientRequestId": "c",
+  "enabled": true,
+  "reqId": "r",
+  "threadId": "t",
+  "type": "set_auto_settle"
+} satisfies ClientFrame;
+
 export const client_frame__set_provider_instance = {
   "clientRequestId": "c",
   "driver": "codex",
@@ -629,6 +637,22 @@ export const client_frame__set_provider_instance_config = {
   "instanceId": "codex-work",
   "reqId": "r",
   "type": "set_provider_instance"
+} satisfies ClientFrame;
+
+export const client_frame__settle_thread = {
+  "clientRequestId": "c",
+  "expectedLatestRunId": "run",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "settle_thread"
+} satisfies ClientFrame;
+
+export const client_frame__snooze_thread = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "snoozedUntil": "2026-01-01T00:00:00Z",
+  "threadId": "t",
+  "type": "snooze_thread"
 } satisfies ClientFrame;
 
 export const client_frame__start_thread = {
@@ -678,6 +702,11 @@ export const client_frame__subscribe_cards = {
 export const client_frame__subscribe_inbox = {
   "subId": "s",
   "type": "subscribe_inbox"
+} satisfies ClientFrame;
+
+export const client_frame__subscribe_projects = {
+  "subId": "projects",
+  "type": "subscribe_projects"
 } satisfies ClientFrame;
 
 export const client_frame__subscribe_providers = {
@@ -755,6 +784,20 @@ export const client_frame__unpin_thread = {
   "reqId": "example",
   "threadId": "example",
   "type": "unpin_thread"
+} satisfies ClientFrame;
+
+export const client_frame__unsettle_thread = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "unsettle_thread"
+} satisfies ClientFrame;
+
+export const client_frame__unsnooze_thread = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "unsnooze_thread"
 } satisfies ClientFrame;
 
 export const client_frame__unsubscribe = {
@@ -1271,6 +1314,12 @@ export const host_frame__page = {
 export const host_frame__ping = {
   "at": "2026-11-28T10:00:00Z",
   "type": "ping"
+} satisfies HostFrame;
+
+export const host_frame__projects = {
+  "projects": [],
+  "subId": "projects",
+  "type": "projects"
 } satisfies HostFrame;
 
 export const host_frame__providers = {

@@ -603,6 +603,7 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        opened_at: None,
                         request_id,
                         run_id: Some(run_id.clone()),
                         item_id: None,
@@ -850,6 +851,7 @@ impl Actor {
             item
         });
         let mut opened = RequestOpened {
+            opened_at: None,
             request_id: request_id.clone(),
             run_id: None,
             item_id: Some(item_id),
@@ -1430,6 +1432,7 @@ impl Actor {
                     })));
                 }
                 events.push(LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id,
                     run_id: Some(run_id),
                     item_id: Some(item_id),
@@ -1787,6 +1790,7 @@ impl Actor {
             None => {
                 let request_id = RequestId::new(new_id("req"));
                 let recorded = self.append(vec![LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id: request_id.clone(),
                     run_id: run_id.clone(),
                     item_id: Some(goat2_contracts::ItemId::new(format!("signin:{request_id}"))),
@@ -1905,6 +1909,7 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
                 run_id: Some(run.run_id.clone()),
                 item_id: None,
@@ -2575,6 +2580,7 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
         run_id: Some(run_id.clone()),
         item_id: None,

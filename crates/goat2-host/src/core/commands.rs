@@ -892,7 +892,12 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
-        | Command::MarkRead { .. } => Err(command_error(
+        | Command::MarkRead { .. }
+        | Command::SettleThread { .. }
+        | Command::UnsettleThread { .. }
+        | Command::SnoozeThread { .. }
+        | Command::UnsnoozeThread { .. }
+        | Command::SetAutoSettle { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),

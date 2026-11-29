@@ -1,0 +1,7 @@
+{
+  "type": "settle_thread",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "expectedLatestRunId": "run"
+}

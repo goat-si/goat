@@ -54,6 +54,27 @@ pinnedAt?: string,
  */
 pinOrderKey?: string, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null,
 /**
+ * Oldest counted open ask or resend. An absent derived value is unknown when a card predates
+ * these fields and has seen no relevant event since. Consumers must choose a conservative
+ * fallback, not infer no open request. P5-T keeps the request visible.
+ */
+needsYouAt?: string | null,
+/**
+ * Maximum time of a user input or run start/finish. Absent is unknown, not no activity;
+ * P5-T falls back to updatedAt on older cached cards.
+ */
+lastActivityAt?: string | null,
+/**
+ * Time of the last run.finished. Restart settlement uses restart time, not crash time.
+ * Absent is unknown, not no failed run; P5-T does not failure-wake on an absent value.
+ */
+latestRunCompletedAt?: string | null,
+/**
+ * Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
+ * pinning a snoozed thread, or mark-unread clearing an expired snooze, never on timer wake.
+ */
+lastSnoozeWakeAt?: string | null,
+/**
  * RFC 3339 UTC timestamp.
  */
 updatedAt: string,

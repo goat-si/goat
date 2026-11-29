@@ -157,6 +157,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "inbox":
     case "attention":
     case "settings":
+    case "projects":
       // Inbox, bot attention and host settings feeds (step 3h-2) belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":

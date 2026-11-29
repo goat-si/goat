@@ -930,7 +930,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,\n`bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer\nrefused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different\narguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or\n`reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,\n`payload_too_large`; `unavailable` / `not_available` (the command's host module has not\nlanded yet); `invalid_request` / `invalid_request`; `internal` / `internal`.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,\n`bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer\nrefused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different\narguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or\n`reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,\n`payload_too_large`; `conflict` / `stale_run` (the thread received another run before\nsettlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not\nlanded yet); `invalid_request` / `invalid_request`; `internal` / `internal`.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -2759,9 +2759,330 @@
       ],
       "type": "object"
     },
+    "Project": {
+      "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoPull": {
+          "description": "Opt-in: background sync performs network I/O and may move the checkout.",
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadEnvMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCustomTitle": {
+          "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "pinnedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectIcon"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repositoryIdentity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspaceRoot",
+        "defaultModelSelection",
+        "scripts",
+        "createdAt",
+        "updatedAt",
+        "deletedAt"
+      ],
+      "type": "object"
+    },
+    "ProjectIcon": {
+      "anyOf": [
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "lucide",
+              "type": "string"
+            },
+            "monogram": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "monogramText": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "emoji": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "emoji",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "monogram",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "not": {
+                "enum": [
+                  "lucide",
+                  "emoji",
+                  "monogram"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectIconColor": {
+      "anyOf": [
+        {
+          "enum": [
+            "gray",
+            "red",
+            "orange",
+            "amber",
+            "yellow",
+            "lime",
+            "green",
+            "emerald",
+            "teal",
+            "cyan",
+            "sky",
+            "blue",
+            "indigo",
+            "violet",
+            "purple",
+            "fuchsia",
+            "pink",
+            "rose"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
+    },
+    "ProjectScript": {
+      "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
+      "properties": {
+        "async": {
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "description": "Lets the check also run for threads in the shared checkout.",
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command",
+        "icon",
+        "runOnWorktreeCreate"
+      ],
+      "type": "object"
+    },
+    "ProjectScriptIcon": {
+      "anyOf": [
+        {
+          "enum": [
+            "play",
+            "test",
+            "lint",
+            "configure",
+            "build",
+            "debug"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
@@ -3604,6 +3925,120 @@
       ],
       "type": "object"
     },
+    "RepositoryIdentity": {
+      "description": "v1 RepositoryIdentity (environment.ts:414-425). The sidebar groups projects by\n`origin.canonicalKey ?? canonicalKey` (v1 repositoryGroupingKeyOf, environment.ts:428-430).",
+      "properties": {
+        "canonicalKey": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/RepositoryIdentityLocator"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/RepositoryOrigin"
+        },
+        "owner": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^\\s*(?:[a-z][a-z0-9-]*)\\s*$",
+          "type": "string"
+        },
+        "rootPath": {
+          "description": "Work tree root, or the git dir for a bare repository.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "webUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonicalKey",
+        "locator"
+      ],
+      "type": "object"
+    },
+    "RepositoryIdentityLocator": {
+      "description": "v1 RepositoryIdentityLocator (environment.ts:400-404).",
+      "properties": {
+        "remoteName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/RepositoryLocatorSource"
+        }
+      },
+      "required": [
+        "source",
+        "remoteName",
+        "remoteUrl"
+      ],
+      "type": "object"
+    },
+    "RepositoryLocatorSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "git-remote"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RepositoryOrigin": {
+      "description": "v1 RepositoryOrigin (environment.ts:407-411).",
+      "properties": {
+        "canonicalKey": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonicalKey"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -3670,6 +4105,13 @@
         },
         "kind": {
           "$ref": "#/$defs/RequestKind"
+        },
+        "openedAt": {
+          "description": "Fold-only opening time, copied from the log line; absent in old caches means unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "options": {
           "description": "Kind `decision`: the choices offered (v1 `goat_decision_request`).",
@@ -4702,9 +5144,30 @@
         "kind": {
           "$ref": "#/$defs/ThreadKind"
         },
+        "lastActivityAt": {
+          "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, or mark-unread clearing an expired snooze, never on timer wake.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "latestAnswerExcerpt": {
           "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
           "type": "string"
+        },
+        "latestRunCompletedAt": {
+          "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "needsYou": {
           "anyOf": [
@@ -4714,6 +5177,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "needsYouAt": {
+          "description": "Oldest counted open ask or resend. An absent derived value is unknown when a card predates\nthese fields and has seen no relevant event since. Consumers must choose a conservative\nfallback, not infer no open request. P5-T keeps the request visible.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "openAsks": {
@@ -4899,6 +5369,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake timestamp; null clears it.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "modelSelection": {
@@ -6436,6 +6913,30 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames the host sends.",
   "oneOf": [
+    {
+      "description": "Whole list of live projects in the host's stored order; no host field.",
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "projects",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "projects"
+      ],
+      "type": "object"
+    },
     {
       "properties": {
         "providers": {

@@ -1193,6 +1193,13 @@
         "kind": {
           "$ref": "#/$defs/RequestKind"
         },
+        "openedAt": {
+          "description": "Fold-only opening time, copied from the log line; absent in old caches means unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "options": {
           "description": "Kind `decision`: the choices offered (v1 `goat_decision_request`).",
           "items": {
@@ -1497,9 +1504,30 @@
         "kind": {
           "$ref": "#/$defs/ThreadKind"
         },
+        "lastActivityAt": {
+          "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, or mark-unread clearing an expired snooze, never on timer wake.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "latestAnswerExcerpt": {
           "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
           "type": "string"
+        },
+        "latestRunCompletedAt": {
+          "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "needsYou": {
           "anyOf": [
@@ -1509,6 +1537,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "needsYouAt": {
+          "description": "Oldest counted open ask or resend. An absent derived value is unknown when a card predates\nthese fields and has seen no relevant event since. Consumers must choose a conservative\nfallback, not infer no open request. P5-T keeps the request visible.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "openAsks": {

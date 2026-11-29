@@ -721,6 +721,7 @@ impl McpHost for Host {
             }
         }
         let opened = RequestOpened {
+            opened_at: None,
             request_id: request_id.clone(),
             run_id: Some(caller.run_id.clone()),
             item_id: None,

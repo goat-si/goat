@@ -243,6 +243,16 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<String>")]
     pub snoozed_at: Option<Option<String>>,
+    /// Last snooze wake timestamp; null clears it.
+    #[serde(
+        default,
+        deserialize_with = "nullable_rfc3339",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub last_snooze_wake_at: Option<Option<String>>,
+
     #[serde(
         default,
         deserialize_with = "crate::serde_util::present_nullable",
@@ -468,6 +478,15 @@ pub struct ItemCompleted {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestOpened {
+    /// Fold-only opening time, copied from the log line; absent in old caches means unknown.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub opened_at: Option<String>,
     pub request_id: RequestId,
     pub run_id: Option<RunId>,
     /// The approval/question item, when the request came from the engine.
@@ -838,4 +857,17 @@ crate::open_enum! {
     Fallback => "fallback",
     Fixed => "fixed",
     }
+}
+
+fn nullable_rfc3339<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    let value = <Option<String> as serde::Deserialize>::deserialize(d)?;
+    if value
+        .as_deref()
+        .is_some_and(|s| !crate::serde_util::is_rfc3339(s))
+    {
+        return Err(serde::de::Error::custom("not an RFC 3339 timestamp"));
+    }
+    Ok(Some(value))
 }

@@ -1,0 +1,16 @@
+{
+  "root": "client_frame",
+  "input": {
+    "type": "settle_thread",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "threadId": "t",
+    "expectedLatestRunId": null
+  },
+  "output": {
+    "type": "settle_thread",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "threadId": "t"
+  }
+}

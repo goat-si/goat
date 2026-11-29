@@ -1826,6 +1826,13 @@ impl Store {
                 }
             }
             LogEvent::ThreadChanged(e) => {
+                if e.last_snooze_wake_at
+                    .as_ref()
+                    .and_then(|v| v.as_ref())
+                    .is_some_and(|v| !goat2_contracts::serde_util::is_rfc3339(v))
+                {
+                    return invalid("lastSnoozeWakeAt is not an RFC 3339 timestamp".into());
+                }
                 if let Some(title) = &mut e.title {
                     *title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
                 }
