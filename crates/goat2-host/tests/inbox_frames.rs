@@ -15,6 +15,46 @@ use tokio_tungstenite::tungstenite::Message;
 
 const SENTINEL: &str = "SENTINEL-3h2-do-not-echo";
 
+#[tokio::test]
+async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(
+        cfg,
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    let mut all = Vec::new();
+    let mut replies = Vec::new();
+    for (req, thread) in [("r1", "thread"), ("r2", "thread"), ("r3", SENTINEL)] {
+        let f = json!({"type":"delete_thread", "reqId":req, "clientRequestId":"key", "threadId":thread});
+        ws.send(Message::text(f.to_string())).await.unwrap();
+        replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
+    }
+    assert_eq!(replies[0]["error"]["reason"], "not_available");
+    assert_eq!(replies[1]["error"], replies[0]["error"]);
+    assert_eq!(replies[2]["error"]["reason"], "idempotency_conflict");
+    assert!(!format!("{all:?}").contains(SENTINEL));
+}
+
 async fn next_text(
     ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
 ) -> String {

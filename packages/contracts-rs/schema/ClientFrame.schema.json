@@ -3226,6 +3226,36 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements\nthis operation the real host returns `not_available` through normal deduplication.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "delete_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "archived": {
           "type": "boolean"

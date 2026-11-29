@@ -1075,6 +1075,22 @@ pub enum ClientFrame {
         #[schemars(with = "String", length(min = 1, max = 128), regex(pattern = r"\S"))]
         order_key: String,
     },
+    /// Delete a thread: cancel its active runs and background subagents, then remove its folder
+    /// and card-index row; card subscribers receive `card_removed`. Running work, children,
+    /// bots and unarchived state do not prevent a person's deletion. A missing thread is
+    /// `thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements
+    /// this operation the real host returns `not_available` through normal deduplication.
+    #[serde(deserialize_with = "closed_delete_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    DeleteThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
     ArchiveThread {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1333,6 +1349,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ReorderPinnedThread {
+                client_request_id, ..
+            }
+            | Self::DeleteThread {
                 client_request_id, ..
             }
             | Self::RenameThread {
@@ -2047,6 +2066,9 @@ closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "clie
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_delete_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {

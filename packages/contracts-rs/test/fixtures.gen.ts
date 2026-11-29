@@ -454,6 +454,13 @@ export const client_frame__create_bot = {
   "type": "create_bot"
 } satisfies ClientFrame;
 
+export const client_frame__delete_thread = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "delete_thread"
+} satisfies ClientFrame;
+
 export const client_frame__edit_queued = {
   "clientRequestId": "example",
   "inputId": "example",

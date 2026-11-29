@@ -27,6 +27,10 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
 
     for (frame, fields) in [
         (
+            json!({"type":"delete_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"retry_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
             vec!["reqId", "clientRequestId"],
         ),

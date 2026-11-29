@@ -535,6 +535,16 @@ export class FakeHost implements Transport {
         this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) }, ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
       }
+      case "delete_thread": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const pending = this.starts.get(frame.threadId);
+        if (pending) { clearTimeout(pending.timer); this.starts.delete(frame.threadId); }
+        delete this.world.threads[frame.threadId];
+        const cardSeq = ++cardSeqCounter;
+        for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId: frame.threadId, cardSeq });
+        return this.ok({ threadId: frame.threadId });
+      }
       case "regenerate_thread_title": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -548,7 +558,7 @@ export class FakeHost implements Transport {
         this.append(t, { type: "thread.changed", titleRegeneration: pending });
         this.touch(t, { titleRegeneration: pending });
         setTimeout(() => {
-          if (t.card.titleRegeneration?.requestId !== pending.requestId) return;
+          if (this.world.threads[t.card.id] !== t || t.card.titleRegeneration?.requestId !== pending.requestId) return;
           const title = "New conversation";
           const result = { requestId: pending.requestId, outcome: "renamed" as const, completedAt: this.opts.now() };
           this.append(t, { type: "thread.changed", title, titleSource: "auto", lastTitleRegeneration: result });
@@ -809,7 +819,7 @@ export class FakeHost implements Transport {
     const delay = this.opts.startDelayMs ?? 0;
     if (delay <= 0) { this.startDemoRun(t, [inputId]); return; }
     const entry = { inputIds: [inputId], timer: setTimeout(() => {
-      if (this.starts.get(t.card.id) !== entry) return;
+      if (this.world.threads[t.card.id] !== t || this.starts.get(t.card.id) !== entry) return;
       this.starts.delete(t.card.id);
       // Only what is still waiting (another command may have started or cancelled it).
       const still = entry.inputIds.filter((id) => this.queued(t).includes(id));
@@ -827,7 +837,7 @@ export class FakeHost implements Transport {
     this.append(t, { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
     this.touch(t, { status: "running" });
     setTimeout(() => {
-      if (this.activeRun(t) !== runId) return;
+      if (this.world.threads[t.card.id] !== t || this.activeRun(t) !== runId) return;
       const at = this.opts.now();
       this.append(t, { type: "item.completed", runId, item: item(t.card.id, runId, `it-${runId}`, at, { type: "assistant_message", messageId: `m-${runId}`, text: "Demo host: no engine is connected here, so nothing ran.", streaming: false }), engineLocator: null });
       this.append(t, { type: "run.finished", runId, outcome: "completed" });

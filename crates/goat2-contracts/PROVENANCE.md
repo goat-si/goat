@@ -1,5 +1,9 @@
 # Provenance
 
+## P5-T delete thread (v1 `916b5ccc1b2`)
+
+- `ClientFrame::DeleteThread`: `packages/contracts/src/orchestrationV2.ts:2950-2954` (v1 command). A person's delete cancels active runs (`ThreadDeletion.ts:57-88`) and background subagents; it is not restricted to archived threads and does not refuse running work, child threads or a bot thread. v1's agent-only restrictions are in `apps/server/src/orchestration-v2/goat/McpThreadDeletionPolicy.ts:9-41`; deleted bots can be recreated (`apps/server/src/channels/ChannelBotRegistry.ts:1-9`). GOAT 2 will remove the thread folder and card index row and notify card subscribers via `card_removed`; the real host currently refuses with `not_available` until P5-T implements it. Missing threads will use `thread_not_found`.
+
 ## C5-8 native agent history (v1 `916b5ccc1b2`)
 
 GOAT 2-only persisted fold and caught-up snapshot: v1 projected subagents from its event store. v1 display counts statuses in `packages/client-runtime/src/state/subagentDisplay.ts:26-40`, identifies terminal statuses in `packages/client-runtime/src/state/subagentRuntime.ts:81-90`, and derives thread live/settled counts and visibility in `packages/client-runtime/src/state/threadSubagents.ts:77-81,93-115`. GOAT 2 uses `TurnItem.status` for the `TurnItemBody::Subagent` body (`crates/goat2-contracts/src/turn_item.rs`); the projection is not a v1 persisted shape. IDs use up to 256 UTF-16 units; schema length counts Unicode code points. Writers clamp title/task/model to their character limits; serde rejects overlong values on read and write.
