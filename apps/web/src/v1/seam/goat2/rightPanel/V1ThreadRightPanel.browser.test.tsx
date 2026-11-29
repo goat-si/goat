@@ -247,3 +247,35 @@ it("puts the blue unread dot on a hidden Side tab when its answer lands, never o
   await userEvent.click(tabs(row)[1]!);
   await expect.poll(dots).toEqual([false, false]);
 });
+it("keeps an answer that lands while the panel is closed as a dot when it reopens, and shows none for a side chat without a card", async () => {
+  await page.viewport(1280, 800);
+  const store = useRightPanelStore.getState();
+  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
+  store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
+  store.openSideChat(ref, { threadId: "side-c", title: "Side 3" });
+  store.activateSurface(ref, "side-chat:side-b");
+  store.setMaximized(ref, true);
+  const side = (id: string, answer: string) => ({ ...PARENT, id, sideChatOf: PARENT.id, latestAnswerExcerpt: answer }) as ThreadCard;
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;width:1100px;height:600px";
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  // side-c has no card (its card has not arrived): never a dot.
+  const render = (a: string) => root.render(
+    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
+        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT, "side-a": side("side-a", a), "side-b": side("side-b", "") } }} />
+    </V1Boundary>,
+  );
+  const dots = () => tabs(row).map((tab) => tab.querySelector("[data-unread-dot]") !== null);
+  render("old answer");
+  await expect.poll(() => tabs(row).length).toBe(3);
+  await expect.poll(dots).toEqual([false, false, false]);
+  // The panel closes (it unmounts), the answer lands, the panel opens again: Side 1 has its dot.
+  useRightPanelStore.getState().close(ref);
+  await expect.poll(() => tabs(row).length).toBe(0);
+  render("answer while closed");
+  useRightPanelStore.getState().toggleVisibility(ref);
+  await expect.poll(dots).toEqual([true, false, false]);
+});
