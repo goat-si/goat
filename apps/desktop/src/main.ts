@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
@@ -576,6 +576,41 @@ ipcMain.on("goat2:host-info", (event) => {
     token: hostReady(supervisor.state) ? supervisor.state.token : null,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
   };
+});
+
+// P5-N notifications. Only the app's own top frame may call these (as goat2:host-info).
+const trustedInvoke = (event: Electron.IpcMainInvokeEvent): boolean => {
+  const frame = event.senderFrame;
+  return frame !== null && frame.parent === null && isAppUrl(frame.url);
+};
+// A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
+// 916b5ccc1b2: only the asking window).
+ipcMain.handle("goat2:reveal-window", (event) => {
+  if (!trustedInvoke(event)) return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) reveal(win);
+});
+// The dock / taskbar badge (v1 ipc/methods/notificationBadge.ts:10-47: same payload checks, a PNG overlay on Windows,
+// the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
+// not cleared while a window has focus as v1's unseen-notification count was.
+const BADGE_IMAGE = /^data:image\/png;base64,[a-z0-9+/]+={0,2}$/i;
+ipcMain.handle("goat2:set-notification-badge", (event, badge: unknown) => {
+  if (!trustedInvoke(event)) return;
+  const { count, image } = (typeof badge === "object" && badge !== null ? badge : {}) as { count?: unknown; image?: unknown };
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 2_147_483_647) return;
+  const png = typeof image === "string" && image.length <= 16_384 && BADGE_IMAGE.test(image) ? image : null;
+  try {
+    if (process.platform === "win32") {
+      const overlay = count > 0 && png ? nativeImage.createFromDataURL(png) : null;
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
+      }
+    } else {
+      app.setBadgeCount(count);
+    }
+  } catch (error) {
+    log(`notification badge not set: ${String(error)}`);
+  }
 });
 
 /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
