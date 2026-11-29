@@ -246,3 +246,36 @@ test("collections are capped before copying: frames past maxFrames and selected 
   assert.equal(out.omitted.byReason.cap, 8 + 1);
   assert.equal(out.truncated, true);
 });
+
+test("roles come from a closed set: a page-chosen role (a secret, a long string) becomes generic (review P1-1 on 428fdaf)", () => {
+  const out = finalizeObservation(draft([el({ role: "hunter2" }), el({ role: "x".repeat(100_000) }), el({ role: "button", name: "OK" })]), masking);
+  assert.deepEqual(out.elements.map((each) => each.role), ["generic", "generic", "button"]);
+  assert.deepEqual(leaks(out, "hunter2", "xxxxxxxx"), []);
+});
+
+test("bounded work: past maxElements the rest is counted without reading; oversized log URLs and buffers are cut first", () => {
+  const many = Array.from({ length: 50_000 }, () => el({ role: "text", text: "row" }));
+  const out = finalizeObservation(draft(many), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxElements: 10 });
+  assert.equal(out.elements.length, 10);
+  assert.equal(out.omitted.byReason.cap, 49_990);
+  assert.equal(scrubLogUrl("https://a.example/?" + "k=v&".repeat(100_000)), "");
+  const logs = finalizeLogs(
+    { ref, entries: Array.from({ length: 5000 }, (_, i) => ({ seq: i + 1, timestamp: i, kind: "console.log" as const, text: "l" + i })), dropped: 0, since: 0 },
+    masking,
+  );
+  assert.equal(logs.entries[0]?.seq, 5000 - 600 + 1);
+});
+
+test("every string outside the masked slots is closed: field kind, dialog type and frame ids", () => {
+  const out = finalizeObservation(
+    draft([el({ role: "textbox", field: { kind: "hunter2" as never, filled: true } })], {
+      dialog: { type: "hunter2" as never, message: "ok" },
+      frames: [main, { frameId: "hunter2 secret value", parentFrameId: "F0" }],
+    }),
+    masking,
+  );
+  assert.equal(out.elements[0]?.field?.kind, "other");
+  assert.equal(out.dialog?.type, "alert");
+  assert.equal(out.frames.length, 1);
+  assert.deepEqual(leaks(out, "hunter2"), []);
+});

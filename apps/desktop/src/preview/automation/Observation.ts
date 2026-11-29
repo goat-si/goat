@@ -42,9 +42,11 @@ export interface ObservedFrame {
   readonly omitted?: Extract<OmitReason, "cross_origin" | "unresolved">;
 }
 
+export const FIELD_KINDS = ["text", "password", "email", "number", "tel", "url", "search", "date", "textarea", "contenteditable", "select", "checkbox", "radio", "range", "file", "other"] as const;
+
 /** A form control's state; never the text a person or the page typed. */
 export interface FieldState {
-  readonly kind: "text" | "password" | "email" | "number" | "tel" | "url" | "search" | "date" | "textarea" | "contenteditable" | "select" | "checkbox" | "radio" | "range" | "file" | "other";
+  readonly kind: (typeof FIELD_KINDS)[number];
   readonly filled: boolean;
   readonly required?: boolean;
   readonly checked?: boolean;
@@ -180,6 +182,28 @@ export function buildObservationMasking(input: {
 export type Slot = { readonly get: () => string; readonly set: (value: string) => void; readonly max: number; readonly readOnly?: boolean };
 
 const STATES: ReadonlySet<string> = new Set(ELEMENT_STATES);
+const KINDS: ReadonlySet<string> = new Set(FIELD_KINDS);
+const DIALOG_TYPES: ReadonlySet<string> = new Set(["alert", "confirm", "prompt", "beforeunload"]);
+// Every string outside the masked slots is a closed-set member or a protocol id (review P1-1 on 428fdaf).
+const FRAME_ID = /^[0-9A-Za-z._-]{1,64}$/;
+const kindOf = (kind: string): FieldState["kind"] => (KINDS.has(kind) ? (kind as FieldState["kind"]) : "other");
+
+/**
+ * Roles the agent may see (review P1-1 on 428fdaf: a page-chosen role string was neither masked nor counted): WAI-ARIA
+ * 1.2 roles, the Chromium computed roles for plain text and generic containers, and "text" for a text run. Anything
+ * else becomes "generic".
+ */
+export const ARIA_ROLES: ReadonlySet<string> = new Set([
+  "alert", "alertdialog", "application", "article", "banner", "blockquote", "button", "caption", "cell", "checkbox",
+  "code", "columnheader", "combobox", "complementary", "contentinfo", "definition", "deletion", "dialog", "directory",
+  "document", "emphasis", "feed", "figure", "form", "generic", "grid", "gridcell", "group", "heading", "img", "image",
+  "insertion", "link", "list", "listbox", "listitem", "log", "main", "marquee", "math", "menu", "menubar", "menuitem",
+  "menuitemcheckbox", "menuitemradio", "meter", "navigation", "none", "note", "option", "paragraph", "presentation",
+  "progressbar", "radio", "radiogroup", "region", "row", "rowgroup", "rowheader", "scrollbar", "search", "searchbox",
+  "separator", "slider", "spinbutton", "status", "strong", "subscript", "superscript", "switch", "tab", "table",
+  "tablist", "tabpanel", "term", "textbox", "time", "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
+  "StaticText", "LineBreak", "text", "iframe", "Iframe", "RootWebArea", "WebArea", "LabelText", "ListMarker",
+]);
 // v1 strips data: payloads to their media type (S/ServerBrowserPage.ts:325-364 @916b5ccc1b2).
 const DATA_URL = /data:([\w.+-]+\/[\w.+-]+)?[^\s"'<>)]*/gi;
 const stripDataUrls = (text: string) => text.replace(DATA_URL, (_, type: string | undefined) => `data:${type ?? ""},…`);
@@ -201,7 +225,11 @@ export function finalizeObservation(
     truncated = true;
     byReason.cap = (byReason.cap ?? 0) + cappedFrames;
   }
-  const frames = draft.frames.slice(0, limits.maxFrames).map((frame): { -readonly [K in keyof ObservedFrame]: ObservedFrame[K] } => {
+  const frames = draft.frames.slice(0, limits.maxFrames).filter((frame) => {
+    const valid = FRAME_ID.test(frame.frameId) && (frame.parentFrameId === null || FRAME_ID.test(frame.parentFrameId));
+    if (!valid) count("unresolved");
+    return valid;
+  }).map((frame): { -readonly [K in keyof ObservedFrame]: ObservedFrame[K] } => {
     if (frame.omitted !== undefined) {
       count(frame.omitted);
       return { frameId: frame.frameId, parentFrameId: frame.parentFrameId, omitted: frame.omitted };
@@ -210,25 +238,27 @@ export function finalizeObservation(
   });
   const omittedFrames = new Set(frames.filter((frame) => frame.omitted !== undefined).map((frame) => frame.frameId));
   const knownFrames = new Set(frames.map((frame) => frame.frameId));
-  const cappedFrameIds = new Set(draft.frames.slice(limits.maxFrames).map((frame) => frame.frameId));
 
   type Mutable = { -readonly [K in keyof ObservedElement]: ObservedElement[K] };
   const elements: Mutable[] = [];
-  for (const element of draft.elements) {
-    if (elements.length >= limits.maxElements || cappedFrameIds.has(element.frameId)) {
+  for (let index = 0; index < draft.elements.length; index++) {
+    // Past maxElements nothing more is read: the rest are counted at once (review P2-2 on 428fdaf).
+    if (elements.length >= limits.maxElements) {
       truncated = true;
-      count("cap");
-      continue;
+      byReason.cap = (byReason.cap ?? 0) + (draft.elements.length - index);
+      break;
     }
+    const element = draft.elements[index] as ObservationDraft["elements"][number];
     if (!knownFrames.has(element.frameId) || omittedFrames.has(element.frameId)) {
-      count(omittedFrames.has(element.frameId) ? "cross_origin" : "unresolved");
+      // An element of a frame past maxFrames counts as cap; one of an unknown frame as unresolved.
+      count(omittedFrames.has(element.frameId) ? "cross_origin" : cappedFrames > 0 ? "cap" : "unresolved");
       continue;
     }
     const base: Mutable = {
       frameId: element.frameId,
       backendNodeId: element.backendNodeId,
       parentBackendNodeId: element.parentBackendNodeId,
-      role: element.role,
+      role: ARIA_ROLES.has(element.role) ? element.role : "generic",
     };
     if (element.states) base.states = element.states.filter((state) => STATES.has(state));
     if (typeof element.level === "number" && Number.isInteger(element.level) && element.level >= 1 && element.level <= 6) base.level = element.level;
@@ -237,7 +267,7 @@ export function finalizeObservation(
     if (element.sensitive || element.omitted === "sensitive") {
       count("sensitive");
       base.omitted = "sensitive";
-      if (element.field) base.field = { kind: element.field.kind, filled: element.field.filled, ...(element.field.required !== undefined ? { required: element.field.required } : {}) };
+      if (element.field) base.field = { kind: kindOf(element.field.kind), filled: element.field.filled, ...(element.field.required !== undefined ? { required: element.field.required } : {}) };
       elements.push(base);
       continue;
     }
@@ -246,7 +276,7 @@ export function finalizeObservation(
     if (options.strict && (element.field !== undefined || element.role === "textbox" || element.role === "searchbox" || element.role === "combobox")) {
       count("strict");
       base.omitted = "strict";
-      if (element.field) base.field = { kind: element.field.kind, filled: element.field.filled };
+      if (element.field) base.field = { kind: kindOf(element.field.kind), filled: element.field.filled };
       elements.push(base);
       continue;
     }
@@ -261,7 +291,7 @@ export function finalizeObservation(
     if (element.href !== undefined) base.href = element.href;
     if (element.field) {
       const { kind, filled, required, checked, selected } = element.field;
-      base.field = { kind, filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: selected.slice(0, limits.maxSelected) } : {}) };
+      base.field = { kind: kindOf(kind), filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: selected.slice(0, limits.maxSelected) } : {}) };
       if (selected && selected.length > limits.maxSelected) truncated = true;
     }
     elements.push(base);
@@ -270,7 +300,7 @@ export function finalizeObservation(
   const kept = elements;
 
   const out: { url: string; title: string; dialog?: { type: ObservedDialog["type"]; message: string } } = { url: draft.url, title: draft.title };
-  if (draft.dialog) out.dialog = { type: draft.dialog.type, message: draft.dialog.message };
+  if (draft.dialog) out.dialog = { type: DIALOG_TYPES.has(draft.dialog.type) ? draft.dialog.type : "alert", message: draft.dialog.message };
   const slots: Slot[] = [
     { get: () => out.title, set: (value) => (out.title = value), max: limits.maxNameChars },
     { get: () => out.url, set: (value) => (out.url = value), max: limits.maxUrlChars },
@@ -417,7 +447,9 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
 
 export const LOGS_VERSION = 1 as const;
 
-export type LogKind = "console.log" | "console.info" | "console.warn" | "console.error" | "console.debug" | "exception" | "network_failed";
+export const LOG_KINDS = ["console.log", "console.info", "console.warn", "console.error", "console.debug", "exception", "network_failed"] as const;
+export type LogKind = (typeof LOG_KINDS)[number];
+const LOG_KIND_SET: ReadonlySet<string> = new Set(LOG_KINDS);
 
 export interface LogEntry {
   readonly seq: number;
@@ -450,10 +482,15 @@ export interface LogsLimits {
 /** v1: 100 entries per call, 24,000-byte budget, text 2k, URL 2,048. */
 export const DEFAULT_LOGS_LIMITS: LogsLimits = { maxEntries: 100, maxTextChars: 24_000, maxEntryChars: 2048, maxUrlChars: 2048 };
 
+/** Entries a tab keeps for logs() (v1: 200 per stream, three streams). */
+export const LOG_BUFFER = 600;
+
 const HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
 
 /** A URL without credentials, query values or fragment (v1 S/ServerBrowserDiagnostics.ts:45-72); unparsable -> "". */
-export function scrubLogUrl(raw: string): string {
+export function scrubLogUrl(raw: string, maxChars: number = DEFAULT_LOGS_LIMITS.maxUrlChars): string {
+  // Too long to show anyway: dropped before parsing (review P2-3 on 428fdaf).
+  if (raw.length > maxChars) return "";
   try {
     const url = new URL(raw);
     url.username = "";
@@ -473,15 +510,17 @@ export function finalizeLogs(
   masking: ObservationMasking,
   limits: LogsLimits = DEFAULT_LOGS_LIMITS,
 ): Logs {
-  const fresh = input.entries.filter((entry) => entry.seq > input.since).toSorted((a, b) => a.seq - b.seq);
+  // The producer keeps at most LOG_BUFFER entries; anything more is cut here before any work (review P2-2 on 428fdaf).
+  const buffer = input.entries.length > LOG_BUFFER ? input.entries.slice(-LOG_BUFFER) : input.entries;
+  const fresh = buffer.filter((entry) => entry.seq > input.since).toSorted((a, b) => a.seq - b.seq);
   const picked = fresh.slice(0, limits.maxEntries);
   let omitted = fresh.length - picked.length;
   type Mutable = { seq: number; timestamp: number; kind: LogKind; text: string; network?: { method: string; status?: number; url: string } };
   const entries: Mutable[] = picked.map((entry) => {
-    const out: Mutable = { seq: entry.seq, timestamp: entry.timestamp, kind: entry.kind, text: entry.text };
+    const out: Mutable = { seq: entry.seq, timestamp: entry.timestamp, kind: LOG_KIND_SET.has(entry.kind) ? entry.kind : "console.log", text: entry.text };
     if (entry.network) {
       const method = entry.network.method.toUpperCase();
-      out.network = { method: HTTP_METHODS.has(method) ? method : "OTHER", url: scrubLogUrl(entry.network.url) };
+      out.network = { method: HTTP_METHODS.has(method) ? method : "OTHER", url: scrubLogUrl(entry.network.url, limits.maxUrlChars) };
       if (typeof entry.network.status === "number" && Number.isInteger(entry.network.status)) out.network.status = entry.network.status;
     }
     return out;
