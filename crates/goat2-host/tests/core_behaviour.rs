@@ -112,6 +112,21 @@ async fn pin_commands_preserve_and_clear_state_and_dedupe() {
             .get("pinnedAt")
             .is_some()
     );
+    // A key set by a reorder while unpinned is cleared by unpin (v1 clears both).
+    t.host
+        .command(frame("reorder_pinned_thread", "pin-5", Some("b0")))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap()["pinOrderKey"],
+        "b0"
+    );
+    t.host
+        .command(frame("unpin_thread", "pin-6", None))
+        .await
+        .unwrap();
+    let card = serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap();
+    assert!(card.get("pinOrderKey").is_none(), "{card}");
     // An unknown thread is refused like archive_thread, for all three commands.
     for kind in ["pin_thread", "unpin_thread", "reorder_pinned_thread"] {
         let mut v = serde_json::json!({"type":kind,"reqId":"r","clientRequestId":format!("{kind}-missing"),"threadId":"nope"});

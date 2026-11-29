@@ -426,7 +426,9 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 .store
                 .card(&thread_id)
                 .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-            if card.pinned_at.is_none() {
+            // v1 Orchestrator.ts:3142-3148 clears both; a key set by a reorder while unpinned is
+            // cleared too, so only a thread with neither is a no-op.
+            if card.pinned_at.is_none() && card.pin_order_key.is_none() {
                 Ok(thread_value(&thread_id))
             } else {
                 change(

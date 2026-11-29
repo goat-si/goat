@@ -98,7 +98,7 @@ pub enum LogEvent {
     #[serde(rename = "user.notified")]
     UserNotified(UserNotified),
     #[serde(rename = "checkpoint")]
-    Checkpoint(Checkpoint),
+    Checkpoint(Box<Checkpoint>),
 }
 
 impl LogEvent {

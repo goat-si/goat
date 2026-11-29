@@ -274,6 +274,33 @@ export class FakeHost implements Transport {
         else { const archivedAt = frame.archived ? now : null; this.append(t, { type: "thread.changed", archivedAt }); this.touch(t, { archivedAt }); }
         return this.ok({ threadId: t.card.id });
       }
+      case "pin_thread":
+      case "unpin_thread":
+      case "reorder_pinned_thread": {
+        // v1 Orchestrator.ts:3126-3157: pin keeps an existing pin, unpin clears time and key,
+        // reorder sets the key.
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const card = t.card;
+        let patch: { pinnedAt?: string | null; pinOrderKey?: string | null } | null = null;
+        if (frame.type === "pin_thread") {
+          if (!card.pinnedAt) patch = frame.orderKey ? { pinnedAt: now, pinOrderKey: frame.orderKey } : { pinnedAt: now };
+        } else if (frame.type === "unpin_thread") {
+          if (card.pinnedAt || card.pinOrderKey) patch = { pinnedAt: null, pinOrderKey: null };
+        } else {
+          patch = { pinOrderKey: frame.orderKey };
+        }
+        if (patch) {
+          this.append(t, { type: "thread.changed", ...patch });
+          // Cleared fields are omitted from the card (they are optional), never set to undefined.
+          const next: ThreadCard = { ...card };
+          if ("pinnedAt" in patch) { if (patch.pinnedAt) next.pinnedAt = patch.pinnedAt; else delete next.pinnedAt; }
+          if ("pinOrderKey" in patch) { if (patch.pinOrderKey) next.pinOrderKey = patch.pinOrderKey; else delete next.pinOrderKey; }
+          t.card = next;
+          this.touch(t, {});
+        }
+        return this.ok({ threadId: t.card.id });
+      }
       case "start_thread": {
         const id = `t-${frame.clientRequestId}`;
         const card = blankCard(id, frame.kind, frame.title ?? "New thread", now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: frame.modelSelection.model, cwd: frame.cwd ?? "~" });
