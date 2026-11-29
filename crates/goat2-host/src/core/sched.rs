@@ -409,6 +409,17 @@ impl Scheduler {
         }
     }
 
+    /// Would a new run get its slot right now (a fixed cap with room, the host not critical,
+    /// nobody admissible waiting ahead)? A snapshot: the answer can change a moment later.
+    pub fn admits_new_run(&self) -> bool {
+        let state = self.state.lock().expect("sched");
+        self.admissible(&state, false)
+            && !state
+                .waiters
+                .iter()
+                .any(|w| !w.tx.is_closed() && self.admissible(&state, w.resume))
+    }
+
     /// Wakes when admission changes.
     pub fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
@@ -478,6 +489,20 @@ mod tests {
         drop(human_permit);
         let _child_permit = child.try_recv().expect("child next");
         assert!(bg.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn admits_new_run_follows_the_cap_the_level_and_waiters() {
+        let sched = Scheduler::new(Some(1), 1);
+        assert!(sched.admits_new_run());
+        let first = sched.acquire(Priority::Human).await.unwrap();
+        assert!(!sched.admits_new_run(), "the fixed cap is full");
+        drop(first);
+        assert!(sched.admits_new_run());
+        sched.set_level(Level::Critical);
+        assert!(!sched.admits_new_run(), "critical pressure");
+        sched.set_level(Level::Elevated);
+        assert!(sched.admits_new_run());
     }
 
     #[tokio::test]
