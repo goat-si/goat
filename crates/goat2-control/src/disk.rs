@@ -28,12 +28,14 @@ use openraft::{LogState, OptionalSend, RaftLogReader};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::state::LineageId;
 use crate::types::{NodeId, TypeConfig};
 
 type C = TypeConfig;
 type Entry = <C as openraft::RaftTypeConfig>::Entry;
 
-/// Snapshot files kept; the newest is loaded at start, the one before it is a spare.
+/// Snapshot files kept. The newest is loaded at start; a corrupt newest file refuses to open
+/// (no silent fallback to older state), so the one before it is only for a person repairing it.
 pub const SNAPSHOTS_KEPT: usize = 2;
 
 fn invalid(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -136,9 +138,13 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 pub struct ClusterInfo {
     pub v: u16,
     pub cluster_id: String,
-    pub lineage: u64,
+    pub lineage: LineageId,
     pub node_id: NodeId,
     pub machine: String,
+    /// Set by the host when its node reports a newer lineage (ControlNode::superseded): this
+    /// record must not start again; the machine rejoins the newer one on an empty folder.
+    #[serde(default)]
+    pub superseded_by: Option<LineageId>,
 }
 
 /// The control folder and its fixed paths.
@@ -268,7 +274,8 @@ impl DiskLogStore {
         let mem = Mem {
             log,
             last_purged,
-            committed: read_json(&dir.raft("committed"))?,
+            // save_committed writes Option<LogId>, so null is a valid content.
+            committed: read_json::<Option<LogIdOf<C>>>(&dir.raft("committed"))?.flatten(),
             vote: read_json(&dir.raft("vote"))?,
         };
         let mut disk = Disk {
@@ -487,10 +494,14 @@ pub(crate) fn load_snapshot(folder: &Path) -> io::Result<Option<(SnapshotMetaOf<
 
 /// Snapshot files, oldest first (names sort by index, then term).
 fn snapshot_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut files: Vec<PathBuf> = fs::read_dir(folder)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
-        .collect();
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        // An unreadable entry must not hide a snapshot (open could load an older one).
+        let path = entry?.path();
+        if path.extension().is_some_and(|x| x == "bin") {
+            files.push(path);
+        }
+    }
     files.sort();
     Ok(files)
 }

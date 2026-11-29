@@ -169,11 +169,16 @@ pub enum Command {
     SetHome {
         machine: MachineId,
     },
-    /// Is `fence` the live token of lease `key` at this entry's time? Committed, so its clock
-    /// stays in the record and a later failover can never revive a lease it found expired.
+    /// Is `fence` the live token of lease `key`, held by `holder`, at this entry's time?
+    /// Committed, so its clock stays in the record and a later failover can never revive a lease
+    /// it found expired. The holder matters after two promotions split from one record: both
+    /// issue tokens with the same lineage number, so a token alone can collide. (Entries written
+    /// before the field existed carry none and check the token alone.)
     FenceCheck {
         key: String,
         fence: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<MachineId>,
     },
     /// A command this build does not know (written by a newer node).
     #[serde(other)]
@@ -362,9 +367,118 @@ pub struct ControlState {
     pub fired_through: BTreeMap<String, String>,
     pub inbox: BTreeMap<String, InboxEntry>,
     pub inbox_next_seq: u64,
+    /// Which record this is (see [`LineageId`]).
+    #[serde(default)]
+    pub lineage: LineageId,
+    /// Set on the first state of a new lineage: the record it was recovered from and how far
+    /// this machine had applied it. Entries the old record committed after that are not here
+    /// (the person confirmed the old Home is gone); the host shows it.
+    #[serde(default)]
+    pub recovered_from: Option<RecoveredFrom>,
 }
 
+/// A record's lineage: `n` grows with each new Home started on a broken record, and `id` (unique
+/// per promotion, e.g. the promoting machine id plus a nonce) tells apart two promotions a split
+/// mesh made from the same record. Ordered by (n, id): the higher one wins, the lower is superseded.
+/// The record formed the normal way is `{n: 1, id: ""}`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "LineageWire")]
+pub struct LineageId {
+    pub n: u64,
+    pub id: String,
+}
+
+/// Reads a lineage as written by slice 3 (`cluster.json` held a bare number) or as now.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LineageWire {
+    Number(u64),
+    Full { n: u64, id: String },
+}
+
+impl From<LineageWire> for LineageId {
+    fn from(w: LineageWire) -> Self {
+        match w {
+            LineageWire::Number(n) => Self {
+                n,
+                id: String::new(),
+            },
+            LineageWire::Full { n, id } => Self { n, id },
+        }
+    }
+}
+
+impl Default for LineageId {
+    fn default() -> Self {
+        Self::first()
+    }
+}
+
+impl LineageId {
+    pub fn first() -> Self {
+        Self {
+            n: 1,
+            id: String::new(),
+        }
+    }
+
+    /// The lineage a promotion from this one starts.
+    pub fn next(&self, id: impl Into<String>) -> Self {
+        Self {
+            n: self.n + 1,
+            id: id.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveredFrom {
+    pub lineage: LineageId,
+    pub applied_index: u64,
+}
+
+/// Bits of a token below the lineage: a lineage's log index stays under 2^40 (a trillion entries).
+pub const TOKEN_LINEAGE_SHIFT: u32 = 40;
+
 impl ControlState {
+    /// Prepares this state, applied up to log index `applied_index` of the old record, as the
+    /// first state of `lineage` (PRD home.md "이 기기를 새 Home으로 ... 새 계보 ID"). Leases,
+    /// placements and receipts carry over with their tokens; new tokens order above every token of
+    /// every earlier lineage, including ones this machine never saw.
+    ///
+    /// What the old record committed after `applied_index` (on voters that are gone) is lost: a
+    /// placement attempt created there is unknown here, so its late `PlacementStarted` is ignored
+    /// and the work may be placed again; a firing receipted there may fire again. A promotion is
+    /// person-confirmed for a record that cannot recover, so this is the accepted cost; the host
+    /// shows `recovered_from` (old lineage and the index it reached) with the new Home so a person
+    /// can check for duplicates, and every token issued here stays above the lost ones, so a stale
+    /// holder from the lost suffix is still refused.
+    pub fn into_new_lineage(mut self, applied_index: u64, lineage: LineageId) -> Self {
+        self.recovered_from = Some(RecoveredFrom {
+            lineage: self.lineage.clone(),
+            applied_index,
+        });
+        self.lineage = lineage;
+        self.term_start_pending = false;
+        self
+    }
+
+    /// The token for log index `index` of this lineage: the index itself on the first lineage,
+    /// `(n - 1) << 40 | index` after, so a later lineage's tokens are above an earlier one's
+    /// whatever its log reached.
+    pub fn token(&self, index: u64) -> u64 {
+        debug_assert!(
+            index < 1 << TOKEN_LINEAGE_SHIFT,
+            "log index {index} reaches the lineage bits"
+        );
+        if self.lineage.n <= 1 {
+            index
+        } else {
+            ((self.lineage.n - 1) << TOKEN_LINEAGE_SHIFT) | index
+        }
+    }
+
     /// A new leader's blank entry: lease grace restarts at its first stamped entry, the
     /// [`Command::TermStart`] it writes as soon as it leads.
     pub fn apply_blank(&mut self) {
@@ -373,6 +487,8 @@ impl ControlState {
 
     /// Applies one committed entry at log `index`.
     pub fn apply(&mut self, index: u64, entry: &ControlEntry) -> Response {
+        // Every token below derives from this (see token()).
+        let index = self.token(index);
         let Some(cmd) = entry.command() else {
             return Response::Unsupported;
         };
@@ -390,8 +506,8 @@ impl ControlState {
         let now = self.clock_ms;
         match &cmd {
             Command::TermStart { .. } => Response::TermStarted,
-            Command::FenceCheck { key, fence } => Response::Fence {
-                live: self.lease_fence_ok(key, *fence, now),
+            Command::FenceCheck { key, fence, holder } => Response::Fence {
+                live: self.lease_live(key, holder.as_deref(), *fence, now),
             },
             Command::LeaseAcquire {
                 key,
@@ -603,11 +719,15 @@ impl ControlState {
     /// than the record's clock). A replica's copy can be stale: a hard-to-undo action (push,
     /// merge, send) checks through [`crate::ControlNode::check_fence`], which reads on the leader
     /// after a linearizable barrier.
-    pub fn lease_fence_ok(&self, key: &str, fence: u64, now_ms: u64) -> bool {
+    pub fn lease_fence_ok(&self, key: &str, holder: &str, fence: u64, now_ms: u64) -> bool {
+        self.lease_live(key, Some(holder), fence, now_ms)
+    }
+
+    fn lease_live(&self, key: &str, holder: Option<&str>, fence: u64, now_ms: u64) -> bool {
         let now = self.clock_ms.max(now_ms);
-        self.leases
-            .get(key)
-            .is_some_and(|l| l.fence == fence && now < l.expires_at_ms)
+        self.leases.get(key).is_some_and(|l| {
+            l.fence == fence && holder.is_none_or(|h| l.holder == h) && now < l.expires_at_ms
+        })
     }
 
     /// Leases still live when the record could last have had a working leader get a full ttl from

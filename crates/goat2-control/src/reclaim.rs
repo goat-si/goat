@@ -82,12 +82,16 @@ impl HomeReclaim {
         if let Some((_, last, until)) = self.retry {
             if now >= until {
                 self.retry = None;
-            } else if !seen.answering {
+            } else if !seen.answering && self.answering {
                 // Home dropped out after the attempt: no more quick retries, the flap hold applies.
                 self.retry = None;
                 self.drops.push_back(now);
                 self.steady_since = None;
                 self.answering = false;
+                return false;
+            } else if !seen.answering {
+                // Not acked yet in this term (a new leader's ack table starts empty, openraft
+                // proposer/leader.rs:151): wait for the next look, keep the retry.
                 return false;
             } else if seen.ready && self.drops.is_empty() && now.saturating_sub(last) >= RETRY_GAP {
                 return true;
@@ -119,7 +123,13 @@ impl HomeReclaim {
             Some((h, _, until)) if Some(h) == home => until,
             _ => now + RETRY_WINDOW,
         };
-        *self = Self::default();
+        // Keep what was last seen in this term: a drop on the next look still counts as one.
+        let (about, answering) = (self.about, self.answering);
+        *self = Self {
+            about,
+            answering,
+            ..Self::default()
+        };
         self.retry = home.map(|home| (home, now, until));
     }
 
@@ -385,5 +395,15 @@ mod tests {
         );
         // Ready from 100: 5 minutes would be 400, the drop holds until 680.
         assert_eq!(run(&mut p, 100, 2000, seen(1, 2, true)), Some(680));
+    }
+
+    #[test]
+    fn a_new_term_without_an_ack_yet_keeps_the_quick_retry() {
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 400, seen(1, 2, true)), Some(300));
+        p.transferred(S * 300);
+        // New term after the failed transfer: the first look has no ack from Home yet.
+        assert_eq!(run(&mut p, 301, 302, seen(1, 3, false)), None);
+        assert_eq!(run(&mut p, 302, 400, seen(1, 3, true)), Some(320));
     }
 }

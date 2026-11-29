@@ -16,7 +16,9 @@ pub mod store;
 pub mod transport;
 pub mod types;
 
-pub use node::{ControlNode, ControlTimings};
+pub use node::{ControlNode, ControlTimings, NodeConfig};
 pub use state::{Command, ControlEntry, ControlState, MachineId, Response};
-pub use transport::{ControlTransport, RaftReply, RaftRpc, TransportError};
+pub use transport::{
+    ControlTransport, RaftReply, RaftRequest, RaftResponse, RaftRpc, TransportError,
+};
 pub use types::{NodeId, TypeConfig};

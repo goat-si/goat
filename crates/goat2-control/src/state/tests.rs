@@ -59,9 +59,9 @@ fn lease_fence_grows_and_refuses_the_old_holder() {
             expires_at_ms: 18_000
         }
     );
-    assert!(s.lease_fence_ok("bot:main", 5, 0));
+    assert!(s.lease_fence_ok("bot:main", "home", 5, 0));
     // At a real time past the expiry the token is dead, whatever the record clock says.
-    assert!(!s.lease_fence_ok("bot:main", 5, 18_000));
+    assert!(!s.lease_fence_ok("bot:main", "home", 5, 18_000));
     // Expired: the next holder gets a higher token, and the old token is dead everywhere.
     assert_eq!(
         s.apply(9, &entry(18_000, acquire("bot:main", "studio", 15_000))),
@@ -70,7 +70,7 @@ fn lease_fence_grows_and_refuses_the_old_holder() {
             expires_at_ms: 33_000
         }
     );
-    assert!(!s.lease_fence_ok("bot:main", 5, 0));
+    assert!(!s.lease_fence_ok("bot:main", "home", 5, 0));
     let renew = Command::LeaseRenew {
         key: "bot:main".into(),
         holder: "home".into(),
@@ -650,7 +650,7 @@ fn a_lease_that_expired_long_before_the_failover_gets_no_grace() {
     };
     assert_eq!(s.apply(3, &entry(300_000, start)), Response::TermStarted);
     assert_eq!(s.leases["bot:main"].expires_at_ms, 16_000, "not revived");
-    assert!(!s.lease_fence_ok("bot:main", 1, 300_000));
+    assert!(!s.lease_fence_ok("bot:main", "home", 1, 300_000));
     let r = s.apply(4, &entry(300_001, acquire("bot:main", "studio", 15_000)));
     assert_eq!(
         r,
@@ -717,6 +717,7 @@ fn a_committed_fence_check_that_said_expired_stays_expired() {
             Command::FenceCheck {
                 key: "bot:main".into(),
                 fence: 1,
+                holder: Some("home".into()),
             },
         )
     };
@@ -845,4 +846,94 @@ fn days_must_exist_in_their_month() {
         s.apply(10, &entry(1, fire("2000-02-29T00:00:00.000Z", "leap400"))),
         Response::AlreadyFired { .. } | Response::OccurrencePassed { .. } | Response::Fired { .. }
     ));
+}
+
+#[test]
+fn a_new_lineage_hands_out_tokens_above_every_old_one() {
+    let mut s = ControlState::default();
+    // Old record: the lease granted at index 40; this machine had applied up to 57.
+    assert!(matches!(
+        s.apply(40, &entry(1_000, acquire("bot:main", "home", 15_000))),
+        Response::LeaseGranted { fence: 40, .. }
+    ));
+    let second = LineageId::first().next("studio:a1");
+    let mut s = s.into_new_lineage(57, second.clone());
+    assert_eq!(s.leases["bot:main"].fence, 40);
+    assert_eq!(
+        s.recovered_from,
+        Some(RecoveredFrom {
+            lineage: LineageId::first(),
+            applied_index: 57
+        })
+    );
+    // The new log starts at 1 again; its tokens sit above every token of lineage 1, even ones
+    // the old record issued after index 57 that this machine never saw.
+    let r = s.apply(3, &entry(20_000, acquire("bot:main", "studio", 15_000)));
+    let Response::LeaseGranted { fence, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(fence, (1 << TOKEN_LINEAGE_SHIFT) | 3);
+    assert!(
+        fence > (1 << TOKEN_LINEAGE_SHIFT) - 1,
+        "above any lineage-1 index"
+    );
+    let mut s3 = s.clone().into_new_lineage(5, second.next("epyc:b2"));
+    let fire = Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: "2026-12-01T09:00:00.000Z".into(),
+        firing_id: "f".into(),
+    };
+    let Response::Fired { fence: f3 } = s3.apply(1, &entry(21_000, fire)) else {
+        panic!()
+    };
+    assert_eq!(f3, (2 << TOKEN_LINEAGE_SHIFT) | 1);
+}
+
+/// Two promotions split from one record share a lineage number, so the same index gives the same
+/// token on both; the fence check also names the holder, so the winner refuses the loser's one.
+#[test]
+fn a_competing_promotions_token_is_refused_by_holder() {
+    let old = ControlState::default();
+    let base = LineageId::first();
+    let mut winner = old.clone().into_new_lineage(3, base.next("studio:t1"));
+    let mut loser = old.into_new_lineage(3, base.next("epyc:t1"));
+    let grant = |s: &mut ControlState, holder| match s
+        .apply(4, &entry(1_000, acquire("bot:main", holder, 15_000)))
+    {
+        Response::LeaseGranted { fence, .. } => fence,
+        r => panic!("{r:?}"),
+    };
+    let (w, l) = (grant(&mut winner, "studio"), grant(&mut loser, "epyc"));
+    assert_eq!(w, l, "same number, same index: the token alone collides");
+    let check = |holder: &str| {
+        entry(
+            2_000,
+            Command::FenceCheck {
+                key: "bot:main".into(),
+                fence: l,
+                holder: Some(holder.into()),
+            },
+        )
+    };
+    assert_eq!(
+        winner.apply(5, &check("epyc")),
+        Response::Fence { live: false }
+    );
+    assert_eq!(
+        winner.apply(6, &check("studio")),
+        Response::Fence { live: true }
+    );
+    assert!(!winner.lease_fence_ok("bot:main", "epyc", l, 2_000));
+}
+
+#[test]
+fn lineages_order_by_number_then_promotion_id() {
+    let one = LineageId::first();
+    let a = one.next("epyc:1");
+    let b = one.next("studio:1");
+    assert!(
+        one < a && a < b,
+        "same number: the promotion id breaks the tie"
+    );
+    assert!(b < a.next("x"));
 }

@@ -24,6 +24,7 @@ use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf, VoteOf};
 use openraft::{BasicNode, Snapshot};
 use serde::{Deserialize, Serialize};
 
+use crate::state::LineageId;
 use crate::types::{NodeId, Raft, SnapshotData, TypeConfig};
 
 type C = TypeConfig;
@@ -102,15 +103,34 @@ pub enum TransportError {
     Network(String),
 }
 
-/// Moves one request to a peer and brings back its reply. `addr` is the peer's machine id
+/// One request on the wire: the sender's lineage and the RPC. A peer of another lineage refuses
+/// it (PRD home.md: after "새 Home" an old member sees the changed lineage and follows).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaftRequest {
+    pub lineage: LineageId,
+    pub rpc: RaftRpc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "body", rename_all = "camelCase")]
+pub enum RaftResponse {
+    Reply(RaftReply),
+    /// Refused: the receiver belongs to lineage `current`.
+    OtherLineage {
+        current: LineageId,
+    },
+}
+
+/// Moves one request to a peer and brings back its response. `addr` is the peer's machine id
 /// (`BasicNode.addr`); the mesh resolves it to a Pen node and path.
 pub trait ControlTransport: Send + Sync + 'static {
     fn call(
         &self,
         target: NodeId,
         addr: &str,
-        rpc: RaftRpc,
-    ) -> impl Future<Output = Result<RaftReply, TransportError>> + Send;
+        request: RaftRequest,
+    ) -> impl Future<Output = Result<RaftResponse, TransportError>> + Send;
 }
 
 /// Answers one request from a peer on this node's [`Raft`].
@@ -142,6 +162,8 @@ pub async fn serve(raft: &Raft, rpc: RaftRpc) -> RaftReply {
 
 pub struct ControlNetworkFactory<T> {
     pub(crate) from: NodeId,
+    pub(crate) lineage: LineageId,
+    pub(crate) superseded: std::sync::Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
     pub(crate) transport: std::sync::Arc<T>,
 }
 
@@ -151,6 +173,8 @@ impl<T: ControlTransport> RaftNetworkFactory<C> for ControlNetworkFactory<T> {
     async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
         ControlNetwork {
             from: self.from,
+            lineage: self.lineage.clone(),
+            superseded: self.superseded.clone(),
             target,
             addr: node.addr.clone(),
             transport: self.transport.clone(),
@@ -160,6 +184,8 @@ impl<T: ControlTransport> RaftNetworkFactory<C> for ControlNetworkFactory<T> {
 
 pub struct ControlNetwork<T> {
     from: NodeId,
+    lineage: LineageId,
+    superseded: std::sync::Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
     target: NodeId,
     addr: String,
     transport: std::sync::Arc<T>,
@@ -173,7 +199,11 @@ impl<T: ControlTransport> ControlNetwork<T> {
         rpc: RaftRpc,
         ttl: Duration,
     ) -> Result<RaftReply, RPCError<C>> {
-        let call = self.transport.call(self.target, &self.addr, rpc);
+        let request = RaftRequest {
+            lineage: self.lineage.clone(),
+            rpc,
+        };
+        let call = self.transport.call(self.target, &self.addr, request);
         match tokio::time::timeout(ttl, call).await {
             Err(_) => Err(RPCError::Timeout(Timeout {
                 action,
@@ -187,9 +217,32 @@ impl<T: ControlTransport> ControlNetwork<T> {
             Ok(Err(TransportError::Network(m))) => {
                 Err(RPCError::Network(NetworkError::from_string(m)))
             }
-            Ok(Ok(reply)) => Ok(reply),
+            Ok(Ok(RaftResponse::Reply(reply))) => Ok(reply),
+            Ok(Ok(RaftResponse::OtherLineage { current })) => {
+                if current > self.lineage {
+                    mark_superseded(&self.superseded, &current);
+                }
+                Err(RPCError::Unreachable(Unreachable::from_string(format!(
+                    "peer is on lineage {current:?}, this node on {:?}",
+                    self.lineage
+                ))))
+            }
         }
     }
+}
+
+/// Records that a newer lineage exists (keeps the highest seen).
+pub(crate) fn mark_superseded(
+    tx: &tokio::sync::watch::Sender<Option<LineageId>>,
+    lineage: &LineageId,
+) {
+    tx.send_if_modified(|seen| {
+        let newer = seen.as_ref().is_none_or(|s| s < lineage);
+        if newer {
+            *seen = Some(lineage.clone());
+        }
+        newer
+    });
 }
 
 fn mismatch(reply: &RaftReply) -> RPCError<C> {

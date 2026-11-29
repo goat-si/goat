@@ -7,12 +7,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use openraft::async_runtime::WatchReceiver;
 use openraft::errors::{ClientWriteError, Fatal, ForwardToLeader, InitializeError, RaftError};
+use openraft::impls::ChangeMembers;
 use openraft::storage::RaftLogStorage;
-use openraft::{BasicNode, Config, ServerState};
+use openraft::{BasicNode, Config, Instant, ServerState};
 
-use crate::state::{Command, ControlEntry, ControlState, Response};
+use crate::state::{Command, ControlEntry, ControlState, LineageId, Response};
 use crate::store::StateMachineStore;
-use crate::transport::{self, ControlNetworkFactory, ControlTransport, RaftReply, RaftRpc};
+use crate::transport::{
+    self, ControlNetworkFactory, ControlTransport, RaftRequest, RaftResponse, mark_superseded,
+};
 use crate::types::{NodeId, Raft, TypeConfig};
 
 /// Milliseconds since the Unix epoch, stamped on proposals as the record's clock.
@@ -67,6 +70,20 @@ impl ControlTimings {
         }
     }
 
+    /// The timings for a record whose voters reach each other over these paths (one entry per
+    /// voter pair, from the mesh). Every voter must run the same timings (a direct-timed follower
+    /// would start elections under a relay-timed leader's 3 s heartbeat), so one relay-only pair
+    /// puts the whole record on [`Self::relay`]. Voter selection prefers direct paths (PRD
+    /// home.md), which keeps the direct case the normal one. A change takes effect when the host
+    /// restarts the node.
+    pub fn for_voter_paths(paths: impl IntoIterator<Item = VoterPath>) -> Self {
+        if paths.into_iter().any(|p| p == VoterPath::Relay) {
+            Self::relay()
+        } else {
+            Self::direct()
+        }
+    }
+
     /// The longest the record can go without a leader in a failover, the look-back of lease grace:
     /// a follower campaigns at most `2 x election_max_ms` after the last heartbeat, and the
     /// PreVote and vote rounds follow. `3 x election_max_ms` covers every measured failover
@@ -90,7 +107,57 @@ impl ControlTimings {
     }
 }
 
-pub type ProposeError = RaftError<TypeConfig, ClientWriteError<TypeConfig>>;
+/// Why a write through this node did not happen.
+#[derive(Debug, thiserror::Error)]
+pub enum ProposeError {
+    #[error(transparent)]
+    Raft(#[from] RaftError<TypeConfig, ClientWriteError<TypeConfig>>),
+    /// This node's record was replaced by a newer lineage: it refuses every write (fail closed).
+    #[error("this record was replaced by lineage {0:?}; rejoin it")]
+    Superseded(LineageId),
+    /// PRD home.md: 1, 3 or 5 voters, never an even number.
+    #[error("{0} voters: the record runs with 1, 3 or 5")]
+    VoterCount(usize),
+    /// A new Home could not put its carried state into a snapshot yet; retry.
+    #[error("carried state not yet in a snapshot: {0}")]
+    SeedNotSealed(String),
+}
+
+/// How two voters reach each other (the mesh's path for the pair).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoterPath {
+    /// LAN or Tailscale.
+    Direct,
+    /// Only through a Pen relay.
+    Relay,
+}
+
+/// Who this node is in the record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeConfig {
+    pub id: NodeId,
+    /// The record's lineage (`cluster.json`); [`LineageId::first`] for a record formed the
+    /// normal way.
+    pub lineage: LineageId,
+    pub timings: ControlTimings,
+    /// False for a witness: it votes but never starts an election itself.
+    pub campaign: bool,
+}
+
+impl NodeConfig {
+    pub fn voter(id: NodeId, lineage: LineageId, timings: ControlTimings) -> Self {
+        Self {
+            id,
+            lineage,
+            timings,
+            campaign: true,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("new Home not started: {0}")]
+pub struct NewHomeError(String);
 
 #[derive(Debug, thiserror::Error)]
 pub enum FenceCheckError {
@@ -107,9 +174,13 @@ pub enum FenceCheckError {
 
 pub struct ControlNode {
     id: NodeId,
+    lineage: LineageId,
     raft: Raft,
     state: StateMachineStore,
     clock: Clock,
+    /// Set when a peer of a newer lineage is seen: this node's record was replaced by a new Home
+    /// and it must rejoin (PRD home.md: the old Home "follows" the changed lineage).
+    superseded: Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
     /// The latest term whose [`Command::TermStart`] this node committed as leader.
     term_started: tokio::sync::watch::Receiver<u64>,
     /// Writes TermStart while this node exists; aborted on drop so a dropped node lets go of its
@@ -117,6 +188,14 @@ pub struct ControlNode {
     term_writer: tokio::task::AbortHandle,
     /// Hands leadership back to Home (`crate::reclaim`); aborted on drop like `term_writer`.
     reclaim: tokio::task::AbortHandle,
+    /// A witness's last-resort election (`witness_watch`); None on a campaigning voter.
+    witness: Option<tokio::task::AbortHandle>,
+    /// Shuts the record down when it is superseded.
+    stopper: tokio::task::AbortHandle,
+    /// Election pauses for the node's `pause_task` (generation, length): only the latest
+    /// pause's end switches elections back on.
+    pauses: tokio::sync::watch::Sender<(u64, std::time::Duration)>,
+    pause_task: Option<tokio::task::AbortHandle>,
 }
 
 impl ControlNode {
@@ -124,24 +203,42 @@ impl ControlNode {
     /// restart together: a log purged behind a snapshot needs the state machine that holds the
     /// snapshot (the host opens both on its control folder).
     pub async fn start<T: ControlTransport, L: RaftLogStorage<TypeConfig>>(
-        id: NodeId,
-        timings: ControlTimings,
+        node: NodeConfig,
         transport: Arc<T>,
         log: L,
         state: StateMachineStore,
         clock: Clock,
     ) -> Result<Self, Fatal<TypeConfig>> {
-        let config = Arc::new(
-            timings
-                .config()
-                .validate()
-                .expect("control timings are valid"),
-        );
+        let NodeConfig {
+            id,
+            lineage,
+            timings,
+            campaign,
+        } = node;
+        let mut config = timings.config();
+        // A witness votes and stores the log but never starts an election on its own (PRD
+        // part4/plan.md 4.5 "witness: goat2.raft 투표만"); openraft's per-node switch.
+        config.enable_elect = campaign;
+        let config = Arc::new(config.validate().expect("control timings are valid"));
+        let superseded = Arc::new(tokio::sync::watch::channel(None).0);
         let network = ControlNetworkFactory {
             from: id,
+            lineage: lineage.clone(),
+            superseded: superseded.clone(),
             transport,
         };
         let raft = Raft::new(id, config, network, log, state.clone()).await?;
+        // Fail closed: once a newer lineage is seen, this record stops (the host persists the
+        // signal in cluster.json and rejoins the new one; see ClusterInfo::superseded_by).
+        let stopper = {
+            let (raft, mut seen) = (raft.clone(), superseded.subscribe());
+            tokio::spawn(async move {
+                if seen.wait_for(|s| s.is_some()).await.is_ok() {
+                    let _ = raft.shutdown().await;
+                }
+            })
+            .abort_handle()
+        };
         let (started_tx, term_started) = tokio::sync::watch::channel(0);
         let term_writer = tokio::spawn(write_term_starts(
             raft.clone(),
@@ -158,15 +255,190 @@ impl ControlNode {
             std::time::Duration::from_millis(timings.heartbeat_ms),
         ))
         .abort_handle();
+        let (pauses, paused) = tokio::sync::watch::channel((0, std::time::Duration::ZERO));
+        let pause_task =
+            campaign.then(|| tokio::spawn(pause_task(raft.clone(), paused)).abort_handle());
+        let witness = (!campaign)
+            .then(|| tokio::spawn(witness_watch(id, raft.clone(), timings)).abort_handle());
         Ok(Self {
             id,
+            lineage,
             raft,
             state,
             clock,
+            superseded,
             term_started,
             term_writer,
             reclaim,
+            witness,
+            stopper,
+            pauses,
+            pause_task,
         })
+    }
+
+    /// "Make this machine the new Home" (PRD home.md, person-confirmed, only when the old record
+    /// cannot recover): starts `node.lineage` (`old lineage.next(unique id)`) as a record of this
+    /// one voter, from `old` (the old state machine's state, applied up to log index
+    /// `old_applied`), in its own empty control folder (`log` and `state` opened there).
+    ///
+    /// Crash-safe in order: the seeded state is made durable first (a snapshot file), then the
+    /// record is initialized, then Home is set; calling it again on the same folder after a crash
+    /// finishes the job. The host publishes the new lineage by writing `cluster.json` (lineage and
+    /// folder) only after this returns, so a crash before that leaves the old record in charge and
+    /// the half-made folder is discarded or retried. Old members refuse the new lineage and learn
+    /// they are superseded; others join back with [`Self::add_learner`] and [`Self::set_voters`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_new_home<T: ControlTransport, L: RaftLogStorage<TypeConfig>>(
+        node: NodeConfig,
+        machine: &str,
+        old: ControlState,
+        old_applied: u64,
+        transport: Arc<T>,
+        log: L,
+        state: StateMachineStore,
+        clock: Clock,
+    ) -> Result<Self, NewHomeError> {
+        let lineage = node.lineage.clone();
+        if state.read(|s| s.lineage != lineage).await {
+            state
+                .seed_durable(old.into_new_lineage(old_applied, lineage))
+                .await
+                .map_err(|e| NewHomeError(e.to_string()))?;
+        }
+        let me = Self::start(node, transport, log, state, clock)
+            .await
+            .map_err(|e| NewHomeError(e.to_string()))?;
+        if !me
+            .raft
+            .is_initialized()
+            .await
+            .map_err(|e| NewHomeError(e.to_string()))?
+        {
+            let voters = BTreeMap::from([(me.id, BasicNode::new(machine))]);
+            me.raft
+                .initialize(voters)
+                .await
+                .map_err(|e| NewHomeError(e.to_string()))?;
+        }
+        let home = Command::SetHome {
+            machine: machine.to_owned(),
+        };
+        let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match me.propose(home.clone()).await {
+                Ok(_) => break,
+                Err(e) if tokio::time::Instant::now() > limit => {
+                    return Err(NewHomeError(e.to_string()));
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            }
+        }
+        me.seal_seed()
+            .await
+            .map_err(|e| NewHomeError(e.to_string()))?;
+        Ok(me)
+    }
+
+    /// A new lineage's carried state exists only in its state machine: a member joining on an
+    /// empty folder would replay the log from index 1 onto a blank state (lineage 1, none of the
+    /// carried leases, placements or receipts) and compute other tokens than the leader. So
+    /// before anyone joins, the state goes into a snapshot and the log behind it is purged:
+    /// openraft then has to send the snapshot, and with it the lineage and carried state.
+    async fn seal_seed(&self) -> Result<(), ProposeError> {
+        let m = self.raft.metrics().borrow_watched().clone();
+        if self.lineage.n <= 1 || m.purged.is_some() {
+            return Ok(());
+        }
+        let Some(applied) = m.last_applied else {
+            return Err(ProposeError::SeedNotSealed("nothing applied yet".into()));
+        };
+        let failed = |e: &dyn std::fmt::Display| ProposeError::SeedNotSealed(e.to_string());
+        let limit = Some(std::time::Duration::from_secs(30));
+        self.raft
+            .trigger()
+            .snapshot()
+            .await
+            .map_err(|e| failed(&e))?;
+        self.raft
+            .wait(limit)
+            .metrics(
+                |m| m.snapshot.is_some_and(|s| s.index() >= applied.index()),
+                "seed snapshot",
+            )
+            .await
+            .map_err(|e| failed(&e))?;
+        self.raft
+            .trigger()
+            .purge_log(applied.index())
+            .await
+            .map_err(|e| failed(&e))?;
+        self.raft
+            .wait(limit)
+            .metrics(|m| m.purged.is_some(), "log purged behind the seed")
+            .await
+            .map_err(|e| failed(&e))?;
+        Ok(())
+    }
+
+    /// Adds a machine as a learner (it receives the log; it does not vote yet). On a new
+    /// lineage it first makes sure the carried state reaches it as a snapshot (see `seal_seed`).
+    pub async fn add_learner(&self, id: NodeId, machine: &str) -> Result<(), ProposeError> {
+        self.writable()?;
+        self.seal_seed().await?;
+        self.raft
+            .add_learner(id, BasicNode::new(machine), true)
+            .await
+            .map(|_| ())
+            .map_err(ProposeError::from)
+    }
+
+    /// Makes exactly these nodes the voters (each must already be a learner or voter); others
+    /// stay as learners. Refuses an even count (PRD home.md: 1, 3 or 5 voters, never 2); which
+    /// machines vote is the host's choice (always-on, direct paths first).
+    pub async fn set_voters(
+        &self,
+        voters: std::collections::BTreeSet<NodeId>,
+    ) -> Result<(), ProposeError> {
+        self.writable()?;
+        if voters.len().is_multiple_of(2) {
+            return Err(ProposeError::VoterCount(voters.len()));
+        }
+        self.raft
+            .change_membership(ChangeMembers::ReplaceAllVoters(voters), true)
+            .await
+            .map(|_| ())
+            .map_err(ProposeError::from)
+    }
+
+    /// This node's lineage.
+    pub fn lineage(&self) -> &LineageId {
+        &self.lineage
+    }
+
+    /// The newer lineage this node has seen, if any: from then on it refuses writes and its
+    /// record is shut down. The host persists it (`ClusterInfo::superseded_by`) so a restart
+    /// does not bring the old record back, and rejoins the new one.
+    pub fn superseded(&self) -> tokio::sync::watch::Receiver<Option<LineageId>> {
+        self.superseded.subscribe()
+    }
+
+    fn writable(&self) -> Result<(), ProposeError> {
+        match self.superseded.borrow().clone() {
+            Some(newer) => Err(ProposeError::Superseded(newer)),
+            None => Ok(()),
+        }
+    }
+
+    /// Holds this node's elections off for `for_` (capped at 2 minutes): PRD part4/plan.md 4.5,
+    /// "릴레이가 내려간다고 알리면 선거를 잠시 멈춤" (a relay announcing a restart drops every
+    /// relayed line at once, which would otherwise look like a dead leader). A leader keeps leading.
+    pub fn pause_elections(&self, for_: std::time::Duration) {
+        let for_ = for_.min(std::time::Duration::from_secs(120));
+        self.pauses.send_modify(|(generation, d)| {
+            *generation += 1;
+            *d = for_;
+        });
     }
 
     /// Forms a new record with these voters (machine id as each node's addr). Only on the first
@@ -178,10 +450,12 @@ impl ControlNode {
         self.raft.initialize(voters).await
     }
 
-    /// Proposes one command through the leader; returns its log index (the fencing token of
-    /// whatever it grants) and the state machine's answer. On a new leader it first waits (up to
+    /// Proposes one command through the leader; returns the entry's log index and the state
+    /// machine's answer. Tokens (fences, attempts, firings, generations) are in the answer: after
+    /// a new Home they differ from the log index (`ControlState::token`). On a new leader it first waits (up to
     /// `election_max_ms`) for that term's TermStart, so lease grace always starts from it.
     pub async fn propose(&self, cmd: Command) -> Result<(u64, Response), ProposeError> {
+        self.writable()?;
         let m = self.raft.metrics().borrow_watched().clone();
         if m.state == ServerState::Leader {
             let term = m.current_term;
@@ -192,9 +466,7 @@ impl ControlNode {
                 // Nothing may commit ahead of this term TermStart: retry soon (as a leader whose
                 // quorum lease lapsed answers, openraft docs/protocol/check_quorum.md).
                 let retry = ForwardToLeader::empty();
-                return Err(RaftError::APIError(ClientWriteError::ForwardToLeader(
-                    retry,
-                )));
+                return Err(RaftError::APIError(ClientWriteError::ForwardToLeader(retry)).into());
             }
         }
         let reply = self
@@ -204,17 +476,23 @@ impl ControlNode {
         Ok((reply.log_id.index(), reply.data))
     }
 
-    /// Whether `fence` is still the live token of lease `key`: commits a
+    /// Whether `fence` is still the live token of lease `key` held by `holder`: commits a
     /// [`Command::FenceCheck`] through the leader and answers from its applied result, at that
     /// entry's time. Call it right before a hard-to-undo action; on a follower or a cut-off leader
     /// it fails (within `election_max_ms`) instead of answering from a stale copy. Once it has said
     /// "expired", no failover makes the lease live again; only its own holder renewing it with the
     /// same token can, while nobody else has taken it (see `ControlState` lease renewal).
-    pub async fn check_fence(&self, key: &str, fence: u64) -> Result<bool, FenceCheckError> {
+    pub async fn check_fence(
+        &self,
+        key: &str,
+        holder: &str,
+        fence: u64,
+    ) -> Result<bool, FenceCheckError> {
         let limit = std::time::Duration::from_millis(self.raft.config().election_timeout_max);
         let cmd = Command::FenceCheck {
             key: key.to_owned(),
             fence,
+            holder: Some(holder.to_owned()),
         };
         match tokio::time::timeout(limit, self.propose(cmd)).await {
             Err(_) => Err(FenceCheckError::Unconfirmed),
@@ -224,9 +502,18 @@ impl ControlNode {
         }
     }
 
-    /// A request from a peer, as delivered by the transport.
-    pub async fn handle(&self, rpc: RaftRpc) -> RaftReply {
-        transport::serve(&self.raft, rpc).await
+    /// A request from a peer, as delivered by the transport. A peer of another lineage is
+    /// refused; a newer one also marks this node superseded.
+    pub async fn handle(&self, request: RaftRequest) -> RaftResponse {
+        if request.lineage != self.lineage {
+            if request.lineage > self.lineage {
+                mark_superseded(&self.superseded, &request.lineage);
+            }
+            return RaftResponse::OtherLineage {
+                current: self.lineage.clone(),
+            };
+        }
+        RaftResponse::Reply(transport::serve(&self.raft, request.rpc).await)
     }
 
     pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
@@ -250,6 +537,100 @@ impl Drop for ControlNode {
     fn drop(&mut self) {
         self.term_writer.abort();
         self.reclaim.abort();
+        self.stopper.abort();
+        for task in [&self.witness, &self.pause_task].into_iter().flatten() {
+            task.abort();
+        }
+    }
+}
+
+/// Applies election pauses in the node's own runtime: off while a pause runs, back on when the
+/// latest one ends.
+async fn pause_task(
+    raft: Raft,
+    mut paused: tokio::sync::watch::Receiver<(u64, std::time::Duration)>,
+) {
+    loop {
+        if paused.changed().await.is_err() {
+            return;
+        }
+        loop {
+            let (generation, length) = *paused.borrow_and_update();
+            raft.runtime_config().elect(false);
+            tokio::select! {
+                _ = tokio::time::sleep(length) => {
+                    if paused.borrow().0 == generation {
+                        raft.runtime_config().elect(true);
+                        break;
+                    }
+                }
+                changed = paused.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A witness never campaigns in the normal course, but it can be the only voter left holding the
+/// newest entries (the leader crashed right after replicating to it): then it refuses every vote
+/// from the campaigner and nobody could ever lead. So after `3 x election_max_ms` without a
+/// leader (longer than any campaigner needs, see [`ControlTimings::leaderless_ms`]) it runs one
+/// election itself, and as leader it hands over at once to a voter that has caught up.
+async fn witness_watch(id: NodeId, raft: Raft, timings: ControlTimings) {
+    let leaderless = std::time::Duration::from_millis(timings.leaderless_ms());
+    let heartbeat = std::time::Duration::from_millis(timings.heartbeat_ms);
+    let between_tries = std::time::Duration::from_millis(timings.election_max_ms);
+    let started = tokio::time::Instant::now();
+    let mut last_try: Option<tokio::time::Instant> = None;
+    let mut tick = tokio::time::interval(heartbeat);
+    loop {
+        tick.tick().await;
+        // One election or hand-over attempt per election timeout at most (a transfer pending in
+        // openraft must not be restarted every tick).
+        if last_try.is_some_and(|t| t.elapsed() < between_tries) {
+            continue;
+        }
+        let m = raft.metrics().borrow_watched().clone();
+        if m.state == ServerState::Leader {
+            // Hand over to a voter that is caught up and acknowledged within two heartbeats.
+            let membership = m.membership_config.membership();
+            let fresh = |voter: &NodeId| {
+                m.heartbeat
+                    .as_ref()
+                    .and_then(|h| h.get(voter).cloned().flatten())
+                    .is_some_and(|t| t.elapsed() < heartbeat * 2)
+            };
+            let target = m.replication.as_ref().and_then(|r| {
+                r.iter()
+                    .filter(|(voter, _)| {
+                        **voter != id && membership.voter_ids().any(|v| v == **voter)
+                    })
+                    .find(|(voter, matched)| {
+                        matched.map(|l| l.index()) >= m.last_log_index && fresh(voter)
+                    })
+                    .map(|(voter, _)| *voter)
+            });
+            if let Some(to) = target {
+                last_try = Some(tokio::time::Instant::now());
+                let _ = raft.trigger().transfer_leader(to).await;
+            }
+            continue;
+        }
+        // A follower keeps naming its last leader after that one is gone: go by the last contact,
+        // or, never contacted since this node started, by how long it has been up.
+        let quiet = match m.last_leader_contact.as_ref() {
+            Some(t) => t.elapsed() >= leaderless,
+            None => started.elapsed() >= leaderless,
+        };
+        // A Candidate too: a lost vote reply would otherwise leave it waiting forever, since its
+        // own election timer is off.
+        if matches!(m.state, ServerState::Follower | ServerState::Candidate) && quiet {
+            last_try = Some(tokio::time::Instant::now());
+            let _ = raft.trigger().elect(true).await;
+        }
     }
 }
 
