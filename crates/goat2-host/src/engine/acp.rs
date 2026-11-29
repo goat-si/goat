@@ -270,10 +270,10 @@ struct SourceInner {
     environment_store: OnceLock<Arc<dyn SignInEnvironment>>,
     /// Instance ids whose detached probe ended (the host refreshes them to show its result).
     probe_done: tokio::sync::broadcast::Sender<String>,
-    /// One forced index reload at a time ([SourceInner::reload_index]); the count of finished
-    /// ones lets a probe that waited behind a reload share it.
-    index_reload: tokio::sync::Mutex<()>,
-    index_reloads: std::sync::atomic::AtomicU64,
+    /// One forced index reload at a time ([SourceInner::reload_index]), holding the refresh
+    /// request ([goat2_engine_api::ProbeOptions::refresh]) the last one ran for: the other
+    /// probes of that refresh share it.
+    index_reload: tokio::sync::Mutex<Option<u64>>,
 }
 
 /// The instance environment variables a credentials sign-in keeps (the host's secrets file).
@@ -315,8 +315,7 @@ impl RegistrySource {
                 host_environment,
                 environment_store: OnceLock::new(),
                 probe_done: tokio::sync::broadcast::channel(64).0,
-                index_reload: tokio::sync::Mutex::new(()),
-                index_reloads: Default::default(),
+                index_reload: tokio::sync::Mutex::new(None),
             }),
         }
     }
@@ -492,14 +491,15 @@ impl SourceInner {
     /// index refresh v1's probe path runs before inspecting (driver.ts:432-439): drop the
     /// index's freshness and fetch it again, so a model refresh sees a changed index (GOAT 2's
     /// probe has no periodic index refresh; without this the cached index would stay). The
-    /// probes of one refresh run at once: one that waited behind a reload in progress shares it
-    /// instead of fetching again. A failed fetch keeps the cached index (v1 ignores it there).
+    /// probes of one refresh (`refresh`, [goat2_engine_api::ProbeOptions::refresh]) share one
+    /// reload, whether a probe waited behind it or came after it ended; a later refresh reloads
+    /// again. (Comparing a reload count read before the lock could not tell them apart: when the
+    /// first probe's reload ended without yielding, the next probe of the same refresh fetched
+    /// again.) A failed fetch keeps the cached index (v1 ignores it there).
     /// When the index changed, every agent's resolved launch is dropped, as after a prepare.
-    async fn reload_index(&self) {
-        use std::sync::atomic::Ordering::SeqCst;
-        let seen = self.index_reloads.load(SeqCst);
-        let _one = self.index_reload.lock().await;
-        if self.index_reloads.load(SeqCst) != seen {
+    async fn reload_index(&self, refresh: Option<u64>) {
+        let mut last = self.index_reload.lock().await;
+        if refresh.is_some() && *last == refresh {
             return;
         }
         self.catalog.invalidate_index().await;
@@ -511,7 +511,7 @@ impl SourceInner {
             .refresh_index(None, None)
             .await
             .unwrap_or(false);
-        self.index_reloads.fetch_add(1, SeqCst);
+        *last = refresh;
         if changed {
             let agents: Vec<_> = lock(&self.agents).values().cloned().collect();
             for agent in agents {
@@ -761,7 +761,7 @@ impl EngineFactory for RegistryAgentEngine {
         options: &goat2_engine_api::ProbeOptions,
     ) -> Result<ProviderProbeResult, EngineError> {
         if options.refresh_models {
-            self.source()?.reload_index().await;
+            self.source()?.reload_index(options.refresh()).await;
         }
         self.probe_instance(target).await
     }
@@ -1459,7 +1459,9 @@ mod tests {
     /// Review of b4bc3af362 (LOW 4), v1 driver.ts:842-853 `invalidateCaches` ->
     /// `catalog.invalidateIndex()`: a probe with `refresh_models` reloads the registry index, so
     /// Refresh shows a changed index; a default probe keeps the cached one; the probes of one
-    /// refresh share one reload.
+    /// refresh share one reload, also when one starts after another's reload ended (the flake
+    /// a pool reviewer saw under load: the first probe's reload ended without yielding, and the
+    /// second fetched again, 4 fetches for 3); a later refresh reloads again.
     #[tokio::test]
     async fn a_model_refresh_reloads_the_registry_index_once() {
         use goat2_engine_api::ProbeOptions;
@@ -1496,7 +1498,8 @@ mod tests {
             shared_home: None,
         };
         let plain = ProbeOptions::default();
-        let reload = ProbeOptions::default().with_refresh_models(true);
+        // Each `refresh()` is one refresh request, as one `refresh_providers` command.
+        let refresh = || ProbeOptions::default().with_refresh_models(true);
         let first = engine
             .probe_instance_with(&target("a"), &plain)
             .await
@@ -1514,13 +1517,15 @@ mod tests {
         );
         assert_eq!(cached.message, first.message);
         let refreshed = engine
-            .probe_instance_with(&target("a"), &reload)
+            .probe_instance_with(&target("a"), &refresh())
             .await
             .unwrap();
         assert_eq!(index.fetches.load(SeqCst), 2, "a refresh reloads the index");
         assert_ne!(refreshed.message, first.message, "{refreshed:?}");
-        // Two instances probed by one refresh share one reload.
+        // Instances probed by one refresh share one reload: two at once, and one that starts
+        // after that reload ended (the order the flake hit by chance).
         *lock(&index.body) = agent("1.0.0");
+        let reload = refresh();
         let (ta, tb) = (target("a"), target("b"));
         let (a, b) = tokio::join!(
             engine.probe_instance_with(&ta, &reload),
@@ -1529,5 +1534,27 @@ mod tests {
         assert_eq!(index.fetches.load(SeqCst), 3);
         assert_eq!(a.unwrap().message, first.message);
         assert_eq!(b.unwrap().message, first.message);
+        let c = engine
+            .probe_instance_with(&target("c"), &reload.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            index.fetches.load(SeqCst),
+            3,
+            "a probe of the same refresh after its reload ended shares it"
+        );
+        assert_eq!(c.message, first.message);
+        // A later refresh reloads again.
+        *lock(&index.body) = serde_json::json!({"version": "1.0.0", "agents": []}).to_string();
+        let later = engine
+            .probe_instance_with(&target("a"), &refresh())
+            .await
+            .unwrap();
+        assert_eq!(
+            index.fetches.load(SeqCst),
+            4,
+            "a later refresh reloads the index"
+        );
+        assert_eq!(later.message, refreshed.message);
     }
 }

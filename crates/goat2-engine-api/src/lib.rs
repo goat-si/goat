@@ -623,13 +623,35 @@ pub struct ProbeOptions {
     /// already finished. Drivers without a catalog ignore it. The host's refresh answer bound
     /// still applies: a catalog check slower than it reports later, as any probe result does.
     pub refresh_models: bool,
+    /// Which refresh request these options belong to ([ProbeOptions::refresh]): set by
+    /// [ProbeOptions::with_refresh_models] and kept by clones, so the probes of one refresh
+    /// (the host clones one value into each) carry the same one and a later refresh another.
+    refresh: u64,
 }
 
 impl ProbeOptions {
-    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`.
+    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`; `true` starts
+    /// a new refresh request ([ProbeOptions::refresh]).
     pub fn with_refresh_models(mut self, refresh_models: bool) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.refresh_models = refresh_models;
+        self.refresh = if refresh_models {
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        } else {
+            0
+        };
         self
+    }
+
+    /// The refresh request a [ProbeOptions::refresh_models] probe belongs to: equal for the
+    /// probes of one refresh, different for a later one (a driver reloading a cache shared by
+    /// several instances reloads it once per request). `None` without `refresh_models`, or
+    /// when it was set on the field directly: such a probe is a request of its own.
+    /// The value identifies one refresh within this host process only: it comes from a
+    /// process-wide counter that starts again at every host start, so a driver must never
+    /// persist it or compare it across restarts.
+    pub fn refresh(&self) -> Option<u64> {
+        (self.refresh_models && self.refresh != 0).then_some(self.refresh)
     }
 }
 
