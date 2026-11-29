@@ -31,7 +31,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onPin: (threadId: string, orderKey: string) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
-  readonly onMarkRead: (threadIds: ReadonlyArray<string>) => void;
+  /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
+  readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
 }>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar

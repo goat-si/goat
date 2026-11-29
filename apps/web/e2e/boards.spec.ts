@@ -273,6 +273,37 @@ test("a child that needs you lifts its launcher into Priority with the blue summ
   await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]')).toHaveCount(0);
 });
 
+test("an open child of a finished thread stays listed with its launcher when the Threads fold is closed", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { parent: { threadId: "t-copy", byItemId: "it-launch" } });
+  const toggle = page.getByTestId("sidebar-settled-shelf-toggle");
+  await toggle.click();
+  const group = page.locator('[data-launch-group="goat2-local:t-copy"]');
+  await group.getByRole("button", { name: /Launched threads/ }).click();
+  await page.locator('[data-sidebar-row="goat2-local:t-child"]').click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  // The fold is closed, yet the open child's launcher stays listed with its group open (v1 routeKey rule, launch path).
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]')).toBeVisible();
+});
+
+test("Clear read takes an unread finished thread out of Priority and marks it read", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]');
+  const inPriority = async () => {
+    const order = await page.locator('[data-testid=sidebar-priority-header], [data-sidebar-row="goat2-local:t-done"], [data-testid=sidebar-settled-header]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
+    const at = order.indexOf("goat2-local:t-done");
+    return at > order.indexOf("sidebar-priority-header") && at < order.indexOf("sidebar-settled-header");
+  };
+  await expect(row).toBeVisible();
+  expect(await inPriority()).toBe(true);
+  await page.getByRole("button", { name: "Clear read threads" }).click();
+  await expect(row).toHaveCount(0);
+  await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId))).toContain("t-done");
+});
+
 test("the Threads fold is collapsed by default and keeps its open state", async ({ page }) => {
   await open(page, "1NEM-1");
   const toggle = page.getByTestId("sidebar-settled-shelf-toggle");

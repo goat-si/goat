@@ -11,7 +11,7 @@
 // (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
 // drag or multi-select yet; the row's context menu holds only Pin / Unpin (v1 buildThreadActionMenuItems "Pin" /
 // "Unpin"); launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
@@ -20,15 +20,23 @@ import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environmen
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
   foldLaunchedThreads,
+  foldedUnseenUnder,
+  launchAncestorKeys,
+  launchRootKey,
   liftedChildAttention,
   liftedPriorityRank,
   shownLaunchChildren,
 } from "@goat/client-runtime/state/launch-fold";
 import {
   holdThreadPriorityRank,
+  markPriorityRead,
   resolveThreadListSection,
   resolveThreadPriorityRank,
+  selectPriorityClear,
+  selectPriorityMarkReadTargets,
+  withFoldedUnseen,
   type ThreadPriorityRank,
+  type ThreadPriorityReadPlan,
 } from "@goat/client-runtime/state/thread-list-priority";
 import { SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
@@ -57,7 +65,8 @@ export interface ThreadSidebarListProps {
   readonly onPin: (threadId: string, orderKey: string) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
-  readonly onMarkRead: (threadIds: ReadonlyArray<string>) => void;
+  /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
+  readonly onMarkRead: (threadId: string) => Promise<boolean>;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
 }
@@ -112,10 +121,32 @@ function projectOf(card: Goat2SidebarCard): EnvironmentProject {
   return project;
 }
 
-/** A pin order key after every pinned thread's (v1 orders pins by key; GOAT 2 keys are plain sortable strings). */
-function nextPinKey(pinned: ReadonlyArray<EnvironmentThreadShell>): string {
-  const last = pinned.map((t) => t.pinOrderKey ?? "").sort().at(-1) ?? "";
-  return last === "" ? "a0" : last + "0";
+/** Pin order: keys compare by code unit (as the host stores them), then pin time. */
+export function comparePinOrder(
+  a: Pick<EnvironmentThreadShell, "pinOrderKey" | "pinnedAt">,
+  b: Pick<EnvironmentThreadShell, "pinOrderKey" | "pinnedAt">,
+): number {
+  const ka = a.pinOrderKey ?? "";
+  const kb = b.pinOrderKey ?? "";
+  if (ka !== kb) return ka < kb ? -1 : 1;
+  const ta = a.pinnedAt ?? "";
+  const tb = b.pinnedAt ?? "";
+  return ta < tb ? -1 : ta > tb ? 1 : 0;
+}
+
+const PIN_KEY = /^p[0-9a-z]{10}$/;
+/**
+ * A pin order key after every existing one, bounded (the host takes keys up to 128 characters): "p" + a 10-digit base-36
+ * counter; a key written by another client that sorts later is extended by one character.
+ */
+export function pinKeyAfter(keys: ReadonlyArray<string | null>): string {
+  const max = keys.reduce<string>((m, k) => (k !== null && k > m ? k : m), "");
+  if (PIN_KEY.test(max)) {
+    const next = (parseInt(max.slice(1), 36) + 1).toString(36);
+    if (next.length <= 10) return "p" + next.padStart(10, "0");
+  }
+  if (max < "p0000000001") return "p0000000001";
+  return max.length < 128 ? max + "1" : max;
 }
 
 const noop = () => {};
@@ -137,9 +168,16 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   const fold = foldLaunchedThreads({ visible: shells, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
 
-  // Reading a Priority row keeps it there while the list stays mounted; Clear read releases (v1 holds).
+  // The open thread's launch path: its root keeps a place in the list and every group on the way stays open.
+  const activeAncestors = activeKey ? launchAncestorKeys(fold, activeKey) : [];
+  const activeRootKey = launchRootKey(fold, activeKey);
+  // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
+  // release rows (v1 markPriorityRead); a released row that ranks again can be held again.
   const holds = useRef(new Map<string, EnvironmentThreadShell["settledOverride"]>());
-  const [released, setReleased] = useState(false);
+  const releasedKeys = useRef(new Set<string>());
+  // Rows whose read is in flight stay released even while the host still ranks them unread.
+  const readingKeys = useRef(new Set<string>());
+  const [, setReleaseVersion] = useState(0);
   const rankOf = new Map<string, ThreadPriorityRank>();
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
@@ -147,7 +185,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   for (const thread of fold.roots) {
     const key = keyOf(thread);
     const lifted = liftedPriorityRank(ownRank(thread), fold.liftByKey.get(key));
-    const rank = holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released });
+    if (lifted !== null && !readingKeys.current.has(key)) releasedKeys.current.delete(key);
+    const rank = holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released: releasedKeys.current.has(key) });
     const isPinned = thread.pinnedAt != null;
     const section = resolveThreadListSection({ snoozed: false, settled: !isPinned && rank === null, pinned: isPinned, priority: rank !== null });
     if (rank !== null) rankOf.set(key, rank);
@@ -156,7 +195,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     else threads.push(thread);
   }
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
-  pinned.sort((a, b) => (a.pinOrderKey ?? "").localeCompare(b.pinOrderKey ?? "") || (a.pinnedAt ?? "").localeCompare(b.pinnedAt ?? ""));
+  pinned.sort(comparePinOrder);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -168,7 +207,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     isListed: () => true,
     unloadedCount: () => 0,
     visibleCount: tailCount,
-    routeKey: activeKey,
+    routeKey: activeRootKey,
     expanded: props.foldOpen,
   });
   const hiddenCount = props.foldOpen ? Math.max(0, shelf.listed.length - shelf.visible.length) : 0;
@@ -177,7 +216,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const [fullGroups, setFullGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
-  const routeKeys = new Set(activeKey ? [activeKey] : []);
+  const routeKeys = new Set(activeKey ? [activeKey, ...activeAncestors] : []);
   const toggle = (set: (f: (s: ReadonlySet<string>) => ReadonlySet<string>) => void, key: string) =>
     set((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
 
@@ -186,7 +225,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     const key = keyOf(thread);
     const card = cardByKey.get(key)!;
     const children = fold.childrenByParentKey.get(key);
-    const expanded = expandedGroups.has(key) || (activeKey !== null && (children ?? []).some((c) => keyOf(c) === activeKey));
+    const expanded = expandedGroups.has(key) || activeAncestors.includes(key);
     return (
       <SortableThreadRow
         key={key}
@@ -267,7 +306,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 
   const itemsKey = [...pinned, ...priorityRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
-  const attachList = (node: HTMLUListElement | null) => {
+  // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
+  const attachList = useCallback((node: HTMLUListElement | null) => {
     if (!node) return;
     const created = createSidebarListMotion(node);
     motion.current = created;
@@ -276,12 +316,51 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       created.dispose();
       if (motion.current === created) motion.current = null;
     };
-  };
+  }, []);
   useLayoutEffect(() => {
     motion.current?.update(true);
   }, [itemsKey]);
 
-  const unreadPriority = priorityRows.filter((thread) => rankOf.get(keyOf(thread)) === 2 && cardByKey.get(keyOf(thread))?.unread);
+  // v1 Priority read actions: the rows' own unread completions plus unread work folded under them.
+  const withFolded = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) =>
+    withFoldedUnseen(plan, {
+      rows: priorityRows,
+      unseenUnder: (key) => foldedUnseenUnder(fold, key),
+      canOperate: () => true,
+      liftedOnly: (row) => ownRank(row) === null,
+    });
+  const markReadPlan = withFolded({
+    markRead: selectPriorityMarkReadTargets({ threads: priorityRows, localLastVisitedAtByKey: {}, canOperate: () => true }),
+    releaseKeys: [],
+  });
+  const clearPlan = withFolded(
+    selectPriorityClear({
+      threads: priorityRows,
+      localLastVisitedAtByKey: {},
+      wokeAtByKey: new Map(),
+      attentionByOwnerKey: new Map(priorityRows.filter((row) => liftedChildAttention(fold.liftByKey.get(keyOf(row)))).map((row) => [keyOf(row), true])),
+      canOperate: () => true,
+    }),
+  );
+  const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
+    for (const thread of plan.markRead) readingKeys.current.add(keyOf(thread));
+    void markPriorityRead({
+      plan,
+      release: (keys) => {
+        for (const key of keys) releasedKeys.current.add(key);
+        setReleaseVersion((v) => v + 1);
+      },
+      restore: (key) => {
+        releasedKeys.current.delete(key);
+        setReleaseVersion((v) => v + 1);
+      },
+      visit: async (thread) => {
+        const ok = await props.onMarkRead(thread.id as string);
+        readingKeys.current.delete(keyOf(thread));
+        return ok ? "visited" : "failed";
+      },
+    });
+  };
   const menuThread = menu ? shells.find((t) => keyOf(t) === menu.key) : undefined;
   return (
     <DndContext>
@@ -297,10 +376,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
             <SidebarPriorityHeader
               key="priority-header"
               count={priorityRows.length}
-              canMarkAllRead={unreadPriority.length > 0}
-              onMarkAllRead={() => props.onMarkRead(unreadPriority.map((t) => t.id as string))}
-              canClearRead={released === false && holds.current.size > 0}
-              onClearRead={() => setReleased(true)}
+              canMarkAllRead={markReadPlan.markRead.length > 0}
+              onMarkAllRead={() => runRead(markReadPlan)}
+              canClearRead={clearPlan.releaseKeys.length > 0}
+              onClearRead={() => runRead(clearPlan)}
             />
           ) : null}
           {priorityRows.map((thread) => renderRow(thread, "priority"))}
@@ -338,7 +417,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
           onPick={() => {
             setMenu(null);
             if (menuThread.pinnedAt != null) props.onUnpin(menuThread.id as string);
-            else props.onPin(menuThread.id as string, nextPinKey(pinned));
+            else props.onPin(menuThread.id as string, pinKeyAfter(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
           }}
         />
       ) : null}
