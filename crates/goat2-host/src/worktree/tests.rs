@@ -3076,3 +3076,281 @@ mod review_round_19 {
         }
     }
 }
+
+mod parallel_worktrees {
+    //! PRD part5/parallel-worktrees §1-3 and part5/mcp §6 (owner decisions 2026-11-29).
+    use super::*;
+    use crate::worktree::attach::check_worktree_path;
+    use crate::worktree::create::test_hooks::DISK_SPACE;
+    use crate::worktree::include::{MAX_PATTERNS, clone_new, read_patterns};
+    use crate::worktree::space::{DiskSpace, SpaceLevel, level};
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn space_levels_follow_v1_both_limits() {
+        let tb = Some(1000 * GIB);
+        assert!(matches!(
+            level(DiskSpace {
+                available: 10 * GIB,
+                total: tb
+            }),
+            SpaceLevel::Critical(_)
+        ));
+        assert!(matches!(
+            level(DiskSpace {
+                available: 40 * GIB,
+                total: tb
+            }),
+            SpaceLevel::Low(_)
+        ));
+        assert_eq!(
+            level(DiskSpace {
+                available: 60 * GIB,
+                total: tb
+            }),
+            SpaceLevel::Ok
+        );
+        // a small disk is judged by its percentages: 10 GiB of 64 GiB (16%) is fine
+        assert_eq!(
+            level(DiskSpace {
+                available: 10 * GIB,
+                total: Some(64 * GIB)
+            }),
+            SpaceLevel::Ok
+        );
+        let SpaceLevel::Critical(d) = level(DiskSpace {
+            available: 10 * GIB,
+            total: tb,
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(d, "disk 10 GiB free (1%), under 15 GiB and 5%");
+    }
+
+    #[tokio::test]
+    async fn a_new_worktree_is_refused_below_the_floor_and_warned_when_low() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (log, sink) = collect();
+        DISK_SPACE.lock().unwrap().insert(
+            "space/full".into(),
+            DiskSpace {
+                available: 9 * GIB,
+                total: Some(1000 * GIB),
+            },
+        );
+        let err = create_worktree(&git, &input(&root, dir.path(), "space/full"), &sink)
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::DiskSpace);
+        assert!(err.detail.contains("under 15 GiB and 5%"), "{}", err.detail);
+        let records = list_worktrees(&git, "t", &root).await.unwrap();
+        assert_eq!(records.len(), 1, "nothing was created");
+
+        DISK_SPACE.lock().unwrap().insert(
+            "space/low".into(),
+            DiskSpace {
+                available: 40 * GIB,
+                total: Some(1000 * GIB),
+            },
+        );
+        let low = create_worktree(&git, &input(&root, dir.path(), "space/low"), &sink)
+            .await
+            .unwrap();
+        assert!(low.disk_warning.is_some());
+        assert!(
+            log.lock()
+                .unwrap()
+                .lines()
+                .iter()
+                .any(|l| l.starts_with("Disk space is low"))
+        );
+        release_worktree(&git, &root, &low).await;
+
+        // continuing an existing checkout is never refused
+        DISK_SPACE.lock().unwrap().insert(
+            "space/low".into(),
+            DiskSpace {
+                available: GIB,
+                total: Some(1000 * GIB),
+            },
+        );
+        let mut again = input(&root, dir.path(), "space/low");
+        again.reuse_existing_branch = true;
+        let reused = create_worktree(&git, &again, &sink).await.unwrap();
+        assert_eq!(
+            reused.existing,
+            Some(crate::worktree::create::ExistingBranch::Reused)
+        );
+    }
+
+    #[tokio::test]
+    async fn worktreeinclude_copies_ignored_files_only_within_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        std::fs::write(
+            root.join(".gitignore"),
+            ".env.local\nsecret/\nnode_modules/\nbig.bin\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".worktreeinclude"),
+            "# local config\n.env.local\nsecret/\nnode_modules/\nbig.bin\nnotes.txt\n",
+        )
+        .unwrap();
+        sh(&root, &["add", ".gitignore", ".worktreeinclude"]);
+        sh(&root, &["commit", "-q", "-m", "include"]);
+        std::fs::write(root.join(".env.local"), "TOKEN=1").unwrap();
+        std::fs::create_dir_all(root.join("secret")).unwrap();
+        std::fs::write(root.join("secret/key.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
+        std::fs::write(root.join("big.bin"), vec![0u8; 11 * 1024 * 1024]).unwrap();
+        std::fs::write(root.join("notes.txt"), "not ignored").unwrap();
+        let git = Git::default();
+        let (log, sink) = collect();
+        let c = create_worktree(&git, &input(&root, dir.path(), "inc/one"), &sink)
+            .await
+            .unwrap();
+        let report = c.include.clone().unwrap();
+        let mut copied = report.copied.clone();
+        copied.sort();
+        assert_eq!(copied, [".env.local", "secret/key.json"]);
+        assert_eq!(
+            std::fs::read_to_string(c.path.join(".env.local")).unwrap(),
+            "TOKEN=1"
+        );
+        assert!(!c.path.join("node_modules").exists());
+        assert!(!c.path.join("big.bin").exists());
+        assert!(!c.path.join("notes.txt").exists());
+        let why = |p: &str| {
+            report
+                .skipped
+                .iter()
+                .find(|(w, _)| w == p)
+                .map(|(_, y)| y.clone())
+        };
+        assert!(
+            why("node_modules/pkg/index.js")
+                .unwrap()
+                .contains("build output")
+        );
+        assert!(why("big.bin").unwrap().contains("10 MB"));
+        assert!(why("notes.txt").unwrap().contains("not ignored"));
+        assert!(
+            log.lock()
+                .unwrap()
+                .lines()
+                .iter()
+                .any(|l| l == "Copied 2 files listed in .worktreeinclude.")
+        );
+        // never overwrites
+        let existing = dir.path().join("existing");
+        std::fs::write(&existing, "keep").unwrap();
+        assert!(clone_new(&root.join(".env.local"), &existing).is_err());
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "keep");
+        // at most 256 patterns
+        let many = dir.path().join("many");
+        std::fs::create_dir(&many).unwrap();
+        let lines: String = (0..300).map(|i| format!("f{i}\n")).collect();
+        std::fs::write(many.join(".worktreeinclude"), lines).unwrap();
+        let (patterns, extra) = read_patterns(&many).unwrap();
+        assert_eq!((patterns.len(), extra), (MAX_PATTERNS, 300 - MAX_PATTERNS));
+    }
+
+    #[tokio::test]
+    async fn scratch_folder_and_unindexed_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let c = create_worktree(&git, &input(&root, dir.path(), "scratch/one"), &sink)
+            .await
+            .unwrap();
+        let scratch = c.scratch.clone().unwrap();
+        assert!(scratch.is_dir());
+        assert!(scratch.starts_with(dir.path().join("scratch")));
+        assert!(dir.path().join("worktrees/.metadata_never_index").exists());
+        assert!(dir.path().join("scratch/.metadata_never_index").exists());
+        let other = create_worktree(&git, &input(&root, dir.path(), "scratch/two"), &sink)
+            .await
+            .unwrap();
+        assert_ne!(other.scratch, c.scratch);
+    }
+
+    #[tokio::test]
+    async fn explicit_paths_are_allowed_and_flagged_outside_the_managed_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut by_hand = input(&root, dir.path(), "hand/one");
+        by_hand.path = Some(dir.path().join("elsewhere/wt"));
+        let c = create_worktree(&git, &by_hand, &sink).await.unwrap();
+        assert!(c.outside_managed_root);
+        assert!(
+            c.note.as_deref().unwrap().contains("set by hand"),
+            "{:?}",
+            c.note
+        );
+        let mut managed = input(&root, dir.path(), "hand/two");
+        managed.path = Some(dir.path().join("worktrees/project/hand-two"));
+        let m = create_worktree(&git, &managed, &sink).await.unwrap();
+        assert!(!m.outside_managed_root && m.note.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_of_another_repository_is_answered_with_that_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let other = repo(dir.path(), "other");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let theirs = create_worktree(&git, &input(&other, dir.path(), "theirs/x"), &sink)
+            .await
+            .unwrap();
+        let roots = vec![dir.path().join("worktrees")];
+        let check = check_worktree_path(&git, &root, &theirs.path, &roots)
+            .await
+            .unwrap();
+        assert!(!check.same_repository);
+        assert_eq!(
+            std::fs::canonicalize(&check.repository).unwrap(),
+            std::fs::canonicalize(&other).unwrap()
+        );
+        assert!(
+            check
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("Attach it to that project"),
+            "{:?}",
+            check.note
+        );
+        let ours = create_worktree(&git, &input(&root, dir.path(), "ours/x"), &sink)
+            .await
+            .unwrap();
+        let check = check_worktree_path(&git, &root, &ours.path, &roots)
+            .await
+            .unwrap();
+        assert!(check.same_repository && !check.outside_managed_root && check.note.is_none());
+        assert_eq!(check.branch.as_deref(), Some("ours/x"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn paths_compare_after_realpath_and_case_folding() {
+        use crate::worktree::directory::same_real_path;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("CaseDir");
+        std::fs::create_dir(&real).unwrap();
+        assert!(same_real_path(&real, &dir.path().join("casedir")));
+        assert!(same_real_path(
+            &real,
+            &std::fs::canonicalize(&real).unwrap()
+        ));
+        assert!(!same_real_path(&real, &dir.path().join("other")));
+    }
+}

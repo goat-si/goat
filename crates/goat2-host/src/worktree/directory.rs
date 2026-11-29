@@ -279,3 +279,79 @@ pub fn is_managed_worktree_location(root: &Path, candidate: &Path) -> bool {
     let parts: Vec<_> = relative.components().collect();
     parts.len() == 2 && parts.iter().all(|c| matches!(c, Component::Normal(_)))
 }
+
+/// Real paths compared the way APFS (and NTFS) does: after symlinks, without case
+/// (owner 2026-11-29, PRD part5/mcp §6). Linux compares case-sensitively.
+pub fn same_real_path(a: &Path, b: &Path) -> bool {
+    let fold = |p: &Path| {
+        let s = real_location(p).to_string_lossy().into_owned();
+        if cfg!(target_os = "linux") {
+            s
+        } else {
+            s.to_lowercase()
+        }
+    };
+    fold(a) == fold(b)
+}
+
+/// The scratch folders' root, beside the managed worktrees: `<data dir>/scratch`.
+pub fn scratch_root(default_dir: &Path) -> PathBuf {
+    default_dir.parent().unwrap_or(default_dir).join("scratch")
+}
+
+/// A worktree's own scratch folder (`GOAT_SCRATCH`, PRD part5/parallel-worktrees §5): named by the
+/// worktree folder and a hash of its real path, so two worktrees never share one.
+pub fn scratch_dir(scratch_root: &Path, worktree: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let real = real_location(worktree);
+    let digest = Sha256::digest(real.to_string_lossy().as_bytes());
+    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let name = worktree
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "worktree".into());
+    scratch_root.join(format!("{name}-{hex}"))
+}
+
+/// Marks a folder GOAT fills with build output so Spotlight does not index it and Time Machine
+/// does not back it up (PRD part5/parallel-worktrees §2, as Codex CLI `paths.rs:17-23`). Creates
+/// the folder and the `.metadata_never_index` marker; the Time Machine exclusion is set once, when
+/// the marker is new. Nothing is ever deleted. Best effort: a failure is logged.
+pub async fn ensure_unindexed(dir: &Path) {
+    let marker = dir.join(".metadata_never_index");
+    if marker.exists() {
+        return;
+    }
+    match std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&marker, b"")) {
+        Err(e) => {
+            tracing::warn!(dir = %dir.display(), error = %e, "could not mark folder for Spotlight")
+        }
+        Ok(()) => exclude_from_time_machine(dir),
+    }
+}
+
+/// `tmutil addexclusion`, in the background: tmutil can take seconds and a worktree never waits
+/// for it.
+#[cfg(all(target_os = "macos", not(test)))]
+fn exclude_from_time_machine(dir: &Path) {
+    let dir = dir.to_path_buf();
+    tokio::spawn(async move {
+        let run = tokio::process::Command::new("tmutil")
+            .arg("addexclusion")
+            .arg(&dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(30), run).await,
+            Ok(Ok(s)) if s.success()
+        ) {
+            tracing::warn!(dir = %dir.display(), "tmutil addexclusion failed");
+        }
+    });
+}
+
+/// Unit tests and other systems leave Time Machine alone.
+#[cfg(not(all(target_os = "macos", not(test))))]
+fn exclude_from_time_machine(_dir: &Path) {}
