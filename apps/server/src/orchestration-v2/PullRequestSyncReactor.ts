@@ -14,6 +14,7 @@ import {
   type ThreadPullRequestStack,
 } from "@goat/contracts";
 import { makeDrainableWorker } from "@goat/shared/DrainableWorker";
+import * as NodeSqliteClient from "@goat/shared/nodeSqliteClient";
 import {
   threadPullRequestKeyOf,
   normalizeThreadPullRequestKey,
@@ -44,6 +45,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import { runResumableReactor } from "../backgroundSupervision.ts";
 import { makeKeyedCursorReactor } from "./keyedCursorReactor.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { forEachPullRequestProjectionPage } from "./pullRequestProjectionPages.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   isFinalPullRequestSnapshot,
@@ -443,21 +445,22 @@ export const make = Effect.gen(function* () {
       Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
 
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
-    const threads = yield* projections.getThreadsWithPullRequests();
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
 
     const groups = new Map<string, Array<LinkEntry>>();
-    for (const thread of threads) {
-      for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
-        // Reads depend on the project's checkout and credentials, including their failures.
-        const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
-        const entries = groups.get(key) ?? [];
-        entries.push({ thread, link });
-        groups.set(key, entries);
+    yield* forEachPullRequestProjectionPage(projections, (threads) => {
+      for (const thread of threads) {
+        for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+          // Reads depend on the project's checkout and credentials, including their failures.
+          const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
+          const entries = groups.get(key) ?? [];
+          entries.push({ thread, link });
+          groups.set(key, entries);
+        }
       }
-    }
+    });
 
     // A host-level refresh reaches every project, each retaining its own pending retry.
     for (const [key, entries] of groups) {
@@ -744,7 +747,8 @@ export const make = Effect.gen(function* () {
   const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>
     Effect.suspend(() => {
       if (scope === "requested") requestedSweepQueued = false;
-      return pullRequests.withSharedProjectReads(sweep(scope));
+      const run = pullRequests.withSharedProjectReads(sweep(scope));
+      return scope === "all" ? NodeSqliteClient.backgroundReads(run) : run;
     }).pipe(
       Effect.provideService(VcsProcess.Background, true),
       Effect.catchCause(logSkipped("pull request sync sweep failed", {})),
@@ -945,6 +949,7 @@ export const make = Effect.gen(function* () {
         yield* worker.enqueue("all");
         yield* worker.drain;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      { settleDelay: true },
     );
   });
 

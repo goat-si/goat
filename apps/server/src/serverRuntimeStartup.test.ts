@@ -17,7 +17,125 @@ import * as Option from "effect/Option";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as DesktopStopIntentReader from "./desktopStopIntent.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as ServerActivation from "./serverActivation.ts";
 import { bootstrapScenario } from "./serverRuntimeStartup.testkit.ts";
+
+it.effect("publishes ready and accepts commands before activation begins", () =>
+  Effect.gen(function* () {
+    const log: string[] = [];
+    const activated = yield* Deferred.make<void>();
+    yield* bootstrapScenario(
+      "disabled-codex",
+      Effect.void,
+      {
+        log,
+        settings: yield* Deferred.make<void>(),
+        auxiliary: yield* Deferred.make<void>(),
+        activate: Effect.sync(() => log.push("activate")).pipe(
+          Effect.andThen(Deferred.succeed(activated, undefined)),
+          Effect.asVoid,
+        ),
+      },
+      Option.none(),
+      Effect.succeedNone,
+      Deferred.await(activated),
+    );
+    assert.deepStrictEqual(log, [
+      "listening",
+      "aux-parked",
+      "legacy-import",
+      "recovery",
+      "ready",
+      "activate",
+    ]);
+  }),
+);
+
+it.effect("parked background work starts ten seconds after activation", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const activation = yield* Deferred.make<void>();
+      const started = yield* Deferred.make<void>();
+      yield* ServerActivation.forkParked(Deferred.succeed(started, undefined).pipe(Effect.asVoid), {
+        settleDelay: true,
+      }).pipe(Effect.provideService(ServerActivation.ServerActivation, Deferred.await(activation)));
+      yield* Deferred.succeed(activation, undefined);
+      yield* TestClock.adjust("9 seconds");
+      assert.isFalse(yield* Deferred.isDone(started));
+      yield* TestClock.adjust("1 second");
+      assert.isTrue(yield* Deferred.isDone(started));
+    }),
+  ),
+);
+
+it.effect("live listeners start on activation without the sweep delay", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const activation = yield* Deferred.make<void>();
+      const announced = yield* Deferred.make<void>();
+      yield* ServerActivation.forkParked(
+        Deferred.succeed(announced, undefined).pipe(Effect.asVoid),
+      ).pipe(Effect.provideService(ServerActivation.ServerActivation, Deferred.await(activation)));
+      yield* Deferred.succeed(activation, undefined);
+      yield* TestClock.adjust(0);
+      assert.isTrue(yield* Deferred.isDone(announced));
+    }),
+  ),
+);
+
+it.effect("activation defects are logged without revoking readiness", () =>
+  Effect.gen(function* () {
+    const messages: unknown[] = [];
+    const logger = Logger.make(({ message }) => messages.push(message));
+    const started = yield* Deferred.make<void>();
+    yield* bootstrapScenario(
+      "disabled-codex",
+      Effect.void,
+      {
+        log: [],
+        settings: yield* Deferred.make<void>(),
+        auxiliary: yield* Deferred.make<void>(),
+        activate: Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.die("activation defect")),
+        ),
+      },
+      Option.none(),
+      Effect.succeedNone,
+      Deferred.await(started).pipe(Effect.andThen(TestClock.adjust(0))),
+    ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+    assert.isTrue(
+      messages.some(
+        (message) => Array.isArray(message) && message[0] === "server activation failed",
+      ),
+    );
+  }),
+);
+
+it.effect("a stalled activation does not delay readiness", () =>
+  Effect.gen(function* () {
+    yield* bootstrapScenario("disabled-codex", Effect.void, {
+      log: [],
+      settings: yield* Deferred.make<void>(),
+      auxiliary: yield* Deferred.make<void>(),
+      activate: Effect.never,
+    });
+  }),
+);
+
+it.effect("starts the effect worker before background activation", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const workerFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+      yield* ServerRuntimeStartup.startEffectWorkerWithRelay({
+        runWorker: Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        startRelay: Effect.void,
+        workerFiberRef,
+      }).pipe(Effect.provideService(ServerActivation.ServerActivation, Effect.never));
+      yield* Deferred.await(started);
+    }),
+  ),
+);
 
 it.effect("waits for the HTTP listener and routes before legacy import and recovery", () =>
   Effect.gen(function* () {

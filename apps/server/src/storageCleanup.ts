@@ -1120,6 +1120,7 @@ const make = Effect.gen(function* () {
         Effect.repeat(Schedule.spaced("1 hour")),
         Effect.asVoid,
       ),
+      { settleDelay: true },
     );
     yield* forkParked(
       Stream.runForEach(changes, (settings) => {

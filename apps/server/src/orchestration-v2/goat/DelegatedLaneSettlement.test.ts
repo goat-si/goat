@@ -152,13 +152,13 @@ const sweep = Effect.fn("sweep")(function* (
             records(threadId).pipe(Effect.map((value) => value as never)),
           getThread: (threadId) =>
             Effect.succeed(threads.find((thread) => thread.id === threadId)!),
-          getThreadWorktreePaths: (options) =>
+          getThreadIdsSharingWorktree: (worktreePath, options) =>
             Effect.succeed(
               threads.flatMap((thread) =>
-                thread.worktreePath === null ||
+                thread.worktreePath !== worktreePath ||
                 (thread.archivedAt !== null && options?.includeArchived !== true)
                   ? []
-                  : [{ threadId: thread.id, worktreePath: thread.worktreePath }],
+                  : [thread.id],
               ),
             ),
         }),

@@ -727,6 +727,7 @@ describe("deleted thread worktrees", () => {
           ),
         ),
       );
+      yield* TestClock.adjust("10 seconds");
       yield* fixture.service.reports.pipe(
         Stream.filter((report) => report !== null),
         Stream.take(1),
@@ -990,6 +991,7 @@ describe("deleted thread worktrees", () => {
             ),
           ),
         );
+        yield* TestClock.adjust("10 seconds");
         yield* fixture.service.reports.pipe(
           Stream.filter((report) => report !== null),
           Stream.take(1),

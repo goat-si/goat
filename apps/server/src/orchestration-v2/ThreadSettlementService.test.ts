@@ -641,6 +641,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
           ),
         ),
       getThreadWorktreePaths: () => Effect.succeed([]),
+      getThreadIdsSharingWorktree: () => Effect.succeed([]),
       getThread: (threadId) =>
         Effect.gen(function* () {
           if (!(yield* SkipThreadArchiveRestore))

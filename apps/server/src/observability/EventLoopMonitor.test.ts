@@ -10,8 +10,14 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+import * as Option from "effect/Option";
+import * as Context from "effect/Context";
 
 import * as EventLoopMonitor from "./EventLoopMonitor.ts";
+import * as SlowSpanRing from "./slowSpanRing.ts";
+import * as StartupTimingRecord from "./StartupTimingRecord.ts";
+import * as Layer from "effect/Layer";
 
 const ms = (value: number) => value * 1e6;
 
@@ -49,6 +55,98 @@ describe("EventLoopMonitor", () => {
 
 const stallLog = { filePath: "/unused/stalls.ndjson", maxBytes: 262144 };
 const runtimeStall = { ...stalled, delayMaxNs: ms(7_000), activeMs: 7_000 };
+
+it.effect("profiles a runtime stall observed in the first sampling window after readiness", () =>
+  Effect.gen(function* () {
+    const profiles = yield* Queue.unbounded<number>();
+    const monitor = EventLoopMonitor.layerWith(
+      Effect.succeed(Effect.succeed(runtimeStall)),
+      stallLog,
+      () => Effect.void,
+      (at) => Queue.offer(profiles, at).pipe(Effect.asVoid),
+    ).pipe(Layer.provideMerge(StartupTimingRecord.layerWith(() => Effect.void, 0)));
+    yield* Effect.gen(function* () {
+      yield* EventLoopMonitor.EventLoopMonitor;
+      const timing = yield* StartupTimingRecord.StartupTimingRecord;
+      yield* timing.ready;
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(yield* Queue.size(profiles), 1);
+    }).pipe(Effect.provide(monitor));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("stall records contain only the slowest recent completed spans without attributes", () =>
+  Effect.gen(function* () {
+    const ring = SlowSpanRing.make(
+      Tracer.make({ span: (options) => new Tracer.NativeSpan(options) }),
+    );
+    const span = (name: string, start: number, end: number) => {
+      const value = ring.tracer.span({
+        name,
+        parent: Option.none(),
+        annotations: Context.empty(),
+        links: [],
+        startTime: BigInt(start) * 1_000_000n,
+        kind: "internal",
+        root: false,
+        sampled: true,
+      });
+      value.attribute("secret", "private");
+      value.end(BigInt(end) * 1_000_000n, undefined as never);
+    };
+    span("old", -2_000, -1_000);
+    span("fast", 59_900, 60_000);
+    for (let i = 0; i < 20; i++) span(`work-${i}`, 60_000 - 200 - i, 60_000);
+    const lines = yield* Queue.unbounded<string>();
+    yield* Effect.gen(function* () {
+      yield* EventLoopMonitor.EventLoopMonitor;
+      yield* TestClock.adjust("60 seconds");
+      yield* Queue.take(lines);
+      const record = JSON.parse(yield* Queue.take(lines));
+      assert.lengthOf(record.recentSpans, 16);
+      assert.deepEqual(record.recentSpans[0], {
+        name: "work-19",
+        durationMs: 219,
+        endTime: 60_000,
+      });
+      assert.notInclude(JSON.stringify(record.recentSpans), "private");
+      assert.notInclude(JSON.stringify(record.recentSpans), "old");
+    }).pipe(
+      Effect.provide(
+        EventLoopMonitor.layerWith(Effect.succeed(Effect.succeed(runtimeStall)), stallLog, (line) =>
+          Queue.offer(lines, line).pipe(Effect.asVoid),
+        ),
+      ),
+      Effect.provideService(SlowSpanRing.SlowSpanRing, ring),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("profiles runtime stalls at most once per thirty minutes", () =>
+  Effect.gen(function* () {
+    const profiles = yield* Queue.unbounded<number>();
+    yield* Effect.gen(function* () {
+      yield* EventLoopMonitor.EventLoopMonitor;
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(yield* Queue.size(profiles), 0);
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(yield* Queue.take(profiles), 60_000);
+      yield* TestClock.adjust("1770 seconds");
+      assert.equal(yield* Queue.size(profiles), 0);
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(yield* Queue.take(profiles), 1_860_000);
+    }).pipe(
+      Effect.provide(
+        EventLoopMonitor.layerWith(
+          Effect.succeed(Effect.succeed(runtimeStall)),
+          stallLog,
+          () => Effect.void,
+          (at) => Queue.offer(profiles, at).pipe(Effect.asVoid),
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("sampler advances CPU and elapsed baselines after each sample", () =>
   Effect.gen(function* () {
@@ -93,6 +191,7 @@ it.effect("stall records carry main-thread CPU, window length and load", () =>
       yield* Queue.take(lines);
       const record = JSON.parse(yield* Queue.take(lines));
       assert.equal(record.phase, "runtime");
+      assert.deepEqual(record.recentSpans, []);
       assert.equal(record.windowMs, 38_600);
       assert.equal(record.mainThreadCpuMs, 700);
       assert.equal(record.loadAverage, 14.2);

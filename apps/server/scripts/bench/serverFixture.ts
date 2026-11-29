@@ -1,7 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- private child IPC, bootstrap descriptors and process retirement deadlines.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off -- private child IPC, bootstrap descriptors and process retirement deadlines.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeFS from "node:fs";
+import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,19 +12,19 @@ import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
 import type * as NodeStream from "node:stream";
 
-export async function makeFixture(threads: number) {
+export async function makeFixture(threads: number, dbPath?: string) {
   const root = await NodeFSP.realpath(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "goat-responsiveness-")),
   );
   try {
-    return await startFixture(root, threads);
+    return await startFixture(root, threads, dbPath);
   } catch (error) {
     await NodeFSP.rm(root, { recursive: true, force: true });
     throw error;
   }
 }
 
-async function startFixture(root: string, threads: number) {
+async function startFixture(root: string, threads: number, dbPath?: string) {
   for (const directory of [
     "home",
     "tmp",
@@ -34,6 +36,12 @@ async function startFixture(root: string, threads: number) {
   ]) {
     await NodeFSP.mkdir(NodePath.join(root, directory), { recursive: true, mode: 0o700 });
   }
+  if (dbPath)
+    await NodeFSP.copyFile(
+      dbPath,
+      NodePath.join(root, "goat/userdata/statev2.sqlite"),
+      NodeFS.constants.COPYFILE_FICLONE,
+    );
   const workspace = NodePath.join(root, "workspace");
   const env: NodeJS.ProcessEnv = {
     PATH: [NodePath.dirname(process.execPath), "/usr/bin", "/bin"].join(NodePath.delimiter),
@@ -75,7 +83,7 @@ async function startFixture(root: string, threads: number) {
   );
   await NodeFSP.writeFile(
     NodePath.join(root, "fixture.json"),
-    JSON.stringify({ version: 1, root, threads, synthetic: true }),
+    JSON.stringify({ version: 1, root, threads, synthetic: !dbPath }),
     { mode: 0o600 },
   );
   const reservation = NodeNet.createServer();
@@ -88,6 +96,8 @@ async function startFixture(root: string, threads: number) {
     reservation.close((error) => (error ? reject(error) : resolve())),
   );
   const credential = NodeCrypto.randomBytes(32).toString("base64url");
+  const spawnTime = NodePerfHooks.performance.now();
+  const spawnWallTime = Date.now();
   const child = NodeChildProcess.fork(
     NodeURL.fileURLToPath(new URL("../../src/bin.ts", import.meta.url)),
     ["serve", "--bootstrap-fd", "4", "--base-dir", NodePath.join(root, "goat")],
@@ -170,6 +180,8 @@ async function startFixture(root: string, threads: number) {
   return {
     root,
     child,
+    spawnTime,
+    spawnWallTime,
     credential,
     origin: `http://127.0.0.1:${port}`,
     receipt,

@@ -1,4 +1,5 @@
 import { makeProjectionThreadReads } from "./ProjectionThreadReads.ts";
+import { readPullRequestProjectionPage } from "./pullRequestProjectionPages.ts";
 import { providerThreadOwnershipFilter } from "./projectionProviderThreadFilter.ts";
 import { inheritsForkConversation } from "./ProjectionForkConversation.ts";
 import {
@@ -765,6 +766,9 @@ export interface ProjectionStoreV2Shape
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
+    page?: {
+      readonly cursor: { readonly threadId: ThreadId } | null;
+    },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
   /** At most 500 pending local-launcher questions, ordered by request id. */
   readonly getQuestionEscalationCandidates: (input: { readonly limit: number }) => Effect.Effect<
@@ -791,6 +795,10 @@ export interface ProjectionStoreV2Shape
     ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }>,
     ProjectionStoreV2Error
   >;
+  readonly getThreadIdsSharingWorktree: (
+    worktreePath: string,
+    options?: { readonly includeArchived?: boolean },
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   readonly getTurnStartContext: (
     threadId: ThreadId,
     runId: RunId,
@@ -6827,29 +6835,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         .pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
     const getThreadsWithPullRequests: ProjectionStoreV2Shape["getThreadsWithPullRequests"] =
       Effect.fn("ProjectionStore.getThreadsWithPullRequests")(
-        function* (threadId) {
-          const rows = yield* sql<PayloadRow>`
-          SELECT payload_json
-          FROM orchestration_v2_projection_threads
-          WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
-            AND json_extract(payload_json, '$.archivedAt') IS NULL
-            AND json_array_length(payload_json, '$.pullRequests') > 0
-          ORDER BY updated_at ASC, thread_id ASC
-        `;
-          return yield* Effect.forEach(rows, (row) =>
-            decodeThreadPayload(row.payload_json).pipe(
-              Effect.map((thread): ProjectionThreadPullRequests => ({
-                id: thread.id,
-                projectId: thread.projectId,
-                lineage: thread.lineage,
-                settledOverride: thread.settledOverride,
-                settledAt: thread.settledAt,
-                updatedAt: thread.updatedAt,
-                pullRequests: thread.pullRequests ?? [],
-              })),
-            ),
-          );
-        },
+        (threadId, page) => readPullRequestProjectionPage(sql, threadId, page),
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
@@ -6869,6 +6855,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ),
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
+
+    const getThreadIdsSharingWorktree: ProjectionStoreV2Shape["getThreadIdsSharingWorktree"] =
+      Effect.fn("ProjectionStore.getThreadIdsSharingWorktree")(function* (worktreePath, options) {
+        const rows = yield* sql<{ readonly thread_id: string; readonly worktree_path: string }>`
+          SELECT thread_id, json_extract(payload_json, '$.worktreePath') AS worktree_path
+          FROM orchestration_v2_projection_threads
+          WHERE CASE WHEN json_valid(payload_json)
+            THEN lower(rtrim(replace(trim(json_extract(payload_json, '$.worktreePath')), '\\', '/'), '/'))
+            END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))
+            AND deleted_at IS NULL
+            ${options?.includeArchived === true ? sql`` : sql`AND json_extract(payload_json, '$.archivedAt') IS NULL`}
+        `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+        return rows
+          .filter((row) => row.worktree_path === worktreePath)
+          .map((row) => ThreadId.make(row.thread_id));
+      });
 
     const shellThreadStateFromRow =
       /* Runs once per shell row; the enclosing snapshot or thread read owns the span. */
@@ -7509,6 +7511,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),
+      getThreadIdsSharingWorktree: readOnReader(getThreadIdsSharingWorktree),
       getQuestionEscalationCandidates,
       getLaunchedPendingQuestions,
       getThreadProjection: readOnReader(getThreadProjection),
@@ -7948,7 +7951,19 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             ),
           ),
         ),
-      getThreadsWithPullRequests: (threadId) =>
+      getThreadIdsSharingWorktree: (worktreePath, options) =>
+        Ref.get(replayState).pipe(
+          Effect.map((state) =>
+            [...state.projections.values()].flatMap(({ thread }) =>
+              thread.deletedAt === null &&
+              (options?.includeArchived === true || thread.archivedAt === null) &&
+              thread.worktreePath === worktreePath
+                ? [thread.id]
+                : [],
+            ),
+          ),
+        ),
+      getThreadsWithPullRequests: (threadId, page) =>
         Ref.get(replayState).pipe(
           Effect.map((state) =>
             [...state.projections.values()]
@@ -7958,13 +7973,17 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   (threadId === undefined || thread.id === threadId) &&
                   thread.deletedAt === null &&
                   thread.archivedAt === null &&
-                  (thread.pullRequests ?? []).length > 0,
+                  (thread.pullRequests ?? []).length > 0 &&
+                  (page?.cursor == null || thread.id > page.cursor.threadId),
               )
               .toSorted(
                 (left, right) =>
-                  DateTime.toEpochMillis(left.updatedAt) -
-                    DateTime.toEpochMillis(right.updatedAt) || left.id.localeCompare(right.id),
+                  (page === undefined
+                    ? DateTime.toEpochMillis(left.updatedAt) -
+                      DateTime.toEpochMillis(right.updatedAt)
+                    : 0) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
               )
+              .slice(0, page === undefined ? undefined : 200)
               .map((thread): ProjectionThreadPullRequests => ({
                 id: thread.id,
                 projectId: thread.projectId,

@@ -1,3 +1,4 @@
+import * as StartupTimingRecord from "./observability/StartupTimingRecord.ts";
 import { AwaitStatusFetch } from "./vcs/awaitStatusFetch.ts";
 import { DesktopTelemetryReceiver } from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { timedShutdownPhase } from "@goat/shared/timedShutdownPhase";
@@ -62,7 +63,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
-import { forkParked, forkParkedFiber, SignalServerCommandReady } from "./serverActivation.ts";
+import { forkParked, withoutParentSpan, SignalServerCommandReady } from "./serverActivation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
@@ -501,11 +502,7 @@ export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser
   );
 });
 
-const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    // Use span attributes; annotations would follow long-lived forked fibers for the server's lifetime.
-    Effect.withSpan(`server.startup.${phase}`, { attributes: { "startup.phase": phase } }),
-  );
+const runStartupPhase = StartupTimingRecord.runStartupPhase;
 
 interface StartupOptions {
   readonly activate?: Effect.Effect<void>;
@@ -520,7 +517,7 @@ export const startEffectWorkerWithRelay = Effect.fn(
   readonly startRelay: Effect.Effect<void, never, RelayContext>;
   readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
 }) {
-  const workerFiber = yield* forkParkedFiber(input.runWorker);
+  const workerFiber = yield* Effect.forkScoped(withoutParentSpan(input.runWorker));
   yield* Ref.set(input.workerFiberRef, workerFiber);
   yield* input.startRelay.pipe(
     Effect.onExit((exit) => {
@@ -594,6 +591,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
+  const timing = yield* StartupTimingRecord.StartupTimingRecord;
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
@@ -806,7 +804,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     }).pipe(Effect.forever);
     yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
       Effect.andThen(autoPullOnFetchInterval),
-      forkParked,
+      (effect) => forkParked(effect, { settleDelay: true }),
     );
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
@@ -855,6 +853,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           yield* runStartupPhase("browser.open", maybeOpenBrowser(startupBrowserTarget));
         }
       }),
+      { settleDelay: false },
     );
 
     const trialPending = launcher.lastUpdate?.status === "pending";
@@ -888,10 +887,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       }),
     );
 
-    yield* options?.activate ?? Effect.void;
     yield* Effect.logDebug("Accepting commands");
     yield* commandGate.signalCommandReady;
     yield* yield* SignalServerCommandReady;
+    yield* timing.commandReady;
     yield* releaseDeferredRecovery({
       gate: commandGate,
       recovery: providerRuntimeRecovery,
@@ -923,6 +922,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ...(updateOutcome === undefined ? {} : { updateOutcome }),
         },
       }),
+    );
+    yield* timing.ready;
+    yield* timing.activationStart.pipe(
+      Effect.andThen(runStartupPhase("activation", options?.activate ?? Effect.void)),
+      Effect.catchCause((cause) =>
+        Effect.logError("server activation failed", { cause: Cause.pretty(cause) }),
+      ),
+      Effect.forkScoped,
     );
     yield* Ref.set(startupPhase, "complete");
     yield* Effect.logDebug("startup phase: complete");
@@ -961,7 +968,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
   return {
     awaitCommandReady: commandGate.awaitCommandReady,
-    markHttpListening: Deferred.succeed(httpListening, undefined),
+    markHttpListening: timing.listen.pipe(
+      Effect.andThen(Deferred.succeed(httpListening, undefined)),
+      Effect.asVoid,
+    ),
     enqueueCommand: commandGate.enqueueCommand,
   } satisfies ServerRuntimeStartup["Service"];
 });

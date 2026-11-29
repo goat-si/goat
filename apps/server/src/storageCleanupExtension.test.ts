@@ -12,6 +12,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { DAY_MS, at, shell } from "./storageCleanup.testFixtures.ts";
 import { LEGACY_WORKTREE_RULES, cleanupFixture, runCleanupTest } from "./storageCleanup.testkit.ts";
@@ -50,6 +51,7 @@ describe("storage cleanup for extension status", () => {
               ),
             ),
           );
+          yield* TestClock.adjust("10 seconds");
           yield* fixture.service.reports.pipe(
             Stream.filter((report) => report !== null),
             Stream.take(1),

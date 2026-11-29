@@ -1,5 +1,6 @@
 import type { ServerSettingsError, StorageCleanupReport } from "@goat/contracts";
 import { makeDrainableWorker } from "@goat/shared/DrainableWorker";
+import { backgroundReads } from "@goat/shared/readerAdmission";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as AutomationHold from "./automationHold.ts";
@@ -19,7 +20,8 @@ export const makeStorageCleanupWorker = Effect.fn("StorageCleanup.makeWorker")(f
         pendingManual = undefined;
         if (completion === undefined && (yield* automationHold.current) !== null) return;
         const trigger = completion === undefined ? "automatic" : "manual";
-        yield* Effect.suspend(() => sweep(trigger)).pipe(
+        const run = Effect.suspend(() => sweep(trigger));
+        yield* (trigger === "automatic" ? backgroundReads(run) : run).pipe(
           Effect.onExit((exit) =>
             completion !== undefined ? Deferred.done(completion, exit) : Effect.void,
           ),

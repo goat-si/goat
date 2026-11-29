@@ -576,6 +576,44 @@ it.effect.each([
   ["sql", layerSql],
   ["memory", ProjectionStore.layerMemory],
 ] as const)(
+  "%s: pull request pages neither skip nor repeat threads updated between pages",
+  ([, testLayer]) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const expected = yield* Effect.forEach(
+        Array.from({ length: 405 }, (_, index) => index),
+        (index) =>
+          createThread(String(index).padStart(3, "0"), {
+            pullRequests: [pullRequestLink(index + 1)],
+          }),
+      );
+      const first = yield* store.getThreadsWithPullRequests(undefined, { cursor: null });
+      assert.lengthOf(first, 200);
+      yield* createThread("000", { updatedAt: now, pullRequests: [pullRequestLink(1)] });
+      yield* createThread("300", {
+        updatedAt: DateTime.subtract(old, { days: 1 }),
+        pullRequests: [pullRequestLink(301)],
+      });
+      const lastFirst = first.at(-1)!;
+      const second = yield* store.getThreadsWithPullRequests(undefined, {
+        cursor: { threadId: lastFirst.id },
+      });
+      assert.lengthOf(second, 200);
+      const lastSecond = second.at(-1)!;
+      const third = yield* store.getThreadsWithPullRequests(undefined, {
+        cursor: { threadId: lastSecond.id },
+      });
+      assert.deepEqual(
+        [...first, ...second, ...third].map((thread) => thread.id),
+        expected,
+      );
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each([
+  ["sql", layerSql],
+  ["memory", ProjectionStore.layerMemory],
+] as const)(
   "%s: lists only active threads with pull request links, oldest first",
   ([, testLayer]) =>
     Effect.gen(function* () {
