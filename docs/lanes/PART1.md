@@ -91,7 +91,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   cd ~/Developer/goat2
   cleanup() { git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }
   set -o pipefail                        # never pipe a gate into rg/tail without it
-  trap cleanup ERR                       # any failure: drop the local merge BEFORE releasing the lock
+  set -e                                 # stop at the first failing gate (with the trap below)
+  trap 'echo "GATE FAILED: $BASH_COMMAND"; cleanup; exit 1' ERR   # drop the merge, release, and EXIT: never run later gates or the push
   git fetch -q origin goat2
   git reset -q --hard origin/goat2
   git merge --no-ff goat2_<lane> -m "merge goat2_<lane>: <what>"
