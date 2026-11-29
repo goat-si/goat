@@ -39,6 +39,7 @@
 // reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
 // person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, structure/70).
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
+import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
 
 export const AUTOMATION_PORT_VERSION = 1 as const;
 
@@ -184,6 +185,14 @@ export interface AutomationPort {
   /** Back / forward in the tab's own history; refused no_history_entry when there is none (nothing sent). */
   history(requestId: string, ref: AgentTabRef, direction: "back" | "forward"): Promise<AutomationReceipt>;
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
+  /**
+   * The page content the agent may read (Observation.ts rules): versioned, capped, sensitive / cross-origin /
+   * closed-shadow content omitted with reasons, all text masked as one stream. A read: no requestId. Limits may
+   * only lower the defaults.
+   */
+  observe(ref: AgentTabRef, options?: { readonly limits?: Partial<ObservationLimits> }): Promise<Observation | AutomationRefusal>;
+  /** Console, exception and failed-request entries after since (Observation.ts logs rules). A read. */
+  logs(ref: AgentTabRef, since: number): Promise<Logs | AutomationRefusal>;
   /**
    * Redacted pixels: masks, verifies coverage (unverified frames, secure focus, canvas / image / CSS / split text
    * count as unverifiable), captures to memory, verifies again and only then writes the artifact; a refusal
