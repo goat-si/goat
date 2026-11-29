@@ -20,9 +20,10 @@
       "type": "integer"
     },
     "SearchQuery": {
+      "description": "After trimming, Rust enforces 2–200 UTF-16 code units; JSON Schema counts Unicode code points and cannot express that bound exactly.",
       "maxLength": 200,
-      "minLength": 2,
-      "pattern": "\\S[\\s\\S]*\\S",
+      "minLength": 1,
+      "pattern": "\\S",
       "type": "string"
     },
     "SearchStatuses": {

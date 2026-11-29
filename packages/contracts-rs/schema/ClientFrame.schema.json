@@ -653,6 +653,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
       "properties": {
         "subId": {
@@ -1866,6 +1867,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "description": "Thread actions are answered by command_result; their effects arrive as thread.changed.",
       "properties": {
         "clientRequestId": {
@@ -1894,6 +1896,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "type": "string"
@@ -1918,6 +1921,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "type": "string"
@@ -1947,6 +1951,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "type": "string"
@@ -1971,6 +1976,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "type": "string"

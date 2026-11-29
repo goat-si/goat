@@ -109,6 +109,8 @@ pub enum ClientFrame {
         sub_id: String,
     },
     /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
+    #[serde(deserialize_with = "closed_subscribe_projects")]
+    #[schemars(extend("additionalProperties" = false))]
     SubscribeProjects {
         sub_id: String,
     },
@@ -477,6 +479,8 @@ pub enum ClientFrame {
         option_id: Option<String>,
     },
     /// Thread actions are answered by command_result; their effects arrive as thread.changed.
+    #[serde(deserialize_with = "closed_settle_thread")]
+    #[schemars(extend("additionalProperties" = false))]
     SettleThread {
         req_id: String,
         client_request_id: String,
@@ -490,11 +494,15 @@ pub enum ClientFrame {
         #[schemars(with = "RunId")]
         expected_latest_run_id: Option<RunId>,
     },
+    #[serde(deserialize_with = "closed_unsettle_thread")]
+    #[schemars(extend("additionalProperties" = false))]
     UnsettleThread {
         req_id: String,
         client_request_id: String,
         thread_id: ThreadId,
     },
+    #[serde(deserialize_with = "closed_snooze_thread")]
+    #[schemars(extend("additionalProperties" = false))]
     SnoozeThread {
         req_id: String,
         client_request_id: String,
@@ -503,11 +511,15 @@ pub enum ClientFrame {
         #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
         snoozed_until: String,
     },
+    #[serde(deserialize_with = "closed_unsnooze_thread")]
+    #[schemars(extend("additionalProperties" = false))]
     UnsnoozeThread {
         req_id: String,
         client_request_id: String,
         thread_id: ThreadId,
     },
+    #[serde(deserialize_with = "closed_set_auto_settle")]
+    #[schemars(extend("additionalProperties" = false))]
     SetAutoSettle {
         req_id: String,
         client_request_id: String,
@@ -1050,6 +1062,42 @@ pub enum HostFrame {
         signal: Option<i32>,
     },
 }
+
+// Variant-level deserializers keep the public enum shape and leave older frames open.
+// Map every parse failure to the same message so rejected input cannot leak into errors.
+macro_rules! closed_frame {
+    ($fn_name:ident, $output:ty, { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? }, $result:expr) => {
+        fn $fn_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<$output, D::Error> {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Raw { $($(#[$attr])* $field: $ty),+ }
+            let raw = Raw::deserialize(d)
+                .map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+            Ok($result(raw))
+        }
+    };
+}
+
+closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
+    req_id: String, client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+    expected_latest_run_id: Option<RunId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_latest_run_id));
+closed_frame!(closed_unsettle_thread, (String, String, ThreadId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_snooze_thread, (String, String, ThreadId, String), {
+    req_id: String, client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "valid_snooze_timestamp")]
+    snoozed_until: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.snoozed_until));
+closed_frame!(closed_unsnooze_thread, (String, String, ThreadId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_set_auto_settle, (String, String, ThreadId, bool), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, enabled: bool
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.enabled));
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;

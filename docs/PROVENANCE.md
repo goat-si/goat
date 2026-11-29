@@ -976,3 +976,4 @@ Project input model selections adapt v1 `packages/contracts/src/project.ts:194-2
 
 - `ThreadOrganizeInput` in `crates/goat2-contracts/src/mcp_ops.rs`: adapted from v1 `packages/contracts/src/agentSurface/entries/thread.ts:893` @ 916b5ccc1b2, with a closed discriminated input.
 - `WorktreeMcpSetupScriptStatus` and `WorktreeMcpContinuationStatus` in `crates/goat2-contracts/src/mcp_ops.rs`: adapted from v1 `packages/contracts/src/worktreeMcp.ts:35-64` @ 916b5ccc1b2; known tags carry their required payloads, while future result tags preserve their full objects.
+- `OrchestratorMcpThreadSearchInput.query`: v1 `packages/contracts/src/orchestratorMcp.ts:606-608` and `threadSearch.ts:15-24` @ 916b5ccc1b2 trim then check 2–200 UTF-16 units. Rust enforces that rule; JSON Schema counts code points and cannot enforce the same limit exactly.

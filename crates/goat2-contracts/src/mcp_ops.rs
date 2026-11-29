@@ -86,7 +86,8 @@ scalar!(
     |s: String| s
         .trim_matches(crate::serde_util::is_ecmascript_whitespace)
         .to_owned(),
-    schemars::json_schema!({"type":"string","minLength":2,"maxLength":200,"pattern":"\\S[\\s\\S]*\\S"})
+    // JSON Schema counts Unicode code points and cannot express the UTF-16 bounds after trimming.
+    schemars::json_schema!({"type":"string","minLength":1,"maxLength":200,"pattern":"\\S","description":"After trimming, Rust enforces 2–200 UTF-16 code units; JSON Schema counts Unicode code points and cannot express that bound exactly."})
 );
 scalar!(
     SearchSnippet,

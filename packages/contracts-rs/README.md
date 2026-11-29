@@ -25,6 +25,10 @@ pnpm --filter @goat2/contracts-rs typecheck
   so a validator built from the schemas is slightly looser than the TypeScript type. Optional fields backed by
   a defaulted collection (for example `Fold.steeredInputs`) accept only the collection, never `null`. Code
   that builds frames or lines must omit an absent field, not send `null`.
+- Thread-search queries are trimmed and checked by Rust at 2–200 UTF-16 code units, as in v1.
+  JSON Schema counts Unicode code points: its closest bound admits a one-character BMP query and
+  astral text over 200 UTF-16 units. Its raw-length bound can also reject a valid query padded
+  with whitespace. Rust is authoritative and checks the bound after trimming.
 
 ## Format freeze
 
