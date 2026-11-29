@@ -401,3 +401,84 @@ fn an_append_as_first_touch_folds_onto_the_restored_history() {
         assert_eq!(written["card"]["id"], "t", "{case}");
     }
 }
+
+/// Lane E: the history a read hands out is exactly as of the cursor it returns, never newer, so a
+/// resumed reader and a fresh one see the same list for the same cursor.
+#[test]
+fn a_read_hands_out_the_history_as_of_its_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("t", "/w"))
+        .unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                input("i1", "x"),
+                started("r1", &["i1"]),
+                accepted("r1"),
+                agent("r1", "it1", "a1", "completed", "one"),
+            ],
+        )
+        .unwrap();
+    let old = store.read(&t, None).unwrap();
+    let old_cursor = old.cursor.clone().unwrap();
+    assert_eq!(old.native_agents.agents.len(), 1);
+    assert_eq!(
+        old.native_agents.agents[0].status,
+        TurnItemStatus::Completed
+    );
+    // Newer lines: a1 fails, a2 appears, the run ends.
+    store
+        .append(
+            &t,
+            vec![
+                agent("r1", "it2", "a1", "failed", "one"),
+                agent("r1", "it3", "a2", "completed", "two"),
+                finished("r1", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let resumed = store.read(&t, Some(&old_cursor)).unwrap();
+    let fresh = store.read(&t, None).unwrap();
+    let cursor = resumed.cursor.clone().unwrap();
+    assert_eq!(fresh.cursor, Some(cursor.clone()));
+    assert_eq!(resumed.lines.last().unwrap().seq, cursor.seq);
+    assert_eq!(resumed.native_agents, fresh.native_agents);
+    // Exactly the fold of every line up to the returned cursor.
+    let (_, replayed) = replay(dir.path(), "t");
+    assert_eq!(replayed.counters.items, 3);
+    assert_eq!(resumed.native_agents.agents, replayed.native_agents);
+    assert_eq!(resumed.native_agents.from, Some(1));
+    let a2 = resumed
+        .native_agents
+        .agents
+        .iter()
+        .find(|a| a.subagent_id == "a2")
+        .unwrap();
+    assert_eq!(a2.status, TurnItemStatus::Completed);
+    let a1 = resumed
+        .native_agents
+        .agents
+        .iter()
+        .find(|a| a.subagent_id == "a1")
+        .unwrap();
+    assert_eq!(a1.status, TurnItemStatus::Failed);
+    // At the head the resumed read returns no lines and the same history.
+    let at_head = store.read(&t, Some(&cursor)).unwrap();
+    assert!(at_head.lines.is_empty());
+    assert_eq!(at_head.native_agents, fresh.native_agents);
+    let (sub, _rx) = store.subscribe_thread(&t, Some(&old_cursor)).unwrap();
+    assert_eq!(sub.native_agents, fresh.native_agents);
+    let (head, native) = store.native_agents(&t).unwrap().unwrap();
+    assert_eq!(head, cursor.seq);
+    assert_eq!(native, fresh.native_agents);
+    // The old read's list was the history as of its own cursor, not the newer one.
+    assert_ne!(old.native_agents, fresh.native_agents);
+    // A missing thread: empty history, no cursor.
+    let missing = store.read(&tid("nope"), None).unwrap();
+    assert!(missing.native_agents.agents.is_empty() && missing.cursor.is_none());
+    assert!(store.native_agents(&tid("nope")).unwrap().is_none());
+}
