@@ -81,7 +81,8 @@ export interface CursorSpec {
   };
   readonly humanInput: {
     readonly browser: PhaseLook & { readonly holdMs: number };
-    readonly native: PhaseLook & { readonly holdMs: number };
+    /** Hidden while a person uses the mouse (v1 `human_input` hide); the host decides when it returns. */
+    readonly native: PhaseLook;
   };
   readonly reducedMotion: { readonly fadeMs: number; readonly ripple: boolean; readonly breathe: boolean };
   readonly windowBorder: {
