@@ -149,3 +149,82 @@ fn child_counts_are_never_persisted_and_come_back_from_the_index_at_open() {
     assert_eq!(report.logs_opened, 0, "clean rows: no log read at open");
     assert_eq!(kids(&store, "p"), (0, 1, 0, 0, 1));
 }
+
+fn fed(store: &goat2_thread_store::Store, id: &str) -> ThreadCard {
+    store
+        .find(&goat2_thread_store::CardFilter::default())
+        .into_iter()
+        .find(|c| c.id == tid(id))
+        .unwrap()
+}
+
+/// Review child-counts-1 P1: a parent inside a run keeps its slot card (batched), a child's change
+/// republishes it in the card set only; a later flush must not write the slot card back over it.
+#[test]
+fn a_flush_never_puts_a_parents_older_counts_or_card_seq_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(tid("p")), created("p", "/w"))
+        .unwrap();
+    store
+        .create_thread(Some(tid("a")), child_created("a", "p"))
+        .unwrap();
+    store
+        .append(&tid("p"), vec![input("ip", "x"), started("rp", &["ip"])])
+        .unwrap();
+    // An in-run line that keeps the status: the parent's card write is batched (slot stale).
+    store
+        .append(&tid("p"), vec![accepted("rp"), renamed("busy")])
+        .unwrap();
+    store.append(&tid("a"), full_run("ra", "ia", "x")).unwrap();
+    let before = fed(&store, "p");
+    assert_eq!((before.children.total, before.children.done), (1, 1));
+    store.flush().unwrap();
+    let after = fed(&store, "p");
+    assert_eq!(
+        after.children,
+        store.card(&tid("p")).unwrap().unwrap().children
+    );
+    assert_eq!((after.children.total, after.children.done), (1, 1));
+    assert!(after.card_seq >= before.card_seq, "cardSeq went down");
+    let read = store.cards_after(None);
+    let listed = read.cards.iter().find(|c| c.id == tid("p")).unwrap();
+    assert_eq!(listed.children, after.children);
+}
+
+/// Review child-counts-1 P1: dirty rows recovered at open (a parent whose cache missed a line, a
+/// child whose cache missed its run.finished) end with the counts the logs say, in find() too.
+#[test]
+fn counts_follow_dirty_rows_recovered_at_open() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(tid("p")), created("p", "/w"))
+            .unwrap();
+        store
+            .create_thread(Some(tid("a")), child_created("a", "p"))
+            .unwrap();
+        let mut run = full_run("ra", "ia", "x");
+        let last = run.pop().unwrap();
+        store.append(&tid("a"), run).unwrap();
+        goat2_thread_store::testing::set_faults(
+            &store,
+            goat2_thread_store::Faults {
+                fail_cache_writes: true,
+                ..Default::default()
+            },
+        );
+        store.append(&tid("p"), vec![renamed("parent")]).unwrap();
+        store.append(&tid("a"), vec![last]).unwrap();
+        goat2_thread_store::testing::crash(store);
+    }
+    let (store, _) = open(dir.path());
+    assert_eq!(kids(&store, "p"), (0, 1, 0, 1, 0));
+    assert_eq!(
+        fed(&store, "p").children,
+        store.card(&tid("p")).unwrap().unwrap().children
+    );
+    assert_eq!(fed(&store, "p").title, "parent");
+}

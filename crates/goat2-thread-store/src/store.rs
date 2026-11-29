@@ -833,7 +833,12 @@ impl Store {
                             let epoch = shared.epoch.clone();
                             shared.index.set_meta("epoch", epoch.as_str())?;
                         }
-                        lock(&store.shared).cards.clear();
+                        {
+                            let mut shared = lock(&store.shared);
+                            shared.cards.clear();
+                            shared.summaries.clear();
+                            shared.kids.clear();
+                        }
                         store
                             .slots
                             .write()
@@ -1804,8 +1809,14 @@ impl Store {
         {
             let mut shared = lock(&self.shared);
             shared.index.upsert(&[(&slot.card, active, active, doc)])?;
-            if let Some(card) = shared.cards.get_mut(&slot.id) {
-                *card = slot.card.clone();
+            // Through `put`, never a plain overwrite: the slot's card can be behind the held
+            // one (a parent republished for a child's change keeps its slot card), so the held
+            // cardSeq must not go down, the counts are derived again and the thread's summary
+            // (and so its parent's counts) follows what was just cached. Only a card already in
+            // the set: a create shows up at its announce.
+            if shared.cards.contains_key(&slot.id) {
+                let Slot { card, fold, .. } = slot;
+                shared.put(card, fold, false);
             }
         }
         slot.durable_dirty = active;
@@ -2421,7 +2432,7 @@ impl Store {
         if lines.is_empty() {
             return Ok(Appended {
                 lines,
-                card: slot.card.clone(),
+                card: self.with_counts(slot.card.clone()),
                 fold: slot.fold.clone(),
             });
         }
