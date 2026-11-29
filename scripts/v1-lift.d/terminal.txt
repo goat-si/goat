@@ -1,0 +1,27 @@
+# P3-T: Ghostty rendering, assets, and drawer helpers from the pinned GOAT v1 tree.
+dir:apps/web/src/terminal/ghostty
+apps/web/src/terminal/ghostty/core.test.ts
+apps/web/src/terminal/ghostty/keyCodes.test.ts
+apps/web/src/terminal/ghostty/renderer.test.ts
+apps/web/src/terminal/ghostty/renderer.browser.test.ts
+apps/web/src/terminal/ghostty/runtimeAbi.test.ts
+apps/web/src/terminal/ghostty/surface.test.ts
+apps/web/src/terminal/ghostty/surfaceLinks.test.ts
+apps/web/src/components/terminalDrawerLayout.ts
+apps/web/src/components/terminal/closingTerminals.ts
+apps/web/src/components/terminal/closingTerminals.test.ts
+apps/web/src/components/terminal/terminalFontOptions.ts
+apps/web/src/components/terminal/terminalThemeColors.ts
+apps/web/src/components/terminal/terminalViewportUtils.ts
+apps/web/src/components/terminal/useTerminalLinkValidation.ts
+
+# Pure dependencies and the pinned fixtures used by the key and ABI tests.
+apps/web/src/appearanceFonts.ts
+apps/web/src/lib/selectionActions.ts
+apps/web/src/rpc/atomRegistry.ts
+apps/web/src/terminal-links.ts
+packages/client-runtime/src/state/terminalOutput.ts
+packages/client-runtime/src/state/terminalSession.ts
+native/libghostty-vt/LICENSE
+native/libghostty-vt/VERSION
+native/libghostty-vt/include/ghostty/vt/key/event.h
