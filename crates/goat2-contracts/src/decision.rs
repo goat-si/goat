@@ -9,7 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{RequestId, ThreadId};
+use crate::card::RequestKind;
+use crate::ids::{BotId, RequestId, ThreadId};
 use crate::log::DecisionOption;
 use crate::turn_item::{ProviderRequestKind, UserInputQuestion};
 
@@ -89,12 +90,33 @@ pub struct DecisionPending {
     pub approval: Option<DecisionPendingApproval>,
 }
 
+/// Destination of an inbox item in the thread's needs-you dock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionDock {
+    pub thread_id: ThreadId,
+    pub request_id: RequestId,
+}
+
 /// v1 `DecisionItem`: one inbox row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionItem {
     pub id: String,
     pub source: DecisionSource,
+    /// Request kind for a projected pending request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<RequestKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_id: Option<BotId>,
+    /// True when listed and routed to the person; older rows default to false.
+    #[serde(default)]
+    pub counted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dock: Option<DecisionDock>,
     pub from: DecisionFrom,
     pub title: String,
     pub context: String,

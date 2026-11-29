@@ -1,0 +1,7 @@
+{
+  "reason": "some_newer_reason",
+  "signal": 9,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_exited"
+}

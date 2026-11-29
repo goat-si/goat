@@ -1529,7 +1529,12 @@ async fn search_hides_agents_whose_package_manager_is_missing() {
         query: "".into(),
         limit: None,
     };
-    let without_npm = catalog(dir.path(), &server, base_env());
+    // Hermetic: the search looks package managers up on the catalog's environment only, so PATH
+    // holds an empty folder here (base_env's /usr/bin may hold the host's npm, as on Linux).
+    let empty_bin = dir.path().join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let no_managers: Environment = [("PATH".to_owned(), empty_bin.display().to_string())].into();
+    let without_npm = catalog(dir.path(), &server, no_managers.clone());
     let ids: Vec<String> = without_npm
         .search(&input)
         .await
@@ -1543,7 +1548,13 @@ async fn search_hides_agents_whose_package_manager_is_missing() {
     without_npm.search(&input).await.unwrap();
     assert_eq!(server.count("/registry.json"), 1);
     let npm = fake_npm(dir.path());
-    let with_npm = catalog(dir.path(), &server, npm.environment);
+    // The fake toolchain's folder and the empty one: npm is the fake one.
+    let mut environment = npm.environment;
+    environment.insert(
+        "PATH".into(),
+        with_path(&no_managers, &dir.path().join("fake-node/bin"))["PATH"].clone(),
+    );
+    let with_npm = catalog(dir.path(), &server, environment);
     let found = with_npm.search(&input).await.unwrap().agents;
     assert_eq!(found.len(), 2);
     assert_eq!(

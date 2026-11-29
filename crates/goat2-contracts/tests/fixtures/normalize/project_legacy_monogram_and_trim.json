@@ -1,0 +1,127 @@
+{
+  "root": "projects_file",
+  "input": {
+    "version": 1,
+    "projects": [
+      {
+        "id": "prj_a",
+        "title": "  padded title　",
+        "workspaceRoot": " /Users/me/a ",
+        "repositoryIdentity": null,
+        "faviconPath": null,
+        "projectIcon": {
+          "kind": "lucide",
+          "name": "box",
+          "color": "red",
+          "monogramText": "AB"
+        },
+        "defaultModelSelection": null,
+        "defaultThreadEnvMode": null,
+        "scripts": [
+          {
+            "id": " s ",
+            "name": "Run",
+            "command": "make",
+            "icon": "play",
+            "runOnWorktreeCreate": false
+          }
+        ],
+        "pinnedAt": null,
+        "archivedAt": null,
+        "createdAt": "2026-11-05T09:00:00.000Z",
+        "updatedAt": "2026-11-05T09:00:00.000Z",
+        "deletedAt": null
+      },
+      {
+        "id": "prj_b",
+        "title": "b",
+        "workspaceRoot": "/b",
+        "projectIcon": {
+          "kind": "lucide",
+          "name": "box",
+          "color": "red",
+          "monogram": "CD"
+        },
+        "defaultModelSelection": null,
+        "scripts": [],
+        "createdAt": "2026-11-05T09:00:00.000Z",
+        "updatedAt": "2026-11-05T09:00:00.000Z",
+        "deletedAt": null
+      },
+      {
+        "id": "prj_c",
+        "title": "c",
+        "workspaceRoot": "/c",
+        "projectIcon": {
+          "kind": "lucide",
+          "name": "box",
+          "color": "red",
+          "extra": 1
+        },
+        "defaultModelSelection": null,
+        "scripts": [],
+        "createdAt": "2026-11-05T09:00:00.000Z",
+        "updatedAt": "2026-11-05T09:00:00.000Z",
+        "deletedAt": null
+      }
+    ]
+  },
+  "output": {
+    "version": 1,
+    "projects": [
+      {
+        "id": "prj_a",
+        "title": "padded title",
+        "workspaceRoot": "/Users/me/a",
+        "projectIcon": {
+          "kind": "monogram",
+          "text": "AB",
+          "color": "red"
+        },
+        "defaultModelSelection": null,
+        "scripts": [
+          {
+            "id": "s",
+            "name": "Run",
+            "command": "make",
+            "icon": "play",
+            "runOnWorktreeCreate": false
+          }
+        ],
+        "createdAt": "2026-11-05T09:00:00.000Z",
+        "updatedAt": "2026-11-05T09:00:00.000Z",
+        "deletedAt": null
+      },
+      {
+        "id": "prj_b",
+        "title": "b",
+        "workspaceRoot": "/b",
+        "projectIcon": {
+          "kind": "monogram",
+          "text": "CD",
+          "color": "red"
+        },
+        "defaultModelSelection": null,
+        "scripts": [],
+        "createdAt": "2026-11-05T09:00:00.000Z",
+        "updatedAt": "2026-11-05T09:00:00.000Z",
+        "deletedAt": null
+      },
+      {
+        "id": "prj_c",
+        "title": "c",
+        "workspaceRoot": "/c",
+        "projectIcon": {
+          "kind": "lucide",
+          "name": "box",
+          "color": "red"
+        },
+        "defaultModelSelection": null,
+        "scripts": [],
+        "createdAt": "2026-11-05T09:00:00.000Z",
+        "updatedAt": "2026-11-05T09:00:00.000Z",
+        "deletedAt": null
+      }
+    ]
+  }
+}

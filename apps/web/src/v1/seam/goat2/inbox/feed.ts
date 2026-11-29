@@ -1,0 +1,96 @@
+// Lane F, gap G6 (structure/71 §1, §5): GOAT 2's open requests as v1's decision feed. v1 counts the inbox from its
+// environment's decision feed (client-runtime decisionInbox.ts:383-416: "a loaded feed is complete, so it alone decides
+// what is counted"), one item per open request. GOAT 2 has no feed from the host yet (lane C's inbox feed), so this
+// builds it from what the inbox bridge loaded: every open request of every waiting thread (approvals, questions, bot
+// decisions, sign-in and resend asks, as the dock lists them), routed to the person (structure/71 I-9: parent-first
+// routing not carried yet), with the launching thread named (v1 from.parentThreadId / parentThreadTitle, which v1's
+// inbox shows as "Asked by an agent in"). A waiting thread whose log is not loaded yet (first watch, reconnect) counts
+// its card's open asks plus open resends (at least one) until it loads, so the count stays per request while threads load; its items are
+// listed once it loads (v1 shows "Loading decisions…" meanwhile).
+import type { DecisionFeed } from "@goat/contracts";
+import { dockRequests } from "../dock/requests.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
+
+/** A waiting thread's requests as the inbox lists them: the dock's list without usage limits, which show in the bot's
+ * needs-you strip only (structure/71 §1). The feed's count and v1's inbox rows (seam state/decisionInbox.ts) both use it. */
+export function inboxDockRequests(thread: Goat2InboxThread) {
+  return dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items);
+}
+
+type FeedItem = DecisionFeed["items"][number];
+type Card = Goat2InboxSource["cards"][string];
+
+function feedItem(id: string, from: FeedItem["from"], title: string, createdAt: string, threadId: string, requestId: string): FeedItem {
+  return {
+    id,
+    source: "pending_request",
+    from,
+    title: title.trim() || "Request",
+    context: "",
+    options: [],
+    recommended: null,
+    requiredProfile: "person",
+    expiresAt: null,
+    status: "open",
+    answer: null,
+    answeredBy: null,
+    createdAt,
+    updatedAt: createdAt,
+    humanRequired: true,
+    routedTo: "person",
+    pending: { threadId, requestId, questions: [] },
+  } as unknown as FeedItem;
+}
+
+/** The asking thread and the thread that launched it (v1 DecisionItem.from). */
+function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] {
+  const parentId = card.parent?.threadId;
+  const parent = parentId ? cards[parentId] : undefined;
+  return {
+    environmentId: GOAT2_ENVIRONMENT_ID,
+    threadId: card.id,
+    threadTitle: card.title,
+    ...(parentId ? { parentThreadId: parentId, ...(parent ? { parentThreadTitle: parent.title } : {}) } : {}),
+  } as FeedItem["from"];
+}
+
+// One item list per loaded thread entry and naming, so an unchanged thread is not rebuilt on every card frame.
+const byThread = new WeakMap<Goat2InboxThread, { readonly key: string; readonly items: ReadonlyArray<FeedItem> }>();
+function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem["from"]): ReadonlyArray<FeedItem> {
+  const key = JSON.stringify(from);
+  const hit = byThread.get(thread);
+  if (hit && hit.key === key) return hit.items;
+  const requests = inboxDockRequests(thread);
+  const summaries = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
+  const items = [...requests.approvals, ...requests.userInputs].map((request) =>
+    feedItem(JSON.stringify(["pending", threadId, request.requestId]), from, summaries.get(request.requestId) ?? "", request.createdAt, threadId, request.requestId));
+  byThread.set(thread, { key, items });
+  return items;
+}
+
+const feeds = new WeakMap<Goat2InboxSource, DecisionFeed>();
+
+export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
+  const cached = feeds.get(source);
+  if (cached) return cached;
+  const items: FeedItem[] = [];
+  for (const threadId of source.waiting) {
+    const card = source.cards[threadId];
+    if (!card) continue;
+    const from = fromOf(card, source.cards);
+    const thread = source.threads[threadId];
+    if (thread?.caughtUp) {
+      items.push(...loadedItems(threadId, thread, from));
+      continue;
+    }
+    // Open asks plus open resends (card.openResends; openAsks leaves resends out), as the bell counts them, at least one.
+    const asks = Math.max(1, (card.openAsks ?? 0) + (card.openResends ?? 0));
+    for (let i = 0; i < asks; i++) {
+      items.push(feedItem(JSON.stringify(["pending", threadId, "goat2-loading-" + i]), from, card.needsYou?.summary ?? "", card.updatedAt, threadId, "goat2-loading-" + i));
+    }
+  }
+  const feed: DecisionFeed = { items };
+  feeds.set(source, feed);
+  return feed;
+}

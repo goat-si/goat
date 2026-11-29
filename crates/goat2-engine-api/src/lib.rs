@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, InputId, ItemId,
+    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
     ProviderAuthMethod, ProviderAuthState, ProviderCapabilities, ProviderInstallState,
-    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, ThreadId, TurnItem,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, RunId, ThreadId, TurnItem,
     TurnItemStatus,
 };
 use tokio::sync::mpsc;
@@ -91,6 +91,18 @@ impl std::fmt::Debug for LaunchSpec {
     }
 }
 
+/// An interactive resume command and its effective environment. Keep `args` and `env` out of
+/// logs, the terminal core and wire replies: a launch argument (`--settings` JSON, a `-c` override,
+/// an inline MCP config) or the environment may contain provider credentials.
+pub struct TerminalLaunch {
+    pub program: PathBuf,
+    pub args: Vec<std::ffi::OsString>,
+    pub env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    /// What a terminal listing shows after the program: the resume subcommand or flag and the
+    /// session id, never other arguments.
+    pub display_args: Vec<String>,
+}
+
 /// One input handed to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineInput {
@@ -105,6 +117,11 @@ pub struct TurnSettings {
     /// v1 `ModelSelection` (instance, model, options).
     pub model_selection: goat2_contracts::ModelSelection,
     pub runtime_mode: goat2_contracts::RuntimeMode,
+    /// The run this turn starts: the host fills it on every `start_turn`. None where no run
+    /// exists (settings applied at session start, `set_config`). A driver that reports turn
+    /// starts ([EngineSession::reports_turn_started]) echoes it in [EngineEvent::TurnStarted], so
+    /// the host never has to guess which start a running turn belongs to. Other drivers ignore it.
+    pub run_id: Option<RunId>,
 }
 
 /// Answer to a turn start.
@@ -293,6 +310,22 @@ pub enum EngineEvent {
         input_ids: Vec<InputId>,
         status: SteerStatus,
     },
+    /// The turn GOAT started for `run_id` is running in the engine. Sent once per such turn by a
+    /// driver whose [EngineSession::reports_turn_started] is true, for a `start_turn` that
+    /// carried a `run_id`, as soon as the driver knows the turn is GOAT's and running. It comes
+    /// before that turn's first item, request (also one the driver answers itself), delta or
+    /// subagent update. It can arrive before `start_turn` returns. A turn that ends without
+    /// having run (stopped first, or failed before it started) can get its `TurnFinished` with
+    /// no `TurnStarted`. Never sent for a turn the driver did not start for GOAT (a turn it
+    /// waited on before starting, a native or foreign turn) or for a turn GOAT is stopping (also
+    /// one stopped before the engine answered its start).
+    ///
+    /// The agent's GOAT calls travel to the host on their own connection, so one can reach the
+    /// host just before this event. A host that binds calls to the run named here holds a call
+    /// that arrives while a start is in flight: an `Accepted` answer alone is no permission to
+    /// bind (keep holding, bounded, until this event or the turn's `TurnFinished`); a
+    /// `Declined`, `RefusedUnowned` or `Unknown` answer means refuse.
+    TurnStarted { run_id: RunId, turn: EngineTurnRef },
     TurnFinished {
         turn_id: String,
         outcome: TurnOutcome,
@@ -335,6 +368,17 @@ impl std::fmt::Debug for EngineHandle {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Prepare the interactive CLI for an already-owned native session, without starting it.
+    /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
+    /// engine runs with. May touch the file system (an instance home): call it off the runtime.
+    fn terminal_resume(
+        &self,
+        _target: &ProviderTarget,
+        _session: &EngineRef,
+        _engine: &EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        Err(EngineError::Unsupported("terminal_resume".into()))
+    }
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;
@@ -525,6 +569,15 @@ pub trait EngineSession: Send + Sync {
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
         let _ = locator;
         Err(EngineError::Unsupported("read_item".into()))
+    }
+    /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
+    /// carried a `run_id` (the host always fills it), before any other event of that turn, so
+    /// the host can bind the agent's GOAT calls to that run; the calls themselves can reach the
+    /// host just before the event (see [EngineEvent::TurnStarted]). false (default): no such
+    /// event; the host binds them when it starts the turn. This is an engine-api promise,
+    /// separate from the v1 `emitsTurnStarted` capability flag.
+    fn reports_turn_started(&self) -> bool {
+        false
     }
     /// Resident memory of the engine's whole process group, when the driver can measure it
     /// (lane B `ChildProcess::group_rss_bytes()`). Sampled by the host's memory policy.

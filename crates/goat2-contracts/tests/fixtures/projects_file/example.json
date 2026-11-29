@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "prj_goat",
+      "title": "goat",
+      "workspaceRoot": "/Users/me/Developer/goat",
+      "repositoryIdentity": {
+        "canonicalKey": "github.com/goat-si/goat",
+        "locator": {
+          "source": "git-remote",
+          "remoteName": "origin",
+          "remoteUrl": "git@github.com:goat-si/goat.git"
+        },
+        "webUrl": "https://github.com/goat-si/goat",
+        "rootPath": "/Users/me/Developer/goat",
+        "displayName": "goat-si/goat",
+        "provider": "github",
+        "owner": "goat-si",
+        "name": "goat",
+        "origin": {
+          "canonicalKey": "github.com/goat-si/goat",
+          "remoteUrl": "https://github.com/goat-si/goat.git",
+          "displayName": "goat"
+        }
+      },
+      "faviconPath": "apps/web/public/favicon.svg",
+      "projectIcon": {
+        "kind": "lucide",
+        "name": "git-branch",
+        "color": "violet"
+      },
+      "defaultModelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "xhigh"
+          }
+        ]
+      },
+      "defaultThreadEnvMode": "worktree",
+      "autoPull": true,
+      "scripts": [
+        {
+          "id": "dev",
+          "name": "Dev server",
+          "command": "pnpm dev",
+          "icon": "play",
+          "runOnWorktreeCreate": false,
+          "runOnSettle": false,
+          "stopOnSettle": true,
+          "runAsCheck": false,
+          "checkInSharedCheckout": false,
+          "async": true,
+          "previewUrl": "http://localhost:5173",
+          "autoOpenPreview": true
+        },
+        {
+          "id": "test",
+          "name": "Test",
+          "command": "cargo test --workspace",
+          "icon": "test",
+          "runOnWorktreeCreate": false,
+          "runAsCheck": true
+        }
+      ],
+      "pinnedAt": "2026-11-20T09:00:00.000Z",
+      "createdAt": "2026-11-01T09:00:00.000Z",
+      "updatedAt": "2026-11-28T09:00:00.000Z",
+      "deletedAt": null
+    },
+    {
+      "id": "prj_notes",
+      "title": "notes",
+      "workspaceRoot": "/Users/me/notes",
+      "projectIcon": {
+        "kind": "emoji",
+        "emoji": "📓"
+      },
+      "defaultModelSelection": null,
+      "scripts": [],
+      "archivedAt": "2026-11-25T09:00:00.000Z",
+      "createdAt": "2026-11-02T09:00:00.000Z",
+      "updatedAt": "2026-11-25T09:00:00.000Z",
+      "deletedAt": "2026-11-26T09:00:00.000Z"
+    },
+    {
+      "id": "prj_mono",
+      "title": "가나 project",
+      "workspaceRoot": "/Users/me/mono",
+      "projectIcon": {
+        "kind": "monogram",
+        "text": "가나",
+        "color": "teal"
+      },
+      "defaultModelSelection": null,
+      "defaultThreadEnvMode": "local",
+      "scripts": [],
+      "createdAt": "2026-11-03T09:00:00.000Z",
+      "updatedAt": "2026-11-03T09:00:00.000Z",
+      "deletedAt": null
+    }
+  ]
+}

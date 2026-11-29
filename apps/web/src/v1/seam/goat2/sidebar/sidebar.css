@@ -1,0 +1,34 @@
+/* GOAT 2 seam (lane F, wp8 / thread sidebar): GOAT 2 colour rules on v1's sidebar rows (structure/72; structure/71 O-4:
+   blue means needs you, nothing else; unread is a bold row, never a dot). Only these selectors are restyled; the lifted
+   files stay verbatim. Listed in docs/PROVENANCE.md. */
+
+/* Launch summary dots (SidebarLaunchGroup DOT_CLASS): needs you blue, running grey ring, finished green. v1 has no
+   failed dot state, so a failed child shows as finished. */
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-warning {
+  background-color: #0169cc;
+}
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-info {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1.25px #5d5d5d;
+}
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-success {
+  background-color: #00bc7d;
+}
+
+/* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
+   writes for its unread threads (ThreadSidebarList.tsx), whatever the status slot shows. */
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.size-2.rounded-full.bg-info {
+  display: none;
+}
+
+/* Needs you: a blue dot before the row's visible Approval / Input status (v1 shows only those two labels; its own
+   request or the one a folded child lifted, v1 withSidebarChildRequest), so a collapsed group is never silent. */
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.inline-flex.items-center.gap-1.font-medium:has(> span:last-child:not(.sr-only))::before {
+  content: "";
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: #0169cc;
+}

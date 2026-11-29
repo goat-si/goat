@@ -302,6 +302,10 @@ struct State {
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
+    /// Leaving full access while the session is still in the written mode takes it back
+    /// ([ModeContext::before_full_access]).
+    full_access_write: Option<(String, String)>,
     /// The whole selection last written (model options such as reasoning effort included); any
     /// change (model or options) is written again.
     model_selection: Option<ModelSelection>,
@@ -1669,20 +1673,35 @@ impl Shared {
         };
         if mode_changed {
             self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
-            let (modes, config_options) = {
+            let (modes, config_options, current_mode, before_full_access) = {
                 let state = self.state.lock().expect("state");
-                (state.modes.clone(), state.config_options.clone())
+                let (_, current) = crate::registry::modes::mode_choices(
+                    state.modes.as_ref(),
+                    &state.config_options,
+                );
+                let before = state
+                    .full_access_write
+                    .as_ref()
+                    .filter(|(_, written)| current.as_deref() == Some(written.as_str()))
+                    .map(|(before, _)| before.clone());
+                (
+                    state.modes.clone(),
+                    state.config_options.clone(),
+                    current,
+                    before,
+                )
             };
             let context = ModeContext {
                 modes: modes.as_ref(),
                 config_options: &config_options,
                 first_write: first_mode_write,
+                before_full_access: before_full_access.as_deref(),
             };
-            match self
+            let written = match self
                 .flavor
                 .mode_write(settings.runtime_mode.clone(), &context)
             {
-                ModeWrite::Keep => {}
+                ModeWrite::Keep => None,
                 ModeWrite::Unavailable(message) => return Err(message),
                 ModeWrite::SetMode(mode_id) => {
                     let request = SetSessionModeRequest::new(self.session_id(), mode_id.clone());
@@ -1694,8 +1713,9 @@ impl Shared {
                     .await
                     .map_err(|e| format!("session/set_mode {mode_id}: {e}"))?;
                     if let Some(modes) = self.state.lock().expect("state").modes.as_mut() {
-                        modes.current_mode_id = mode_id;
+                        modes.current_mode_id = mode_id.clone();
                     }
+                    Some(mode_id)
                 }
                 ModeWrite::Config(write) => {
                     self.write_config(&write).await?;
@@ -1705,9 +1725,19 @@ impl Shared {
                     ) {
                         modes.current_mode_id = mode_id.to_owned();
                     }
+                    write.value.as_str().map(str::to_owned)
                 }
-            }
-            self.state.lock().expect("state").runtime_mode = Some(settings.runtime_mode.clone());
+            };
+            let mut state = self.state.lock().expect("state");
+            state.full_access_write = match (&settings.runtime_mode, current_mode, written) {
+                (goat2_contracts::RuntimeMode::FullAccess, Some(before), Some(written))
+                    if before != written =>
+                {
+                    Some((before, written))
+                }
+                _ => None,
+            };
+            state.runtime_mode = Some(settings.runtime_mode.clone());
         }
         if model_changed {
             let setup = {
@@ -2880,6 +2910,11 @@ impl AcpEngineFactory {
             Ok(launch) => launch,
             Err(error) => return Err(StartFailure::new(error, None, events_rx)),
         };
+        // A sign-in run keeps the inherited values that look secret out of its failures and
+        // links (P2-B fix round 3).
+        if let Some(run) = &self.sign_in {
+            run.keep_launch_secrets(launch.child_environment());
+        }
         let agent_env = AgentEnv {
             set: launch
                 .env_set
@@ -2940,7 +2975,12 @@ impl AcpEngineFactory {
         let stderr_hook = {
             let weak = Arc::downgrade(&shared);
             let flavor = Arc::clone(&flavor);
+            let sign_in = self.sign_in.clone();
             Arc::new(move |line: &str| {
+                // A sign-in run watches for a sign-in link while `authenticate` runs.
+                if let Some(run) = &sign_in {
+                    run.stderr_line(line);
+                }
                 let event = flavor.stderr_line(line);
                 if event == StderrLine::Ignore {
                     return;
@@ -3200,10 +3240,11 @@ impl AcpEngineFactory {
             Ok(value) => value,
             Err(error) => {
                 if let Some(run) = &self.sign_in {
-                    return Err(run.fail(crate::sign_in::failure_detail(
+                    return Err(run.agent_failure(
                         run.initialize_failure(),
-                        Some(&error.message),
-                    )));
+                        &error.message,
+                        error.data.as_ref(),
+                    ));
                 }
                 return Err(handshake_error("initialize", error, &stderr().await));
             }
@@ -3366,10 +3407,11 @@ impl AcpEngineFactory {
             // v1 auth.ts:320-326: the session check after sign-in.
             Err(error) if self.sign_in.is_some() => {
                 let run = self.sign_in.as_ref().expect("checked");
-                return Err(run.fail(crate::sign_in::failure_detail(
+                return Err(run.agent_failure(
                     "The provider could not create a session after sign-in.",
-                    Some(&error.message),
-                )));
+                    &error.message,
+                    error.data.as_ref(),
+                ));
             }
             Err(error) if is_auth_required(&error) && self.probe => {
                 return Err(EngineError::StartFailed(format!(
@@ -3481,6 +3523,7 @@ impl AcpEngineFactory {
                 .then(|| preamble_parts.join("\n\n"));
         }
         let settings = TurnSettings {
+            run_id: None,
             model_selection: spec.engine.model_selection.clone(),
             runtime_mode: spec.engine.runtime_mode.clone(),
         };
@@ -3503,7 +3546,7 @@ impl AcpEngineFactory {
         init: &InitializeInfo,
         run: &crate::sign_in::SignInRun,
     ) -> Result<(), EngineError> {
-        use crate::sign_in::{SignInAction, SignInOutcome, failure_detail};
+        use crate::sign_in::{SignInAction, SignInOutcome};
         match run.action() {
             SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
             SignInAction::Logout => {
@@ -3519,14 +3562,14 @@ impl AcpEngineFactory {
                 let failed = shared
                     .request("logout", json!({}), self.timeouts.request)
                     .await
-                    .err()
-                    .map(|e| e.message);
+                    .err();
                 Err(match failed {
                     None => run.finish(SignInOutcome::SignedOut),
-                    Some(message) => run.fail(failure_detail(
+                    Some(error) => run.agent_failure(
                         "This ACP agent could not sign out. It may not advertise logout support.",
-                        Some(&message),
-                    )),
+                        &error.message,
+                        error.data.as_ref(),
+                    ),
                 })
             }
             SignInAction::Authenticate { method_id } => {
@@ -3538,18 +3581,26 @@ impl AcpEngineFactory {
                 match method.kind.as_deref() {
                     None | Some("agent") => {
                         let request = AuthenticateRequest::new(method_id.clone());
-                        if let Err(error) = shared
+                        // GOAT 2 addition: a sign-in link the agent prints on stderr meanwhile
+                        // reaches the flow (Cline's device-code login). v1 waits for the agent
+                        // here without a request timeout of its own, within the flow's five
+                        // minutes (auth.ts:308-315, providerAuthFlow.ts:80): a person may take
+                        // longer than a minute to finish the sign-in in the browser.
+                        run.authenticating(true);
+                        let answered = shared
                             .request(
                                 "authenticate",
                                 json_or_null(&request),
-                                self.timeouts.request,
+                                crate::sign_in::SIGN_IN_TIMEOUT,
                             )
-                            .await
-                        {
-                            return Err(run.fail(failure_detail(
+                            .await;
+                        run.authenticating(false);
+                        if let Err(error) = answered {
+                            return Err(run.agent_failure(
                                 "The ACP agent could not complete sign-in.",
-                                Some(&error.message),
-                            )));
+                                &error.message,
+                                error.data.as_ref(),
+                            ));
                         }
                     }
                     // v1 auth.ts:210-214 without a PTY (GOAT 2 has no login terminal).

@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "SafeInteger": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TrueLiteral": {
+      "const": true
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "properties": {
+        "sequence": {
+          "$ref": "#/$defs/SafeInteger"
+        }
+      },
+      "required": [
+        "sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "settlesWhenTurnEnds": {
+          "$ref": "#/$defs/TrueLiteral"
+        }
+      },
+      "required": [
+        "settlesWhenTurnEnds"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "ThreadOrganizeResult"
+}

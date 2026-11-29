@@ -1,0 +1,16 @@
+{
+  "worktreePath": "/w",
+  "branch": "topic",
+  "baseRef": "main",
+  "startedFromOrigin": true,
+  "setupScript": {
+    "status": "started",
+    "scriptName": "setup",
+    "terminalId": "term"
+  },
+  "continuation": {
+    "status": "scheduled",
+    "delivery": "queued"
+  },
+  "note": ""
+}

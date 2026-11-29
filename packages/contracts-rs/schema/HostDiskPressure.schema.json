@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "HostPressureLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "elevated",
+            "critical"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "availableBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "level": {
+      "$ref": "#/$defs/HostPressureLevel"
+    },
+    "since": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "totalBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "level",
+    "since",
+    "availableBytes",
+    "totalBytes"
+  ],
+  "title": "HostDiskPressure",
+  "type": "object"
+}

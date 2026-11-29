@@ -1,0 +1,20 @@
+{
+  "root": "host_admission",
+  "input": {
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ],
+    "maxRuns": null,
+    "futureField": "ignored"
+  },
+  "output": {
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ],
+    "maxRuns": null
+  }
+}

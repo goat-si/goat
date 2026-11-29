@@ -1,0 +1,21 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "itemId": null,
+  "requestId": "example",
+  "runId": "run-1",
+  "seq": 1,
+  "summary": "Finish a step in Sign in",
+  "type": "request.opened",
+  "v": 1,
+  "kind": "handoff",
+  "origin": "agent",
+  "expiresAt": "2026-11-28T10:30:00Z",
+  "handoff": {
+    "target": {
+      "kind": "desktop",
+      "controlId": "control:1"
+    },
+    "title": "Finish a step on this computer",
+    "location": "The computer this environment runs on. The asking agent is paused; finish the step, then hand it back from its agent screen card."
+  }
+}

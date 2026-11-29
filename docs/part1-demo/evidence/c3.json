@@ -1,0 +1,217 @@
+{
+  "person": {
+    "thread": "thr_9debaba45adb4434ba70f9ec86c8b434",
+    "followUpMode": "steer",
+    "delivery": {
+      "v": 1,
+      "seq": 8,
+      "at": "2026-11-29T07:45:25.057755Z",
+      "type": "input.delivered",
+      "inputId": "in_ad521f99c6bd4461b867fbae821e9cec",
+      "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+      "as": "steer",
+      "outcome": "accepted"
+    },
+    "runs": 1,
+    "log": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_21af7762edfc4e57981c567e8cf9e73d",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with exactly: steering fixture initial response"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+        "inputIds": [
+          "in_21af7762edfc4e57981c567e8cf9e73d"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_21af7762edfc4e57981c567e8cf9e73d",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "input.accepted",
+        "inputId": "in_ad521f99c6bd4461b867fbae821e9cec",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Actually, respond with exactly: steering fixture observed"
+      },
+      {
+        "seq": 7,
+        "type": "input.steering",
+        "inputId": "in_ad521f99c6bd4461b867fbae821e9cec",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f"
+      },
+      {
+        "seq": 8,
+        "type": "input.delivered",
+        "inputId": "in_ad521f99c6bd4461b867fbae821e9cec",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+        "outcome": "accepted",
+        "as": "steer"
+      },
+      {
+        "seq": 9,
+        "type": "item.completed",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+        "item": {
+          "type": "assistant_message",
+          "text": "steering fixture initial response"
+        }
+      },
+      {
+        "seq": 10,
+        "type": "item.completed",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+        "item": {
+          "type": "assistant_message",
+          "text": "steering fixture observed"
+        }
+      },
+      {
+        "seq": 11,
+        "type": "run.finished",
+        "runId": "run_dd7861eeacbf4a0997eefb7eed41181f",
+        "outcome": "completed"
+      },
+      {
+        "seq": 12,
+        "type": "checkpoint"
+      }
+    ]
+  },
+  "bot": {
+    "thread": "thr_f5099bf09bc64e5e9185be2946a3f5ab",
+    "botId": "goat",
+    "followUpMode": "followup",
+    "secondRunInputs": [
+      "in_4823a7b9bc6441109072e3f791999f5a"
+    ],
+    "log": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_af0d8dae3441447f90a4a893508a6470",
+        "mode": "followup",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with exactly: first fixture turn complete"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_e0b1423d9c424f168b8afe9ddc17a03e",
+        "inputIds": [
+          "in_af0d8dae3441447f90a4a893508a6470"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_e0b1423d9c424f168b8afe9ddc17a03e"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_af0d8dae3441447f90a4a893508a6470",
+        "runId": "run_e0b1423d9c424f168b8afe9ddc17a03e",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "item.completed",
+        "runId": "run_e0b1423d9c424f168b8afe9ddc17a03e",
+        "item": {
+          "type": "assistant_message",
+          "text": "first fixture turn complete"
+        }
+      },
+      {
+        "seq": 7,
+        "type": "input.accepted",
+        "inputId": "in_4823a7b9bc6441109072e3f791999f5a",
+        "mode": "followup",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with exactly: second fixture turn complete"
+      },
+      {
+        "seq": 8,
+        "type": "run.finished",
+        "runId": "run_e0b1423d9c424f168b8afe9ddc17a03e",
+        "outcome": "completed"
+      },
+      {
+        "seq": 9,
+        "type": "checkpoint"
+      },
+      {
+        "seq": 10,
+        "type": "run.started",
+        "runId": "run_14ff20ed324e4c7cab8eba19e3baf7e3",
+        "inputIds": [
+          "in_4823a7b9bc6441109072e3f791999f5a"
+        ]
+      },
+      {
+        "seq": 11,
+        "type": "run.accepted",
+        "runId": "run_14ff20ed324e4c7cab8eba19e3baf7e3"
+      },
+      {
+        "seq": 12,
+        "type": "input.delivered",
+        "inputId": "in_4823a7b9bc6441109072e3f791999f5a",
+        "runId": "run_14ff20ed324e4c7cab8eba19e3baf7e3",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 13,
+        "type": "item.completed",
+        "runId": "run_14ff20ed324e4c7cab8eba19e3baf7e3",
+        "item": {
+          "type": "assistant_message",
+          "text": "second fixture turn complete"
+        }
+      },
+      {
+        "seq": 14,
+        "type": "run.finished",
+        "runId": "run_14ff20ed324e4c7cab8eba19e3baf7e3",
+        "outcome": "completed"
+      }
+    ]
+  },
+  "fakeMismatches": []
+}

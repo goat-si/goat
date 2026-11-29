@@ -1,0 +1,41 @@
+{
+  "root": "project_create_input",
+  "input": {
+    "title": "  goat  ",
+    "workspaceRoot": "/Users/me/Developer/goat",
+    "createWorkspaceRootIfMissing": true,
+    "defaultModelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-6.1-terra"
+    },
+    "scripts": [
+      {
+        "id": "dev",
+        "name": "Dev",
+        "command": "pnpm dev",
+        "icon": "play",
+        "runOnWorktreeCreate": false
+      }
+    ],
+    "clientRequestId": "create-goat-1"
+  },
+  "output": {
+    "title": "goat",
+    "workspaceRoot": "/Users/me/Developer/goat",
+    "createWorkspaceRootIfMissing": true,
+    "defaultModelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-6.1-terra"
+    },
+    "scripts": [
+      {
+        "id": "dev",
+        "name": "Dev",
+        "command": "pnpm dev",
+        "icon": "play",
+        "runOnWorktreeCreate": false
+      }
+    ],
+    "clientRequestId": "create-goat-1"
+  }
+}

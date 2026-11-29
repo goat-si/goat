@@ -1,0 +1,817 @@
+//! WebSocket glue for the terminal frames (contracts `terminal_*`, `subscribe_terminal`): commands
+//! answered with `command_result`, output streams, and one serialized input queue per connection so
+//! keystrokes and resizes reach the core in the order they were typed.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_contracts::{
+    ClientFrame, CommandValue, HostFrame, TerminalCursor as WireCursor, TerminalExitReason,
+    TerminalSummary, ThreadId, limits,
+};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+use super::history::HistoryRead;
+use super::service::{
+    AttachHandle, Subscription, TerminalCursor, TerminalError, TerminalEvent, TerminalInfo,
+    TerminalService,
+};
+use crate::api::{CommandError, Reason, WsHost, command_error};
+
+pub(crate) type Tx = mpsc::UnboundedSender<Value>;
+
+/// Bytes per `terminal_output` frame while replaying the buffer.
+const REPLAY_CHUNK: usize = 64 << 10;
+/// Keystroke and resize frames waiting for the core, per connection.
+const INPUT_QUEUE: usize = 1024;
+/// How long a stream waits for a kept terminal's new shell before it looks again.
+const RESTART_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
+
+enum Input {
+    Write(String, Vec<u8>),
+    Resize(String, u16, u16),
+}
+
+/// Frames of terminal output a connection holds for its socket, across all its subscriptions.
+pub(crate) const TERMINAL_FRAMES: usize = 64;
+
+/// Per-connection terminal state.
+pub(crate) struct Conn {
+    input: Option<mpsc::Sender<Input>>,
+    /// Terminals whose input was stopped after the queue overflowed: nothing more is typed into them
+    /// (a key lost in the middle of a command line could change what it does) until a new view subscribes.
+    stopped: HashSet<String>,
+    /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
+    frames: mpsc::Sender<Value>,
+}
+
+impl Conn {
+    pub(crate) fn new(frames: mpsc::Sender<Value>) -> Self {
+        Self {
+            input: None,
+            stopped: HashSet::new(),
+            frames,
+        }
+    }
+}
+
+fn send(tx: &Tx, frame: HostFrame) {
+    if let Ok(value) = serde_json::to_value(frame) {
+        let _ = tx.send(value);
+    }
+}
+
+fn error(tx: &Tx, sub_id: Option<String>, terminal_id: &str, message: impl std::fmt::Display) {
+    send(
+        tx,
+        HostFrame::Error {
+            sub_id,
+            req_id: None,
+            code: "terminal_error".into(),
+            message: format!("{terminal_id}: {message}"),
+        },
+    );
+}
+
+/// v1's grid bounds; `None` when the size is acceptable.
+pub(crate) fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
+    if cols == 0 || rows == 0 {
+        Some("cols and rows must be at least 1")
+    } else if cols > limits::TERMINAL_COLS_MAX || rows > limits::TERMINAL_ROWS_MAX {
+        Some("cols must be at most 1000 and rows at most 500")
+    } else {
+        None
+    }
+}
+
+/// v1's input bounds, counted in UTF-16 units like a JavaScript string. The message never
+/// repeats the data: it may be a password.
+fn input_problem(data: &str) -> Option<&'static str> {
+    if data.is_empty() {
+        Some("terminal input is empty")
+    } else if data.len() > limits::TERMINAL_INPUT_MAX_UTF16
+        && data.encode_utf16().count() > limits::TERMINAL_INPUT_MAX_UTF16
+    {
+        Some("terminal input is longer than 65536 characters; send it in parts")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn summary(info: TerminalInfo) -> TerminalSummary {
+    TerminalSummary {
+        terminal_id: info.address,
+        thread_id: ThreadId::from(info.thread_id),
+        cwd: info.cwd,
+        argv: info.argv,
+        title: info.title,
+        cols: info.cols,
+        rows: info.rows,
+        live: info.live,
+    }
+}
+
+fn command_err(e: TerminalError) -> CommandError {
+    let reason = match &e {
+        TerminalError::NotOwned(_) => Reason::NotAllowed,
+        TerminalError::IdempotencyConflict => Reason::IdempotencyConflict,
+        TerminalError::BadAddress(_) | TerminalError::NotAttached(_) | TerminalError::Ended(_) => {
+            Reason::InvalidRequest
+        }
+        TerminalError::Core(super::HcError::Unavailable(_) | super::HcError::Closed) => {
+            Reason::NotAvailable
+        }
+        TerminalError::Core(super::HcError::Rpc { kind, .. }) if kind == "not_found" => {
+            Reason::InvalidRequest
+        }
+        TerminalError::Core(_) | TerminalError::Tui(_) => Reason::Internal,
+    };
+    command_error(reason, e.to_string())
+}
+
+/// Handles a terminal frame; any other frame comes back untouched.
+pub(crate) fn handle(
+    frame: ClientFrame,
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    conn: &mut Conn,
+    spawn_sub: &mut dyn FnMut(String, JoinHandle<()>),
+) -> Option<ClientFrame> {
+    let is_terminal = matches!(
+        frame,
+        ClientFrame::TerminalOpen { .. }
+            | ClientFrame::TerminalList { .. }
+            | ClientFrame::TerminalClose { .. }
+            | ClientFrame::SubscribeTerminal { .. }
+            | ClientFrame::TerminalInput { .. }
+            | ClientFrame::TerminalResize { .. }
+    );
+    if !is_terminal {
+        return Some(frame);
+    }
+    let Some(service) = host.terminals() else {
+        if let Some(req_id) = frame_req_id(&frame) {
+            send(
+                tx,
+                HostFrame::command_err(
+                    req_id,
+                    command_error(
+                        Reason::NotAvailable,
+                        "terminals are not available in this host",
+                    ),
+                ),
+            );
+        } else {
+            error(
+                tx,
+                None,
+                "terminal",
+                "terminals are not available in this host",
+            );
+        }
+        return None;
+    };
+    match frame {
+        ClientFrame::TerminalOpen {
+            req_id,
+            client_request_id,
+            thread_id,
+            cwd,
+            shell,
+            cols,
+            rows,
+        } => {
+            let (host, tx) = (host.clone(), tx.clone());
+            tokio::spawn(async move {
+                let reply = open(
+                    &*host,
+                    &service,
+                    &client_request_id,
+                    &thread_id,
+                    cwd,
+                    shell,
+                    cols,
+                    rows,
+                )
+                .await;
+                send(
+                    &tx,
+                    match reply {
+                        Ok(value) => HostFrame::command_ok(req_id, value),
+                        Err(e) => HostFrame::command_err(req_id, e),
+                    },
+                );
+            });
+        }
+        ClientFrame::TerminalList {
+            req_id, thread_id, ..
+        } => {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                send(
+                    &tx,
+                    match service.list(thread_id.as_str()).await {
+                        Ok(list) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                thread_id: Some(thread_id),
+                                terminals: Some(list.into_iter().map(summary).collect()),
+                                ..Default::default()
+                            },
+                        ),
+                        Err(e) => HostFrame::command_err(req_id, command_err(e)),
+                    },
+                );
+            });
+        }
+        ClientFrame::TerminalClose {
+            req_id,
+            terminal_id,
+            ..
+        } => {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                send(
+                    &tx,
+                    match service.close(&terminal_id).await {
+                        Ok(()) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                accepted: Some(true),
+                                ..Default::default()
+                            },
+                        ),
+                        Err(e) => HostFrame::command_err(req_id, command_err(e)),
+                    },
+                );
+            });
+        }
+        ClientFrame::SubscribeTerminal {
+            sub_id,
+            terminal_id,
+            after,
+            cols,
+            rows,
+        } => {
+            if let Some(problem) = grid_problem(cols, rows) {
+                error(tx, Some(sub_id), &terminal_id, problem);
+                return None;
+            }
+            // A new view may type again into a terminal whose input was stopped.
+            conn.stopped.remove(&terminal_id);
+            let after = after.map(|c| TerminalCursor {
+                epoch: c.epoch,
+                position: c.position,
+            });
+            let handle = tokio::spawn(stream(
+                service,
+                conn.frames.clone(),
+                sub_id.clone(),
+                terminal_id,
+                after,
+                cols,
+                rows,
+            ));
+            spawn_sub(sub_id, handle);
+        }
+        ClientFrame::TerminalInput { terminal_id, data } => {
+            if let Some(problem) = input_problem(&data) {
+                error(tx, None, &terminal_id, problem);
+                return None;
+            }
+            queue(
+                conn,
+                &service,
+                tx,
+                Input::Write(terminal_id, data.into_bytes()),
+            );
+        }
+        ClientFrame::TerminalResize {
+            terminal_id,
+            cols,
+            rows,
+        } => {
+            if let Some(problem) = grid_problem(cols, rows) {
+                error(tx, None, &terminal_id, problem);
+                return None;
+            }
+            queue(conn, &service, tx, Input::Resize(terminal_id, cols, rows));
+        }
+        _ => unreachable!("checked above"),
+    }
+    None
+}
+
+fn frame_req_id(frame: &ClientFrame) -> Option<String> {
+    match frame {
+        ClientFrame::TerminalOpen { req_id, .. }
+        | ClientFrame::TerminalList { req_id, .. }
+        | ClientFrame::TerminalClose { req_id, .. } => Some(req_id.clone()),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn open(
+    host: &dyn WsHost,
+    service: &TerminalService,
+    client_request_id: &str,
+    thread_id: &ThreadId,
+    cwd: Option<String>,
+    shell: Option<Vec<String>>,
+    cols: u16,
+    rows: u16,
+) -> Result<CommandValue, CommandError> {
+    if client_request_id.is_empty() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    if let Some(problem) = grid_problem(cols, rows) {
+        return Err(command_error(Reason::InvalidRequest, problem));
+    }
+    let card = host
+        .store()
+        .card(thread_id)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let cwd = cwd.unwrap_or(card.engine.cwd);
+    let (info, deduped) = service
+        .open_once(
+            client_request_id,
+            thread_id.as_str(),
+            &cwd,
+            shell.unwrap_or_default(),
+            cols,
+            rows,
+        )
+        .await
+        .map_err(command_err)?;
+    Ok(CommandValue {
+        thread_id: Some(thread_id.clone()),
+        terminal: Some(summary(info)),
+        deduped: deduped.then_some(true),
+        ..Default::default()
+    })
+}
+
+fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input) {
+    let id = match &input {
+        Input::Write(id, _) | Input::Resize(id, ..) => id.clone(),
+    };
+    if conn.stopped.contains(&id) {
+        error(
+            tx,
+            None,
+            &id,
+            "input stopped after an overflow; open the terminal view again",
+        );
+        return;
+    }
+    let sender = conn.input.get_or_insert_with(|| {
+        let (sender, mut rx) = mpsc::channel::<Input>(INPUT_QUEUE);
+        let (service, tx) = (service.clone(), tx.clone());
+        tokio::spawn(async move {
+            while let Some(input) = rx.recv().await {
+                let (terminal_id, result) = match input {
+                    Input::Write(id, bytes) => {
+                        let r = service.write(&id, &bytes).await;
+                        (id, r)
+                    }
+                    Input::Resize(id, cols, rows) => {
+                        let r = service.resize(&id, cols, rows).await;
+                        (id, r)
+                    }
+                };
+                if let Err(e) = result {
+                    error(&tx, None, &terminal_id, e);
+                }
+            }
+        });
+        sender
+    });
+    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
+        conn.stopped.insert(id.clone());
+        error(
+            tx,
+            None,
+            &id,
+            "input stopped: the terminal core is not keeping up; open the terminal view again",
+        );
+    }
+}
+
+fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
+    let word = reason["reason"].as_str().unwrap_or("exited");
+    HostFrame::TerminalExited {
+        sub_id: sub_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        reason: serde_json::from_value::<TerminalExitReason>(json!(word))
+            .unwrap_or_else(|_| TerminalExitReason::Unknown(word.to_string())),
+        exit_code: reason["exit_code"]
+            .as_i64()
+            .and_then(|c| i32::try_from(c).ok()),
+        signal: reason["signal"]
+            .as_i64()
+            .and_then(|c| i32::try_from(c).ok()),
+    }
+}
+
+/// One subscription's frames: through the connection's bounded terminal queue, so a slow client makes
+/// the stream wait (and later catch up from the buffer) instead of growing host memory.
+struct Out {
+    frames: mpsc::Sender<Value>,
+    sub_id: String,
+    terminal_id: String,
+}
+
+impl Out {
+    async fn send(&self, frame: HostFrame) -> bool {
+        match serde_json::to_value(frame) {
+            Ok(value) => self.frames.send(value).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// An error for this subscription, in order with its output.
+    async fn error(&self, message: impl std::fmt::Display) {
+        let _ = self
+            .send(HostFrame::Error {
+                sub_id: Some(self.sub_id.clone()),
+                req_id: None,
+                code: "terminal_error".into(),
+                message: format!("{}: {message}", self.terminal_id),
+            })
+            .await;
+    }
+
+    async fn output(&self, epoch: u64, read: &HistoryRead, reset: bool) -> bool {
+        self.send(HostFrame::TerminalOutput {
+            sub_id: self.sub_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            cursor: WireCursor {
+                epoch,
+                position: read.position,
+            },
+            data: String::from_utf8_lossy(&read.data).into_owned(),
+            gap: read.gap.then_some(true),
+            reset: reset.then_some(true),
+        })
+        .await
+    }
+
+    /// Everything the attach's buffer holds after `pos`. Output always comes from the buffer, so a
+    /// frame never splits a character and never mixes attaches.
+    async fn drain(&self, attach: &AttachHandle, pos: &mut u64) -> bool {
+        loop {
+            let read = attach.read(Some(*pos), REPLAY_CHUNK);
+            if (!read.data.is_empty() || read.gap)
+                && !self.output(attach.epoch(), &read, false).await
+            {
+                return false;
+            }
+            let moved = read.position != *pos;
+            *pos = read.position;
+            if read.eof || !moved {
+                return true;
+            }
+        }
+    }
+}
+
+/// What a stream does after a kept terminal lost its program.
+enum AfterLoss {
+    /// A newer attach to follow (the new shell).
+    Follow(Subscription),
+    /// The terminal's end for good (the core finished it, or it is no longer GOAT's): the reason.
+    Final(Value),
+    Stop,
+}
+
+/// Waits for the new shell: on the core's `restarted` (remembered on the attach if it came early), or
+/// by asking the core every [`RESTART_WAIT`]. Sends nothing while it waits.
+async fn wait_for_new_shell(
+    service: &TerminalService,
+    out: &Out,
+    attach: &AttachHandle,
+    events: &mut broadcast::Receiver<TerminalEvent>,
+    cols: u16,
+    rows: u16,
+) -> AfterLoss {
+    loop {
+        // A `restarted` is used once; every later look at the core waits a full RESTART_WAIT (or the
+        // next `restarted`), so a core that restarts and loses the shell again is not hammered.
+        if !attach.take_restart_seen() {
+            let woke = tokio::time::timeout(RESTART_WAIT, async {
+                loop {
+                    match events.recv().await {
+                        Ok(TerminalEvent::Restarted) | Err(broadcast::error::RecvError::Closed) => {
+                            return None;
+                        }
+                        // The core finished it (keep turned off, the person closed it): final now.
+                        Ok(TerminalEvent::Finished { reason }) => return Some(reason),
+                        // A person took it over while the shell restarted.
+                        Ok(TerminalEvent::Exited { reason }) if reason["reason"] == "not_owned" => {
+                            return Some(reason);
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await;
+            if let Ok(Some(reason)) = woke {
+                return AfterLoss::Final(reason);
+            }
+            attach.take_restart_seen();
+        }
+        match service.record(&out.terminal_id).await {
+            Ok(info) if !info.live => return AfterLoss::Final(final_reason(&info)),
+            Ok(_) => {}
+            Err(TerminalError::NotOwned(_)) => {
+                return AfterLoss::Final(json!({"reason": "not_owned"}));
+            }
+            Err(e) => {
+                out.error(e).await;
+                return AfterLoss::Stop;
+            }
+        }
+        match service
+            .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
+            .await
+        {
+            Ok(sub) if sub.attach.epoch() != attach.epoch() => return AfterLoss::Follow(sub),
+            Ok(_) => {}
+            Err(e) => {
+                out.error(e).await;
+                return AfterLoss::Stop;
+            }
+        }
+    }
+}
+
+fn final_reason(info: &TerminalInfo) -> Value {
+    json!({"reason": info.reason.as_deref().unwrap_or("exited"), "exit_code": info.exit_code, "signal": info.signal})
+}
+
+async fn stream(
+    service: Arc<TerminalService>,
+    frames: mpsc::Sender<Value>,
+    sub_id: String,
+    terminal_id: String,
+    after: Option<TerminalCursor>,
+    cols: u16,
+    rows: u16,
+) {
+    let out = Out {
+        frames,
+        sub_id,
+        terminal_id,
+    };
+    let mut pending: Option<Subscription> = None;
+    let mut after = after;
+    let mut disconnects = 0u32;
+    // The attach whose end was already reported: never report it again.
+    let mut reported: Option<u64> = None;
+    loop {
+        let sub = match pending.take() {
+            Some(sub) => sub,
+            None => match service
+                .subscribe(&out.terminal_id, after, REPLAY_CHUNK, cols, rows)
+                .await
+            {
+                Ok(sub) => sub,
+                Err(e) => return out.error(e).await,
+            },
+        };
+        let attach = sub.attach.clone();
+        if reported == Some(attach.epoch()) {
+            // Reattaching gave back the attach already reported (the core says the terminal is not
+            // live, or it cannot attach yet): ask the core what became of it.
+            match service.record(&out.terminal_id).await {
+                Ok(info) if !info.live => {
+                    let _ = out
+                        .send(exit_frame(
+                            &out.sub_id,
+                            &out.terminal_id,
+                            &final_reason(&info),
+                        ))
+                        .await;
+                    return;
+                }
+                Ok(_) if disconnects < 3 => {
+                    disconnects += 1;
+                    tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
+                    continue;
+                }
+                Ok(_) => return out.error("could not attach again to the terminal").await,
+                Err(e) => return out.error(e).await,
+            }
+        }
+        // A cursor from before (another attach) makes this a reset for the client.
+        let reset = sub.read.reset || after.is_some_and(|c| c.epoch != attach.epoch());
+        let first = sub.read.read;
+        if !out.output(attach.epoch(), &first, reset).await {
+            return;
+        }
+        let mut pos = first.position;
+        if !out.drain(&attach, &mut pos).await {
+            return;
+        }
+        let mut events = sub.events;
+        let reason = match sub.exited {
+            Some(reason) => reason,
+            None => {
+                disconnects = 0;
+                loop {
+                    match events.recv().await {
+                        Ok(TerminalEvent::Output { .. })
+                        | Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if !out.drain(&attach, &mut pos).await {
+                                return;
+                            }
+                        }
+                        Ok(TerminalEvent::Exited { reason }) => break reason,
+                        Ok(
+                            TerminalEvent::Resized { .. }
+                            | TerminalEvent::Restarted
+                            | TerminalEvent::Finished { .. },
+                        ) => {}
+                        Err(broadcast::error::RecvError::Closed) => {
+                            break json!({"reason": "core_disconnected"});
+                        }
+                    }
+                }
+            }
+        };
+        // The last output (a held-back character is complete now), then one exit frame for this attach.
+        if !out.drain(&attach, &mut pos).await
+            || !out
+                .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
+                .await
+        {
+            return;
+        }
+        reported = Some(attach.epoch());
+        after = Some(TerminalCursor {
+            epoch: attach.epoch(),
+            position: pos,
+        });
+        match reason["reason"].as_str() {
+            Some("signaled") => {
+                match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
+                    AfterLoss::Follow(sub) => pending = Some(sub),
+                    AfterLoss::Final(reason) => {
+                        let _ = out
+                            .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
+                            .await;
+                        return;
+                    }
+                    AfterLoss::Stop => return,
+                }
+            }
+            Some("core_disconnected") => {
+                disconnects += 1;
+                tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
+            }
+            _ => return,
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::terminal::TerminalConfig;
+    use crate::terminal::fake_core::FakeCore;
+
+    #[tokio::test]
+    async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_gap() {
+        let core = FakeCore::start(vec![]).await;
+        let service = Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 100_000,
+            history_bytes: 64 << 10,
+        }));
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut slow) = mpsc::channel::<Value>(2);
+        tokio::spawn(stream(
+            service.clone(),
+            frames,
+            "s".into(),
+            info.address.clone(),
+            None,
+            80,
+            24,
+        ));
+        // A fast view proves the core's output keeps flowing while the slow one is stuck.
+        let mut fast = service
+            .subscribe(&info.address, None, 1 << 20, 80, 24)
+            .await
+            .unwrap();
+        let chunk = format!("{}\n", "y".repeat(1023));
+        for _ in 0..2048 {
+            core.emit(&info.address, chunk.as_bytes());
+        }
+        let total = (format!("PAINT {}\r\n", info.address).len() + chunk.len() * 2048) as u64;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), fast.events.recv())
+                .await
+                .unwrap()
+            {
+                Ok(TerminalEvent::Output { end, .. }) if end >= total => break,
+                Err(broadcast::error::RecvError::Lagged(_))
+                    if fast.attach.read(None, 0).position >= total =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // Only now does the slow client read: it gets bounded frames, a gap, and the end.
+        let mut delivered = 0usize;
+        let mut gap = false;
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            delivered += frame["data"].as_str().unwrap().len();
+            gap |= frame["gap"] == true;
+            if frame["cursor"]["position"].as_u64() == Some(total) {
+                break;
+            }
+        }
+        assert!(
+            gap,
+            "older output past the 64 KiB buffer is reported as a gap"
+        );
+        assert!(
+            delivered < 512 << 10,
+            "the slow client got {delivered} bytes, not all 2 MiB"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
+        let core = FakeCore::start(vec![]).await;
+        let service = Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        }));
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut rx) = mpsc::channel::<Value>(64);
+        tokio::spawn(stream(
+            service.clone(),
+            frames,
+            "s".into(),
+            info.address.clone(),
+            None,
+            80,
+            24,
+        ));
+        loop {
+            let f = rx.recv().await.unwrap();
+            if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
+                break;
+            }
+        }
+        core.refuse_attach(true);
+        core.close_streams(&info.address, json!({"reason": "signaled", "signal": 9}));
+        loop {
+            if rx.recv().await.unwrap()["type"] == "terminal_exited" {
+                break;
+            }
+        }
+        // The core says restarted, but the shell is lost again before anyone attaches.
+        core.event("restarted", &info.address);
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        let refused = core
+            .log()
+            .iter()
+            .filter(|l| l.starts_with("attach refused"))
+            .count();
+        assert!(
+            refused <= 6,
+            "{refused} refused attaches in 1 s (RESTART_WAIT is 300 ms in tests)"
+        );
+        assert!(rx.try_recv().is_err(), "nothing more is sent while waiting");
+    }
+}

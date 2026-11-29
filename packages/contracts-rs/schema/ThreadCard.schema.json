@@ -125,6 +125,36 @@
         }
       ]
     },
+    "ForkedFrom": {
+      "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
+      "properties": {
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "runId"
+      ],
+      "type": "object"
+    },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
@@ -231,7 +261,10 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -239,6 +272,10 @@
           "type": "string"
         }
       ]
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
     },
     "RuntimeMode": {
       "anyOf": [
@@ -248,6 +285,34 @@
             "auto-accept-edits",
             "auto",
             "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SettledOverride": {
+      "anyOf": [
+        {
+          "enum": [
+            "settled",
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
           ],
           "type": "string"
         },
@@ -448,6 +513,73 @@
       ],
       "type": "object"
     },
+    "ThreadWorkspace": {
+      "description": "Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreePreparation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "preparation"
+      ],
+      "type": "object"
+    },
+    "TitleSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "person",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "TokenUsageCost": {
       "properties": {
         "amount": {
@@ -466,6 +598,21 @@
         "currency"
       ],
       "type": "object"
+    },
+    "WorktreePreparation": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "preparing",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -480,6 +627,12 @@
     },
     "archivedAt": {
       "description": "v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.\nArchived cards stay in the index.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "autoSettleDisabledAt": {
       "type": [
         "string",
         "null"
@@ -536,15 +689,46 @@
     "followUpMode": {
       "$ref": "#/$defs/FollowUpMode"
     },
+    "forkedFrom": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ForkedFrom"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "id": {
       "$ref": "#/$defs/ThreadId"
     },
     "kind": {
       "$ref": "#/$defs/ThreadKind"
     },
+    "lastActivityAt": {
+      "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastSnoozeWakeAt": {
+      "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer\nfires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "latestAnswerExcerpt": {
       "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
       "type": "string"
+    },
+    "latestRunCompletedAt": {
+      "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "needsYou": {
       "anyOf": [
@@ -556,12 +740,29 @@
         }
       ]
     },
+    "needsYouAt": {
+      "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "openAsks": {
       "description": "Open requests that need a person (`fold.openRequests` except kind `resend`), folded by the\nstore. Omitted when 0.",
       "format": "uint32",
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "openResends": {
+      "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "parent": {
       "anyOf": [
@@ -598,6 +799,45 @@
       ],
       "description": "Card index column for lookups by project."
     },
+    "settledAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "settledOverride": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SettledOverride"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sideChatOf": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The main thread for a side chat (v1 `sideChatOf`)."
+    },
+    "snoozedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "snoozedUntil": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "status": {
       "$ref": "#/$defs/ThreadStatus"
     },
@@ -605,13 +845,39 @@
       "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
       "type": "string"
     },
+    "titleSource": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TitleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "unread": {
       "description": "Derived by the host when it serves a card: the thread's last item not from the person is\nnewer than the `lastReadSeq` that `mark_read` keeps in `~/.goat2/ui-state.json`. Read state\nis UI state, not thread history (PRD model.md, storage.md): the store never sets it, so it\nis never written to `card.json` or `goat.jsonl` and is not part of the frozen format.\nOmitted when false.",
       "type": "boolean"
     },
+    "unsettledAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "updatedAt": {
       "description": "RFC 3339 UTC timestamp.",
       "type": "string"
+    },
+    "workspace": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadWorkspace"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [

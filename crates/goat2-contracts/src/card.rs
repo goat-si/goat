@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMMARY_MAX_CHARS};
 use crate::log::Fold;
 use crate::model::{ModelSelection, RuntimeMode};
@@ -110,6 +110,19 @@ crate::open_enum! {
     Resend => "resend",
     /// A choice among options (v1 `goat_decision_request`). Silence never approves.
     Decision => "decision",
+    /// A secret or one-time code the person types (Paper I3, v1 `SecretRequestCard`); the request
+    /// carries [crate::RequestSecret]. Listed and counted in the inbox (owner O-3).
+    Secret => "secret",
+    /// An agent asks a person to finish a step on its browser tab or desktop (lane P3-V stage 0,
+    /// v1 `PreviewHandoffs.ts`); the request carries [crate::RequestHandoff]. Counted, listed and
+    /// docked like `signin` (owner decision 2026-11-29: a separate kind, since it reads differently).
+    Handoff => "handoff",
+    /// The engine hit a usage limit (v1 `ChannelTaskNeedsYouKind` `usage_limit`,
+    /// channelWorkerObservation.ts:44-75). Shown only on the bot's needs-you strip: no attention
+    /// event, no notification, not in `openAsks` (structure/71 section 1). Lane E opens it as a
+    /// thread-level request (`runId` null) from `EngineEvent::UsageLimited` and closes it
+    /// `withdrawn` when the limit clears.
+    UsageLimit => "usage_limit",
     }
 }
 
@@ -142,6 +155,72 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Workspace mode (v1 environment.ts:65 @ 916b5ccc1b2).
+    pub enum ThreadEnvMode => ThreadEnvModeKnown {
+        Local => "local",
+        Worktree => "worktree",
+    }
+}
+crate::open_enum! {
+    /// State of workspace preparation.
+    pub enum WorktreePreparation => WorktreePreparationKnown {
+        Ready => "ready",
+        Preparing => "preparing",
+        Failed => "failed",
+    }
+}
+crate::open_enum! {
+    /// Explicit settlement override.
+    pub enum SettledOverride => SettledOverrideKnown {
+        Settled => "settled",
+        Active => "active",
+    }
+}
+crate::open_enum! {
+    /// Origin of the title; v1 titleRenamed true maps to person.
+    pub enum TitleSource => TitleSourceKnown {
+        Auto => "auto",
+        Person => "person",
+        Agent => "agent",
+    }
+}
+
+/// Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadWorkspace {
+    pub mode: ThreadEnvMode,
+    pub root: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub worktree_path: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub branch: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub base_ref: Option<String>,
+    pub managed: bool,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<WorktreePreparation>")]
+    pub preparation: Option<WorktreePreparation>,
+}
+
+/// Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkedFrom {
+    pub thread_id: ThreadId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub seq: u64,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<RunId>")]
+    pub run_id: Option<RunId>,
+}
+
 /// One row per thread. Every text field is bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +233,10 @@ pub struct ThreadCard {
     pub project_id: Option<ProjectId>,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    /// The main thread for a side chat (v1 `sideChatOf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
     pub engine_ref: Option<EngineRef>,
     pub status: ThreadStatus,
@@ -176,6 +259,75 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pin_order_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub workspace: Option<ThreadWorkspace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub snoozed_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub snoozed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub settled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub unsettled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub settled_override: Option<SettledOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub auto_settle_disabled_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub forked_from: Option<ForkedFrom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title_source: Option<TitleSource>,
+    /// Oldest counted open ask or resend, absent when any counted request has an unknown opening
+    /// time. An absent derived value is unknown when a card predates these fields. Consumers must
+    /// choose a conservative fallback, not infer no open request. P5-T keeps the request visible.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub needs_you_at: Option<String>,
+    /// Maximum time of a user input or run start/finish. Absent is unknown, not no activity;
+    /// P5-T falls back to updatedAt on older cached cards.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub last_activity_at: Option<String>,
+    /// Time of the last run.finished. Restart settlement uses restart time, not crash time.
+    /// Absent is unknown, not no failed run; P5-T does not failure-wake on an absent value.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub latest_run_completed_at: Option<String>,
+    /// Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
+    /// pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer
+    /// fires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as = "Option<String>")]
+    #[schemars(with = "Option<String>")]
+    pub last_snooze_wake_at: Option<String>,
     /// RFC 3339 UTC timestamp.
     pub updated_at: String,
     /// Generation of this thread's `goat.jsonl`.
@@ -210,6 +362,12 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub context_usage: Option<Box<crate::ThreadTokenUsageSnapshot>>,
+    /// Open `resend` requests (a run waiting for the person's resend or drop), the complement of
+    /// `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside
+    /// `openAsks`). Omitted when 0; folded by the store with `openAsks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub open_resends: Option<u32>,
 }
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically.

@@ -5,13 +5,17 @@ import type { EngineConfig } from "./EngineConfig.ts";
 import type { EngineRef } from "./EngineRef.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
+import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadStatus } from "./ThreadStatus.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
+import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
+import type { TitleSource } from "./TitleSource.ts";
 
 /**
  * One row per thread. Every text field is bounded.
@@ -24,7 +28,11 @@ title: string,
 /**
  * Card index column for lookups by project.
  */
-projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
+projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null,
+/**
+ * The main thread for a side chat (v1 `sideChatOf`).
+ */
+sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
 /**
  * Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
  * `latestAnswerExcerpt`).
@@ -44,7 +52,29 @@ pinnedAt?: string,
  * v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section
  * (drag order); omitted when unset. Cleared on unpin.
  */
-pinOrderKey?: string,
+pinOrderKey?: string, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null,
+/**
+ * Oldest counted open ask or resend, absent when any counted request has an unknown opening
+ * time. An absent derived value is unknown when a card predates these fields. Consumers must
+ * choose a conservative fallback, not infer no open request. P5-T keeps the request visible.
+ */
+needsYouAt?: string | null,
+/**
+ * Maximum time of a user input or run start/finish. Absent is unknown, not no activity;
+ * P5-T falls back to updatedAt on older cached cards.
+ */
+lastActivityAt?: string | null,
+/**
+ * Time of the last run.finished. Restart settlement uses restart time, not crash time.
+ * Absent is unknown, not no failed run; P5-T does not failure-wake on an absent value.
+ */
+latestRunCompletedAt?: string | null,
+/**
+ * Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
+ * pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer
+ * fires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.
+ */
+lastSnoozeWakeAt?: string | null,
 /**
  * RFC 3339 UTC timestamp.
  */
@@ -80,4 +110,10 @@ unread?: boolean,
  * `run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a
  * run arrive as the non-stored `thread_usage` frame.
  */
-contextUsage?: ThreadTokenUsageSnapshot, };
+contextUsage?: ThreadTokenUsageSnapshot,
+/**
+ * Open `resend` requests (a run waiting for the person's resend or drop), the complement of
+ * `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside
+ * `openAsks`). Omitted when 0; folded by the store with `openAsks`.
+ */
+openResends?: number | null, };

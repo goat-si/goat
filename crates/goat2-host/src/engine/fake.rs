@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, ItemId, MessageId, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId,
+    MessageId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::mpsc;
 
@@ -32,6 +32,9 @@ pub struct FakeScript {
     pub start_ms: u64,
     /// Fail every process start with this reason.
     pub fail_start: Option<String>,
+    /// Time `start_turn` takes to answer, whatever the answer (an agent can call GOAT's MCP in
+    /// that window; an accepted turn has already started).
+    pub turn_start_ms: u64,
 }
 
 impl Default for FakeScript {
@@ -41,6 +44,7 @@ impl Default for FakeScript {
             turn_ms: 50,
             start_ms: 0,
             fail_start: None,
+            turn_start_ms: 0,
         }
     }
 }
@@ -58,12 +62,14 @@ pub enum FakeCall {
         thread_id: ThreadId,
         turn_id: String,
         input_ids: Vec<String>,
+        texts: Vec<String>,
         model: String,
     },
     Steer {
         thread_id: ThreadId,
         turn_id: String,
         input_ids: Vec<String>,
+        texts: Vec<String>,
     },
     Interrupt {
         thread_id: ThreadId,
@@ -103,6 +109,8 @@ struct Shared {
     active_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
     pgids: HashMap<ThreadId, i32>,
+    /// Threads whose session shutdown never finishes (an engine that ignores the stop).
+    hang_shutdown: std::collections::HashSet<ThreadId>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
     fail_answers: bool,
     /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
@@ -190,6 +198,15 @@ impl FakeEngine {
             .expect("fake")
             .pgids
             .insert(thread_id.clone(), pgid);
+    }
+
+    /// Make this thread's session shutdown never finish.
+    pub fn hang_shutdown(&self, thread_id: &ThreadId) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .hang_shutdown
+            .insert(thread_id.clone());
     }
 
     pub fn set_rss(&self, thread_id: &ThreadId, bytes: u64) {
@@ -643,14 +660,29 @@ impl EngineSession for FakeSession {
                     thread_id: self.thread_id.clone(),
                     turn_id: turn_id.clone(),
                     input_ids: ids(&inputs),
+                    texts: inputs.iter().map(|input| input.text.clone()).collect(),
                     model: settings.model_selection.model.clone(),
                 });
                 shared
                     .active_turn
                     .insert(self.thread_id.clone(), turn_id.clone());
+                // Like Codex: the recorded turn is running, so its TurnStarted comes before any
+                // of its items (and possibly before this answer reaches the host).
+                if let Some(run_id) = &settings.run_id {
+                    let _ = self.tx.send(EngineEvent::TurnStarted {
+                        run_id: run_id.clone(),
+                        turn: EngineTurnRef {
+                            driver: shared.driver.clone().unwrap_or(EngineDriver::Codex),
+                            id: turn_id.clone(),
+                        },
+                    });
+                }
             }
             (result, shared.script.clone())
         };
+        if script.turn_start_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(script.turn_start_ms)).await;
+        }
         if let (TurnStartResult::Accepted { turn_id }, true) = (&result, script.auto_finish) {
             let text = inputs
                 .iter()
@@ -740,6 +772,7 @@ impl EngineSession for FakeSession {
             thread_id: self.thread_id.clone(),
             turn_id: turn_id.to_owned(),
             input_ids: ids(&inputs),
+            texts: inputs.into_iter().map(|input| input.text).collect(),
         });
         result
     }
@@ -807,11 +840,17 @@ impl EngineSession for FakeSession {
     }
 
     async fn shutdown(&self) {
-        let mut shared = self.engine.shared.lock().expect("fake");
-        shared.calls.push(FakeCall::Shutdown {
-            thread_id: self.thread_id.clone(),
-        });
-        shared.senders.remove(&self.thread_id);
-        shared.active_turn.remove(&self.thread_id);
+        let hangs = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            shared.calls.push(FakeCall::Shutdown {
+                thread_id: self.thread_id.clone(),
+            });
+            shared.senders.remove(&self.thread_id);
+            shared.active_turn.remove(&self.thread_id);
+            shared.hang_shutdown.contains(&self.thread_id)
+        };
+        if hangs {
+            std::future::pending::<()>().await;
+        }
     }
 }

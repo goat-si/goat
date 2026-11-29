@@ -58,6 +58,7 @@ fn created(i: usize) -> ThreadCreated {
         title: format!("Thread {i}: investigate something reasonably long so titles look real"),
         project_id: Some(ProjectId::new(format!("proj-{}", i % 7))),
         bot_id: None,
+        side_chat_of: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),

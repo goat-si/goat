@@ -1,18 +1,21 @@
-// GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It starts goat2-host
-// as a separate process group, restarts it on crash, and ends it with its whole group on quit,
-// because quitting the app ends the work. The renderer (apps/web) talks to the host directly over
-// WebSocket; main only hands it {wsUrl, token, build} through the preload, never thread data.
+// GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
+// machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
+// a separate process group, restarts it on crash, and ends it with its whole group on quit when the
+// app started it (quitting ends this machine's work). An attached host is only disconnected. The
+// renderer (apps/web) talks to the host directly over WebSocket; main only hands it
+// {wsUrl, token, build} through the preload, never thread data.
 //
 // Window, menu, protocol, single-instance and recovery behaviour are lifted from GOAT v1
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
@@ -51,9 +54,10 @@ const IS_DEV_CHANNEL = true;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
 // Dev build identity (structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
-const DATA_DIR = process.env.GOAT2_DATA_DIR ?? join(homedir(), ".goat2-dev");
+// Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
+// (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
+const DATA_DIR = resolve(process.env.GOAT2_DATA_DIR ?? join(homedir(), ".goat2-dev"));
 const HOST_PORT = Number(process.env.GOAT2_HOST_PORT ?? 3873);
-const HOST_TOKEN = randomBytes(32).toString("base64url");
 
 // v1 DesktopWindow.ts constants.
 const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
@@ -141,8 +145,40 @@ const hostEnv: NodeJS.ProcessEnv = {
   ...process.env,
   GOAT2_DATA_DIR: DATA_DIR,
   GOAT2_HOST_PORT: String(HOST_PORT),
-  GOAT2_HOST_TOKEN: HOST_TOKEN,
+  // The host makes the UI token per server start and writes it to host.json (0600); the
+  // supervisor reads it there, for a host it started and for one it attaches to.
+  GOAT2_HOST_OWNER: "app",
+  // This app's id (one per data dir, kept in its settings): the host records it (host.json, /health, server-owner.log), so a later
+  // run of this app can prove a running host is its own before "Restart GOAT host" replaces it.
+  GOAT2_APP_OWNER_ID: appOwnerId(),
 };
+delete hostEnv.GOAT2_HOST_TOKEN;
+
+/** userData/host-owner-id, made once per data dir's app settings (letters, digits and dashes). */
+function appOwnerId(): string {
+  const file = join(app.getPath("userData"), "host-owner-id");
+  try {
+    const id = readFileSync(file, "utf8").trim();
+    if (/^[A-Za-z0-9_-]{1,64}$/u.test(id)) return id;
+  } catch {
+    // First run: made below.
+  }
+  const id = randomUUID();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${id}\n`, { mode: 0o600 });
+  return id;
+}
+
+/** `goat2-host version` of the host this app ships; null when it cannot be asked. */
+function shippedHostVersion(): string | null {
+  try {
+    const out = execFileSync(hostBinary, ["version"], { encoding: "utf8", timeout: 5_000 });
+    const value = JSON.parse(out) as { version?: unknown };
+    return typeof value.version === "string" ? value.version : null;
+  } catch {
+    return null;
+  }
+}
 const engineHelperEntry = applyEngineHelperEnv(hostEnv, {
   packaged: app.isPackaged,
   resourcesPath: process.resourcesPath,
@@ -160,15 +196,75 @@ const supervisor = new HostSupervisor({
   command: hostBinary,
   env: hostEnv,
   cwd: DATA_DIR,
+  dataDir: DATA_DIR,
+  expectedVersion: shippedHostVersion(),
   healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? HOST_PORT}/health`,
   output: hostLog,
   log,
   onState: (state) => {
     updateTitles(state);
-    if (state.announce !== null || hostGaveUp(state)) loadWindows();
-    if (state.announce !== null) reloadStaleWindows(state.announce.wsUrl);
+    if (hostReady(state) || hostGaveUp(state)) loadWindows();
+    if (hostReady(state)) reloadStaleWindows(hostKey(state));
   },
 });
+
+/**
+ * "Restart GOAT host" on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
+ * only when proven started by this app and idle (HostSupervisor.replaceAttached); with runs
+ * in flight it offers to restart after they finish; otherwise it says why not and changes nothing.
+ */
+async function restartAttachedHost(win: BrowserWindow | undefined): Promise<void> {
+  const show = (options: Electron.MessageBoxOptions) => (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  const ownerId = hostEnv.GOAT2_APP_OWNER_ID ?? "";
+  const notOurs = (reason: string) =>
+    show({
+      type: "info",
+      message: "GOAT can't restart this host",
+      // The command names this app's own data dir: a bare goat2-host stop means ~/.goat2.
+      detail: `GOAT 2 attached to a host that was already running, and ${reason} Only a host this app started, with no run in flight, is restarted from here. Stop it with: goat2-host stop --data-dir '${DATA_DIR}' (or where it was started), and GOAT starts its own.`,
+      buttons: ["OK"],
+    });
+  if (supervisor.state.replaceQueued) {
+    const { response } = await show({
+      type: "info",
+      message: "The host restarts after the current runs finish",
+      buttons: ["Keep Waiting", "Cancel Restart"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response === 1) supervisor.cancelReplaceWhenIdle();
+    return;
+  }
+  const outcome = await supervisor.replaceAttached(ownerId);
+  if (outcome.kind === "replaced") return;
+  if (outcome.kind === "refused") {
+    await notOurs(outcome.reason);
+    return;
+  }
+  // "proven" is never returned (a proven idle host is replaced); "busy" remains.
+  if (outcome.kind !== "busy") return;
+  const { response } = await show({
+    type: "question",
+    message: `${outcome.busyThreads} ${outcome.busyThreads === 1 ? "thread is" : "threads are"} running on this host`,
+    detail: "Restarting now would end that work. GOAT can restart the host as soon as the current runs finish.",
+    buttons: ["Restart After They Finish", "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return;
+  const later = await supervisor.replaceAttachedWhenIdle(ownerId);
+  if (later.kind === "refused" && later.reason !== "cancelled.") await notOurs(later.reason);
+}
+
+/** Windows load once the host's address and token are known. */
+function hostReady(state: HostState): boolean {
+  return state.phase === "ready" && state.announce !== null;
+}
+
+/** What a loaded page's preload froze: a new server start (new token) needs a reload. */
+function hostKey(state: HostState): string | null {
+  return state.announce === null ? null : `${state.announce.wsUrl} ${state.token ?? ""}`;
+}
 
 function hostGaveUp(state: HostState): boolean {
   return state.phase === "crash-loop" || state.phase === "exited";
@@ -177,6 +273,7 @@ function hostGaveUp(state: HostState): boolean {
 const HOST_SUFFIX: Partial<Record<HostState["phase"], string>> = {
   starting: "host starting",
   restarting: "host restarting",
+  blocked: "waiting for this machine's host",
   stuck: "old host will not exit",
   "crash-loop": "host stopped",
   exited: "host not running",
@@ -186,7 +283,13 @@ const HOST_SUFFIX: Partial<Record<HostState["phase"], string>> = {
 // Deliberate difference from v1 (which lets the renderer title the window after the open thread):
 // the Dev build's title always carries the build and host state (lane G brief).
 function windowTitle(state: HostState): string {
-  const suffix = HOST_SUFFIX[state.phase];
+  const suffix =
+    (state.phase === "blocked" && state.blockedBy !== null ? state.blockedBy : HOST_SUFFIX[state.phase]) ??
+    (state.mode === "attached" && state.replaceQueued
+      ? "host restarts after the current runs finish"
+      : state.mode === "attached" && state.updateNeeded
+        ? "host update needed: Restart GOAT Host…"
+        : undefined);
   return [DISPLAY_NAME, versionLabel, suffix].filter(Boolean).join(" · ");
 }
 
@@ -207,10 +310,10 @@ function openExternalIfSafe(url: string): void {
   }
 }
 
-// The page loads once the host has printed its start line (so the preload can hand over wsUrl),
-// or after a short wait if it never does; the title bar shows the host state either way. A window
-// that loaded without the current wsUrl reloads when the host announces it, so the preload's
-// frozen {wsUrl, token} is never null or stale for long.
+// The page loads once the host is ready (so the preload can hand over wsUrl and token), or after a
+// short wait if it never is; the title bar shows the host state either way. A window that loaded
+// without the current host (wsUrl + token of this server start) reloads when it is ready, so the
+// preload's frozen {wsUrl, token} is never null or stale for long.
 const LOAD_WAIT_MS = 3_000;
 const loadedWith = new WeakMap<BrowserWindow, string | null>();
 /** A link to the app's own origin (open-url, second instance) waiting for the window to load. */
@@ -218,7 +321,7 @@ let pendingAppUrl: string | null = null;
 function loadWindows(): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed() || loadedWith.has(win)) continue;
-    loadedWith.set(win, supervisor.state.announce?.wsUrl ?? null);
+    loadedWith.set(win, hostReady(supervisor.state) ? hostKey(supervisor.state) : null);
     const target = pendingAppUrl ?? applicationUrl;
     pendingAppUrl = null;
     // v1: load failures surface through did-fail-load; the promise rejection carries nothing more.
@@ -226,11 +329,11 @@ function loadWindows(): void {
   }
 }
 
-function reloadStaleWindows(wsUrl: string): void {
+function reloadStaleWindows(key: string | null): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed() || !loadedWith.has(win) || loadedWith.get(win) === wsUrl) continue;
-    log(`reload window: host wsUrl ${loadedWith.get(win) ?? "none"} -> ${wsUrl}`);
-    loadedWith.set(win, wsUrl);
+    if (win.isDestroyed() || !loadedWith.has(win) || loadedWith.get(win) === key) continue;
+    log(`reload window: host ${loadedWith.get(win)?.split(" ")[0] ?? "none"} -> ${key?.split(" ")[0] ?? "none"} (new server start)`);
+    loadedWith.set(win, key);
     win.webContents.reload();
   }
 }
@@ -455,7 +558,7 @@ function createWindow(): BrowserWindow {
   win.on("unmaximize", scheduleBoundsPersist);
   win.on("close", persistBounds);
 
-  if (supervisor.state.announce !== null || hostGaveUp(supervisor.state)) loadWindows();
+  if (hostReady(supervisor.state) || hostGaveUp(supervisor.state)) loadWindows();
   else setTimeout(loadWindows, LOAD_WAIT_MS);
   return win;
 }
@@ -469,8 +572,8 @@ ipcMain.on("goat2:host-info", (event) => {
   }
   // build: the Dev UI shows it in the top bar so the running version is unmistakable (owner 2026-11-28).
   event.returnValue = {
-    wsUrl: supervisor.state.announce?.wsUrl ?? null,
-    token: HOST_TOKEN,
+    wsUrl: hostReady(supervisor.state) ? (supervisor.state.announce?.wsUrl ?? null) : null,
+    token: hostReady(supervisor.state) ? supervisor.state.token : null,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
   };
 });
@@ -541,6 +644,10 @@ if (!app.requestSingleInstanceLock()) {
     const startHost = () => void hostEnvironmentReady.then(() => supervisor.start());
     const restartHost = () => {
       const win = mainWindow();
+      if (supervisor.state.mode === "attached") {
+        void restartAttachedHost(win);
+        return;
+      }
       const options = {
         type: "warning" as const,
         message: "Restart the host?",
@@ -577,20 +684,94 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-// Quitting ends the work: hold the quit until the host and its whole process group are gone, and
-// kill a login-shell probe still running (its deadline timer would die with the app).
+// Quitting ends this machine's work when the app started the host: hold the quit until the host and
+// its whole process group are gone. If that host still runs work, ask first (PRD /lifecycle "앱을 끌
+// 때"): keep it running in the background (it detaches and becomes owner "service"; the next app
+// start attaches to it), quit and stop it, or cancel. An attached host is only disconnected
+// (supervisor.stop() sends it nothing). Also kill a login-shell probe still running (its deadline
+// timer would die with the app).
 let hostStopped = false;
+let quitting = false;
+/**
+ * The next quit attempt comes from a signal (terminal closed): nobody can answer, so that attempt
+ * does not ask. Read and cleared at the start of each attempt, and cleared when an attempt is
+ * cancelled, so it never carries over to a later quit by a person.
+ */
+let quitFromSignal = false;
+
+async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
+  // The count and the answer are about one host: if it changed while asking (crash restart,
+  // detach), ask again about the current one.
+  for (;;) {
+    const asked = { pid: supervisor.state.pid, mode: supervisor.state.mode };
+    const answer = await confirmQuitOnce(ask);
+    if (supervisor.state.pid === asked.pid && supervisor.state.mode === asked.mode) return answer;
+    if (answer === "cancel") return "cancel";
+    log("quit: the host changed while asking; asking again");
+  }
+}
+
+async function confirmQuitOnce(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
+  const ownedLive = supervisor.state.mode === "owned" && supervisor.state.pid !== null;
+  const prompt = quitPrompt({
+    ask,
+    ownedLive,
+    work: ask && ownedLive ? await supervisor.workStatus() : null,
+  });
+  if (prompt.kind === "none") return "stop";
+  const options = {
+    type: "question" as const,
+    ...quitDialogText(prompt),
+    buttons: [...QUIT_BUTTONS],
+    defaultId: 0,
+    cancelId: 2,
+  };
+  const win = mainWindow();
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  return response === 0 ? "keep" : response === 1 ? "stop" : "cancel";
+}
+
 app.on("before-quit", (event) => {
   if (hostStopped) return;
   event.preventDefault();
-  if (supervisor.state.phase === "stopping") return;
-  log("quit: stopping host group");
-  void Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]).finally(() => {
+  if (quitting || supervisor.state.phase === "stopping") return;
+  quitting = true;
+  const ask = !quitFromSignal;
+  quitFromSignal = false;
+  void (async () => {
+    const answer = await confirmQuit(ask);
+    if (answer === "cancel") {
+      log("quit: cancelled, work keeps running");
+      quitting = false;
+      // A signal that arrived while the question was open does not decide a later quit.
+      quitFromSignal = false;
+      return;
+    }
+    if (answer === "keep" && !(await supervisor.detachAndRelease())) {
+      log("quit: the host did not detach; nothing stopped");
+      const win = mainWindow();
+      const failed = {
+        type: "warning" as const,
+        message: "GOAT 2 could not keep running in the background",
+        detail: "Nothing was stopped. Quit again to stop the work, or keep the app open.",
+        buttons: ["OK"],
+      };
+      await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
+      quitting = false;
+      quitFromSignal = false;
+      return;
+    }
+    log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
+    await Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]);
     hostStopped = true;
-    log("quit: host stopped");
+    log("quit: host stopped or disconnected");
     app.quit();
-  });
+  })();
 });
 // A terminal that launched the app closing (SIGHUP) quits it the same way. Only SIGKILL skips this;
 // then the host sees stdin close and exits on its own (host contract).
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => app.quit());
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  process.on(signal, () => {
+    quitFromSignal = true;
+    app.quit();
+  });

@@ -28,3 +28,7 @@ path = "src/bin/fake_codex.rs"
 [[bin]]
 name = "goat2-parity-goat2-runner"
 path = "src/bin/goat2_runner.rs"
+
+[[bin]]
+name = "goat2-parity-part1-demo"
+path = "src/bin/part1_demo.rs"

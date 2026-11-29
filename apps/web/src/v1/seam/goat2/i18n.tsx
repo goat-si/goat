@@ -4,7 +4,7 @@
 import { GTProvider, initializeGTSPA } from "gt-react";
 import type { ReactNode } from "react";
 
-const DEFAULT_LOCALE = "en"; // v1 apps/web/gt.config.json defaultLocale
+export const DEFAULT_LOCALE = "en"; // v1 apps/web/gt.config.json defaultLocale
 
 let initialized = false;
 function ensureInitialized() {

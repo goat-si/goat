@@ -1,0 +1,4 @@
+{
+  "type": "subscribe_host_status",
+  "subId": "status"
+}

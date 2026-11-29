@@ -10,10 +10,20 @@ import { SettingsNavFrame } from "./SettingsNavFrame";
 import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
+import { V1ThreadTerminal as ThreadTerminal } from "./V1ThreadTerminal.tsx";
+import { V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
+import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
+import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
+import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
+import { InboxScreen, InboxSidebarRow, useInboxSummary } from "./inbox/InboxScreen.tsx";
+import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
+import { V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
+import * as SideChat from "./sideChat/sideChatPort.ts";
+import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -21,6 +31,19 @@ export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
 export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
+export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
+export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
+export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
+export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
+export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;
+export const V1BotMarkdown: typeof Api.V1BotMarkdown = BotMarkdown;
+export const V1InboxSidebarRow: typeof Api.V1InboxSidebarRow = InboxSidebarRow;
+export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
+export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSource;
+export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installInboxPort;
+export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
+export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
+export const sideChat: typeof Api.sideChat = SideChat;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
@@ -30,6 +53,9 @@ export const SettingsSidebarNav: typeof Api.SettingsSidebarNav = SettingsNavFram
 export const ModelPicker: typeof Api.ModelPicker = Goat2ModelPicker;
 export const BotModelSettings: typeof Api.BotModelSettings = BotModel;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
+export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
+export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
+export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 
 let current: Required<Api.V1Location> = { pathname: "/settings/providers", hash: "", search: {} };

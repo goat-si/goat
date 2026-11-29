@@ -884,7 +884,7 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
 }
 
 /** 2PU-1 0.0.0 */
-export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, toggleFace, toggle, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; toggleFace: ReactNode; toggle: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
+export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
     <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', boxShadow: '#00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', paddingBottom: '4px', paddingInline: '24px', paddingTop: '20px' }}>
@@ -934,20 +934,6 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
           </div>
         </div>
       </div>
-      <div style={{ alignItems: 'center', borderColor: '#ECECEE', borderRadius: '10px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', marginBottom: '8px', marginLeft: '24px', marginRight: '24px', paddingBlock: '12px', paddingInline: '14px' }}>
-        <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '12px' }}>
-          {toggleFace}
-          <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '1px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#111113', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '18px' }}>
-              GOAT horns and snout
-            </div>
-            <div style={{ boxSizing: 'border-box', color: '#8A8A90', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
-              Turn off for a plain face
-            </div>
-          </div>
-        </div>
-        {toggle}
-      </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '16px', paddingInline: '24px', paddingTop: '4px' }}>
         <div style={{ boxSizing: 'border-box', color: '#5E5E64', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
           Shape
@@ -973,15 +959,6 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** 2PU-1 0.0.0.2.1 */
-export function NewBotToggleOn({ root }: { root: El }) {
-  return (
-    <div {...root} style={{ alignItems: 'center', backgroundColor: '#111113', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '20px', justifyContent: 'end', padding: '2px', width: '36px' }}>
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: 0, height: '16px', width: '16px' }} />
     </div>
   );
 }
@@ -1376,69 +1353,6 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
   );
 }
 
-/** 1NEM-1 0.0.1.0.1 */
-export function ThreadComposer({ input, plus, access, spinner, picker, effort, send, banner, drawer }: { input: ReactNode; plus: El; access: El; spinner: ReactNode; picker: ReactNode; effort: El; send: ReactNode; banner: ReactNode; drawer: ReactNode }) {
-  return (
-    <div style={{ boxSizing: 'border-box', paddingInline: '48px', paddingTop: '8px' }}>
-      <div style={{ boxSizing: 'border-box', marginLeft: 'auto', marginRight: 'auto', maxWidth: '672px', width: '100%' }}>
-        <div style={{ boxSizing: 'border-box', isolation: 'isolate', width: '100%' }}>
-          {banner}
-          <div style={{ backdropFilter: 'blur(18px) saturate(114%)', backgroundColor: '#FFFFFFEB', borderRadius: '16px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000D 0px 1px 2px', boxSizing: 'border-box', padding: '1px' }}>
-            {drawer}
-            <div style={{ boxSizing: 'border-box', paddingBottom: '8px', paddingInline: '16px', paddingTop: '16px' }}>
-              {input}
-            </div>
-            <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', paddingBottom: '8px', paddingLeft: '10px', paddingRight: '16px' }}>
-              <div {...plus} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                  <path d="M4 12L20 12" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                  <path d="M12.02 4L12.021 20" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                </svg>
-              </div>
-              <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '4px', minWidth: '0px' }}>
-                <div {...access} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                    <path d="M3 10.417C3 7.219 3 5.62 3.378 5.082C3.755 4.545 5.258 4.03 8.265 3.001L8.838 2.805C10.405 2.268 11.189 2 12 2C12.811 2 13.595 2.268 15.162 2.805L15.735 3.001C18.742 4.03 20.245 4.545 20.622 5.082C21 5.62 21 7.219 21 10.417C21 10.9 21 11.423 21 11.991C21 17.629 16.761 20.366 14.101 21.527C13.38 21.842 13.019 22 12 22C10.981 22 10.62 21.842 9.899 21.527C7.239 20.366 3 17.629 3 11.991C3 11.423 3 10.9 3 10.417Z" fill="none" stroke="rgb(187 77 0)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M12 8V12" fill="none" stroke="rgb(187 77 0)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M12 15H12" fill="none" stroke="rgb(187 77 0)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#BB4D00', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
-                    Full access
-                  </div>
-                </div>
-                <div style={{ boxSizing: 'border-box', display: 'inline-block', flexBasis: '0%', flexGrow: '1', minWidth: '8px' }} />
-                {spinner}
-                {picker}
-                <div {...effort} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                    <path d="M22 12C22 17.523 17.523 22 12 22C6.477 22 2 17.523 2 12C2 6.477 6.477 2 12 2C17.523 2 22 6.477 22 12Z" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M19 19L17.5 17.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M19 5L17.5 6.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M5 19L6.5 17.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M5 5L6.5 6.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M2 12H4" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M20 12L22 12" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M12 4L12 2" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M15 12C15 13.657 13.657 15 12 15C10.343 15 9 13.657 9 12C9 11.37 9.434 10.495 9.972 9.654C10.776 8.396 11.179 7.767 12 7.767C12.821 7.767 13.224 8.396 14.028 9.654C14.566 10.495 15 11.37 15 12Z" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-                  </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0D0D0DCC', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
-                    High
-                  </div>
-                  <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                    <path d="M19 9L12 15L5 9" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                </div>
-              </div>
-              {send}
-            </div>
-          </div>
-        </div>
-      </div>
-      <div style={{ boxSizing: 'border-box', height: '20px' }} />
-    </div>
-  );
-}
-
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.1.3 */
 export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; label: ReactNode; button: El }) {
   return (
@@ -1460,18 +1374,6 @@ export function ComposerStop({ button }: { button: El }) {
           <path d="M2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2C16.714 2 19.071 2 20.535 3.464C22 4.929 22 7.286 22 12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12Z" fill="rgb(255 255 255)" stroke="rgb(255 255 255)" strokeWidth="1.75" strokeLinecap="round" />
         </svg>
       </div>
-    </div>
-  );
-}
-
-/** 1NEM-1 0.0.1.0.1.0.0.0.1.1.2 */
-export function ComposerSpinner() {
-  return (
-    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
-      <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', rotate: '-90deg', flexShrink: 0, transformOrigin: '50% 50%' }}>
-        <circle cx="12" cy="12" r="9.75" fill="none" stroke="rgb(93 93 93 / 24%)" strokeWidth="3" />
-        <circle cx="12" cy="12" r="9.75" fill="none" stroke="rgb(93 93 93 / 72%)" strokeWidth="3" strokeLinecap="round" strokeDasharray="61.26" strokeDashoffset="39.82" />
-      </svg>
     </div>
   );
 }
