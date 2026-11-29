@@ -14,6 +14,7 @@ import {
   type AutomationEvent,
   type FieldLikeNode,
 } from "./AutomationPort.ts";
+import { dottedPattern, maskSecrets } from "./pageSecrets.ts";
 
 const ref: AgentTabRef = { threadId: "t1", tabId: "tab1", generation: 3 };
 const live: { threadId: string; generation: number; controller: "agent" | "human" | "none"; devtoolsOpen: boolean } = { threadId: "t1", generation: 3, controller: "agent", devtoolsOpen: false };
@@ -25,7 +26,11 @@ const attrsOf = (node: FieldLikeNode): Record<string, string> => {
   for (let i = 0; i + 1 < list.length; i += 2) out[list[i] as string] = list[i + 1] as string;
   return out;
 };
+// The page's current secrets: a password with no pattern, a one-time code, a session cookie.
+const PAGE_FIELD_VALUES = ["hunter2", "481516"];
+const PAGE_COOKIES = [{ name: "sid", value: "s3ssionCookieValue42" }];
 const rules = (axSensitive: ReadonlySet<number> = new Set()) => ({
+  maskDynamic: maskSecrets(dottedPattern(PAGE_FIELD_VALUES), PAGE_COOKIES),
   redactText,
   replacement: REDACTION_REPLACEMENT,
   isSensitiveNode: (node: FieldLikeNode) =>
@@ -101,11 +106,30 @@ test("a sensitive DOM field's value attribute is replaced, a plain field is kept
 });
 
 test("an AX node the implementation marks sensitive has its value replaced", () => {
-  const ax = { nodes: [{ backendDOMNodeId: 7, role: { value: "textbox" }, value: { type: "string", value: "hunter2" } }] };
+  const ax = { nodes: [{ backendDOMNodeId: 7, role: { value: "textbox" }, value: { type: "string", value: "opensesame" } }] };
   const out = guardCdpPayload(ax, rules(new Set([7])));
-  assert.ok(out.ok && !JSON.stringify(out.payload).includes("hunter2"));
+  assert.ok(out.ok && !JSON.stringify(out.payload).includes("opensesame"));
   const kept = guardCdpPayload(ax, rules());
-  assert.ok(kept.ok && JSON.stringify(kept.payload).includes("hunter2"));
+  assert.ok(kept.ok && JSON.stringify(kept.payload).includes("opensesame"));
+});
+
+test("a field's current value copied into console, DOM text or an exception is masked (no pattern needed)", () => {
+  const payloads = [
+    { method: "Runtime.consoleAPICalled", params: { type: "log", args: [{ type: "string", value: "pw is hunter2" }] } },
+    { root: { nodeName: "P", children: [{ nodeName: "#text", nodeValue: "Your code: 481516." }] } },
+    { exceptionDetails: { text: "Uncaught", exception: { description: "Error: bad token s3ssionCookieValue42" } } },
+  ];
+  for (const payload of payloads) {
+    const out = guardCdpPayload(payload, rules());
+    assert.ok(out.ok);
+    const text = JSON.stringify(out.ok && out.payload);
+    for (const secret of ["hunter2", "481516", "s3ssionCookieValue42"]) assert.ok(!text.includes(secret), text);
+  }
+  // v1 masks a long secret even inside a longer word (over-masking, never a leak); ordinary text stays.
+  const plain = guardCdpPayload({ text: "an ordinary sentence with 2026 in it" }, rules());
+  assert.ok(plain.ok && JSON.stringify(plain.payload).includes("an ordinary sentence with 2026 in it"));
+  const inside = guardCdpPayload({ text: "hunter22" }, rules());
+  assert.ok(inside.ok && !JSON.stringify(inside.payload).includes("hunter2"));
 });
 
 test("a full queue delivers one overflow notice and ends the subscription", () => {
@@ -123,14 +147,26 @@ test("a full queue delivers one overflow notice and ends the subscription", () =
   assert.equal(queue.ended, true);
 });
 
-test("the receipt ledger answers again after a lost channel and forgets the oldest past its limit", () => {
+test("the receipt ledger answers again after a lost channel; an evicted or unseen request is unknown, never nothing-sent", () => {
   const ledger = createReceiptLedger(2);
-  assert.equal(ledger.get("r1"), null);
+  assert.deepEqual(ledger.get("r0"), { kind: "unknown", requestId: "r0", reason: "not_in_ledger" });
   ledger.record("r1", { kind: "dispatched", requestId: "r1", ref, at: 1 });
-  ledger.record("r2", { kind: "unknown", requestId: "r2", ref, at: 2 });
+  ledger.record("r2", { kind: "unknown", requestId: "r2", ref, at: 2, reason: "lost_channel" });
   ledger.record("r3", { kind: "dispatched", requestId: "r3", ref, at: 3 });
-  assert.equal(ledger.get("r1"), null);
+  // r1 was dispatched, then evicted: after a lost channel it must not look retryable.
+  const evicted = ledger.get("r1");
+  assert.equal(evicted.kind, "unknown");
+  assert.notEqual(evicted.kind, "refused");
   assert.equal(ledger.get("r2")?.kind, "unknown");
   assert.equal(ledger.get("r3")?.kind, "dispatched");
+});
+
+test("an openAgentTab request replays its tab while the tab lives, and not after it closed", () => {
+  const ledger = createReceiptLedger(1);
+  ledger.rememberOpen("open-1", ref);
+  for (let i = 0; i < 5; i++) ledger.record(`other-${i}`, { kind: "dispatched", requestId: `other-${i}`, ref, at: i });
+  assert.deepEqual(ledger.openFor("open-1"), ref);
+  ledger.forgetTab(ref.tabId);
+  assert.equal(ledger.openFor("open-1"), null);
 });
 

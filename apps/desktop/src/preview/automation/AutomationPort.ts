@@ -17,10 +17,23 @@
 // 5. Every effecting call returns a receipt that tells refused (nothing sent) from dispatched or unknown, and
 //    receipt(requestId) answers again after a lost channel.
 //
-// Open for P3-S sign-off: Runtime.evaluate / callFunctionOn / getProperties can read a password field's live value,
-// which redactText cannot recognise (a plain "hunter2"). They are therefore NOT on the allowlist (fail closed). If
-// P3-S needs evaluate (v1 tab.evaluate), the proposal is a port-side evaluate that refuses its result while any
-// sensitive field (isSensitiveField) in that frame holds a non-empty value.
+// Delta after P3-S review of 053e86579c:
+// - Dynamic masking (blocker 1): every outgoing string first goes through maskDynamic, built by the implementation
+//   with v1's pageSecrets (./pageSecrets.ts) from the values the page currently holds in sensitive fields and the
+//   tab's cookie values (v1 redactEvaluation, ServerBrowserPage.ts:999-1011), then through P3-V's redactText. Those
+//   values never leave P3-B.
+// - Receipts (blocker 2): receipt(requestId) never answers null; a requestId it does not hold (never seen, or
+//   evicted) answers { kind: "unknown", reason: "not_in_ledger" }, which is never proof that nothing was sent. An
+//   openAgentTab requestId is kept for the life of its tab and replays the same tab, so a lost open response
+//   cannot open a duplicate.
+// - Evaluate: not in this contract. Runtime.evaluate / callFunctionOn / getProperties stay off the lease; a separate
+//   evaluate port (throwOnSideEffect + returnByValue, deadline, pre/post dynamic masking, caps, no cookie/storage
+//   access, fail closed where throwOnSideEffect is unsupported) is a later slice. Until then P3-S answers
+//   "unsupported" with a next step.
+// - Hand-off: Take over / Return are the person's actions in the Browser tab (UI-owned, not on this port). The port
+//   reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
+//   person has control. An agent asks for a person with requestHandoff, which opens the needs-you dock ask
+//   (structure/70) and returns a receipt; the outcome arrives as state events.
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
 
 export const AUTOMATION_PORT_VERSION = 1 as const;
@@ -60,7 +73,14 @@ export interface AutomationRefusal {
 export type AutomationReceipt =
   | AutomationRefusal
   | { readonly kind: "dispatched"; readonly requestId: string; readonly ref: AgentTabRef; readonly at: number }
-  | { readonly kind: "unknown"; readonly requestId: string; readonly ref: AgentTabRef; readonly at: number };
+  | {
+      readonly kind: "unknown";
+      readonly requestId: string;
+      /** Absent when the ledger does not hold the request (reason "not_in_ledger"). */
+      readonly ref?: AgentTabRef;
+      readonly at?: number;
+      readonly reason: "lost_channel" | "not_in_ledger";
+    };
 
 export type SurfaceResetReason = "opened" | "navigated" | "guest_replaced" | "taken_over" | "returned" | "closed";
 
@@ -93,6 +113,7 @@ export interface CaptureResult {
 
 export interface AutomationPort {
   readonly version: typeof AUTOMATION_PORT_VERSION;
+  /** Idempotent per requestId: a repeat (after a lost response) answers the same tab while it lives. */
   openAgentTab(input: { readonly requestId: string; readonly threadId: string; readonly url: string }): Promise<AgentTabRef | AutomationRefusal>;
   closeAgentTab(requestId: string, ref: AgentTabRef): Promise<AutomationReceipt>;
   navigate(requestId: string, ref: AgentTabRef, url: string): Promise<AutomationReceipt>;
@@ -105,8 +126,10 @@ export interface AutomationPort {
     target: { readonly origin: string; readonly backendNodeId: number },
     value: string,
   ): Promise<AutomationReceipt>;
-  /** The last receipt for requestId, or null when the port never saw it (then nothing was sent). */
-  receipt(requestId: string): AutomationReceipt | null;
+  /** Asks the person to take the tab (sign-in, a decision): a needs-you dock ask; the result arrives as state events. */
+  requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
+  /** The receipt the ledger holds, else { kind: "unknown", reason: "not_in_ledger" } (never proof of nothing sent). */
+  receipt(requestId: string): AutomationReceipt;
   subscribe(listener: (event: AutomationEvent) => void, options?: { readonly maxQueued?: number }): () => void;
   /** Ends every lease and subscription of this client; later calls refuse with "disconnected". */
   dispose(): void;
@@ -194,6 +217,11 @@ const isFieldLike = (value: Readonly<Record<string, unknown>>): boolean =>
 export function guardCdpPayload(
   payload: unknown,
   rules: {
+    /**
+     * The page's current secrets (sensitive field values, cookie values, filled secrets) masked wherever they stand:
+     * pageSecrets.maskSecrets(dottedPattern(fieldValues), cookies), built per call by the implementation.
+     */
+    readonly maskDynamic: (text: string) => string;
     readonly redactText: (text: string) => string;
     readonly isSensitiveNode: (node: FieldLikeNode) => boolean;
     readonly replacement: string;
@@ -203,7 +231,8 @@ export function guardCdpPayload(
   const walk = (value: unknown): unknown => {
     if (typeof value === "string") {
       if (PIXEL_DATA_URL.test(value.trimStart())) readback = true;
-      return rules.redactText(value);
+      // Protocol keys are never masked (they are CDP's, not the page's); every string value is.
+      return rules.redactText(rules.maskDynamic(value));
     }
     if (Array.isArray(value)) return value.map(walk);
     if (value !== null && typeof value === "object") {
@@ -264,9 +293,14 @@ export function createBoundedQueue(maxQueued: number, deliver: (event: Automatio
   };
 }
 
-/** Receipts by requestId, kept for the host to ask again after a lost channel (amendment 5). Values never enter. */
+/**
+ * Receipts by requestId, kept for the host to ask again after a lost channel (amendment 5). Values never enter. A
+ * request the ledger does not hold answers unknown/not_in_ledger: eviction never turns into "nothing was sent".
+ * openAgentTab requests are kept apart for the life of their tab so a repeat replays the same tab.
+ */
 export function createReceiptLedger(limit = 1024) {
   const receipts = new Map<string, AutomationReceipt>();
+  const opens = new Map<string, AgentTabRef>();
   return {
     record(requestId: string, receipt: AutomationReceipt): AutomationReceipt {
       receipts.delete(requestId);
@@ -274,8 +308,19 @@ export function createReceiptLedger(limit = 1024) {
       while (receipts.size > limit) receipts.delete(receipts.keys().next().value as string);
       return receipt;
     },
-    get(requestId: string): AutomationReceipt | null {
-      return receipts.get(requestId) ?? null;
+    get(requestId: string): AutomationReceipt {
+      return receipts.get(requestId) ?? { kind: "unknown", requestId, reason: "not_in_ledger" };
+    },
+    /** The tab an earlier openAgentTab with this requestId opened, while that tab lives. */
+    openFor(requestId: string): AgentTabRef | null {
+      return opens.get(requestId) ?? null;
+    },
+    rememberOpen(requestId: string, ref: AgentTabRef): void {
+      opens.set(requestId, ref);
+    },
+    /** The tab closed: its open request no longer replays (a new request opens a new tab). */
+    forgetTab(tabId: string): void {
+      for (const [requestId, ref] of opens) if (ref.tabId === tabId) opens.delete(requestId);
     },
   };
 }

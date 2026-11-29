@@ -1785,3 +1785,14 @@ Paper M7a-W (file 01M8J7ND26Y5SZHT62RK4X71JG, "Fleet — Analysis tab, light the
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/fleet/FleetAnalysis.tsx` | v1 apps/web/src/components/fleet/fleetTelemetry.ts (fleetHostRows, hottestHost, hottestReading, signalTier, recordHostSamples, sparklinePath; lifted verbatim in slice C), FleetConsole.tsx (sample clock, Threads/Hosts sections) | new composition per the board with v1's telemetry logic. v1's FleetConsole.tsx itself is not lifted: it is a card above the graph reading v1 environment/server-config atoms and a throughput atom that walks every thread shell (O(T) per change, PRD perf.md #14). Board sections with no GOAT 2 source yet (mesh row, 1h throughput, quota, alerts, OpenCodex Home, events) are not drawn; v1's "Reported" (SSH launches) has no GOAT 2 equivalent. Load shows per core (the host sample carries no absolute load) |
 | `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` entries / observedAt / history | v1 apps/web/src/components/fleet/fleetConsoleTelemetry.ts:52-108 (reads, module-level history, observedAt) | adapted: the view keeps each machine's v1 host entry, receive time and the recordHostSamples history, kept by the adapter for as long as Fleet is open (across Table and Analysis). GOAT 2's sample has no time of its own, so a snapshot whose readings are unchanged (sent for a run-count change) reuses its entry and adds no point (slice D3) |
+
+### Automation port contract (lane P3-B, boundary agreed with P3-S, 2026-11-30)
+
+| GOAT 2 path | v1 path:lines @916b5ccc1b2 | How |
+|---|---|---|
+| apps/desktop/src/preview/automation/AutomationPort.ts | none (port contract new in GOAT 2; rules from P3-S review); receipt/refusal split modelled on v1 screen-target receipts | new: types, CDP allowlist, per-call lease checks, payload guard (dynamic masking + P3-V redactText + sensitive field values + pixel readback refusal), bounded queue, receipt ledger |
+| apps/desktop/src/preview/automation/cookieValues.ts | apps/server/src/preview/cookieValues.ts:1-236 | verbatim |
+| apps/desktop/src/preview/automation/secretForms.ts | apps/server/src/preview/secretForms.ts:1-233 | verbatim |
+| apps/desktop/src/preview/automation/pageSecrets.ts | apps/server/src/preview/pageSecrets.ts:21, 84-110, 117-146, 361-385 | adapted excerpt: pure maskers verbatim (dottedSpans, maskSecrets, protectedNumbers, redactValue, dottedPattern); Playwright readers and ServerBrowserOperationError dropped (CDP reads behind the port replace them) |
+| apps/desktop/src/preview/automation/AutomationPort.test.ts | none | new: contract tests with P3-V's ruleset and v1's dynamic maskers |
+
