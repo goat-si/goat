@@ -235,6 +235,13 @@ test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count
   const logoBox = (await bar.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
   const bellBox = (await bar.locator("[data-thread-sidebar-bell]").boundingBox())!;
   expect(bellBox.x).toBeGreaterThanOrEqual(logoBox.x + logoBox.width);
+  // v1's width rule (threadSidebarWidth.ts): 256 by default, never narrower than the open row (inset 47 + the probe).
+  const probeWidth = await page.locator("[data-thread-sidebar-width-probe]").evaluate((e) => e.getBoundingClientRect().width);
+  const colWidth = await page.locator("[data-sidebar-col]").evaluate((e) => e.getBoundingClientRect().width);
+  expect(colWidth).toBe(Math.max(256, Math.ceil(47 + probeWidth)));
+  expect(colWidth).toBeGreaterThan(256);
+  // The header leads with the project's v1 monogram (ProjectFavicon fallback).
+  await expect(page.locator("[data-topbar] svg text").first()).toHaveText(/^[A-Z]{1,2}$/);
   // Back / forward walk the places the person went (v1 navigationHistory over window.history).
   await expect(bar.getByLabel("Go back")).toBeDisabled();
   await page.locator("[data-thread-row=t-auth]").click();

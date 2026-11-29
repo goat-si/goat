@@ -1,26 +1,28 @@
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the
-// traffic lights) is a slot for v1's sidebar controls (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle.
+// traffic lights) is a slot for v1's sidebar controls (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle, and the
+// sidebar column is sidebarWidth wide (v1 threadSidebarWidth.ts rule, seam useThreadSidebarWidth) instead of 256px.
 /* eslint-disable */
 import type { ReactNode } from "react";
 import type { El } from "../paper/parts.tsx";
 
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode }) {
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number }) {
+  const mainLeft = `${44 + sidebarWidth}px`;
   return (
     <div data-frame="" data-thread-frame="" style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', flexShrink: 0, height: '900px', minHeight: '0px', overflow: 'clip', position: 'relative', width: '1440px' }}>
         <div data-rail-col="" style={{ boxSizing: 'border-box', height: '860px', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
         </div>
-        <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '300px', position: 'absolute', right: '0px', top: '40px' }}>
+        <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: mainLeft, position: 'absolute', right: '0px', top: '40px' }}>
           {main}
         </div>
-        <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: '300px', paddingInline: '20px', position: 'absolute', right: '0px', top: '0px' }}>
+        <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: mainLeft, paddingInline: '20px', position: 'absolute', right: '0px', top: '0px' }}>
           {header}
         </div>
         {lights}
-        <div data-sidebar-col="" style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: '256px' }}>
+        <div data-sidebar-col="" style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: `${sidebarWidth}px` }}>
           <div data-workspace-bg="" style={{ backgroundColor: '#F7F7F7', borderBottomLeftRadius: '14px', borderTopLeftRadius: '14px', bottom: '0px', boxSizing: 'border-box', left: '0px', position: 'absolute', right: '0px', top: '39px' }} />
           {sidebar}
         </div>

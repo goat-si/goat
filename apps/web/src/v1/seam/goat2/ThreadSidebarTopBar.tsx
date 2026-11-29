@@ -7,16 +7,25 @@
 //   state and the toggle come from GOAT 2's ui-state.
 // - back / forward: the lifted v1 HistoryNavigationButtons (v1 navigationHistory over window.history; GOAT 2 records
 //   each place the person goes as a history entry, apps/web/src/ui-state/history.ts).
+// - width: v1's rule (components/threadSidebarWidth.ts, lifted unchanged): 256px by default and never narrower than
+//   the header, measured by an invisible copy of the open row like v1's SidebarBrandWidthProbe (SidebarChrome.tsx:102-137,
+//   w-max + pr-3). v1's drag-to-resize and stored width come with AppSidebarLayout; until then the default applies.
 // - logo: v1 SidebarChrome.tsx:221-236 SidebarBrandMark (verbatim) inside v1 SidebarBrand's link classes
 //   (SidebarChrome.tsx:146-168, "collapsed" placement); it opens the GOAT bot home.
 // Listed in docs/PROVENANCE.md.
-import type { ComponentProps, HTMLAttributes } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { BellIcon, PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
 import { HistoryNavigationButtons } from "../../components/sidebar/HistoryNavigationButtons.tsx";
 import { GoatWordmark } from "../../components/GoatWordmark.tsx";
 import { cn } from "../../lib/utils.ts";
+import {
+  clampThreadSidebarWidth,
+  resolveInitialThreadSidebarWidth,
+  resolveThreadSidebarMaximumWidth,
+  resolveThreadSidebarMinimumWidth,
+} from "../../components/threadSidebarWidth.ts";
 
 function SidebarTrigger({ isOpen, onToggle, className, onClick, ...props }: ComponentProps<typeof Button> & { isOpen: boolean; onToggle: () => void }) {
   return (
@@ -69,9 +78,11 @@ export function ThreadTitlebarControls(props: {
   /** Open sidebar: the row's width (to the sidebar's right edge) and the bell at its end. */
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+  /** Width probe copy: inert, no ids. */
+  readonly probe?: boolean | undefined;
 }) {
   return (
-    <div data-thread-titlebar="" className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1" style={props.width ? { width: props.width } : undefined}>
+    <div data-thread-titlebar={props.probe ? undefined : ""} className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1" style={props.width ? { width: props.width } : undefined}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -88,7 +99,7 @@ export function ThreadTitlebarControls(props: {
       <a
         href="#"
         aria-label="Open GOAT Bot"
-        data-goat-brand=""
+        data-goat-brand={props.probe ? undefined : ""}
         onClick={(event) => {
           event.preventDefault();
           props.onOpenGoat();
@@ -101,14 +112,22 @@ export function ThreadTitlebarControls(props: {
       >
         <SidebarBrandMark wordmark={props.sidebarOpen} />
       </a>
-      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} /> : null}
+      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} probe={props.probe} /> : null}
     </div>
   );
 }
 
 /** The bell and the needs-you count at the right of the thread sidebar's top row (owner 2026-11-29, structure/71). */
-function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLAttributes<HTMLButtonElement> }) {
+function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLAttributes<HTMLButtonElement>; readonly probe?: boolean | undefined }) {
   const countLabel = props.count === 1 ? "1 waiting on you" : `${props.count} waiting on you`;
+  if (props.probe) {
+    return (
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <span className="size-8 sm:size-7" />
+        {props.count > 0 ? <span className="text-xs tabular-nums">{props.count}</span> : null}
+      </div>
+    );
+  }
   return (
     <div data-thread-sidebar-bell="" className="ml-auto flex shrink-0 items-center gap-1">
       <Button size="icon-sm" variant="ghost" aria-label="Notifications" {...props.bell} aria-describedby={props.count > 0 ? "thread-sidebar-bell-count" : undefined}>
@@ -117,4 +136,51 @@ function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLA
       {props.count > 0 ? <span id="thread-sidebar-bell-count" aria-label={countLabel} className="text-xs tabular-nums text-muted-foreground">{props.count}</span> : null}
     </div>
   );
+}
+
+/**
+ * The thread sidebar's width by v1's rule (threadSidebarWidth.ts): the default width, raised to the open title-bar
+ * row's measured width (the inset before the row, the row, v1's pr-3), capped so the main pane keeps v1's minimum.
+ * `probe` must be rendered (it is invisible and fixed at 0,0, like v1's SidebarBrandWidthProbe).
+ */
+export function useThreadSidebarWidth(input: {
+  /** Space before the row inside the sidebar column (the traffic-light inset). */
+  readonly insetLeft: number;
+  /** Width available to the sidebar and main pane (window minus rail). */
+  readonly availableWidth: number;
+  readonly bellCount: number;
+}): { readonly width: number; readonly probe: ReactNode } {
+  const ref = useRef<HTMLDivElement>(null);
+  const [rowWidth, setRowWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setRowWidth(el.getBoundingClientRect().width);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setRowWidth(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const minimum = resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : input.insetLeft + rowWidth);
+  const maximum = resolveThreadSidebarMaximumWidth(input.availableWidth, minimum);
+  const width = clampThreadSidebarWidth(resolveInitialThreadSidebarWidth(null), minimum, maximum);
+  const probe = (
+    <div
+      aria-hidden="true"
+      data-thread-sidebar-width-probe=""
+      inert
+      className="pointer-events-none invisible fixed top-0 left-0 flex w-max items-center pr-3"
+      ref={ref}
+    >
+      <ThreadTitlebarControls
+        probe
+        sidebarOpen
+        onToggleSidebar={() => {}}
+        onOpenGoat={() => {}}
+        bell={{ count: input.bellCount, props: {} }}
+      />
+    </div>
+  );
+  return { width, probe };
 }

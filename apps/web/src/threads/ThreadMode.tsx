@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHost, useHostContext, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline } from "@v1/surfaces";
+import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
@@ -32,10 +32,11 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
 
-// Thread frame geometry (ThreadFrame.tsx): the title bar controls start after the traffic lights; the sidebar column
-// ends at 44 (rail) + 256. Until v1's sidebar width rule lands with the sidebar slice (threadSidebarWidth.ts).
+// Thread frame geometry (ThreadFrame.tsx): the rail is 44px, the title bar controls start after the traffic lights, and
+// the sidebar column's width follows v1's rule (useThreadSidebarWidth: 256 by default, never narrower than that row).
+const RAIL = 44;
+const FRAME_WIDTH = 1440;
 const TITLEBAR_LEFT = 91;
-const SIDEBAR_RIGHT = 300;
 
 function useTicker(active: boolean) {
   const [, setN] = useState(0);
@@ -63,6 +64,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     const asks = c.openAsks ?? (c.needsYou && c.needsYou.kind !== "resend" ? 1 : 0);
     return n + asks + (c.needsYou?.kind === "resend" ? 1 : 0);
   }, 0);
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, availableWidth: FRAME_WIDTH - RAIL, bellCount: needsYouCount });
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
   useTicker(working.length > 0);
@@ -104,13 +106,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     />
   ) : null;
   return (
-    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={sidebarWidth.width}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
+        {sidebarWidth.probe}
         <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main" })}
-          {...(ui.sidebarOpen ? { width: SIDEBAR_RIGHT - TITLEBAR_LEFT - 12, bell: { count: needsYouCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
+          {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: needsYouCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
       </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
-      header={selected ? <P.ThreadHeader icon={<ThreadProviderIcon card={selected} size={12} />} project={project(selected)} title={selected.title} /> : null}
+      header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
       main={<ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={(id) => open(id)} />} />
   );
 }
