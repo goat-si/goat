@@ -2,6 +2,7 @@
 //! "Traffic counters").
 
 mod control;
+mod dial;
 mod home;
 mod key;
 mod listener;
@@ -13,6 +14,7 @@ pub use control::{
     ControlError, Registration, RegistrationEvent, ReportError, TrafficReport, connect, register,
     report_traffic,
 };
+pub use dial::{OpenError, READY_DEADLINE, ServiceStream, ServiceTarget, open_service};
 pub use home::{NodeError, PenChannel, PenNode};
 pub use key::{ServiceKey, decode_key32, encode_key32, valid_service_name};
 pub use listener::{Delivery, DeliveryListener, LiveStream, listen_deliveries};
