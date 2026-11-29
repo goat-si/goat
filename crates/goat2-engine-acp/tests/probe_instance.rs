@@ -56,6 +56,25 @@ fn antigravity(executable: &str, profile: &Path) -> Antigravity {
     }
 }
 
+/// Writes the executable script `path` so this process never holds it open for writing. On Linux,
+/// `execve` refuses a file someone holds open for writing (ETXTBSY, "Text file busy"), and a child
+/// another test thread forks while this process writes the file keeps a copy of that handle until
+/// the child execs: the script then fails to start at random under a parallel `cargo test`. `cp`
+/// writes the file in its own process, which has exited when this returns.
+#[cfg(unix)]
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let source = path.with_extension("src");
+    std::fs::write(&source, body).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// The instance's binary replaces the factory's, and its variables go over the factory's probe
 /// launch: the factory's own probe (no instance) still finds nothing.
 #[tokio::test]
@@ -498,20 +517,17 @@ async fn an_antigravity_check_that_needs_sign_in_shows_sign_in() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_antigravity_check_shows_why() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     // The runtime notes each start, then runs the fake agent (which exits at once).
     let starts = dir.path().join("starts");
     let runtime = dir.path().join("counted-runtime");
-    std::fs::write(
+    write_script(
         &runtime,
-        format!(
+        &format!(
             "#!/bin/sh\necho start >> '{}'\nexec '{MOCK}' \"$@\"\n",
             starts.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let (factory, _, heard) = catalog_factory_with(
         runtime.to_str().unwrap(),
         dir.path(),
@@ -643,7 +659,6 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
 #[tokio::test]
 async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     use goat2_contracts::{ProviderAuthPhase, ProviderAuthResponse};
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let started = dir.path().join("started");
     let gate = |n: usize| dir.path().join(format!("gate{n}"));
@@ -659,17 +674,15 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     // The agy CLI: its --login runs at once; catalog check n reports its start, then waits.
     let agy = dir.path().join("agy");
     let count = dir.path().join("count");
-    std::fs::write(
+    write_script(
         &agy,
-        format!(
+        &format!(
             "#!/bin/sh\ncase \" $* \" in *\" --login \"*) exec '{MOCK}' \"$@\";; esac\necho x >> '{c}'\nn=$(wc -l < '{c}' | tr -d ' ')\necho start > '{}'\nread line < '{}'$n\nexec '{MOCK}' \"$@\"\n",
             started.display(),
             dir.path().join("gate").display(),
             c = count.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let state = dir.path().join("signed-in");
     let (factory, _, heard) = catalog_factory_with(
         agy.to_str().unwrap(),
@@ -703,14 +716,19 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started_flow = factory.auth_start(&instance, None, tx).await.unwrap();
     let flow_id = started_flow.flow_id.clone().unwrap();
+    // Google's link proves the login started; a flow that ends first says how it ended.
+    let mut last = None;
     loop {
-        let update = tokio::time::timeout(guard, rx.recv())
+        let Some(update) = tokio::time::timeout(guard, rx.recv())
             .await
-            .unwrap()
-            .unwrap();
+            .expect("hang guard: the sign-in shows Google's link")
+        else {
+            panic!("the sign-in ended before it showed Google's link: {last:?}");
+        };
         if update.phase == ProviderAuthPhase::Waiting {
             break;
         }
+        last = Some(update);
     }
     let code = ProviderAuthResponse::Credentials {
         values: BTreeMap::from([("code".to_owned(), "4/mock-code".to_owned())]),

@@ -73,15 +73,13 @@ impl Rig {
             .map(|fifo| format!("read line < '{}'\n", fifo.display()))
             .unwrap_or_default();
         let runtime = dir.join("counted-runtime");
-        std::fs::write(
+        write_script(
             &runtime,
-            format!(
+            &format!(
                 "#!/bin/sh\necho start >> '{}'\n{wait}exec '{MOCK}' \"$@\"\n",
                 starts.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let requests = dir.join("requests.jsonl");
         let mut vars: BTreeMap<String, String> = env
             .iter()
@@ -170,6 +168,23 @@ impl Rig {
 
 fn refresh() -> ProbeOptions {
     ProbeOptions::default().with_refresh_models(true)
+}
+
+/// Writes the executable script `path` so this process never holds it open for writing. On Linux,
+/// `execve` refuses a file someone holds open for writing (ETXTBSY, "Text file busy"), and a child
+/// another test thread forks while this process writes the file keeps a copy of that handle until
+/// the child execs: the script then fails to start at random under a parallel `cargo test`. `cp`
+/// writes the file in its own process, which has exited when this returns.
+fn write_script(path: &Path, body: &str) {
+    let source = path.with_extension("src");
+    std::fs::write(&source, body).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A refresh after the check finished (signed in, models listed) runs a second check, and still
