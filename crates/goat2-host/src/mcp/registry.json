@@ -467,8 +467,7 @@
     "summary": "Request a durable decision",
     "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
-    "capability": "none",
-    "capabilityReason": "Opens a question, approval, or decision from the current run; no profile capability covers this GOAT 2 path.",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",

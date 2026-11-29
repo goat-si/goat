@@ -20,7 +20,7 @@ pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> 
             format!("duplicate registry {what}: {value}"),
         ))
     }
-    let (mut names, mut paths, mut tools) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut names, mut lookup) = (HashSet::new(), HashSet::new());
     let mut entries = Vec::new();
     for source in sources {
         if !names.insert(source.name) {
@@ -28,15 +28,12 @@ pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> 
         }
         let group: Vec<Value> = serde_json::from_str(source.json)?;
         for entry in group {
-            if let Some(path) = entry.get("path").and_then(Value::as_str)
-                && !paths.insert(path.to_owned())
-            {
-                return Err(duplicate("path", path));
-            }
-            if let Some(name) = entry.get("name").and_then(Value::as_str)
-                && !tools.insert(name.to_owned())
-            {
-                return Err(duplicate("name", name));
+            for field in ["path", "name"] {
+                if let Some(value) = entry.get(field).and_then(Value::as_str)
+                    && !lookup.insert(value.to_owned())
+                {
+                    return Err(duplicate("lookup", value));
+                }
             }
             entries.push(entry);
         }
