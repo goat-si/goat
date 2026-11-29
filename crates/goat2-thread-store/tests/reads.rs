@@ -360,3 +360,75 @@ fn a_log_replaced_outside_the_store_reads_as_corrupt_not_io() {
     let raw = store.read_raw(&t, 0, 10).map(|_| ());
     assert!(shorter(&raw), "{raw:?}");
 }
+
+#[test]
+fn a_thread_whose_log_was_replaced_stops_taking_appends() {
+    // Review LOW on 0bc245e: after a read finds goat.jsonl shorter than the store wrote, the
+    // store must not keep appending through its handle to the removed file (those lines would be
+    // lost at the next start). The thread is corrupt until the store is reopened.
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("c");
+    store
+        .create_thread(Some(t.clone()), created("c", "/w"))
+        .unwrap();
+    store.append(&t, vec![input("i1", "x")]).unwrap();
+    let log = log_path(dir.path(), "c");
+    let saved = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    store.append(&t, vec![input("i2", "y")]).unwrap();
+    std::fs::write(&log, &saved).unwrap();
+    assert!(store.read(&t, None).is_err());
+    let out = store.append(&t, vec![input("i3", "z")]);
+    assert!(matches!(out, Err(StoreError::CorruptLog { .. })), "{out:?}");
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        saved,
+        "nothing written anywhere"
+    );
+    // A restart reads the file as it is: the two lines in it, nothing the old handle wrote.
+    drop(store);
+    let (store, _) = open(dir.path());
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(card.applied_seq, 2);
+    store.append(&t, vec![input("i4", "w")]).unwrap();
+}
+
+#[test]
+fn read_raw_reports_a_shortened_log_of_an_unsupported_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("u");
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(t.clone()), created("u", "/w"))
+            .unwrap();
+        store.append(&t, vec![input("i1", "x")]).unwrap();
+    }
+    append_raw(
+        dir.path(),
+        "u",
+        br#"{"v":2,"seq":3,"at":"2026-11-28T10:00:00Z","type":"thread.changed"}
+"#,
+    );
+    let (store, _) = open(dir.path());
+    // First touch checks the tail: the thread is unsupported from seq 3 on.
+    assert!(matches!(
+        store.read(&t, None),
+        Err(StoreError::UnsupportedEvent { .. })
+    ));
+    assert_eq!(store.read_raw(&t, 0, 10).unwrap().len(), 3);
+    let log = log_path(dir.path(), "u");
+    let bytes = std::fs::read(&log).unwrap();
+    let cut = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .unwrap()
+        + 1;
+    std::fs::write(&log, &bytes[..cut]).unwrap();
+    let raw = store.read_raw(&t, 0, 10);
+    assert!(
+        matches!(&raw, Err(StoreError::CorruptLog { detail, .. }) if detail.contains("shorter than the store wrote")),
+        "{raw:?}"
+    );
+}

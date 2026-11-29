@@ -170,7 +170,9 @@ end, terminated or not, is `CorruptLog` and the file is left as it is. A write e
 until the store is reopened. A goat.jsonl replaced or truncated outside the store while it runs (the
 store keeps appending through its open file) is shorter than the store wrote: `read`, `read_page`,
 `subscribe_thread` and `read_raw` report `CorruptLog` ("goat.jsonl is shorter than the store
-wrote") rather than an I/O error.
+wrote") rather than an I/O error (`read_raw` checks unsupported threads too). The thread then stays
+corrupt and refuses appends until the store is reopened, so nothing more goes to the removed file; a
+restart reads the file as it is.
 
 Format v1 rules (lane C freeze): a v1 line with an unknown `type` is skipped (the fold only advances
 `appliedSeq`; reads leave it out; `read_raw` returns it). A line with `v > 1` stops the thread:
