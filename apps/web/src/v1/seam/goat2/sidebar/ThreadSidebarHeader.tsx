@@ -1,26 +1,26 @@
 // GOAT 2 seam (lane F, owner new-thread brief part 2, 2026-11-29): the thread sidebar's top row from v1 - search, the
 // project filter and new thread - as v1's Sidebar.tsx:2766-2800 renders it: SidebarThreadHeader (lifted) with
-// SidebarProjectScope (lifted) over v1's project snapshots (sidebarProjectGrouping.ts buildSidebarProjectSnapshots, as
-// hooks/useSidebarProjectGroups.ts:33-39 builds them). The search text, the highlighted result and the project scope
-// live in one small store shared with the list (ThreadSidebarList), which lists v1's search results and applies the
-// scope (v1 Sidebar.tsx:1125-1170, 1236-1258).
+// SidebarProjectScope (lifted) over v1's project snapshots of the host's projects (sidebarProjects.ts). The search text,
+// the highlighted result and the project scope live in one small store shared with the list (ThreadSidebarList), which
+// lists v1's search results and applies the scope (v1 Sidebar.tsx:1125-1170, 1236-1258); the route reveal record that
+// lets a route change widen the scope (v1 routeReveal.ts, owned by AppSidebarLayout in v1) lives here too, so it outlives
+// a remount as v1's does.
 //
-// GOAT 2 differences: projects come from the host's subscribe_projects (lane P5-P; until its module lands the host
-// refuses and the list is empty, so v1 hides the filter as it does with no projects); new thread stays enabled without
-// projects (GOAT 2 threads may start without one; v1 disables it at Sidebar.tsx:2782); thread search matches titles
-// only until message search exists (P5-S), as v1 does before its server matches arrive. The project settings item has
-// no settings page yet, so it opens nothing.
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
-import { OrchestrationProjectShell } from "@goat/contracts";
-import * as Schema from "effect/Schema";
-import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+// GOAT 2 differences: projects come from the host's subscribe_projects (lane P5-P). While the host refuses it, the
+// filter shows disabled with the host's reason (v1's SidebarHeaderIconButton, disabled); with the feed served but empty,
+// v1 hides it. New thread stays enabled without projects (GOAT 2 threads may start without one; v1 disables it at
+// Sidebar.tsx:2782). Thread search matches titles only until message search exists (P5-S). The app has no client
+// command to add a project or open its settings yet (the project operations are agent tools), so those two items answer
+// with a one-line notice under the row. The scope lives for the app session (v1 persists it).
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
-import { SidebarThreadHeader } from "../../../components/sidebar/SidebarThreadHeader";
+import { SidebarHeaderIconButton, SidebarThreadHeader } from "../../../components/sidebar/SidebarThreadHeader";
+import type { SidebarRouteReveal } from "../../../components/sidebar/routeReveal";
 import { SidebarProvider } from "../../../components/ui/sidebar";
-import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
 
 interface SidebarSearchState {
   readonly query: string;
@@ -51,50 +51,32 @@ export function publishThreadSidebarResults(results: ReadonlyArray<string>) {
 }
 export function setThreadSidebarHighlight(threadId: string | null) { set({ highlight: threadId }); }
 export function clearThreadSidebarSearch() { set({ query: "", highlight: null }); }
+/** v1 writes a widened scope back (Sidebar.tsx:944-955). */
+export function clearThreadSidebarScope() { set({ scopeKeys: [] }); }
 export const activeResultIndex = (s: SidebarSearchState) => Math.max(0, s.highlight === null ? 0 : s.results.indexOf(s.highlight));
-
-const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
-const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
-/** The host's projects as v1 EnvironmentProjects (the wire project is v1's project shell); archived and deleted left out. */
-export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): ReadonlyArray<EnvironmentProject> {
-  const hit = projectCache.get(projects);
-  if (hit) return hit;
-  const out = projects.filter((p) => !p.archivedAt && !p.deletedAt).map((p) => ({ ...decodeProject(p), environmentId: GOAT2_ENVIRONMENT_ID }));
-  projectCache.set(projects, out);
-  return out;
-}
-const SETTINGS = {
-  sidebarProjectGroupingMode: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingMode,
-  sidebarProjectGroupingOverrides: DEFAULT_CLIENT_SETTINGS.sidebarProjectGroupingOverrides,
-};
-const groupCache = new WeakMap<ReadonlyArray<EnvironmentProject>, SidebarProjectSnapshot[]>();
-/** v1 useSidebarProjectGroups for GOAT 2's one environment (scratch projects grouped, as v1). */
-export function sidebarProjectGroupsOf(projects: ReadonlyArray<EnvironmentProject>): SidebarProjectSnapshot[] {
-  const hit = groupCache.get(projects);
-  if (hit) return hit;
-  const groups = buildSidebarProjectSnapshots({ projects, settings: SETTINGS, groupScratchProjects: true, primaryEnvironmentId: GOAT2_ENVIRONMENT_ID, resolveEnvironmentLabel: () => null });
-  groupCache.set(projects, groups);
-  return groups;
-}
-/** The physical project keys (environment:project) the chosen scope covers; null = every project (v1 isInSidebarProjectScope). */
-export function scopedProjectKeysOf(groups: ReadonlyArray<SidebarProjectSnapshot>, scopeKeys: ReadonlyArray<string>): ReadonlySet<string> | null {
-  if (scopeKeys.length === 0) return null;
-  const chosen = groups.filter((g) => scopeKeys.includes(g.projectKey));
-  if (chosen.length === 0) return null;
-  return new Set(chosen.flatMap((g) => g.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`)));
-}
+/** v1 SidebarRouteReveal: only a route change may widen the chosen scope to list the open thread. */
+export const threadSidebarRouteReveal: SidebarRouteReveal = { observedKey: null, pendingKey: null };
 
 export function ThreadSidebarHeader(props: {
   readonly projects: ReadonlyArray<WireProject>;
+  /** The host's refusal of subscribe_projects while its projects module is a lane; null once projects are served. */
+  readonly projectsUnavailable?: string | null;
   readonly onNewThread: () => void;
   readonly onOpenThread: (threadId: string) => void;
 }) {
   const search = useThreadSidebarSearch();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const groups = sidebarProjectGroupsOf(environmentProjectsOf(props.projects));
   const scoped = groups.filter((g) => search.scopeKeys.includes(g.projectKey));
   const isSearching = search.query.trim().length > 0;
   const active = activeResultIndex(search);
+  const unavailable = props.projectsUnavailable ?? null;
   const clear = () => set({ query: "", highlight: null });
   // v1 handleThreadSearchKeyDown (Sidebar.tsx:1234-1258).
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -119,39 +101,46 @@ export function ThreadSidebarHeader(props: {
       if (threadId) { clear(); props.onOpenThread(threadId); }
     }
   };
+  const projectScope = unavailable !== null ? (
+    // v1's header icon button in its disabled state, saying why (owner brief: v1's disabled state with the reason).
+    <SidebarHeaderIconButton label={`Filter threads by project (unavailable: ${unavailable})`} tooltip={`Projects are not available yet: ${unavailable}`} disabled>
+      <FolderIcon className="size-4" />
+    </SidebarHeaderIconButton>
+  ) : (
+    <SidebarProjectScope
+      onAddProject={() => setNotice("Adding a project from the app is not available yet.")}
+      projectGroups={groups}
+      scopedProjectGroups={scoped}
+      projectScopeKeys={search.scopeKeys}
+      setProjectScopeKeys={(keys) => set({ scopeKeys: keys })}
+      openProjectSettings={(project) => setNotice(`Project settings for ${project.displayName} are not available yet.`)}
+      showProjectEnvironments={false}
+      primaryEnvironmentId={GOAT2_ENVIRONMENT_ID}
+      environmentMachineById={new Map()}
+    />
+  );
   return (
     // v1 renders the header inside its SidebarProvider (its icon buttons are SidebarMenuButtons); GOAT 2's frame owns the
-    // sidebar's open state, so this provider only answers those buttons, without the wrapper's full-height minimum.
-    <SidebarProvider className="min-h-0">
-    <SidebarThreadHeader
-      hasProjects={groups.length > 0}
-      projectScope={
-        <SidebarProjectScope
-          onAddProject={() => {}}
-          projectGroups={groups}
-          scopedProjectGroups={scoped}
-          projectScopeKeys={search.scopeKeys}
-          setProjectScopeKeys={(keys) => set({ scopeKeys: keys })}
-          openProjectSettings={() => {}}
-          showProjectEnvironments={false}
-          primaryEnvironmentId={GOAT2_ENVIRONMENT_ID}
-          environmentMachineById={new Map()}
-        />
-      }
-      onNewThread={() => props.onNewThread()}
-      newThreadDisabled={false}
-      newThreadShortcutLabel={null}
-      newThreadInProjectShortcutLabel={null}
-      showNewThreadInProjectHint={false}
-      searchInputRef={inputRef}
-      searchQuery={search.query}
-      onSearchQueryChange={(value) => set({ query: value, highlight: null })}
-      onSearchKeyDown={onKeyDown}
-      isSearching={isSearching}
-      searchResultCount={search.results.length}
-      activeSearchResultIndex={active}
-      onClearSearch={clear}
-    />
+    // sidebar's open state, so this provider only answers those buttons. Stacked and full width as in v1's SidebarGroup.
+    <SidebarProvider className="min-h-0 flex-col">
+      <SidebarThreadHeader
+        hasProjects={unavailable !== null || groups.length > 0}
+        projectScope={projectScope}
+        onNewThread={() => props.onNewThread()}
+        newThreadDisabled={false}
+        newThreadShortcutLabel={null}
+        newThreadInProjectShortcutLabel={null}
+        showNewThreadInProjectHint={false}
+        searchInputRef={inputRef}
+        searchQuery={search.query}
+        onSearchQueryChange={(value) => set({ query: value, highlight: null })}
+        onSearchKeyDown={onKeyDown}
+        isSearching={isSearching}
+        searchResultCount={search.results.length}
+        activeSearchResultIndex={active}
+        onClearSearch={clear}
+      />
+      {notice !== null ? <p role="status" data-sidebar-header-notice="" className="px-2 pt-1 text-xs text-sidebar-muted-foreground">{notice}</p> : null}
     </SidebarProvider>
   );
 }

@@ -71,6 +71,8 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - PRD: https://goat2.lidgeai.com/prd/part5/projects (`prd-src/part5/projects.md`).
 - v1: `apps/server/src/project/ProjectService.ts`, `orchestration-v2/ProjectStore.ts`, `ProjectSetupScriptRunner.ts`,
   `packages/contracts/src/goatProjectFile.ts`, `apps/web/src/projectScripts.ts`, `sidebarProjectGrouping.ts`.
+  (Lane F lifted `apps/web/src/sidebarProjectGrouping.ts`, `logicalProject.ts` and client-runtime `state/projectGrouping.ts`
+  verbatim for the thread sidebar's project filter, 2026-11-29; the web reads `subscribe_projects` via HostClient.watchProjects.)
 - Done: Part 5 done criterion 1 in host tests; Dev S2 (with P5-U).
 - Gate: C5.
 

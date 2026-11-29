@@ -48,3 +48,4 @@ apps/web/src/components/ProjectEnvironmentBadge.tsx
 packages/client-runtime/src/state/projectGrouping.ts
 apps/web/src/sidebarProjectGrouping.ts
 apps/web/src/logicalProject.ts
+apps/web/src/components/sidebar/routeReveal.ts

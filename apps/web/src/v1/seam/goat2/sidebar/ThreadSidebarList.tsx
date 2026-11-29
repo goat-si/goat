@@ -45,17 +45,18 @@ import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMar
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
 import { searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
+import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import {
   activeResultIndex,
+  clearThreadSidebarScope,
   clearThreadSidebarSearch,
-  environmentProjectsOf,
   publishThreadSidebarResults,
-  scopedProjectKeysOf,
   setThreadSidebarHighlight,
-  sidebarProjectGroupsOf,
+  threadSidebarRouteReveal,
   useThreadSidebarSearch,
 } from "./ThreadSidebarHeader.tsx";
+import { environmentProjectsOf, scopedProjectKeysOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -173,9 +174,25 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
   const search = useThreadSidebarSearch();
-  const scopedKeys = scopedProjectKeysOf(sidebarProjectGroupsOf(environmentProjectsOf(props.projects ?? NO_PROJECTS)), search.scopeKeys);
-  const visible = scopedKeys === null ? shells : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
   const isSearching = search.query.trim().length > 0;
+  const chosenKeys = scopedProjectKeysOf(sidebarProjectGroupsOf(environmentProjectsOf(props.projects ?? NO_PROJECTS)), search.scopeKeys);
+  // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open
+  // thread is listed (v1 Sidebar.tsx:936-955 resolveSidebarRouteReveal), and the widening is written back.
+  const { widensScope } = resolveSidebarRouteReveal({
+    reveal: threadSidebarRouteReveal,
+    routeKey: activeKey,
+    isSearching,
+    scopedProjectKeys: chosenKeys,
+    findThread: (key) => shells.find((thread) => keyOf(thread) === key),
+  });
+  const scopedKeys = widensScope ? null : chosenKeys;
+  useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
+  // The reveal is spent once the route's list has rendered (v1 completes it when the open row mounts), so a scope the
+  // person chooses afterwards is never widened again by the same route.
+  useEffect(() => {
+    if (!isSearching && threadSidebarRouteReveal.pendingKey === activeKey) completeSidebarRouteReveal(threadSidebarRouteReveal);
+  });
+  const visible = scopedKeys === null ? shells : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
   const searchResults = isSearching ? searchSidebarThreads(visible, search.query).titleMatches : [];
   const searchResultIds = searchResults.map((thread) => thread.id as string);
   const searchResultsKey = searchResultIds.join("\n");
@@ -315,7 +332,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     );
   };
 
-  const itemsKey = [...pinnedRows, ...priorityRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
+  const itemsKey = [...priorityRows, ...pinnedRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
   const attachList = useCallback((node: HTMLUListElement | null) => {
