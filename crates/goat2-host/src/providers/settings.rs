@@ -217,6 +217,8 @@ pub fn tokenize_launch_args(input: &str) -> Vec<String> {
 /// synced, renamed over the old one, then the folder synced.
 pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(test)]
+    save_hook::run(path);
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     let mut options = std::fs::OpenOptions::new();
@@ -296,5 +298,28 @@ mod tests {
         assert_eq!(normalized_path("~/x/").unwrap(), "~/x");
         assert!(normalized_path("/a/../b").is_err());
         assert!(normalized_path("relative/x").is_err());
+    }
+}
+
+/// Tests park a save here (as a disk stalled in fsync would) to check what may run meanwhile.
+/// The hook gets the path, so a test parks only saves under its own data dir.
+#[cfg(test)]
+pub(crate) mod save_hook {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
+    static HOOK: std::sync::Mutex<Option<Hook>> = std::sync::Mutex::new(None);
+
+    pub(crate) fn set(hook: Option<Hook>) {
+        *HOOK.lock().unwrap() = hook;
+    }
+
+    pub(super) fn run(path: &Path) {
+        // Called without holding the slot, so a test can clear it while a save is parked.
+        let hook = HOOK.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(path);
+        }
     }
 }

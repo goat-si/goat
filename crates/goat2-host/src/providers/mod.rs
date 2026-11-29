@@ -134,6 +134,9 @@ struct State {
     ready: bool,
     /// Environment variable values per instance (the secrets file).
     secrets: BTreeMap<String, BTreeMap<String, String>>,
+    /// Bumped by every applied settings write; a writer checks it did not move between its
+    /// read and its apply (all writers hold `Providers::writer`, so it never does).
+    settings_version: u64,
 }
 
 pub struct Providers {
@@ -145,6 +148,10 @@ pub struct Providers {
     /// Factories of `acpRegistry` instances, by agent id (none: the driver is not in this build).
     registry: OnceLock<Arc<dyn RegistryAgents>>,
     state: Mutex<State>,
+    /// Serializes the settings writers (instances and secrets files). The only lock held across
+    /// their saves (fsync): the state mutex is held only to read and to apply, so probes,
+    /// publishing and refreshes never wait for the disk.
+    writer: Mutex<()>,
     list: watch::Sender<ProviderList>,
     /// Set by the first subscription, which starts the initial probes.
     initial_probe: std::sync::atomic::AtomicBool,
@@ -225,7 +232,9 @@ impl Providers {
                 row_gens: HashMap::new(),
                 ready: false,
                 secrets,
+                settings_version: 0,
             }),
+            writer: Mutex::new(()),
             list: watch::channel(None).0,
             initial_probe: std::sync::atomic::AtomicBool::new(false),
         }
@@ -253,37 +262,45 @@ impl Providers {
         values: BTreeMap<String, String>,
     ) -> Result<(), String> {
         {
-            let mut state = self.state.lock().expect("providers");
-            let mut instances = state.instances.clone();
-            let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
-                return Err(format!("No provider instance {instance_id}."));
-            };
-            for name in values.keys() {
-                if !instance.sign_in_environment.contains(name) {
-                    instance.sign_in_environment.push(name.clone());
+            let _writer = self.writer.lock().expect("provider settings writer");
+            let (instances, secrets, version) = {
+                let state = self.state.lock().expect("providers");
+                let mut instances = state.instances.clone();
+                let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id)
+                else {
+                    return Err(format!("No provider instance {instance_id}."));
+                };
+                for name in values.keys() {
+                    if !instance.sign_in_environment.contains(name) {
+                        instance.sign_in_environment.push(name.clone());
+                    }
                 }
-            }
-            let patch: Vec<goat2_contracts::ProviderEnvironmentPatch> = values
-                .into_iter()
-                .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
-                    name,
-                    value: Some(value),
-                    sensitive: Some(true),
-                })
-                .collect();
-            let merged = settings::apply_environment(
-                &state.secrets.get(instance_id).cloned().unwrap_or_default(),
-                &patch,
-            )?;
-            instance.environment = merged.keys().cloned().collect();
-            let mut secrets = state.secrets.clone();
-            secrets.insert(instance_id.to_owned(), merged);
+                let patch: Vec<goat2_contracts::ProviderEnvironmentPatch> = values
+                    .into_iter()
+                    .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
+                        name,
+                        value: Some(value),
+                        sensitive: Some(true),
+                    })
+                    .collect();
+                let merged = settings::apply_environment(
+                    &state.secrets.get(instance_id).cloned().unwrap_or_default(),
+                    &patch,
+                )?;
+                instance.environment = merged.keys().cloned().collect();
+                let mut secrets = state.secrets.clone();
+                secrets.insert(instance_id.to_owned(), merged);
+                (instances, secrets, state.settings_version)
+            };
             settings::save_private(&self.secrets_path, &secrets)
                 .map_err(|_| "Could not save the sign-in values.".to_owned())?;
             save(&self.path, &instances)
                 .map_err(|_| "Could not save the provider instance.".to_owned())?;
-            state.secrets = secrets;
-            state.instances = instances;
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            // A probe started with the old environment (also during the save) lands as stale;
+            // the sign-in flow probes the instance again after it succeeds.
+            invalidate_probes(&mut state, instance_id);
         }
         self.publish(host);
         Ok(())
@@ -297,32 +314,39 @@ impl Providers {
         instance_id: &str,
     ) -> Result<Vec<String>, String> {
         let removed = {
-            let mut state = self.state.lock().expect("providers");
-            let mut instances = state.instances.clone();
-            let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
-                return Err(format!("No provider instance {instance_id}."));
+            let _writer = self.writer.lock().expect("provider settings writer");
+            let (instances, secrets, version, removed) = {
+                let state = self.state.lock().expect("providers");
+                let mut instances = state.instances.clone();
+                let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id)
+                else {
+                    return Err(format!("No provider instance {instance_id}."));
+                };
+                let removed = std::mem::take(&mut instance.sign_in_environment);
+                if removed.is_empty() {
+                    return Ok(removed);
+                }
+                let mut values = state.secrets.get(instance_id).cloned().unwrap_or_default();
+                for name in &removed {
+                    values.remove(name);
+                }
+                instance.environment.retain(|name| !removed.contains(name));
+                let mut secrets = state.secrets.clone();
+                if values.is_empty() {
+                    secrets.remove(instance_id);
+                } else {
+                    secrets.insert(instance_id.to_owned(), values);
+                }
+                (instances, secrets, state.settings_version, removed)
             };
-            let removed = std::mem::take(&mut instance.sign_in_environment);
-            if removed.is_empty() {
-                return Ok(removed);
-            }
-            let mut values = state.secrets.get(instance_id).cloned().unwrap_or_default();
-            for name in &removed {
-                values.remove(name);
-            }
-            instance.environment.retain(|name| !removed.contains(name));
-            let mut secrets = state.secrets.clone();
-            if values.is_empty() {
-                secrets.remove(instance_id);
-            } else {
-                secrets.insert(instance_id.to_owned(), values);
-            }
             settings::save_private(&self.secrets_path, &secrets)
                 .map_err(|_| "Could not remove the sign-in values.".to_owned())?;
             save(&self.path, &instances)
                 .map_err(|_| "Could not save the provider instance.".to_owned())?;
-            state.secrets = secrets;
-            state.instances = instances;
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            // As for a sign-in: older probes land as stale; the sign-out probes again.
+            invalidate_probes(&mut state, instance_id);
             removed
         };
         self.publish(host);
@@ -1092,8 +1116,9 @@ impl Providers {
                 next.driver
             )));
         }
-        {
-            let mut state = self.state.lock().expect("providers");
+        let _writer = self.writer.lock().expect("provider settings writer");
+        let (instances, secrets, secrets_changed, version) = {
+            let state = self.state.lock().expect("providers");
             // Ids name folders, and macOS folders ignore case: two ids that differ only in
             // case would share one home (and its credentials).
             if let Some(other) = state.instances.iter().find(|i| {
@@ -1172,24 +1197,23 @@ impl Providers {
             } else {
                 secrets.insert(next.instance_id.clone(), values);
             }
-            if secrets != state.secrets {
-                settings::save_private(&self.secrets_path, &secrets).map_err(|e| {
-                    ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
-                })?;
-            }
-            save(&self.path, &instances).map_err(|e| {
-                ProviderRefusal::Internal(format!("provider instances not saved: {e}"))
+            let changed = secrets != state.secrets;
+            (instances, secrets, changed, state.settings_version)
+        };
+        // Saved with only the writer mutex held (never the state: probes, publishing and
+        // refreshes go on meanwhile). Until the apply below, readers see the old settings; the
+        // apply bumps the instance's generation, so a probe started from them lands as stale.
+        if secrets_changed {
+            settings::save_private(&self.secrets_path, &secrets).map_err(|e| {
+                ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
             })?;
-            state.secrets = secrets;
-            state.instances = instances;
-            let generation = {
-                let generation = state.gens.entry(next.instance_id.clone()).or_default();
-                *generation += 1;
-                *generation
-            };
-            // The row now stands for the new settings: no probe started before this change may
-            // replace it, not even over a timed-out marker (item 3 review r5 P2).
-            state.row_gens.insert(next.instance_id.clone(), generation);
+        }
+        save(&self.path, &instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+            invalidate_probes(&mut state, &next.instance_id);
             if !next.enabled {
                 state.probes.insert(
                     next.instance_id.clone(),
@@ -1367,6 +1391,38 @@ fn unknown_auth() -> ServerProviderAuth {
 }
 
 /// The instances file, readable by this user only (it can hold paths).
+impl Providers {
+    /// The in-memory half of a settings write, after both files are saved. The writer read
+    /// `version` under the same writer mutex it still holds, so no other write came between.
+    fn apply_settings(
+        &self,
+        state: &mut State,
+        version: u64,
+        instances: Vec<ProviderInstance>,
+        secrets: BTreeMap<String, BTreeMap<String, String>>,
+    ) {
+        debug_assert_eq!(
+            state.settings_version, version,
+            "a provider settings write ran without the writer mutex"
+        );
+        state.settings_version += 1;
+        state.instances = instances;
+        state.secrets = secrets;
+    }
+}
+
+/// After a settings write: the instance's row now stands for the new settings, so no probe
+/// started before it (from the old settings, also while the save ran) may replace the row, not
+/// even over a timed-out marker (item 3 review r5 P2; settings writer review P2).
+fn invalidate_probes(state: &mut State, instance_id: &str) {
+    let generation = {
+        let generation = state.gens.entry(instance_id.to_owned()).or_default();
+        *generation += 1;
+        *generation
+    };
+    state.row_gens.insert(instance_id.to_owned(), generation);
+}
+
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {
     settings::save_private(path, &instances)
 }
@@ -1681,6 +1737,231 @@ fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> ProviderAuthSt
         state.interaction = None;
     }
     state
+}
+
+#[cfg(test)]
+mod settings_writer_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    use super::{ProviderInstance, ServerProviderState, settings};
+
+    /// The save hook is process-wide: the tests that set it run one at a time.
+    static HOOKED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A settings save parked in fsync (lane E follow-up of item 3): the providers state stays
+    /// free, so a refresh answers on time with a list; the command answers only after the apply;
+    /// and a probe started from the old settings during the save lands as stale after the apply.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_settings_save_holds_up_nothing_else() {
+        let _hooked = HOOKED.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: Duration::from_millis(300),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed": true, "version": "1.0.0", "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap()));
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let codex = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+        };
+
+        // Park saves under this data dir until released.
+        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
+        let ours = path.clone();
+        settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
+            if saving.starts_with(&ours) {
+                entered_tx.lock().unwrap().send(()).unwrap();
+                released.lock().unwrap().recv().unwrap();
+            }
+        })));
+        let writing = host.clone();
+        let writer = std::thread::spawn(move || {
+            let done = writing.inner.providers.set_instance(
+                &writing,
+                ProviderInstance {
+                    instance_id: "codex".into(),
+                    driver: "codex".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+                &Default::default(),
+                &[],
+            );
+            (done, Instant::now())
+        });
+        entered.recv().unwrap();
+        settings::save_hook::set(None);
+
+        // While the save is parked: the state is free and a refresh answers on time with a list.
+        assert!(
+            host.inner.providers.try_state().is_some(),
+            "state held across the save"
+        );
+        fake.set_probe_delay(Duration::from_millis(800));
+        let refreshing = Instant::now();
+        host.command(goat2_contracts::ClientFrame::RefreshProviders {
+            req_id: "r".into(),
+            client_request_id: "during-save".into(),
+            instance_id: None,
+            refresh_models: None,
+        })
+        .await
+        .expect("answered");
+        assert!(
+            refreshing.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            refreshing.elapsed()
+        );
+        assert!(
+            codex(&host).enabled,
+            "readers see the old settings until the apply"
+        );
+
+        // Release: the command answers only after the apply.
+        release.send(()).unwrap();
+        let (done, answered_at) = writer.join().unwrap();
+        done.expect("saved");
+        assert!(
+            !codex(&host).enabled,
+            "applied before the answer: {answered_at:?}"
+        );
+        assert_eq!(codex(&host).probe.status, ServerProviderState::Disabled);
+        // The refresh's probe (old, enabled settings) ends after the apply: stale, not applied.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            codex(&host).probe.status,
+            ServerProviderState::Disabled,
+            "{:?}",
+            codex(&host).probe
+        );
+    }
+
+    fn ready(version: &str) -> goat2_contracts::ProviderProbeResult {
+        serde_json::from_value(serde_json::json!({
+            "installed": true, "version": version, "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    /// Settings writer review P2: a sign-in or sign-out environment write also makes a probe
+    /// started with the old environment (here during its parked save) land as stale.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sign_in_environment_writes_make_older_probes_stale() {
+        let _hooked = HOOKED.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: Duration::from_millis(300),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_probe(Ok(ready("1.0.0")));
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let version = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .probe
+                .version
+        };
+        for (round, write) in ["store", "forget"].into_iter().enumerate() {
+            let late = format!("2.0.{round}");
+            fake.set_probe(Ok(ready(&late)));
+            fake.set_probe_delay(Duration::from_millis(800));
+            let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
+            let ours = path.clone();
+            settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
+                if saving.starts_with(&ours) {
+                    let _ = entered_tx.lock().unwrap().send(());
+                    let _ = released.lock().unwrap().recv();
+                }
+            })));
+            let writing = host.clone();
+            let writer = std::thread::spawn(move || {
+                let providers = &writing.inner.providers;
+                match write {
+                    "store" => providers.store_sign_in_environment(
+                        &writing,
+                        "codex",
+                        [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
+                    ),
+                    _ => providers
+                        .forget_sign_in_environment(&writing, "codex")
+                        .map(|_| ()),
+                }
+            });
+            entered.recv().unwrap();
+            // The refresh's probe starts with the old environment while the save is parked.
+            host.command(goat2_contracts::ClientFrame::RefreshProviders {
+                req_id: "r".into(),
+                client_request_id: format!("during-{write}"),
+                instance_id: None,
+                refresh_models: None,
+            })
+            .await
+            .expect("answered");
+            // Each write saves two files (values, then instances): release both, then unhook.
+            release.send(()).unwrap();
+            entered
+                .recv_timeout(Duration::from_secs(5))
+                .expect("second save");
+            release.send(()).unwrap();
+            writer.join().unwrap().expect("saved");
+            settings::save_hook::set(None);
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            assert_ne!(
+                version(&host).as_deref(),
+                Some(late.as_str()),
+                "{write}: stale probe applied"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
