@@ -1265,7 +1265,7 @@
       "type": "object"
     },
     {
-      "description": "Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a\nfailure comes back as an `error` frame naming the terminal.",
+      "description": "Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a\nfailure comes back as an `error` frame naming the terminal.\nNon-empty, at most [crate::limits::TERMINAL_INPUT_MAX_UTF16] UTF-16 units; clients split\nlonger pastes across frames.\nContains secrets: never log or persist this frame (typed passwords reach the shell here).",
       "properties": {
         "data": {
           "type": "string"
@@ -1286,7 +1286,7 @@
       "type": "object"
     },
     {
-      "description": "The view's size in cells. No `command_result`, as `terminal_input`.",
+      "description": "The view's size in cells (cols 1..=1000, rows 1..=500). No `command_result`, as\n`terminal_input`.",
       "properties": {
         "cols": {
           "format": "uint16",
