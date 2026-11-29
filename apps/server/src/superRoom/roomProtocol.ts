@@ -39,8 +39,10 @@ export function publicRoomReply(final: string, author: string, roster: readonly 
   const boundary = final.lastIndexOf(endReasoning);
   const text = (boundary < 0 ? final : final.slice(boundary + endReasoning.length)).trim();
   if (text.includes("<mm:think>")) return null;
-  if (!text.startsWith("ROOM_REPLY:")) return null;
-  const lines = text.slice("ROOM_REPLY:".length).trim().split("\n");
+  // DeepSeek Harness can prepend a single verification line to its explicitly public answer.
+  const marker = /^(?:Verified:[^\r\n]*\r?\n[ \t]*\r?\n)?ROOM_REPLY:/u.exec(text);
+  if (!marker) return null;
+  const lines = text.slice(marker[0].length).trim().split("\n");
   const last = lines.at(-1)?.trim() ?? "";
   const explicit = /^HANDOFF:\s*(?:@[A-Za-z][A-Za-z0-9_-]*\s*)+$/u.test(last);
   if (explicit) lines.pop();

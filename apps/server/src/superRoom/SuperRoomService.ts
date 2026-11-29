@@ -134,7 +134,16 @@ export const layer = Layer.effect(
     const observe = Effect.fn("SuperRoom.observeDelivery")(function* (j: RoomWork, runId: RunId) {
       const { runs } = yield* threads.getThreadRecords(j.thread, ["runs"], { runIds: [runId] });
       const run = runs.find((r) => r.id === runId);
-      if (!run || ["cancelled", "interrupted", "rolled_back", "failed"].includes(run.status)) {
+      if (run?.status === "failed") {
+        const { turnItems } = yield* threads.getThreadRecords(j.thread, ["turnItems"], {
+          turnItemRunId: runId,
+          turnItemTypes: ["error"],
+        });
+        const lastError = turnItems.findLast((item) => item.type === "error");
+        yield* store.fail(j, lastError?.failure.message || run.status);
+        return;
+      }
+      if (!run || ["cancelled", "interrupted", "rolled_back"].includes(run.status)) {
         yield* store.fail(j, run?.status ?? "Member run is missing.");
         return;
       }

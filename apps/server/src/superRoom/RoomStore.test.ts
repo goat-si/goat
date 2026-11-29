@@ -258,3 +258,34 @@ it("never publishes MiniMax reasoning as a public reply or a handoff", () => {
   });
   assert.isNull(parse("ROOM_REPLY: <mm:think>unfinished\nHANDOFF: @tester"));
 });
+
+it.effect("retry uses the corrected project model on the original member thread", () =>
+  Effect.gen(function* () {
+    const { store, post } = yield* fixture;
+    yield* post("old-model", "@tester check the change");
+    const [original] = yield* store.pending;
+    yield* store.sent(original!, "refused-model");
+    yield* store.fail(original!, "Model unavailable");
+    const updated = roster.map((provider) => ({
+      ...provider,
+      modelSelection: { ...provider.modelSelection, model: "available-model" },
+    }));
+    yield* store.change(project, { kind: "retry", handle: "tester", seq: original!.seq }, updated);
+    const [retry] = yield* store.pending;
+    assert.equal(retry!.thread, original!.thread);
+    assert.deepEqual(JSON.parse(retry!.model), { instanceId: "tester", model: "available-model" });
+  }).pipe(Effect.provide(db)),
+);
+
+it("publishes the marked reply after a client's verification line", () => {
+  const parse = (text: string) => publicRoomReply(text, "reviewer", ["developer"]);
+  assert.deepEqual(
+    parse(
+      "Verified: inspected the files locally.\r\n\r\nROOM_REPLY: All tests passed.\nHANDOFF: @developer",
+    ),
+    { text: "All tests passed.", targets: ["developer"] },
+  );
+  assert.isNull(parse("Verified: private note\nHANDOFF: @developer"));
+  assert.isNull(parse("Private draft\n\nROOM_REPLY: quoted example"));
+  assert.isNull(parse("Verified: <mm:think>unfinished\n\nROOM_REPLY: private draft"));
+});

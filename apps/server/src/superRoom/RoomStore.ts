@@ -93,17 +93,20 @@ export const makeRoomStore = Effect.gen(function* () {
   });
   const join = Effect.fn("SuperRoom.join")(function* (p: ProjectId, provider: RoomProvider) {
     const handle = provider.handle;
+    const model = yield* encodeModel(provider.modelSelection);
     const [existing] = yield* sql<{
       model: string;
     }>`SELECT model FROM super_room_members WHERE project=${p} AND handle=${handle}`;
     if (existing) {
       if ((yield* decodeModel(existing.model)).instanceId !== provider.modelSelection.instanceId)
         return yield* refused("This address belongs to a different provider in the existing room.");
+      if (existing.model !== model)
+        yield* sql`UPDATE super_room_members SET model=${model} WHERE project=${p} AND handle=${handle}`;
       return;
     }
     const thread = "room-" + (yield* randomUuidV4);
     yield* sql`INSERT INTO super_room_members(project,handle,thread,model)
-      VALUES (${p},${handle},${thread},${yield* encodeModel(provider.modelSelection)})`;
+      VALUES (${p},${handle},${thread},${model})`;
   });
   const change = Effect.fn("SuperRoom.change")(function* (
     p: ProjectId,
@@ -147,6 +150,9 @@ export const makeRoomStore = Effect.gen(function* () {
         `;
       if (!updated.length)
         return yield* refused("This delivery is no longer retryable. Send a new mention.");
+      const provider = providers.find((entry) => entry.handle === input.handle);
+      if (!provider) return yield* refused("This provider is no longer available in the project.");
+      yield* join(p, provider);
       return;
     }
     const request = "person:" + input.requestId;
@@ -262,7 +268,9 @@ export const makeRoomStore = Effect.gen(function* () {
     let remaining = room.handoff_limit - (used?.n ?? 0);
     const invited = (yield* members(j.project)).map((m) => m.handle);
     for (const target of reply.targets) {
-      if (!invited.includes(target) || !providers.some((p) => p.handle === target)) continue;
+      const provider = providers.find((entry) => entry.handle === target);
+      if (!invited.includes(target) || !provider) continue;
+      if (remaining > 0) yield* join(j.project, provider);
       yield* sql`
         INSERT INTO super_room_deliveries(seq,handle,root,generation,state)
         VALUES(${message.seq},${target},${j.root},${room.generation},${remaining-- > 0 ? "queued" : "limited"})
