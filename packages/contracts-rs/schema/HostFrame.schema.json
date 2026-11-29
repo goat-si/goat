@@ -5412,6 +5412,20 @@
       ],
       "type": "object"
     },
+    "ProviderUsageStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "unavailable",
+            "stale"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderUsageWindow": {
       "description": "v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. \"Weekly\".",
       "properties": {
@@ -5487,6 +5501,10 @@
         },
         "providerInstanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "status": {
+          "$ref": "#/$defs/ProviderUsageStatus",
+          "description": "As [ProviderUsageSnapshot::status]; absent-only."
         },
         "windows": {
           "items": {
