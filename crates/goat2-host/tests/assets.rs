@@ -210,7 +210,7 @@ async fn create_asset_url_answers_a_url_or_a_refusal() {
             .await
             .unwrap_err()
             .reason,
-        "request_not_found"
+        "attachment_not_found"
     );
     assert_eq!(
         ask(ThreadId::from("missing"), "app-1", "k3")

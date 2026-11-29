@@ -1344,7 +1344,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     ..Default::default()
                 }),
                 Err(AssetError::NotFound | AssetError::InvalidId) => Err(command_error(
-                    Reason::RequestNotFound,
+                    Reason::AttachmentNotFound,
                     "this attachment is no longer available",
                 )
                 .into()),
