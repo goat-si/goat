@@ -21,6 +21,82 @@ import { uploadTarget } from "./tunnel.fixture.ts";
 import { SshEnvironmentManager } from "./tunnel.ts";
 
 describe("real manager preparation sharing", () => {
+  it.effect("pairing retains admission priority over preparation waiting for its target lock", () =>
+    Effect.gen(function* () {
+      const f = yield* makeEnsureFlightFixture;
+      f.state.holdUpload = false;
+      const underlying = makeSshPreparationAdmission(1);
+      const pairingPaused = yield* Deferred.make<void>();
+      const releasePairingAdmission = yield* Deferred.make<void>();
+      const preparationAdmitted = yield* Deferred.make<void>();
+      const leader = yield* Deferred.make<void>();
+      let pauseNextAdmission = false;
+      let nextEnsureAdmissions = 0;
+      let watchingNextEnsure = false;
+      const admission: typeof underlying = {
+        stats: underlying.stats,
+        admit: (key, effect) =>
+          Effect.suspend(() => {
+            if (pauseNextAdmission) {
+              pauseNextAdmission = false;
+              return Deferred.succeed(pairingPaused, undefined).pipe(
+                Effect.andThen(Deferred.await(releasePairingAdmission)),
+                Effect.andThen(underlying.admit(key, effect)),
+              );
+            }
+            const isPreparation = watchingNextEnsure && ++nextEnsureAdmissions === 2;
+            return underlying.admit(
+              key,
+              Effect.suspend(() =>
+                isPreparation
+                  ? Deferred.succeed(preparationAdmitted, undefined).pipe(Effect.andThen(effect))
+                  : effect,
+              ),
+            );
+          }),
+      };
+      yield* Effect.gen(function* () {
+        const manager = yield* SshEnvironmentManager;
+        const initial = yield* manager.ensureEnvironment(uploadTarget);
+        if ("type" in initial) return yield* Effect.die("Expected a ready attachment");
+        if (initial.attachmentId === undefined)
+          return yield* Effect.die("Expected an attachment ID");
+        const attachmentId = initial.attachmentId;
+        const pairing = yield* manager
+          .ensureEnvironment(uploadTarget, {
+            preparedAttachmentId: attachmentId,
+            issuePairingToken: true,
+            onPreparationAdmission: () => {
+              pauseNextAdmission = true;
+            },
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(pairingPaused);
+        watchingNextEnsure = true;
+        const next = yield* manager
+          .ensureEnvironment(uploadTarget, {
+            onPreparationAdmission: () => {
+              Deferred.doneUnsafe(leader, Exit.void);
+            },
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(leader);
+        yield* TestClock.adjust("1 millis");
+        yield* Deferred.succeed(releasePairingAdmission, undefined);
+        const first = yield* Effect.race(
+          Deferred.await(f.pairingEntered).pipe(Effect.as("pairing")),
+          Deferred.await(preparationAdmitted).pipe(Effect.as("preparation")),
+        );
+        assert.equal(first, "pairing");
+        yield* Fiber.join(pairing);
+        yield* Fiber.join(next);
+      }).pipe(
+        Effect.provide(f.layer),
+        Effect.provideService(SshPreparationAdmission, admission),
+        Effect.scoped,
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+  );
   it.effect("two managers share the same preparation limit", () =>
     Effect.gen(function* () {
       const first = yield* makeEnsureFlightFixture;

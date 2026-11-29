@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 
 import { targetConnectionKey } from "./command.ts";
 import { SshLaunchError } from "./errors.ts";
+import { SshPreparationAdmission } from "./preparationAdmission.ts";
 import { goatCallText } from "@goat/contracts/agentSurface/callText";
 
 export interface RequestTicket {
@@ -57,6 +58,11 @@ export function makeTargetAdmission(
       () => targetLocks.withLock(key, effect),
       () => releaseLockUser(key),
     );
+  const withAdmittedTargetLock = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
+    withTargetLock(
+      key,
+      Effect.flatMap(SshPreparationAdmission, (admission) => admission.admit(key, effect)),
+    );
   const notReady = (target: DesktopSshEnvironmentTarget, key = targetConnectionKey(target)) =>
     new SshLaunchError({
       message:
@@ -85,6 +91,7 @@ export function makeTargetAdmission(
     disconnectSuperseded,
     ensureSuperseded,
     withTargetLock,
+    withAdmittedTargetLock,
     notReady,
     withIdleTargetLock,
   };
