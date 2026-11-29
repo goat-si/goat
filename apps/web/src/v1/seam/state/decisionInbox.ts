@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import { cardShell } from "../goat2/sidebar/cardShell";
+import { cardNeedsYouCount } from "../../../requests/needsYouCount.ts";
 import { inboxSourceAtom, type Goat2InboxThread } from "../goat2/inbox/source";
 import { goat2InboxFeed, inboxDockRequests } from "../goat2/inbox/feed";
 
@@ -44,11 +45,23 @@ const presentationFamily = Atom.family((environmentId: EnvironmentId) =>
         }),
 );
 
+// Only the threads the inbox can show: each card waiting on the person and its launcher chain (the "Asked by" names).
+// Shells of every card would decode thousands of changed cards in one commit after the window comes back from hidden
+// (mesh-30 return gate, PRD perf.md #14); v1 builds the inbox from waiting threads only (decisionInbox.ts:383-405).
+/** The cards whose shells the inbox needs: every card waiting on the person and its launcher chain. */
+export function inboxShellIds(cards: Readonly<Record<string, { readonly id: string; readonly parent?: { readonly threadId: string } | null } & Parameters<typeof cardNeedsYouCount>[0]>>): Set<string> {
+  const wanted = new Set<string>();
+  for (const card of Object.values(cards)) {
+    if (cardNeedsYouCount(card) === 0) continue;
+    for (let at: (typeof card) | undefined = card; at && !wanted.has(at.id); at = at.parent ? cards[at.parent.threadId] : undefined) wanted.add(at.id);
+  }
+  return wanted;
+}
 const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
   const cards = get(inboxSourceAtom).cards;
   const shells: EnvironmentThreadShell[] = [];
-  for (const card of Object.values(cards)) {
-    const shell = cardShell(card, cards);
+  for (const id of inboxShellIds(cards)) {
+    const shell = cardShell(cards[id]!, cards);
     if (shell) shells.push(shell);
   }
   return shells;
