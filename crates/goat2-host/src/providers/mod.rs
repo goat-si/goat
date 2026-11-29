@@ -132,6 +132,9 @@ struct State {
     usage_seq: u64,
     /// Per instance, bumped whenever its rate limits are dropped (settings write, finished
     /// sign-in, sign-out): a session started before reports for the old account and is ignored.
+    /// Conservative on purpose: any settings write counts, also one that keeps the account
+    /// (launch arguments, say), so the row shows no limits until a session started after it
+    /// reports.
     usage_epochs: HashMap<String, u64>,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
@@ -2481,8 +2484,15 @@ mod usage_tests {
                 .unwrap()
                 .usage
         };
-        let old_session = providers.usage_epoch("codex");
-        for change in ["environment", "sign-in", "sign-out", "home"] {
+        for change in [
+            "environment",
+            "sign-in",
+            "sign-out",
+            "sign-in environment removed",
+            "home",
+        ] {
+            // A session started just before this change (each change judged on its own).
+            let old_session = providers.usage_epoch("codex");
             match change {
                 "environment" => providers
                     .store_sign_in_environment(
@@ -2502,10 +2512,32 @@ mod usage_tests {
                 "sign-out" => {
                     let _ = providers.auth_logout(&host, "codex").await;
                 }
-                _ => {
+                "sign-in environment removed" => {
                     providers
                         .forget_sign_in_environment(&host, "codex")
                         .unwrap();
+                }
+                _ => {
+                    // A home folder change through the settings writer (set_instance).
+                    let home = path.join("another-codex-home");
+                    std::fs::create_dir_all(&home).unwrap();
+                    let current = providers
+                        .state
+                        .lock()
+                        .unwrap()
+                        .instances
+                        .iter()
+                        .find(|i| i.instance_id == "codex")
+                        .cloned()
+                        .unwrap();
+                    let patch = goat2_contracts::ProviderConfigPatch(
+                        [(
+                            super::settings::HOME_PATH.to_owned(),
+                            Some(home.to_string_lossy().into_owned()),
+                        )]
+                        .into(),
+                    );
+                    providers.set_instance(&host, current, &patch, &[]).unwrap();
                 }
             }
             providers.record_usage(
