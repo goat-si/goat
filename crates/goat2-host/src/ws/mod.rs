@@ -361,9 +361,12 @@ async fn connection(socket: WebSocket, app: App) {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || store.read_page(&id,before,limit as usize)).await;
-                                    // A page the client asked for is a burst: its unread rest does not
-                                    // count against the subscriptions' live frames.
-                                    match result { Ok(Ok((lines,has_more))) => { send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); tx.burst_done(); } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    // A page the client asked for is a burst (its unread rest does not
+                                    // count against the subscriptions' live frames) only when the queue
+                                    // had room for one, as for the other bursts: burst_done moves the
+                                    // watermark every subscription shares, so a client asking for pages
+                                    // without reading would otherwise free a full cap each time.
+                                    match result { Ok(Ok((lines,has_more))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}

@@ -19,10 +19,10 @@ use crate::util::now_rfc3339;
 pub const STALL_THRESHOLD: Duration = Duration::from_millis(100);
 const TICK: Duration = Duration::from_millis(50);
 const KEEP: usize = 1024;
-/// `stalls.ndjson` is rotated past this size, keeping one older file (`stalls.ndjson.1`):
-/// 16 MiB, plus 2 MiB of Codex diagnostics, is all the host writes to `<dataDir>/logs`
-/// itself. The rest of the 100 MB logs budget is the desktop app's `desktop.log` and the
-/// host's captured stdout/stderr `host.log`, which the app caps (owner perf audit).
+/// `stalls.ndjson` is rotated before it would pass this size, keeping one older file
+/// (`stalls.ndjson.1`): 16 MiB, plus 2 MiB of Codex diagnostics, is all the host writes to
+/// `<dataDir>/logs` itself. With the desktop app's caps (`desktop.log` 20 MiB, the captured
+/// `host.log` 50 MiB, lane G) the folder stays under 88 MiB, inside the owner's 100 MB.
 pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -79,31 +79,36 @@ impl StallRecorder {
             }
         }
         let mut slot = self.inner.file.lock().expect("stall");
-        if let Some((file, len)) = slot.as_mut() {
-            let text = format!("{line}\n");
-            if file.write_all(text.as_bytes()).is_ok() {
-                *len += text.len() as u64;
+        let Some((_, len)) = slot.as_ref() else {
+            return;
+        };
+        let text = format!("{line}\n");
+        let add = text.len() as u64;
+        if add > self.inner.max_bytes {
+            return; // never happens for a stall record; skip it rather than stop the log
+        }
+        // Room is made before the write, so neither file goes over the cap. A rotation that
+        // fails stops the log; a reopen that fails stops it too (the open handle would point at
+        // the older file).
+        match crate::util::make_log_room(&self.inner.path, *len, add, self.inner.max_bytes) {
+            Err(_) => {
+                *slot = None;
+                return;
             }
-            if *len > self.inner.max_bytes {
-                // Keep one older file. The open handle then points at the older file, so the
-                // log reopens at its path; if that fails the log stops (it must never grow the
-                // older file without bound). A log deleted from outside (rename finds nothing)
-                // also reopens instead of writing to the deleted file forever. Any other failed
-                // rename keeps writing to the current file.
-                let older = self.inner.path.with_extension("ndjson.1");
-                let reopen = match fs::rename(&self.inner.path, &older) {
-                    Ok(()) => true,
-                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-                };
-                if reopen {
-                    *slot = OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&self.inner.path)
-                        .ok()
-                        .map(|fresh| (fresh, 0));
-                }
+            Ok(true) => {
+                *slot = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.inner.path)
+                    .ok()
+                    .map(|fresh| (fresh, 0));
             }
+            Ok(false) => {}
+        }
+        if let Some((file, len)) = slot.as_mut()
+            && file.write_all(text.as_bytes()).is_ok()
+        {
+            *len += add;
         }
     }
 
@@ -183,10 +188,45 @@ mod tests {
         let logs = dir.path().join("logs");
         let current = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
         let older = fs::metadata(logs.join("stalls.ndjson.1")).unwrap().len();
-        // Each file holds at most the cap plus the line that crossed it.
-        assert!(current <= 1200, "{current}");
-        assert!(older <= 1200, "{older}");
+        // Room is made before each write: neither file ever passes the cap.
+        assert!(current <= 1000, "{current}");
+        assert!(older <= 1000, "{older}");
         assert_eq!(fs::read_dir(&logs).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn an_oversized_log_from_before_is_dropped_and_a_failed_rotation_stops_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("stalls.ndjson"), "x".repeat(5000)).unwrap();
+        fs::write(logs.join("stalls.ndjson.1"), "y".repeat(5000)).unwrap();
+        let rec = StallRecorder::open_capped(dir.path(), 1000).unwrap();
+        rec.record("actor", 150, json!({ "n": 1 }));
+        let current = fs::read_to_string(logs.join("stalls.ndjson")).unwrap();
+        assert!(
+            current.starts_with('{') && current.len() < 1000,
+            "{current}"
+        );
+        assert!(
+            !logs.join("stalls.ndjson.1").exists(),
+            "oversized older file removed"
+        );
+
+        // The older path is a non-empty folder: the rotation fails, so the log stops instead
+        // of growing past the cap.
+        fs::create_dir_all(logs.join("stalls.ndjson.1").join("keep")).unwrap();
+        for i in 0..200 {
+            rec.record("actor", 150, json!({ "n": i }));
+        }
+        let len = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
+        assert!(len <= 1000, "{len}");
+        let stopped = len;
+        rec.record("actor", 150, json!({ "n": "after" }));
+        assert_eq!(
+            fs::metadata(logs.join("stalls.ndjson")).unwrap().len(),
+            stopped
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
