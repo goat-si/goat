@@ -6,7 +6,8 @@
 // unseen. The tab leaves the store first and the active tab last (v1 finishClose :83-104). A terminal_close the host
 // refuses gets v1's fallback, exit typed into the terminal (useThreadTerminalActions.ts:136-160), and, new in GOAT 2
 // since v1 shows that failure nowhere, the terminal comes back in an open terminal tab whose place shows the error.
-// Other surface kinds keep P3-W's store closes (V1ThreadRightPanel.tsx). Listed in docs/PROVENANCE.md (P3-T panel move).
+// Other surface kinds keep P3-W's store closes (V1ThreadRightPanel.tsx). When side chat tabs are among a multi-tab close
+// they leave through their archive path and the rest close here with closeListed. Listed in docs/PROVENANCE.md (P3-T panel move).
 import type { ScopedThreadRef } from "@goat/contracts";
 import { getTerminalLabel, resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import { confirmTerminalClose } from "../../../lib/terminalCloseConfirm";
