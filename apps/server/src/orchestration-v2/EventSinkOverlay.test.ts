@@ -477,6 +477,35 @@ it.effect(
         )
         .pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(attempt));
+      yield* Effect.scoped(
+        sink.withProviderBatch(
+          Effect.gen(function* () {
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("event:reservation-batch"),
+                  type: "turn-item.updated",
+                  threadId,
+                  occurredAt: at,
+                  payload: { ...item, text: "committing" },
+                },
+              ],
+            });
+            const duringBatch = yield* feed.publicationLane.withPermit(
+              feed.reserveItem(threadId, runId, itemId),
+            );
+            assert.isDefined(duringBatch);
+            yield* Effect.addFinalizer(() =>
+              feed.publicationLane.withPermit(
+                feed.isItemReservationCurrent(duringBatch!).pipe(
+                  Effect.tap((valid) => Effect.sync(() => assert.isFalse(valid))),
+                  Effect.asVoid,
+                ),
+              ),
+            );
+          }),
+        ),
+      );
       const subscriber = yield* feed.subscribe(threadId);
       assert.isUndefined(yield* subscriber.takeAvailable);
     }).pipe(Effect.scoped, Effect.provide(layer)),

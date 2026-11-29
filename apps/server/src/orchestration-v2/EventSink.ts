@@ -120,7 +120,11 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: CommitOutcomes,
     ) =>
-      registerCheckpoint(events).pipe(
+      Effect.suspend(() =>
+        Option.isSome(liveOverlayFeed) && liveOverlayFeed.value.hasActivity()
+          ? registerCheckpoint(events)
+          : Effect.void,
+      ).pipe(
         Effect.andThen(
           runOutcomes
             .record(outcomes.runs)

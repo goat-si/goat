@@ -298,6 +298,7 @@ export const makeLiveOverlayFeed = Effect.fn("LiveOverlayFeed.make")(function* (
   });
   return {
     epoch,
+    hasActivity: () => activeCount > 0 || reservationCount > 0 || subscribers.size > 0,
     publicationLane,
     publish,
     publishReserved,
