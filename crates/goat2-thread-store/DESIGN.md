@@ -219,7 +219,9 @@ is a cut: no run is active and the checkpoint carries the whole fold.
 
 1. Without the thread lock (the hot file only grows past the cut), the lines before the cut are
    compressed into `goat.<first>-<last>.jsonl.zst.partial`, synced, renamed to
-   `goat.<first>-<last>.jsonl.zst`, and the directory synced. A failure here changes nothing.
+   `goat.<first>-<last>.jsonl.zst`, and the directory synced. A failure before the rename changes
+   nothing; a failed directory sync after it poisons the thread until a reopen reconciles it. A
+   compaction starts only on a clean layout, and a delete of the thread waits until it ends.
 2. Under the thread lock, `goat.jsonl` is rewritten as its header + the checkpoint + everything after it
    (`goat.jsonl.partial`, synced, renamed, directory synced); the writer is reopened and the offset
    hints dropped. A failed swap poisons the thread like a failed sync.
@@ -235,7 +237,9 @@ is a cut: no run is active and the checkpoint carries the whole fold.
 6. Reads: replay (`read` with a cursor) never decompresses; a cursor older than the hot file's first
    line gets reset `too_far_behind` with a snapshot. `read_page` pages back into the segments, newest
    first, decompressing one segment at a time and keeping the 1 MiB page budget; `read_raw` counts
-   lines across segments and the hot file. Startup and the append path never touch segments.
+   lines across segments and the hot file. Segments are read after the thread lock is released (they
+   never change once written), and only the lines that end up on a page are decoded. Startup never
+   touches segments; an append writes one only when it compacts.
 7. Older builds that do not know segments would see a log that starts at a checkpoint and report it
    corrupt on rebuild: covered by the no-downgrade rule.
 

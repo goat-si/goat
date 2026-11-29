@@ -376,6 +376,8 @@ pub struct Store {
     /// to finish, then sees the thread (ThreadExists) or, if the first failed, creates it itself.
     creating: Mutex<HashSet<ThreadId>>,
     creating_done: std::sync::Condvar,
+    /// Signalled when a compaction of any thread ends (a delete waits for its thread's one).
+    compaction_done: std::sync::Condvar,
     /// Log syncs share drive cache flushes across threads (Apple group commit).
     sync_group: SyncGroup,
 }
@@ -518,6 +520,7 @@ impl Store {
             delete_pause: Mutex::new(None),
             creating: Mutex::new(HashSet::new()),
             creating_done: std::sync::Condvar::new(),
+            compaction_done: std::sync::Condvar::new(),
             sync_group: SyncGroup::default(),
         };
         let mut report = StartupReport {
@@ -960,6 +963,10 @@ impl Store {
     /// interrupted compaction (segment renamed, hot file not yet swapped) by doing the swap.
     /// Segments that do not tile the history exactly are CorruptLog; nothing is deleted then.
     fn recover_segments(&self, dir: &Path, id: &ThreadId) -> Result<()> {
+        // No goat.jsonl at all: tail verification reports the missing log as before.
+        if self.probe(&dir.join(LOG_FILE))?.is_none() {
+            return Ok(());
+        }
         let segments = segment::list(dir, true)?;
         let corrupt = |detail: String| StoreError::CorruptLog {
             thread: id.to_string(),
@@ -1668,7 +1675,8 @@ impl Store {
     /// Compact when the hot file passed the threshold and this append wrote a checkpoint (one
     /// follows every run.finished, so no run is active and the checkpoint carries the whole fold).
     fn compaction_plan(&self, slot: &mut Slot) -> Option<CompactionPlan> {
-        // Only the checkpoint this append wrote is a compaction point.
+        // The last checkpoint written (by this append, or by startup settlement) is the cut; it is
+        // taken either way so an old one is never reused.
         let (cut_seq, cut) = slot.last_checkpoint.take()?;
         if slot.compacting
             || !matches!(slot.health, Health::Ready)
@@ -1692,37 +1700,61 @@ impl Store {
     /// as it was (a renamed segment is reconciled at the next start); a failed swap poisons the
     /// thread like a failed sync.
     fn compact(&self, entry: &Arc<Mutex<Slot>>, plan: CompactionPlan) {
-        let done = |slot: &mut Slot| slot.compacting = false;
+        let done = |slot: &mut Slot| {
+            slot.compacting = false;
+            self.compaction_done.notify_all();
+        };
         let id = lock(entry).id.clone();
+        let mut renamed = false;
         let prepared = (|| -> Result<bool> {
             let (hot_first, _, _) = self.hot_lines(&plan.dir, &id, None)?;
             if plan.cut_seq <= hot_first {
                 return Ok(false);
             }
+            // Only on a clean layout: an interrupted compaction is finished by recovery first.
+            let existing = segment::list(&plan.dir, false)?;
+            if !matches!(
+                segment::check(existing, hot_first),
+                Ok(segment::Layout::Tiled(_))
+            ) {
+                return Ok(false);
+            }
             let file = self.open_log_read(&plan.dir.join(LOG_FILE))?;
-            segment::write(
+            let last = plan.cut_seq - 1;
+            if let Err(e) = segment::write(
                 &plan.dir,
                 hot_first,
-                plan.cut_seq - 1,
+                last,
                 &file,
                 plan.header_end,
                 plan.cut,
                 self.opts.fsync,
-            )?;
+            ) {
+                renamed = plan.dir.join(segment::file_name(hot_first, last)).exists();
+                return Err(e.into());
+            }
             Ok(true)
         })();
         let mut slot = lock(entry);
-        if !matches!(prepared, Ok(true)) {
-            done(&mut slot);
-            return;
+        match prepared {
+            Ok(true) => {}
+            Ok(false) => return done(&mut slot),
+            Err(e) => {
+                // The segment was renamed but its directory sync failed: the layout is uncertain
+                // until a reopen reconciles it (recovery finishes or redoes the swap).
+                if renamed && matches!(slot.health, Health::Ready) {
+                    slot.health = Health::Poisoned(format!("compaction failed after rename: {e}"));
+                    slot.writer = None;
+                }
+                return done(&mut slot);
+            }
         }
         if self.faults().stop_compaction_before_swap {
             return;
         }
         if !matches!(slot.health, Health::Ready) {
-            // Deleted or failed meanwhile: the segment is reconciled when the thread is next opened.
-            done(&mut slot);
-            return;
+            // Failed meanwhile: the segment is reconciled when the thread is next opened.
+            return done(&mut slot);
         }
         match segment::rewrite_hot(&plan.dir, plan.header_end, plan.cut, self.opts.fsync) {
             Ok(len) => {
@@ -2480,8 +2512,13 @@ impl Store {
         })?;
         slot.hints.extend(hints);
         // Older lines of a compacted log are in sealed segments: page on into them, newest first.
-        if !full && let Some(hot_first) = hot_first.filter(|f| *f > 1 && before > 1) {
-            let segments = self.segments_for_read(&slot, hot_first)?;
+        // Segments never change once written, so they are read after the thread lock is released.
+        let segments = match hot_first.filter(|f| !full && *f > 1 && before > 1) {
+            Some(hot_first) => self.segments_for_read(&slot, hot_first)?,
+            None => Vec::new(),
+        };
+        drop(slot);
+        {
             for seg in segments.iter().rev() {
                 if full || seg.first >= before {
                     continue;
@@ -2491,16 +2528,14 @@ impl Store {
                 let mut window: std::collections::VecDeque<Vec<u8>> = Default::default();
                 let mut window_bytes = 0usize;
                 let mut trimmed = false;
+                // Segment lines are contiguous from seg.first: a line's seq is its position, so only
+                // the lines that end up on the page are decoded.
+                let mut seq = seg.first;
                 segment::for_each_line(seg, |raw| -> Result<bool> {
-                    let seq = line::decode(raw)
-                        .map_err(|detail| StoreError::CorruptLog {
-                            thread: id_text.clone(),
-                            detail,
-                        })?
-                        .seq();
                     if seq >= before {
                         return Ok(false);
                     }
+                    seq += 1;
                     window_bytes += raw.len() + 1;
                     window.push_back(raw.to_vec());
                     while window.len() > room
@@ -2512,11 +2547,24 @@ impl Store {
                     }
                     Ok(true)
                 })?;
-                for raw in window.iter().rev() {
+                let newest = seq - 1;
+                for (i, raw) in window.iter().rev().enumerate() {
                     let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
                         thread: id_text.clone(),
                         detail,
                     })?;
+                    if parsed.seq() != newest - i as u64 {
+                        return Err(StoreError::CorruptLog {
+                            thread: id_text.clone(),
+                            detail: format!(
+                                "segment {}-{}: expected seq {}, found {}",
+                                seg.first,
+                                seg.last,
+                                newest - i as u64,
+                                parsed.seq()
+                            ),
+                        });
+                    }
                     first_seq = Some(parsed.seq());
                     if let Parsed::Event(line) = parsed {
                         out.push(*line);
@@ -2628,6 +2676,14 @@ impl Store {
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
         let mut slot = lock(&slot);
+        // A compaction writes into the folder by path without the thread lock: let it finish, so it
+        // can never write into a folder that a same-id create reuses.
+        while slot.compacting {
+            slot = self
+                .compaction_done
+                .wait(slot)
+                .unwrap_or_else(|p| p.into_inner());
+        }
         if slot.is_deleted() {
             return Err(StoreError::ThreadMissing(id.to_string()));
         }
