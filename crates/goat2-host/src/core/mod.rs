@@ -92,6 +92,9 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// Engine-native subagents of this session still working (they outlive their turn and keep
+    /// the engine; stopping the host ends them too).
+    pub live_subagents: usize,
     /// A run is active or inputs are queued.
     pub busy: bool,
     /// `thread.report_result` for the active run.
@@ -384,7 +387,7 @@ impl Host {
             .lock()
             .expect("runtime")
             .values()
-            .filter(|rt| rt.busy || rt.active_run.is_some())
+            .filter(|rt| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0)
             .count()
     }
 

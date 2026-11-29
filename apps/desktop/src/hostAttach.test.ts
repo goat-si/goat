@@ -440,3 +440,34 @@ test("a work count answered after the app stopped owning that host is unknown", 
   assert.equal(alive(pid), true);
   assert.equal(await pending, null);
 });
+// Final review a20d497715 finding 1: the host decides; whichever of stop and detach comes first wins,
+// and the state the app ends in matches it.
+test("stop first: a late detach is refused and the host ends", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  const stopped = supervisor.stop();
+  assert.equal(await supervisor.detachAndRelease(), false);
+  await stopped;
+  assert.equal(alive(pid), false);
+});
+
+test("restart during an in-flight detach ends attached, watched, and replaced when that host dies", async () => {
+  const dir = tempDir();
+  const { supervisor, spawned } = await supervised(dir, {}, { FAKE_HOST_DETACH_DELAY_MS: "300" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  const detached = supervisor.detachAndRelease();
+  await supervisor.restart();
+  assert.equal(await detached, true);
+  assert.equal(supervisor.state.mode, "attached");
+  assert.equal(supervisor.state.pid, pid);
+  assert.equal(alive(pid), true, "restart did not end the detached host");
+  // The attached watch notices its end and the app starts its own host.
+  process.kill(pid, "SIGKILL");
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(spawned(), 2);
+});

@@ -74,6 +74,7 @@ if (modes.has("grandchild")) {
   record("agent", agent.pid);
 }
 const startedAt = Date.now();
+let stopping = false;
 const healthStatus = Number(process.env.FAKE_HOST_HEALTH_STATUS ?? 200);
 const healthDelay = Number(process.env.FAKE_HOST_HEALTH_DELAY_MS ?? 0);
 const healthUntil = Number(process.env.FAKE_HOST_HEALTH_UNTIL_MS ?? Infinity);
@@ -89,11 +90,31 @@ const server = createServer((req, res) => {
       }, Number(process.env.FAKE_HOST_LIFECYCLE_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/detach") {
+      if (stopping) {
+        res.writeHead(409, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ refused: "stopping" }));
+      }
       return void setTimeout(() => {
         writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ detached: true, owner: "service" }));
       }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/stop-if-owned") {
+      // As goat2-host: refused once detached; otherwise it shuts itself down.
+      if (record.owner === "service") {
+        res.writeHead(409, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ refused: "detached" }));
+      }
+      stopping = true;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ stopping: true }));
+      return void setTimeout(() => {
+        try {
+          if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+        } catch {}
+        process.exit(0);
+      }, 50);
     }
     return void res.writeHead(404).end();
   }

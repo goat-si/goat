@@ -390,13 +390,16 @@ export class HostSupervisor {
       // A restart in progress is ending the old group; it sees #stopping and starts nothing new.
       if (this.#restartInProgress !== null) await this.#restartInProgress;
       const child = this.#child;
-      if (child?.pid !== undefined && (await this.#childDetached(child.pid))) {
-        // The server says it is "service" now (detached by its own route): not ours to end.
-        this.#log("host reports owner service; leaving it running");
+      const verdict = child?.pid === undefined ? "unreachable" : await this.#askHostToStop(child.pid);
+      if (child?.pid !== undefined && verdict === "detached") {
+        // The host refused: it was detached (by its own route), so it is not ours to end.
+        this.#log("host is detached; leaving it running");
         this.#generation += 1;
         this.#child = null;
         this.#set({ mode: "attached", owner: "service" });
       } else if (child?.pid !== undefined) {
+        // Accepted: it shuts itself down (engines included); the group signal below only cleans up.
+        if (verdict === "stopping") await Promise.race([this.#childExited, sleep(this.#opts.stopGraceMs ?? 5_000)]);
         this.#set({ phase: "stopping" });
         const pgid = child.pid;
         const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
@@ -449,6 +452,8 @@ export class HostSupervisor {
    */
   async detachAndRelease(timeoutMs = 3_000): Promise<boolean> {
     if (this.#detaching !== null) return this.#detaching;
+    // A stop or restart owns the host's next step.
+    if (this.#stopping || this.#restartInProgress !== null) return false;
     const { mode, token, announce } = this.#state;
     const child = this.#child;
     const generation = this.#generation;
@@ -471,11 +476,14 @@ export class HostSupervisor {
         this.#log("a detach answer arrived for a host that is no longer current; ignored");
         return false;
       }
-      // Its exit is no longer ours to handle (no crash recovery, no kill on stop).
+      // Its exit is no longer ours to handle (no crash recovery, no kill on stop); it is watched
+      // like any attached host, so its end is noticed and looked up again.
       this.#generation += 1;
       this.#child = null;
       this.#log("host detached: it keeps running after the app quits");
       this.#set({ mode: "attached", owner: "service" });
+      const record = this.#opts.dataDir === undefined ? null : readHostRecord(this.#opts.dataDir);
+      if (record !== null && record.pid === child.pid && !this.#stopping) this.#watchAttached(record, this.#lookup, 0);
       return true;
     })().finally(() => {
       this.#detaching = null;
@@ -484,18 +492,33 @@ export class HostSupervisor {
   }
 
   /**
-   * Whether the host this app spawned (pid) now says owner "service": detached through its own
-   * route, possibly before this app saw it ready. Read from host.json written by that very pid and
-   * that server's /health; before it serves, it cannot have been detached.
+   * Asks the host this app spawned (pid) to stop if it is still app-owned; the host decides
+   * against a detach under one lock (lifecycle.rs). "stopping": accepted, it shuts itself down;
+   * "detached": refused, it is not ours to end; "unreachable": no record of that pid with a token,
+   * or no answer: the caller ends the group, unless that record says owner "service".
    */
-  async #childDetached(pid: number): Promise<boolean> {
+  async #askHostToStop(pid: number): Promise<"stopping" | "detached" | "unreachable"> {
     const dataDir = this.#opts.dataDir;
-    if (dataDir === undefined) return false;
+    if (dataDir === undefined) return "unreachable";
     const record = readHostRecord(dataDir);
-    if (record === null || record.pid !== pid) return false;
-    const health = await healthOf(record, 1_000);
-    return health !== null && health.owner === "service";
+    if (record === null || record.pid !== pid) return "unreachable";
+    if (record.token !== null) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-owned`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${record.token}` },
+          signal: AbortSignal.timeout(1_500),
+        });
+        await response.body?.cancel();
+        if (response.status === 200) return "stopping";
+        if (response.status === 409) return "detached";
+      } catch {
+        // No answer: decided from the record below.
+      }
+    }
+    return record.owner === "service" ? "detached" : "unreachable";
   }
+
 
 
   #restartInProgress: Promise<void> | null = null;
@@ -517,15 +540,18 @@ export class HostSupervisor {
       // A detach in flight decides first whether the host is still ours to restart.
       if (this.#detaching !== null) await this.#detaching;
       if (this.#state.mode === "attached" || this.#stopping) return;
-      if (this.#child?.pid !== undefined && (await this.#childDetached(this.#child.pid))) {
-        // Detached through its own route: not ours to end; use it as an attached host.
-        this.#log("restart: the host reports owner service; attaching instead of restarting it");
+      const current = this.#child;
+      const verdict = current?.pid === undefined ? "unreachable" : await this.#askHostToStop(current.pid);
+      if (verdict === "detached") {
+        // The host refused: detached through its own route, not ours to end; use it attached.
+        this.#log("restart: the host is detached; attaching instead of restarting it");
         this.#generation += 1;
         this.#child = null;
         this.#endLookups();
         this.#attachOrSpawn();
         return;
       }
+      if (verdict === "stopping") await Promise.race([this.#childExited, sleep(this.#opts.stopGraceMs ?? 5_000)]);
       this.#endLookups();
       if (this.#restartTimer !== null) {
         clearTimeout(this.#restartTimer);

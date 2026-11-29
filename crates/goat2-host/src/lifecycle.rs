@@ -3,6 +3,11 @@
 //! background (detach: it no longer exits when the app's stdin closes and becomes `owner:
 //! service` in `host.json`, so no app stops it again), or stop it. Every route needs the UI token.
 //! `goat2-host stop` uses the stop route with the token from `host.json`.
+//!
+//! The host decides between detach and the app's stop: one state (owned, detached, stopping) under
+//! one lock. `POST /lifecycle/stop-if-owned` (the app ending the host it started) is refused with
+//! 409 once the host is detached; `POST /lifecycle/detach` is refused with 409 once it is stopping.
+//! So a stale view in the app can never stop a detached host or detach a stopping one.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,17 +24,44 @@ use crate::core::Host;
 use crate::server::HostJsonSnapshots;
 
 /// Shared between the routes and `main` (stdin watcher, stop).
+/// Who may end this host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    /// The app that started it may stop it.
+    Owned,
+    /// Kept running without the app: only an explicit stop (CLI) ends it.
+    Detached,
+    /// A stop was accepted.
+    Stopping,
+}
+
 pub struct Lifecycle {
+    state: std::sync::Mutex<Ownership>,
+    /// Detached at some point (also while stopping): stdin EOF no longer ends the host.
     detached: AtomicBool,
     stop: tokio::sync::Notify,
     stop_requested: AtomicBool,
     snapshots: Arc<HostJsonSnapshots>,
 }
 
+/// Why a lifecycle change was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    Detached,
+    Stopping,
+    Failed(String),
+}
+
 impl Lifecycle {
     pub fn new(snapshots: Arc<HostJsonSnapshots>, owner: HostOwner) -> Arc<Self> {
+        let service = owner == HostOwner::Service;
         Arc::new(Self {
-            detached: AtomicBool::new(owner == HostOwner::Service),
+            state: std::sync::Mutex::new(if service {
+                Ownership::Detached
+            } else {
+                Ownership::Owned
+            }),
+            detached: AtomicBool::new(service),
             stop: tokio::sync::Notify::new(),
             stop_requested: AtomicBool::new(false),
             snapshots,
@@ -41,14 +73,45 @@ impl Lifecycle {
         self.detached.load(Ordering::SeqCst)
     }
 
-    /// Keep running without the app: ignore stdin EOF, record `owner: service`.
-    pub fn detach(&self) -> Result<(), String> {
-        self.snapshots.set_owner(HostOwner::Service)?;
-        self.detached.store(true, Ordering::SeqCst);
-        Ok(())
+    /// Keep running without the app: ignore stdin EOF, record `owner: service`. Refused once a
+    /// stop was accepted.
+    pub fn detach(&self) -> Result<(), Refused> {
+        let mut state = self.state.lock().expect("lifecycle");
+        match *state {
+            Ownership::Stopping => Err(Refused::Stopping),
+            Ownership::Detached => Ok(()),
+            Ownership::Owned => {
+                self.snapshots
+                    .set_owner(HostOwner::Service)
+                    .map_err(Refused::Failed)?;
+                self.detached.store(true, Ordering::SeqCst);
+                *state = Ownership::Detached;
+                Ok(())
+            }
+        }
     }
 
+    /// The app ending the host it started: refused once the host is detached.
+    pub fn stop_if_owned(&self) -> Result<(), Refused> {
+        let mut state = self.state.lock().expect("lifecycle");
+        match *state {
+            Ownership::Detached => Err(Refused::Detached),
+            Ownership::Owned | Ownership::Stopping => {
+                *state = Ownership::Stopping;
+                drop(state);
+                self.notify_stop();
+                Ok(())
+            }
+        }
+    }
+
+    /// An explicit stop (`goat2-host stop`, a person): accepted in every state.
     pub fn request_stop(&self) {
+        *self.state.lock().expect("lifecycle") = Ownership::Stopping;
+        self.notify_stop();
+    }
+
+    fn notify_stop(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
         self.stop.notify_waiters();
     }
@@ -85,6 +148,7 @@ pub fn router(host: Host, lifecycle: Arc<Lifecycle>) -> Router {
         .route("/lifecycle", get(status))
         .route("/lifecycle/detach", post(detach))
         .route("/lifecycle/stop", post(stop))
+        .route("/lifecycle/stop-if-owned", post(stop_if_owned))
         .with_state(App { host, lifecycle })
 }
 
@@ -105,7 +169,27 @@ async fn detach(State(app): State<App>, headers: HeaderMap) -> Response {
     }
     match app.lifecycle.detach() {
         Ok(()) => axum::Json(json!({ "detached": true, "owner": "service" })).into_response(),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        Err(Refused::Stopping) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "refused": "stopping" })),
+        )
+            .into_response(),
+        Err(Refused::Detached) => axum::Json(json!({ "detached": true })).into_response(),
+        Err(Refused::Failed(err)) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
+
+async fn stop_if_owned(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match app.lifecycle.stop_if_owned() {
+        Ok(()) => axum::Json(json!({ "stopping": true })).into_response(),
+        Err(_) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "refused": "detached" })),
+        )
+            .into_response(),
     }
 }
 

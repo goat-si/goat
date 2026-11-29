@@ -335,72 +335,66 @@ pub fn read_host_json(path: &Path) -> Option<HostJson> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// A folder only this user can enter, beside `path`: files staged in it cannot be opened by
+/// A new folder only this user can enter, beside `path` (a fresh, uniquely named one for every
+/// write: never one another account could have prepared). Files created in it cannot be opened by
 /// anyone else from the moment they exist, whatever the data dir's mode or inheritable ACLs allow.
 fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?
-        .join(".host-json-staging");
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-            return Err(std::io::Error::other(format!(
-                "{} is not a folder; remove it",
-                dir.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-            }
-            #[cfg(not(unix))]
-            std::fs::create_dir(&dir)?;
-        }
-        Err(e) => return Err(e),
-    }
+        .join(format!(".host-json-{}", uuid::Uuid::new_v4().simple()));
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        // create, never reuse: fails if anything already has this name.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    // macOS ACLs sit beside the mode: drop inherited entries from the folder itself.
-    #[cfg(target_os = "macos")]
-    {
-        let stripped = std::process::Command::new("/bin/chmod")
-            .arg("-N")
-            .arg(&dir)
-            .status()?;
-        if !stripped.success() {
-            return Err(std::io::Error::other(
-                "chmod -N on the staging folder failed",
-            ));
-        }
-    }
-    // Windows: only this user, inheritance removed, inherited by what is created inside.
-    #[cfg(windows)]
-    {
-        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-            (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
-            (_, Ok(u)) => u,
-            _ => {
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir)?;
+    let private = (|| -> std::io::Result<()> {
+        // macOS ACLs sit beside the mode: drop entries the new folder inherited.
+        #[cfg(target_os = "macos")]
+        {
+            let stripped = std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(&dir)
+                .status()?;
+            if !stripped.success() {
                 return Err(std::io::Error::other(
-                    "no USERNAME for the staging folder ACL",
+                    "chmod -N on the staging folder failed",
                 ));
             }
-        };
-        let acl = std::process::Command::new("icacls")
-            .arg(&dir)
-            .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
-            .output()?;
-        if !acl.status.success() {
-            return Err(std::io::Error::other(format!(
-                "icacls on the staging folder failed: {}",
-                String::from_utf8_lossy(&acl.stdout).trim()
-            )));
         }
+        // Windows: a new folder has only inherited entries; removing inheritance leaves an
+        // allow-list of exactly this user, inherited by what is created inside.
+        #[cfg(windows)]
+        {
+            let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+                (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
+                (_, Ok(u)) => u,
+                _ => {
+                    return Err(std::io::Error::other(
+                        "no USERNAME for the staging folder ACL",
+                    ));
+                }
+            };
+            let acl = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
+                .output()?;
+            if !acl.status.success() {
+                return Err(std::io::Error::other(format!(
+                    "icacls on the staging folder failed: {}",
+                    String::from_utf8_lossy(&acl.stdout).trim()
+                )));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = private {
+        let _ = std::fs::remove_dir(&dir);
+        return Err(e);
     }
     Ok(dir)
 }
@@ -408,10 +402,10 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
 fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
     use std::io::Write;
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    // Staged inside a folder only this user can enter, then renamed into place (same folder tree,
-    // so the rename is atomic): the token is never in a file another user could have opened.
+    // Staged inside a new folder only this user can enter, then renamed into place (same folder
+    // tree, so the rename is atomic): the token is never in a file another user could have opened.
     let dir = private_staging_dir(path)?;
-    let tmp = dir.join(format!("host.json.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = dir.join("host.json");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -419,22 +413,22 @@ fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut f = options.open(&tmp)?;
-    let written = (|| {
+    let result = options.open(&tmp).and_then(|mut f| {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         f.write_all(&body)?;
-        f.sync_all()
-    })();
-    drop(f);
-    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    });
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e);
     }
-    Ok(())
+    let _ = std::fs::remove_dir(&dir);
+    result
 }
 
 #[cfg(unix)]
@@ -726,61 +720,217 @@ fn get_health(port: u16) -> Option<serde_json::Value> {
     }
 }
 
-/// `goat2-host stop`: ask the data dir's server to stop and wait until it is gone (15 s). One
-/// `host.json` read: that record's server must answer as itself (pid + instance) before its token
-/// is sent to it, and the wait is for that process to exit (a record replaced meanwhile never
-/// redirects the request; one failed health check is not taken for a stop).
+/// One keep-alive HTTP/1.1 connection to 127.0.0.1 with one overall deadline: requests sent on
+/// it reach the same peer, so a check and the request it authorizes cannot be split across two
+/// servers. Responses must carry Content-Length (axum's do).
+struct LocalConn {
+    stream: std::net::TcpStream,
+    deadline: std::time::Instant,
+    buf: Vec<u8>,
+}
+
+impl LocalConn {
+    fn open(port: u16, budget: std::time::Duration) -> Option<Self> {
+        let deadline = std::time::Instant::now() + budget;
+        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let stream = std::net::TcpStream::connect_timeout(&addr, left).ok()?;
+        Some(Self {
+            stream,
+            deadline,
+            buf: Vec::new(),
+        })
+    }
+
+    fn left(&self) -> Option<std::time::Duration> {
+        self.deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+    }
+
+    /// Sends one request and reads its whole response; None when the peer closes or the deadline
+    /// passes (the caller fails closed).
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+    ) -> Option<(u16, serde_json::Value)> {
+        use std::io::{Read, Write};
+        let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+        );
+        self.stream.set_write_timeout(Some(self.left()?)).ok()?;
+        self.stream.write_all(request.as_bytes()).ok()?;
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            if let Some(i) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i;
+            }
+            if self.buf.len() > 64 * 1024 {
+                return None;
+            }
+            self.stream.set_read_timeout(Some(self.left()?)).ok()?;
+            match self.stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+            }
+        };
+        let head = String::from_utf8_lossy(&self.buf[..head_end]).into_owned();
+        let status: u16 = head
+            .lines()
+            .next()?
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()?;
+        let length: usize = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        let total = head_end + 4 + length;
+        if total > 64 * 1024 {
+            return None;
+        }
+        while self.buf.len() < total {
+            self.stream.set_read_timeout(Some(self.left()?)).ok()?;
+            match self.stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let body: Vec<u8> = self.buf.drain(..total).skip(head_end + 4).collect();
+        Some((
+            status,
+            serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+        ))
+    }
+}
+
+/// Whether `pid` is gone (unix: kill(pid, 0) says ESRCH). None where this cannot be told.
+fn process_gone(pid: u32) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill with signal 0 only checks that the pid exists.
+        let rc = unsafe { libc::kill(pid as i32, 0) };
+        Some(rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// A handle to a process, held before the stop is sent, so its exit can be waited on (Windows has
+/// no pid probe that survives reuse).
+#[cfg(windows)]
+struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl ProcessHandle {
+    fn open(pid: u32) -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        // SAFETY: OpenProcess with a pid; a null handle means it could not be opened.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    /// True once the process has exited within `timeout`.
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: a valid process handle owned by self.
+        unsafe { WaitForSingleObject(self.0, ms) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from OpenProcess and is closed once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// `goat2-host stop`: ask the data dir's server to stop and wait until its process has exited
+/// (15 s). One `host.json` read; on one connection, that record's server must answer /health as
+/// itself (pid + instance) before its token is sent, on the same connection, to stop it. A record
+/// whose server does not answer as itself is an error (exit 1) unless its process is gone.
 pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
     let Some(record) = read_host_json(&data_dir.join("host.json")) else {
         return Ok(json!({ "stopped": false, "reason": "no host.json for this data dir" }));
     };
-    let answers_as_record = |port: u16| {
-        get_health(port).is_some_and(|h| {
-            h["instance"].as_str() == Some(record.instance.as_str())
-                && h["pid"].as_u64() == Some(u64::from(record.pid))
-        })
+    let not_answering = || {
+        if process_gone(record.pid) == Some(true) {
+            Ok(
+                json!({ "stopped": false, "reason": "the recorded server is not running", "pid": record.pid }),
+            )
+        } else {
+            Err(format!(
+                "pid {} named in host.json does not answer as that server; not stopping it",
+                record.pid
+            ))
+        }
     };
-    if !answers_as_record(record.port) {
-        return Ok(
-            json!({ "stopped": false, "reason": "the host.json server does not answer", "pid": record.pid }),
-        );
+    let Some(mut conn) = LocalConn::open(record.port, std::time::Duration::from_secs(4)) else {
+        return not_answering();
+    };
+    let verified = matches!(
+        conn.request("GET", "/health", None),
+        Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(record.pid))
+    );
+    if !verified {
+        return not_answering();
     }
     let token = record.token.as_deref().ok_or("host.json has no token")?;
-    match local_request(record.port, "POST", "/lifecycle/stop", Some(token)) {
+    #[cfg(windows)]
+    let handle = ProcessHandle::open(record.pid).ok_or_else(|| {
+        format!(
+            "cannot open pid {} to confirm it stops; not stopping it",
+            record.pid
+        )
+    })?;
+    match conn.request("POST", "/lifecycle/stop", Some(token)) {
         Some((200, _)) => {}
         Some((code, _)) => return Err(format!("the server refused to stop (HTTP {code})")),
-        None => return Err("the server did not answer the stop request".into()),
+        None => return Err("the connection closed before the server accepted the stop".into()),
     }
-    // Done when the recorded process has exited (unix: the pid is gone). Where that cannot be
-    // read, three failed health checks in a row: one failure alone proves nothing.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    let mut misses = 0;
-    while std::time::Instant::now() < deadline {
-        #[cfg(unix)]
-        let gone = {
-            // SAFETY: kill with signal 0 only checks that the pid exists.
-            let rc = unsafe { libc::kill(record.pid as i32, 0) };
-            rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        };
-        #[cfg(not(unix))]
-        let gone = {
-            misses = if answers_as_record(record.port) {
-                0
-            } else {
-                misses + 1
-            };
-            misses >= 3
-        };
-        if gone {
-            return Ok(json!({ "stopped": true, "pid": record.pid, "instance": record.instance }));
+    drop(conn);
+    let budget = std::time::Duration::from_secs(15);
+    #[cfg(windows)]
+    let exited = handle.wait(budget);
+    #[cfg(not(windows))]
+    let exited = {
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            if process_gone(record.pid) == Some(true) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    if exited {
+        Ok(json!({ "stopped": true, "pid": record.pid, "instance": record.instance }))
+    } else {
+        Err(format!(
+            "pid {} accepted the stop but has not exited after 15 s",
+            record.pid
+        ))
     }
-    let _ = &mut misses;
-    Err(format!(
-        "pid {} was asked to stop but still answers after 15 s",
-        record.pid
-    ))
 }
 
 /// What `goat2-host status` prints: the server `host.json` names and whether it answers as
@@ -1118,14 +1268,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let port = running.ready.port;
-        for ip in [
-            std::net::IpAddr::from(Ipv4Addr::LOCALHOST),
-            Ipv4Addr::UNSPECIFIED.into(),
-        ] {
+        // Loopback everywhere; the wildcard on unix only (Windows lets a wildcard bind in beside
+        // the exclusive loopback listener, which cannot capture loopback clients).
+        let mut refused: Vec<std::net::IpAddr> = vec![Ipv4Addr::LOCALHOST.into()];
+        if cfg!(unix) {
+            refused.push(Ipv4Addr::UNSPECIFIED.into());
+        }
+        for ip in refused {
             let addr = SocketAddr::new(ip, port);
             match reuse_listen(addr) {
                 Ok(_) => panic!("a second server listened on {addr} beside the host"),
                 Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                // Winsock refuses a bind on an exclusive address with WSAEACCES.
+                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
                 Err(e) => panic!("{addr}: {e}"),
             }
         }
@@ -1323,11 +1478,11 @@ mod tests {
         };
         write_host_json(&dir.path().join("host.json"), &stale).unwrap();
         let data = dir.path().to_path_buf();
-        let report = tokio::task::spawn_blocking(move || request_stop(&data))
+        let refused = tokio::task::spawn_blocking(move || request_stop(&data))
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(report["stopped"], false, "{report}");
+        // Its pid (this test process) lives: an error (exit 1), not a quiet "not running".
+        assert!(refused.is_err(), "{refused:?}");
         let stop_seen = tokio::time::timeout(
             std::time::Duration::from_millis(300),
             other.lifecycle.stopped(),
@@ -1337,11 +1492,11 @@ mod tests {
         other.shutdown().await;
     }
 
-    // Final review 30e7866181 finding 7: the token is staged inside a folder only this user can
-    // enter (0700, no ACL entries), then renamed; nothing is left behind.
+    // Final review 30e7866181 finding 7 / a20d497715 finding 5: the token is staged in a new folder
+    // only this user can enter (never a reused one), then renamed; nothing is left behind.
     #[cfg(unix)]
     #[test]
-    fn host_json_is_staged_in_a_private_folder() {
+    fn host_json_is_staged_in_a_fresh_private_folder() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1350,25 +1505,87 @@ mod tests {
             token: Some("secret".into()),
             ..HostJson::default()
         };
-        write_host_json(&path, &record).unwrap();
-        let staging = dir.path().join(".host-json-staging");
-        let mode = std::fs::metadata(&staging).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
-        assert_eq!(
-            std::fs::read_dir(&staging).unwrap().count(),
-            0,
-            "no staged file left"
-        );
+        for _ in 0..3 {
+            write_host_json(&path, &record).unwrap();
+        }
         assert_eq!(
             read_host_json(&path).unwrap().token.as_deref(),
             Some("secret")
         );
-        // A symlink in its place is refused, never followed.
-        std::fs::remove_dir(&staging).unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), &staging).unwrap();
-        assert!(write_host_json(&path, &record).is_err());
-        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "host.json")
+            .collect();
+        assert!(left.is_empty(), "staging folders left: {left:?}");
+        // The folder is private from its creation: mode 0700 before anything is written in it.
+        let staged = private_staging_dir(&path).unwrap();
+        let mode = std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        std::fs::remove_dir(&staged).unwrap();
+    }
+
+    // Final review a20d497715 finding 1: the host decides between detach and the app's stop.
+    #[tokio::test]
+    async fn the_host_arbitrates_detach_against_the_apps_stop() {
+        let client = reqwest::Client::new();
+        let post = |base: String, path: &'static str, token: String| {
+            let client = client.clone();
+            async move {
+                client
+                    .post(format!("{base}{path}"))
+                    .bearer_auth(token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            }
+        };
+        // Detached first: the app's stop is refused and nothing stops.
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", running.ready.port);
+        let token = running.ui_token.clone();
+        assert_eq!(
+            post(base.clone(), "/lifecycle/detach", token.clone()).await,
+            200
+        );
+        assert_eq!(
+            post(base.clone(), "/lifecycle/stop-if-owned", token.clone()).await,
+            409
+        );
+        let stop_seen = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            running.lifecycle.stopped(),
+        )
+        .await;
+        assert!(
+            stop_seen.is_err(),
+            "a detached host is not stopped by the app"
+        );
+        // An explicit stop (the CLI) still ends it.
+        assert_eq!(post(base, "/lifecycle/stop", token).await, 200);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            running.lifecycle.stopped(),
+        )
+        .await
+        .unwrap();
+        running.shutdown().await;
+        // The app's stop first: a late detach is refused.
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", running.ready.port);
+        let token = running.ui_token.clone();
+        assert_eq!(
+            post(base.clone(), "/lifecycle/stop-if-owned", token.clone()).await,
+            200
+        );
+        assert_eq!(post(base, "/lifecycle/detach", token).await, 409);
+        assert!(!running.lifecycle.detached());
+        running.shutdown().await;
     }
 
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files

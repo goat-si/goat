@@ -36,7 +36,9 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - Quit (PRD /lifecycle "앱을 끌 때"): `GET /lifecycle` (UI token) answers `{busyThreads, detached}`;
   `POST /lifecycle/detach` keeps the host running without the app (stdin EOF ignored, `host.json`
   owner becomes `service`, so the next app attaches and never stops it); `POST /lifecycle/stop`
-  shuts it down. `goat2-host stop` does the last with the token from `host.json`.
+  shuts it down. `POST /lifecycle/stop-if-owned` is the app ending the host it started: refused (409) once
+  detached, while detach is refused once stopping (one lock decides). `goat2-host stop` verifies the
+  recorded server and sends the stop on the same connection, then waits for its process to exit.
 
 ## Launch contract (lane G)
 

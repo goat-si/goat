@@ -2103,6 +2103,13 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
         !shut_down(&t, &id),
         "not idle-stopped while the subagent runs"
     );
+    // Quit asks while it runs (lane R-L, final review a20d497715 finding 2): its turn is over, but
+    // stopping the host would end it.
+    assert_eq!(
+        t.host.busy_threads(),
+        1,
+        "a live background subagent is work"
+    );
     // The subagent finishes late: its item lands on the run, then the idle stop follows.
     t.fake.emit(
         &id,
@@ -2114,6 +2121,7 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
     );
     eventually("idle stop after the subagent", || shut_down(&t, &id)).await;
     assert!(item_run(&t, &id, "bg-1-item").is_some());
+    assert_eq!(t.host.busy_threads(), 0);
 }
 
 async fn setup_with(script: FakeScript, tweak: impl FnOnce(&mut HostOptions)) -> T {

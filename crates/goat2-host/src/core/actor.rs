@@ -382,6 +382,11 @@ impl Actor {
         };
         let alive = self.session.is_some();
         let pgen = self.pgen;
+        let live_subagents = self
+            .live_subagents
+            .values()
+            .filter(|s| s.ended.is_none())
+            .count();
         self.host.runtime_update(&self.id, |rt| {
             rt.busy = busy;
             if rt.active_run != active {
@@ -393,6 +398,7 @@ impl Actor {
             rt.run_slot = run_slot;
             rt.session_alive = alive;
             rt.process_generation = pgen;
+            rt.live_subagents = live_subagents;
         });
     }
 

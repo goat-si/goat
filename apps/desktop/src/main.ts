@@ -578,7 +578,8 @@ if (!app.requestSingleInstanceLock()) {
         const info = {
           type: "info" as const,
           message: "This machine's host runs on its own",
-          detail: "GOAT 2 attached to a host that was already running (started by hand, or kept running after a quit). Stop it with \"goat2-host stop\", or restart it where it was started.",
+          // The command names this app's own data dir: a bare goat2-host stop means ~/.goat2.
+          detail: `GOAT 2 attached to a host that was already running (started by hand, or kept running after a quit). Stop it with: goat2-host stop --data-dir '${DATA_DIR}' — or restart it where it was started.`,
           buttons: ["OK"],
         };
         void (win ? dialog.showMessageBox(win, info) : dialog.showMessageBox(info));
