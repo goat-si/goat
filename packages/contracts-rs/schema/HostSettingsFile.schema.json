@@ -22,6 +22,10 @@
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
           "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
+        },
+        "providerUpdateChecks": {
+          "description": "Check for provider updates (default true). An older build drops this field when rewriting\nsettings.json, so the next read returns to the default.",
+          "type": "boolean"
         }
       },
       "type": "object"

@@ -489,6 +489,40 @@ pub struct ServerProviderEntry {
     pub setup: Option<ProviderSetup>,
     pub capabilities: ProviderCapabilities,
     pub probe: ProviderProbeResult,
+    /// Provider compatibility and update information, when available.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ServerProviderCompatibilityAdvisory")]
+    pub compatibility_advisory: Option<ServerProviderCompatibilityAdvisory>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ServerProviderVersionAdvisory")]
+    pub version_advisory: Option<ServerProviderVersionAdvisory>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ServerProviderUpdateState")]
+    pub update_state: Option<ServerProviderUpdateState>,
+    /// Programs backing live sessions, including older binaries awaiting restart.
+    #[serde(
+        default,
+        with = "running_programs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<ServerProviderRunningProgram>>")]
+    #[schemars(with = "Vec<ServerProviderRunningProgram>", length(max = 64))]
+    pub running_programs: Option<Vec<ServerProviderRunningProgram>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auth_flow: Option<ProviderAuthState>,
@@ -533,4 +567,208 @@ fn serialize_true<S: serde::Serializer>(v: &bool, s: S) -> Result<S::Ok, S::Erro
 }
 fn true_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "const": true })
+}
+
+crate::open_enum! {
+    /// v1 compatibility classification; unknown future strings are retained.
+    pub enum ServerProviderCompatibilityStatus {
+        Unassessed => "unknown", Supported => "supported", Graceful => "graceful",
+        Unsupported => "unsupported", Broken => "broken",
+    }
+}
+crate::open_enum! {
+    /// v1 latest-version classification.
+    pub enum ServerProviderVersionAdvisoryStatus {
+        Unassessed => "unknown", Current => "current", BehindLatest => "behind_latest",
+    }
+}
+crate::open_enum! {
+    /// v1 update operation state.
+    pub enum ServerProviderUpdateStatus {
+        Idle => "idle", Queued => "queued", Running => "running", Succeeded => "succeeded",
+        Failed => "failed", Unchanged => "unchanged",
+    }
+}
+
+/// v1 `ServerProviderCompatibilityAdvisory` (server.ts:205-212).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderCompatibilityAdvisory {
+    #[serde(with = "crate::probe::program_wire::open_string")]
+    #[ts(as = "ServerProviderCompatibilityStatus")]
+    #[schemars(with = "ServerProviderCompatibilityStatus", length(min = 1, max = 128))]
+    pub status: ServerProviderCompatibilityStatus,
+    #[serde(
+        default,
+        with = "crate::probe::program_wire::open_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<ServerProviderCompatibilityStatus>")]
+    #[schemars(with = "ServerProviderCompatibilityStatus", length(min = 1, max = 128))]
+    pub latest_version_status: Option<ServerProviderCompatibilityStatus>,
+    #[serde(with = "crate::probe::program_wire::message_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 2000)
+    )]
+    pub message: Option<String>,
+    #[serde(with = "crate::probe::program_wire::version_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 128)
+    )]
+    pub recommended_version: Option<String>,
+    #[serde(with = "crate::probe::program_wire::version_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 128)
+    )]
+    pub recommended_range: Option<String>,
+}
+
+/// v1 `ServerProviderVersionAdvisory` (server.ts:222-231).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderVersionAdvisory {
+    #[serde(with = "crate::probe::program_wire::open_string")]
+    #[ts(as = "ServerProviderVersionAdvisoryStatus")]
+    #[schemars(with = "ServerProviderVersionAdvisoryStatus", length(min = 1, max = 128))]
+    pub status: ServerProviderVersionAdvisoryStatus,
+    #[serde(with = "crate::probe::program_wire::version_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 128)
+    )]
+    pub current_version: Option<String>,
+    #[serde(with = "crate::probe::program_wire::version_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 128)
+    )]
+    pub latest_version: Option<String>,
+    #[serde(with = "crate::probe::program_wire::path_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 4096)
+    )]
+    pub update_command: Option<String>,
+    /// v1 defaults an absent `canUpdate` to false.
+    #[serde(default)]
+    pub can_update: bool,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub can_install_version: Option<bool>,
+    #[serde(with = "nullable_timestamp")]
+    #[ts(as = "Option<String>")]
+    #[schemars(with = "crate::serde_util::Nullable<String>", length(max = 128))]
+    pub checked_at: Option<String>,
+    #[serde(with = "crate::probe::program_wire::message_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 2000)
+    )]
+    pub message: Option<String>,
+}
+
+/// v1 `ServerProviderUpdateState` (server.ts:244-250).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderUpdateState {
+    #[serde(with = "crate::probe::program_wire::open_string")]
+    #[ts(as = "ServerProviderUpdateStatus")]
+    #[schemars(with = "ServerProviderUpdateStatus", length(min = 1, max = 128))]
+    pub status: ServerProviderUpdateStatus,
+    #[serde(with = "nullable_timestamp")]
+    #[ts(as = "Option<String>")]
+    #[schemars(with = "crate::serde_util::Nullable<String>", length(max = 128))]
+    pub started_at: Option<String>,
+    #[serde(with = "nullable_timestamp")]
+    #[ts(as = "Option<String>")]
+    #[schemars(with = "crate::serde_util::Nullable<String>", length(max = 128))]
+    pub finished_at: Option<String>,
+    #[serde(with = "crate::probe::program_wire::message_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(
+        with = "crate::serde_util::Nullable<String>",
+        length(min = 1, max = 2000)
+    )]
+    pub message: Option<String>,
+    #[serde(with = "crate::probe::program_wire::output_nullable")]
+    #[ts(as = "Option<String>")]
+    #[schemars(with = "crate::serde_util::Nullable<String>", length(max = 10000))]
+    pub output: Option<String>,
+}
+
+/// One program backing running provider sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderRunningProgram {
+    #[serde(with = "crate::probe::program_wire::path")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 4096))]
+    pub path: String,
+    #[serde(
+        default,
+        with = "crate::probe::program_wire::version_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 128))]
+    pub version: Option<String>,
+    pub threads: u32,
+    pub idle_threads: u32,
+    pub current: bool,
+}
+
+mod nullable_timestamp {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    fn valid(v: &str) -> bool {
+        v.encode_utf16().count() <= 128 && crate::serde_util::is_rfc3339(v)
+    }
+    pub fn serialize<S: Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        if v.as_ref().is_some_and(|v| !valid(v)) {
+            return Err(ser::Error::custom("invalid timestamp"));
+        }
+        v.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        let v = Option::<String>::deserialize(d)?;
+        if v.as_ref().is_some_and(|v| !valid(v)) {
+            return Err(de::Error::custom("invalid timestamp"));
+        }
+        Ok(v)
+    }
+}
+mod running_programs {
+    use super::ServerProviderRunningProgram;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    pub fn serialize<S: Serializer>(
+        v: &Option<Vec<ServerProviderRunningProgram>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        if v.as_ref().is_some_and(|v| v.len() > 64) {
+            return Err(ser::Error::custom("too many running programs"));
+        }
+        v.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Vec<ServerProviderRunningProgram>>, D::Error> {
+        let v = Vec::deserialize(d)?;
+        if v.len() > 64 {
+            return Err(de::Error::custom("too many running programs"));
+        }
+        Ok(Some(v))
+    }
 }

@@ -212,6 +212,29 @@ pub enum ClientFrame {
         #[ts(optional)]
         refresh_models: Option<bool>,
     },
+    /// Update the host-selected installation; no client command is executed.
+    #[serde(deserialize_with = "closed_provider_maintenance")]
+    #[schemars(extend("additionalProperties" = false))]
+    UpdateProvider {
+        req_id: String,
+        client_request_id: String,
+        instance_id: ProviderInstanceId,
+    },
+    #[serde(deserialize_with = "closed_provider_maintenance")]
+    #[schemars(extend("additionalProperties" = false))]
+    CancelProviderUpdate {
+        req_id: String,
+        client_request_id: String,
+        instance_id: ProviderInstanceId,
+    },
+    /// Stop idle sessions running an old provider program.
+    #[serde(deserialize_with = "closed_provider_maintenance")]
+    #[schemars(extend("additionalProperties" = false))]
+    RestartProviderSessions {
+        req_id: String,
+        client_request_id: String,
+        instance_id: ProviderInstanceId,
+    },
     ProviderInstallStart {
         req_id: String,
         client_request_id: String,
@@ -885,6 +908,15 @@ impl ClientFrame {
             | Self::RefreshProviders {
                 client_request_id, ..
             }
+            | Self::UpdateProvider {
+                client_request_id, ..
+            }
+            | Self::CancelProviderUpdate {
+                client_request_id, ..
+            }
+            | Self::RestartProviderSessions {
+                client_request_id, ..
+            }
             | Self::ProviderInstallStart {
                 client_request_id, ..
             }
@@ -1019,7 +1051,8 @@ pub enum AgentSurfaceErrorCode {
 /// `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
 /// `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
 /// settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
-/// landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+/// landed yet, no known installer, or update checks are off); `not_found` / `provider_not_found`;
+/// `invalid_request` / `invalid_request` (already updating or nothing to cancel); `internal` / `internal`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -1245,6 +1278,9 @@ macro_rules! closed_frame {
 
 closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_provider_maintenance, (String, String, ProviderInstanceId), {
+    req_id: String, client_request_id: String, instance_id: ProviderInstanceId
+}, |r: Raw| (r.req_id, r.client_request_id, r.instance_id));
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
     req_id: String, client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));

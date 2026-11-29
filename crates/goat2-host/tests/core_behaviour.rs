@@ -2033,6 +2033,33 @@ async fn part2_fields_carry_what_the_host_knows() {
 }
 
 #[tokio::test]
+async fn provider_maintenance_is_unavailable_without_echoing_the_instance() {
+    let t = setup(manual()).await;
+    let frames = [
+        ClientFrame::UpdateProvider {
+            req_id: "r".into(),
+            client_request_id: "update".into(),
+            instance_id: "SENTINEL_SECRET".into(),
+        },
+        ClientFrame::CancelProviderUpdate {
+            req_id: "r".into(),
+            client_request_id: "cancel".into(),
+            instance_id: "SENTINEL_SECRET".into(),
+        },
+        ClientFrame::RestartProviderSessions {
+            req_id: "r".into(),
+            client_request_id: "restart".into(),
+            instance_id: "SENTINEL_SECRET".into(),
+        },
+    ];
+    for frame in frames {
+        let error = t.host.command(frame).await.unwrap_err();
+        assert_eq!(error.reason, "not_available");
+        assert!(!error.message.contains("SENTINEL_SECRET"));
+    }
+}
+
+#[tokio::test]
 async fn a_late_item_goes_to_its_origin_run_and_never_to_another() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "late", Some("one")).await;

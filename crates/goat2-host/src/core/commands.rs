@@ -797,6 +797,12 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..Default::default()
             })
         }
+        Command::UpdateProvider { .. }
+        | Command::CancelProviderUpdate { .. }
+        | Command::RestartProviderSessions { .. } => Err(command_error(
+            Reason::NotAvailable,
+            "provider maintenance is not available in this host build yet",
+        )),
         Command::RefreshProviders { instance_id, .. } => {
             // Probes can take long: they run in a task, never under the command lock; the
             // subscription carries the new list (wire: refresh answers nothing). A probe always

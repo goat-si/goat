@@ -933,6 +933,10 @@
           },
           "type": "array"
         },
+        "program": {
+          "$ref": "#/$defs/ProviderProgram",
+          "description": "Resolved program and other installations, when discovered."
+        },
         "status": {
           "$ref": "#/$defs/ServerProviderState"
         },
@@ -951,6 +955,157 @@
         "checkedAt"
       ],
       "type": "object"
+    },
+    "ProviderProgram": {
+      "description": "Program selected for provider launches and alternative installations.",
+      "properties": {
+        "install": {
+          "$ref": "#/$defs/ProviderProgramInstall"
+        },
+        "others": {
+          "items": {
+            "$ref": "#/$defs/ProviderProgramOther"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "realPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ProviderProgramSource"
+        },
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "source",
+        "others"
+      ],
+      "type": "object"
+    },
+    "ProviderProgramInstall": {
+      "description": "The installation mechanism and its user-facing update command.",
+      "properties": {
+        "canUpdate": {
+          "type": "boolean"
+        },
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ProviderProgramInstallTool"
+        },
+        "updateCommand": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "label",
+        "canUpdate"
+      ],
+      "type": "object"
+    },
+    "ProviderProgramInstallTool": {
+      "anyOf": [
+        {
+          "enum": [
+            "vitePlus",
+            "npm",
+            "pnpm",
+            "bun",
+            "yarn",
+            "volta",
+            "homebrew",
+            "homebrewCask",
+            "codexStandalone",
+            "claudeNative",
+            "opencodeNative",
+            "macports",
+            "nix",
+            "mise",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderProgramOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "path",
+            "chatgptApp",
+            "codexPackages"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderProgramOther": {
+      "description": "An installation found but not selected for launches.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/ProviderProgramOrigin"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "realPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "ProviderProgramSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "path",
+            "configured",
+            "env"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderSetup": {
       "description": "v1 `ServerProvider.setup`.",
@@ -1084,6 +1239,65 @@
       ],
       "type": "string"
     },
+    "ServerProviderCompatibilityAdvisory": {
+      "description": "v1 `ServerProviderCompatibilityAdvisory` (server.ts:205-212).",
+      "properties": {
+        "latestVersionStatus": {
+          "$ref": "#/$defs/ServerProviderCompatibilityStatus"
+        },
+        "message": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recommendedRange": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recommendedVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ServerProviderCompatibilityStatus"
+        }
+      },
+      "required": [
+        "status",
+        "message",
+        "recommendedVersion",
+        "recommendedRange"
+      ],
+      "type": "object"
+    },
+    "ServerProviderCompatibilityStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "unknown",
+            "supported",
+            "graceful",
+            "unsupported",
+            "broken"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ServerProviderModel": {
       "description": "v1 `ServerProviderModel`: one model the provider offers.",
       "properties": {
@@ -1164,6 +1378,43 @@
       ],
       "type": "object"
     },
+    "ServerProviderRunningProgram": {
+      "description": "One program backing running provider sessions.",
+      "properties": {
+        "current": {
+          "type": "boolean"
+        },
+        "idleThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "threads",
+        "idleThreads",
+        "current"
+      ],
+      "type": "object"
+    },
     "ServerProviderState": {
       "description": "v1 `ServerProviderState`.",
       "enum": [
@@ -1173,6 +1424,151 @@
         "disabled"
       ],
       "type": "string"
+    },
+    "ServerProviderUpdateState": {
+      "description": "v1 `ServerProviderUpdateState` (server.ts:244-250).",
+      "properties": {
+        "finishedAt": {
+          "maxLength": 128,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "maxLength": 10000,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startedAt": {
+          "maxLength": 128,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ServerProviderUpdateStatus"
+        }
+      },
+      "required": [
+        "status",
+        "startedAt",
+        "finishedAt",
+        "message",
+        "output"
+      ],
+      "type": "object"
+    },
+    "ServerProviderUpdateStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "unchanged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ServerProviderVersionAdvisory": {
+      "description": "v1 `ServerProviderVersionAdvisory` (server.ts:222-231).",
+      "properties": {
+        "canInstallVersion": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "canUpdate": {
+          "default": false,
+          "description": "v1 defaults an absent `canUpdate` to false.",
+          "type": "boolean"
+        },
+        "checkedAt": {
+          "maxLength": 128,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currentVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ServerProviderVersionAdvisoryStatus"
+        },
+        "updateCommand": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "currentVersion",
+        "latestVersion",
+        "updateCommand",
+        "checkedAt",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ServerProviderVersionAdvisoryStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "unknown",
+            "current",
+            "behind_latest"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "SessionCapabilities": {
       "description": "v1 `OrchestrationV2SessionCapabilities`. `sourceRestriction`, `executionLocation` and\n`followUp` decode with v1's defaults when missing and are always written.",
@@ -1470,6 +1866,10 @@
     "capabilities": {
       "$ref": "#/$defs/ProviderCapabilities"
     },
+    "compatibilityAdvisory": {
+      "$ref": "#/$defs/ServerProviderCompatibilityAdvisory",
+      "description": "Provider compatibility and update information, when available."
+    },
     "config": {
       "description": "Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.",
       "items": {
@@ -1520,6 +1920,14 @@
     "probe": {
       "$ref": "#/$defs/ProviderProbeResult"
     },
+    "runningPrograms": {
+      "description": "Programs backing live sessions, including older binaries awaiting restart.",
+      "items": {
+        "$ref": "#/$defs/ServerProviderRunningProgram"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
     "setup": {
       "anyOf": [
         {
@@ -1529,6 +1937,12 @@
           "type": "null"
         }
       ]
+    },
+    "updateState": {
+      "$ref": "#/$defs/ServerProviderUpdateState"
+    },
+    "versionAdvisory": {
+      "$ref": "#/$defs/ServerProviderVersionAdvisory"
     }
   },
   "required": [

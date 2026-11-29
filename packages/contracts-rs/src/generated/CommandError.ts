@@ -12,7 +12,8 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
  * `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
  * settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
- * landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+ * landed yet, no known installer, or update checks are off); `not_found` / `provider_not_found`;
+ * `invalid_request` / `invalid_request` (already updating or nothing to cancel); `internal` / `internal`.
  */
 export type CommandError = { code: AgentSurfaceErrorCode,
 /**

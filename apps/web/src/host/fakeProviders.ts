@@ -149,6 +149,20 @@ export class FakeProviders {
   run(body: { type: string } & Record<string, unknown>): ProviderCommandOutcome | null {
     const f = body as ProviderCommandBody;
     switch (f.type) {
+      case "update_provider":
+      case "cancel_provider_update":
+      case "restart_provider_sessions": {
+        const e = this.entry(f.instanceId);
+        if (!e) return this.missing(f.instanceId);
+        if (f.type === "cancel_provider_update") return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "No update is running.", retryable: false } };
+        if (f.type === "update_provider") {
+          const at = this.now();
+          this.replace({ ...e, updateState: { status: "unchanged", startedAt: at, finishedAt: at, message: "Already up to date.", output: null } });
+        } else {
+          this.replace({ ...e, runningPrograms: e.runningPrograms?.filter((program) => program.current || program.threads !== program.idleThreads) ?? [] });
+        }
+        return { ok: true, value: {} };
+      }
       case "refresh_providers": {
         const at = this.now();
         for (const e of this.entries) if (!f.instanceId || e.instanceId === f.instanceId) e.probe = { ...e.probe, checkedAt: at };

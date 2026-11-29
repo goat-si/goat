@@ -1059,6 +1059,83 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Update the host-selected installation; no client command is executed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "update_provider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "cancel_provider_update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stop idle sessions running an old provider program.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "restart_provider_sessions",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "type": "string"

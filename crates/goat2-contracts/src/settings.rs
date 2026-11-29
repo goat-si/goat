@@ -19,6 +19,18 @@ pub struct HostSettings {
     /// goatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5).
     #[serde(default = "default_goat_bot_alerts")]
     pub goat_bot_alerts: GoatBotAlerts,
+    /// Check for provider updates (default true). An older build drops this field when rewriting
+    /// settings.json, so the next read returns to the default.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(optional, as = "Option<bool>")]
+    pub provider_update_checks: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -29,6 +41,7 @@ impl Default for HostSettings {
     fn default() -> Self {
         Self {
             goat_bot_alerts: default_goat_bot_alerts(),
+            provider_update_checks: true,
         }
     }
 }

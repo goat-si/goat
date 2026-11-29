@@ -8,6 +8,7 @@ export type {
 import type { ClientFrame, CommandValue, HostFrame } from "@goat2/contracts-rs";
 
 type ProviderCommandType =
+  | "update_provider" | "cancel_provider_update" | "restart_provider_sessions"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_start" | "provider_auth_cancel"
   | "provider_auth_logout" | "provider_auth_respond" | "accept_acp_registry_url_auth" | "search_acp_registry" | "prepare_acp_registry_agent" | "set_provider_instance";
 /** The provider commands (ClientFrame variants) without reqId / clientRequestId. */

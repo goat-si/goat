@@ -5,12 +5,24 @@ import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderProbeResult } from "./ProviderProbeResult.ts";
 import type { ProviderSetup } from "./ProviderSetup.ts";
+import type { ServerProviderCompatibilityAdvisory } from "./ServerProviderCompatibilityAdvisory.ts";
+import type { ServerProviderRunningProgram } from "./ServerProviderRunningProgram.ts";
+import type { ServerProviderUpdateState } from "./ServerProviderUpdateState.ts";
+import type { ServerProviderVersionAdvisory } from "./ServerProviderVersionAdvisory.ts";
 
 /**
  * One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
  * and any running sign-in or install flow.
  */
-export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, authFlow?: ProviderAuthState, install?: ProviderInstallState,
+export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult,
+/**
+ * Provider compatibility and update information, when available.
+ */
+compatibilityAdvisory?: ServerProviderCompatibilityAdvisory, versionAdvisory?: ServerProviderVersionAdvisory, updateState?: ServerProviderUpdateState,
+/**
+ * Programs backing live sessions, including older binaries awaiting restart.
+ */
+runningPrograms?: Array<ServerProviderRunningProgram>, authFlow?: ProviderAuthState, install?: ProviderInstallState,
 /**
  * Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.
  */

@@ -535,6 +535,9 @@ export class FakeHost implements Transport {
       // The demo host keeps no read state (the real host stores lastReadSeq in ui-state.json),
       // so mark_read is refused like the other commands it does not serve.
       case "refresh_providers":
+      case "update_provider":
+      case "cancel_provider_update":
+      case "restart_provider_sessions":
       case "provider_install_start":
       case "provider_install_cancel":
       case "provider_auth_respond":

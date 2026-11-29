@@ -9,4 +9,9 @@ export type HostSettings = {
  * Which bot attention events reach the person (v1 `goatBotAlerts`,
  * goatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5).
  */
-goatBotAlerts: GoatBotAlerts, };
+goatBotAlerts: GoatBotAlerts,
+/**
+ * Check for provider updates (default true). An older build drops this field when rewriting
+ * settings.json, so the next read returns to the default.
+ */
+providerUpdateChecks?: boolean, };
