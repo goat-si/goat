@@ -208,10 +208,19 @@ impl std::fmt::Display for SecretRequestError {
 impl std::error::Error for SecretRequestError {}
 
 /// A failure of [SecretRequests::use_login] and its siblings: the request's own, or the fill's.
-#[derive(Debug)]
+/// `Debug` never shows the fill's error, which may carry the value it was given.
 pub enum UseError<E> {
     Secret(SecretRequestError),
     Fill(E),
+}
+
+impl<E> std::fmt::Debug for UseError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Secret(error) => f.debug_tuple("Secret").field(error).finish(),
+            Self::Fill(_) => f.write_str("Fill(<redacted>)"),
+        }
+    }
 }
 
 impl<E> From<SecretRequestError> for UseError<E> {
@@ -383,8 +392,9 @@ pub struct SecretRequests {
     files_dir: Option<PathBuf>,
     /// v1 `consumeLock` (:345-346). Held only around store calls, never across an await or a
     /// fill, so a held login fill never blocks another ref (v1 test "a held login fill does not
-    /// block an unrelated secret").
-    consume_lock: Mutex<()>,
+    /// block an unrelated secret"). Shared by every service on the same store directory in this
+    /// process, so two instances never hand one ref out twice.
+    consume_lock: Arc<Mutex<()>>,
     now: Clock,
 }
 
@@ -431,7 +441,8 @@ impl SecretRequests {
         let salt = store.get_or_create_random(SALT_NAME, 32)?;
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         // Beside the store's own files so the same owner-only directory rules apply (v1 :150-151).
-        let files_dir = store.directory().map(|dir| dir.join("files"));
+        let store_dir = store.directory().map(Path::to_path_buf);
+        let files_dir = store_dir.as_ref().map(|dir| dir.join("files"));
         let service = Self {
             store,
             ledger,
@@ -439,7 +450,7 @@ impl SecretRequests {
             admission: ReadAdmission::new(),
             salt,
             files_dir,
-            consume_lock: Mutex::new(()),
+            consume_lock: lock_for(store_dir.as_deref()),
             now,
         };
         service.sweep();
@@ -481,6 +492,22 @@ impl SecretRequests {
                     "Could not delete a secret request value"
                 );
                 false
+            }
+        }
+    }
+
+    /// One use: removes the stored copy and succeeds only for the caller whose removal took it.
+    /// Gone already (another caller used it) reads as unavailable; a failed removal hands nothing out.
+    fn remove_used(&self, name: &str) -> Result<(), SecretRequestError> {
+        match self.store.remove_present(name) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Reason::RefUnavailable.into()),
+            Err(error) => {
+                tracing::warn!(
+                    error_tag = error.kind(),
+                    "Could not delete a secret request value"
+                );
+                Err(Reason::ConsumeFailed.into())
             }
         }
     }
@@ -775,9 +802,7 @@ impl SecretRequests {
         }
         // One use: if the stored copy cannot be deleted, the value is not handed out.
         let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
-        if !self.remove_logged(&name) {
-            return Err(Reason::ConsumeFailed.into());
-        }
+        self.remove_used(&name)?;
         Ok(SecretValue(stored.value))
     }
 
@@ -911,7 +936,12 @@ impl SecretRequests {
             let item = decode(&stored).ok_or(SecretRequestError::new(Reason::ReadFailed))?;
             let mut in_flight = stored.clone();
             in_flight.login_in_flight = Some(true);
-            self.write_ref(&name, &in_flight)?;
+            // A reservation that may or may not have been written is not left behind: the item
+            // is removed (fail closed; the person is asked again) rather than stuck in flight.
+            if let Err(error) = self.write_ref(&name, &in_flight) {
+                self.remove_logged(&name);
+                return Err(error.into());
+            }
             (stored, item)
         };
         let mut reservation = Reservation {
@@ -974,9 +1004,7 @@ impl SecretRequests {
             self.write_ref(name, &login)?;
             return Ok(delivery);
         }
-        if !self.remove_logged(name) {
-            return Err(SecretRequestError::new(Reason::ConsumeFailed));
-        }
+        self.remove_used(name)?;
         Ok(delivery)
     }
 
@@ -1083,6 +1111,24 @@ impl SecretRequests {
             .map_or(0, |dir| sweep_files(dir, now));
         (removed, files_removed)
     }
+}
+
+/// The consume lock for a store directory, shared by every service on it in this process (one
+/// GOAT server per machine and data dir, docs/DECISIONS.md). A store without a directory gets its own.
+fn lock_for(dir: Option<&Path>) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let Some(dir) = dir else {
+        return Arc::new(Mutex::new(()));
+    };
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(key)
+        .or_default()
+        .clone()
 }
 
 /// Removes the reservation of a fill that did not finish (failed or dropped).

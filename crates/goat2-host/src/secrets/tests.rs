@@ -38,6 +38,8 @@ struct MemoryStore {
     remove_fails: bool,
     /// The n-th and later `set` calls fail (0-based).
     fail_sets_from: Option<usize>,
+    /// Like `fail_sets_from`, but the value is written before the error (a failure after publishing).
+    published_sets_fail_from: Option<usize>,
     sets: AtomicUsize,
     directory: Option<PathBuf>,
 }
@@ -68,6 +70,13 @@ impl SecretStore for MemoryStore {
         let n = self.sets.fetch_add(1, Ordering::SeqCst);
         if self.fail_sets_from.is_some_and(|from| n >= from) {
             return Err(StoreError::Persist(std::io::Error::other("disk full")));
+        }
+        if self.published_sets_fail_from.is_some_and(|from| n >= from) {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(name.into(), value.to_vec());
+            return Err(StoreError::Persist(std::io::Error::other("chmod failed")));
         }
         self.values
             .lock()
@@ -169,6 +178,7 @@ struct Options {
     stopped: bool,
     remove_fails: bool,
     fail_sets_from: Option<usize>,
+    published_sets_fail_from: Option<usize>,
     closed_first: bool,
     failed_records: usize,
     directory: Option<PathBuf>,
@@ -196,6 +206,7 @@ impl Harness {
             values: Mutex::new(std::mem::take(&mut *store.values.lock().unwrap())),
             remove_fails: options.remove_fails,
             fail_sets_from: options.fail_sets_from,
+            published_sets_fail_from: options.published_sets_fail_from,
             sets: AtomicUsize::new(0),
             directory: options.directory.clone(),
         });
@@ -1758,4 +1769,117 @@ fn concurrent_repairs_of_an_empty_salt_agree_on_the_value_on_disk() {
             "every caller holds the salt on disk"
         );
     }
+}
+
+// Final review regressions (7d1dc6e).
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_services_on_one_store_hand_a_ref_out_once() {
+    for _ in 0..30 {
+        let directory = temp_dir();
+        let open = || {
+            let store = Arc::new(FileSecretStore::open(directory.path().join("secrets")).unwrap());
+            Arc::new(
+                SecretRequests::new(
+                    store,
+                    Arc::new(FakeLedgerHandle::new()),
+                    None,
+                    Arc::new(|| START),
+                )
+                .unwrap(),
+            )
+        };
+        let (first, second) = (open(), open());
+        first
+            .answer(SecretRequestAnswerInput {
+                thread_id: thread(),
+                request_id: request_id(),
+                answer: save("ghp_secret"),
+            })
+            .await
+            .unwrap();
+        let secret_ref = first.saved_ref(&thread(), &request_id()).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let uses: Vec<_> = [first, second]
+            .into_iter()
+            .map(|service| {
+                let (secret_ref, barrier) = (secret_ref.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    service.consume(&secret_ref, SCOPE).is_ok()
+                })
+            })
+            .collect();
+        let handed_out = uses
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(handed_out, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_value_already_taken_by_another_caller_is_unavailable_not_handed_out() {
+    let h = Harness::new(Options::default());
+    h.answer(save("ghp_secret")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    // Another service on the same store took it between this one's read and removal: simulated by
+    // removing the file under the reader's feet through the store.
+    let name = format!(
+        "secret-request-{}",
+        secret_ref.as_str().strip_prefix("secret-ref:").unwrap()
+    );
+    assert!(h.store.remove_present(&name).unwrap());
+    assert!(!h.store.remove_present(&name).unwrap());
+    assert_eq!(
+        reason(h.service.consume(&secret_ref, SCOPE)),
+        Reason::RefUnavailable
+    );
+}
+
+#[tokio::test]
+async fn a_reservation_published_with_an_error_is_removed_not_left_in_flight() {
+    // Set 0 marks the login in flight: the value is written, then the store reports an error.
+    let h = Harness::new(Options {
+        published_sets_fail_from: Some(0),
+        ..login_options()
+    });
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let mut filled = false;
+    let failed = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            filled = true;
+            done(LoginDelivery::Complete)
+        })
+        .await;
+    assert_eq!(use_reason(failed), Reason::StoreFailed);
+    assert!(!filled, "nothing is filled from an uncertain reservation");
+    assert!(h.saved_ref().is_none());
+    assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
+}
+
+#[tokio::test]
+async fn a_fill_error_carrying_the_value_is_redacted_in_debug() {
+    let h = Harness::new(login_options());
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let failed = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |item| async move {
+            Err::<LoginDelivery, _>(item.password)
+        })
+        .await
+        .unwrap_err();
+    let text = format!("{failed:?} {failed:#?}");
+    assert!(!text.contains("test-password"), "{text}");
+    assert!(matches!(failed, UseError::Fill(ref p) if p == "test-password"));
 }

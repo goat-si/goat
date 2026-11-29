@@ -62,6 +62,13 @@ pub trait SecretStore: Send + Sync {
     /// Fails with an `AlreadyExists` [StoreError::Persist] when the name is taken.
     fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
     fn remove(&self, name: &str) -> Result<(), StoreError>;
+    /// Removes `name` and says whether it was there: a one-use value counts as used only by the
+    /// caller whose removal took it.
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
+        let present = self.get(name)?.is_some();
+        self.remove(name)?;
+        Ok(present)
+    }
     /// Every stored name (without `.bin`), for the expiry sweep.
     fn names(&self) -> Result<Vec<String>, StoreError>;
 
@@ -140,9 +147,9 @@ impl SecretStore for FileSecretStore {
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
         let path = self.path(name)?;
         let temp = Self::temp_path(&path);
-        let result = write_exclusive(&temp, value, false)
-            .and_then(|()| fs::rename(&temp, &path))
-            .and_then(|()| set_mode(&path, 0o600));
+        // The temp file is created 0600, so the rename is the last step: `set` either fails with
+        // the old value in place or succeeds (no failure after the new value is published).
+        let result = write_exclusive(&temp, value, false).and_then(|()| fs::rename(&temp, &path));
         result.map_err(|e| {
             let _ = fs::remove_file(&temp);
             StoreError::Persist(e)
@@ -161,6 +168,14 @@ impl SecretStore for FileSecretStore {
         match fs::remove_file(self.path(name)?) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError::Remove(e)),
+        }
+    }
+
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
+        match fs::remove_file(self.path(name)?) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(StoreError::Remove(e)),
         }
     }
