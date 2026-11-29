@@ -4,6 +4,8 @@
 
 GOAT 2-only persisted fold and caught-up snapshot: v1 projected subagents from its event store. v1 display counts statuses in `packages/client-runtime/src/state/subagentDisplay.ts:26-40`, identifies terminal statuses in `packages/client-runtime/src/state/subagentRuntime.ts:81-90`, and derives thread live/settled counts and visibility in `packages/client-runtime/src/state/threadSubagents.ts:77-81,93-115`. GOAT 2 uses `TurnItem.status` for the `TurnItemBody::Subagent` body (`crates/goat2-contracts/src/turn_item.rs`); the projection is not a v1 persisted shape. IDs use up to 256 UTF-16 units; schema length counts Unicode code points. Writers clamp title/task/model to their character limits; serde rejects overlong values on read and write.
 
+C5-10 adds optional `itemId` (latest TurnItem id) and `firstItemId` (the item that created the entry) to `NativeAgentSummary`, GOAT 2-only, at P3-A's request (goat2_agents_view) so checkpoint-only history can match a request's `itemId`/`parentItemId` and a live `item_started` to the same item without assuming `subagentId` equals an item id. Intermediate items of one subagent are not kept (a list would multiply the 256-entry bound); both are absent in entries folded before this field and bounded like `subagentId`. The thread-store fold sets them (lane A follow-up).
+
 ## R-C2 machine routing (v1 `916b5ccc1b2`)
 
 - `ThreadCard.machine`, `DecisionItem.machine`, thread frame origins, machine commands and `MeshCache` are GOAT 2 adaptations from the private PRD [mesh design](https://goat2.lidgeai.com/prd/mesh-design), section “goat2-host 그물 모듈”. Absent machine means this host; the store strips it before writing card.json. The mesh cache is disk-only.

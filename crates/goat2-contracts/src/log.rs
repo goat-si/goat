@@ -836,8 +836,9 @@ pub struct Fold {
     pub counters: FoldCounters,
     /// Store contract (implemented by the thread-store fold; until then these fields stay absent):
     /// native history, keyed by (driver, subagentId). Each item.completed, including late
-    /// items after run.finished, updates runId, status, title, task, model, childThreadId and last seq/at;
-    /// first seq/at stay fixed. On run.finished the run's non-terminal entries become interrupted.
+    /// items after run.finished, updates itemId, runId, status, title, task, model, childThreadId
+    /// and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's
+    /// non-terminal entries become interrupted.
     /// Keep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.
     /// This fold is carried in card.json and checkpoints, not the startup card index; the store
     /// restores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking
@@ -876,6 +877,30 @@ pub struct NativeAgentSummary {
     #[ts(as = "String")]
     #[schemars(with = "String", length(min = 1, max = 256))]
     pub subagent_id: String,
+    /// TurnItem id of the latest subagent item that updated this entry: the id a live
+    /// `item_started` or a later `item.completed` for the same item carries. A subagent can
+    /// span several items (spawn, input, wait); the ones between first and latest are not kept,
+    /// so a client maps an older item through the loaded items. Absent in entries folded before
+    /// this field; null is invalid; 1..=256 UTF-16 units like `subagentId`. Set by the
+    /// thread-store fold (lane A follow-up).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::item_id"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub item_id: Option<ItemId>,
+    /// TurnItem id of the item that created this entry; fixed like `firstSeq`. Absent in
+    /// entries folded before this field; null is invalid; bounded like `itemId`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::item_id"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub first_item_id: Option<ItemId>,
     pub run_id: RunId,
     pub status: crate::TurnItemStatus,
     #[serde(
@@ -948,6 +973,19 @@ pub(crate) mod native_agent_fields {
                 return Err(de::Error::custom("invalid subagent id"));
             }
             Ok(v)
+        }
+    }
+    pub mod item_id {
+        use super::*;
+        use crate::ItemId;
+        pub fn serialize<S: Serializer>(v: &Option<ItemId>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(v) => super::id::serialize(v.as_str(), s),
+                None => s.serialize_none(),
+            }
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ItemId>, D::Error> {
+            super::id::deserialize(d).map(|v| Some(ItemId(v)))
         }
     }
     macro_rules! text {
