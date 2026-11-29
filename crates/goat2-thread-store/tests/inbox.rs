@@ -266,10 +266,11 @@ fn old_counts_are_corrected_during_recovery_and_index_rebuild() {
     for scenario in ["dirty", "active", "newer_file", "rebuild"] {
         let dir = tempfile::tempdir().unwrap();
         let t = tid("t");
-        {
+        let old_cursor = {
             let (store, _) = open(dir.path());
             resend_and_question(&store, &t);
-        }
+            store.cards_after(None).cursor
+        };
         let card_path = log_path(dir.path(), "t").with_file_name("card.json");
         let mut file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
@@ -306,6 +307,11 @@ fn old_counts_are_corrected_during_recovery_and_index_rebuild() {
         let card = store.card(&t).unwrap().unwrap();
         assert_eq!(card.open_resends, Some(1), "{scenario}");
         assert_eq!(card.open_asks, 1, "{scenario}");
+        let read = store.cards_after(None);
+        assert_ne!(read.cursor.epoch, old_cursor.epoch, "{scenario}");
+        let listed = read.cards.iter().find(|c| c.id == t).unwrap();
+        assert_eq!(listed.open_resends, Some(1), "{scenario}");
+        assert_eq!(listed.open_asks, 1, "{scenario}");
     }
 }
 
@@ -313,7 +319,7 @@ fn old_counts_are_corrected_during_recovery_and_index_rebuild() {
 fn cached_usage_limit_is_excluded_from_open_asks_at_start() {
     let dir = tempfile::tempdir().unwrap();
     let t = tid("t");
-    {
+    let old_cursor = {
         let (store, _) = open(dir.path());
         store
             .create_thread(Some(t.clone()), created("s", "/w"))
@@ -327,7 +333,8 @@ fn cached_usage_limit_is_excluded_from_open_asks_at_start() {
                 ],
             )
             .unwrap();
-    }
+        store.cards_after(None).cursor
+    };
     let card_path = log_path(dir.path(), "t").with_file_name("card.json");
     let mut file: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
@@ -347,6 +354,7 @@ fn cached_usage_limit_is_excluded_from_open_asks_at_start() {
     drop(db);
     let (store, _) = open(dir.path());
     assert_eq!(store.card(&t).unwrap().unwrap().open_asks, 1);
+    assert_ne!(store.cards_after(None).cursor.epoch, old_cursor.epoch);
     assert_eq!(
         store
             .cards_after(None)
@@ -391,4 +399,71 @@ fn a_reader_snapshot_from_an_older_checkpoint_counts_resends() {
     let snapshot = read.snapshot.expect("a checkpoint snapshot");
     assert!(snapshot.from_checkpoint);
     assert_eq!(snapshot.card.open_resends, Some(1));
+}
+
+/// A compacted log starts with the checkpoint that followed run.finished. If that checkpoint was
+/// written by a build older than `openResends` and no line follows it, recovery that replays the
+/// folder (replay_folder, via apply_tail's full replay) must still derive the count from the
+/// checkpoint's fold (review of 61604cc).
+#[test]
+fn a_compacted_log_from_an_older_checkpoint_counts_resends_on_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let old_cursor = {
+        let store = goat2_thread_store::Store::open(
+            dir.path(),
+            goat2_thread_store::StoreOptions {
+                compact_bytes: 4 * 1024,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .0;
+        store
+            .create_thread(Some(t.clone()), created("s", "/w"))
+            .unwrap();
+        store
+            .append(
+                &t,
+                vec![
+                    input("i1", &"x".repeat(9000)),
+                    started("r1", &["i1"]),
+                    finished("r1", RunOutcome::KnownUnknown),
+                ],
+            )
+            .unwrap();
+        store.cards_after(None).cursor
+    };
+    let path = log_path(dir.path(), "t");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "header and the run's checkpoint: {text}");
+    assert!(lines[1].contains("\"type\":\"checkpoint\""));
+    assert!(lines[1].contains(",\"openResends\":1"));
+    let blanked = text.replacen(",\"openResends\":1", &" ".repeat(16), 1);
+    assert_eq!(blanked.len(), text.len());
+    std::fs::write(&path, blanked).unwrap();
+    // A dirty row whose cached card has another epoch: recovery replays the folder and installs
+    // the replay result directly (apply_tail's full-replay branch), not through insert_slot.
+    std::fs::remove_file(path.with_file_name("card.json")).unwrap();
+    {
+        let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        let doc: String = db
+            .query_row("SELECT doc FROM cards WHERE id = 't'", [], |row| row.get(0))
+            .unwrap();
+        let mut row: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        row["card"]["epoch"] = "e-an-older-log".into();
+        db.execute(
+            "UPDATE cards SET doc = ?1, dirty = 1 WHERE id = 't'",
+            [row.to_string()],
+        )
+        .unwrap();
+    }
+    let (store, _) = open(dir.path());
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(card.open_resends, Some(1));
+    let read = store.cards_after(None);
+    assert_ne!(read.cursor.epoch, old_cursor.epoch);
+    let listed = read.cards.iter().find(|c| c.id == t).unwrap();
+    assert_eq!(listed.open_resends, Some(1));
 }
