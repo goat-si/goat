@@ -335,72 +335,106 @@ pub fn read_host_json(path: &Path) -> Option<HostJson> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    // A temp file left by anyone (any mode) is replaced: the token is written only into a file
-    // this call created, private to this user.
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+/// A folder only this user can enter, beside `path`: files staged in it cannot be opened by
+/// anyone else from the moment they exist, whatever the data dir's mode or inheritable ACLs allow.
+fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?
+        .join(".host-json-staging");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(std::io::Error::other(format!(
+                "{} is not a folder; remove it",
+                dir.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            }
+            #[cfg(not(unix))]
+            std::fs::create_dir(&dir)?;
+        }
+        Err(e) => return Err(e),
     }
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        // The umask can only narrow the mode; set it exactly before any byte is written.
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        // macOS ACLs sit beside the mode: a data dir with an inheritable "everyone allow read"
-        // entry would hand it to this file. Remove every ACL entry before the token is written.
-        // (Linux default ACLs are masked by the 0600 group bits.)
-        #[cfg(target_os = "macos")]
-        {
-            let stripped = std::process::Command::new("/bin/chmod")
-                .arg("-N")
-                .arg(&tmp)
-                .status()?;
-            if !stripped.success() {
-                drop(f);
-                let _ = std::fs::remove_file(&tmp);
-                return Err(std::io::Error::other("chmod -N on host.json failed"));
-            }
-        }
-        f.write_all(&body)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    #[cfg(not(unix))]
+    // macOS ACLs sit beside the mode: drop inherited entries from the folder itself.
+    #[cfg(target_os = "macos")]
     {
-        // Windows: create_new so a planted file is never reused, then a private ACL (only this
-        // user, inheritance removed) before the token is written, whatever --data-dir inherits.
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let stripped = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(&dir)
+            .status()?;
+        if !stripped.success() {
+            return Err(std::io::Error::other(
+                "chmod -N on the staging folder failed",
+            ));
+        }
+    }
+    // Windows: only this user, inheritance removed, inherited by what is created inside.
+    #[cfg(windows)]
+    {
         let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
             (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
             (_, Ok(u)) => u,
-            _ => return Err(std::io::Error::other("no USERNAME for the host.json ACL")),
+            _ => {
+                return Err(std::io::Error::other(
+                    "no USERNAME for the staging folder ACL",
+                ));
+            }
         };
         let acl = std::process::Command::new("icacls")
-            .arg(&tmp)
-            .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
+            .arg(&dir)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
             .output()?;
         if !acl.status.success() {
-            drop(f);
-            let _ = std::fs::remove_file(&tmp);
             return Err(std::io::Error::other(format!(
-                "icacls on host.json failed: {}",
+                "icacls on the staging folder failed: {}",
                 String::from_utf8_lossy(&acl.stdout).trim()
             )));
         }
-        f.write_all(&body)?;
     }
-    std::fs::rename(tmp, path)
+    Ok(dir)
+}
+
+fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
+    use std::io::Write;
+    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    // Staged inside a folder only this user can enter, then renamed into place (same folder tree,
+    // so the rename is atomic): the token is never in a file another user could have opened.
+    let dir = private_staging_dir(path)?;
+    let tmp = dir.join(format!("host.json.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&tmp)?;
+    let written = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(&body)?;
+        f.sync_all()
+    })();
+    drop(f);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -694,8 +728,8 @@ fn get_health(port: u16) -> Option<serde_json::Value> {
 
 /// `goat2-host stop`: ask the data dir's server to stop and wait until it is gone (15 s). One
 /// `host.json` read: that record's server must answer as itself (pid + instance) before its token
-/// is sent to it, and the wait is for that same instance to stop answering, so a record replaced
-/// meanwhile never redirects the request.
+/// is sent to it, and the wait is for that process to exit (a record replaced meanwhile never
+/// redirects the request; one failed health check is not taken for a stop).
 pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
     let Some(record) = read_host_json(&data_dir.join("host.json")) else {
         return Ok(json!({ "stopped": false, "reason": "no host.json for this data dir" }));
@@ -717,13 +751,32 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
         Some((code, _)) => return Err(format!("the server refused to stop (HTTP {code})")),
         None => return Err("the server did not answer the stop request".into()),
     }
+    // Done when the recorded process has exited (unix: the pid is gone). Where that cannot be
+    // read, three failed health checks in a row: one failure alone proves nothing.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut misses = 0;
     while std::time::Instant::now() < deadline {
-        if !answers_as_record(record.port) {
+        #[cfg(unix)]
+        let gone = {
+            // SAFETY: kill with signal 0 only checks that the pid exists.
+            let rc = unsafe { libc::kill(record.pid as i32, 0) };
+            rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        };
+        #[cfg(not(unix))]
+        let gone = {
+            misses = if answers_as_record(record.port) {
+                0
+            } else {
+                misses + 1
+            };
+            misses >= 3
+        };
+        if gone {
             return Ok(json!({ "stopped": true, "pid": record.pid, "instance": record.instance }));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    let _ = &mut misses;
     Err(format!(
         "pid {} was asked to stop but still answers after 15 s",
         record.pid
@@ -1257,20 +1310,7 @@ mod tests {
     #[tokio::test]
     async fn stop_sends_its_token_only_to_the_recorded_instance() {
         let dir = tempfile::tempdir().unwrap();
-        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
-        let lifecycle = running.lifecycle.clone();
-        let stopper = tokio::spawn(async move {
-            lifecycle.stopped().await;
-            running.shutdown().await;
-        });
-        let data = dir.path().to_path_buf();
-        let report = tokio::task::spawn_blocking(move || request_stop(&data))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(report["stopped"], true, "{report}");
-        stopper.await.unwrap();
-
+        // (The success path runs the real binary: tests/stop_cli.rs.)
         // A record whose port is answered by another server: nothing is sent, it keeps running.
         let other_dir = tempfile::tempdir().unwrap();
         let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
@@ -1295,6 +1335,40 @@ mod tests {
         .await;
         assert!(stop_seen.is_err(), "the other server got no stop request");
         other.shutdown().await;
+    }
+
+    // Final review 30e7866181 finding 7: the token is staged inside a folder only this user can
+    // enter (0700, no ACL entries), then renamed; nothing is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn host_json_is_staged_in_a_private_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        write_host_json(&path, &record).unwrap();
+        let staging = dir.path().join(".host-json-staging");
+        let mode = std::fs::metadata(&staging).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert_eq!(
+            std::fs::read_dir(&staging).unwrap().count(),
+            0,
+            "no staged file left"
+        );
+        assert_eq!(
+            read_host_json(&path).unwrap().token.as_deref(),
+            Some("secret")
+        );
+        // A symlink in its place is refused, never followed.
+        std::fs::remove_dir(&staging).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &staging).unwrap();
+        assert!(write_host_json(&path, &record).is_err());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files

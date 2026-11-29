@@ -197,49 +197,22 @@ test("a spawned host that finds the data dir served waits and attaches instead o
   assert.equal(supervisor.state.restarts, 0);
 });
 
-test("version: a service host of another version is attached and marked; an app-owned one is replaced", async () => {
-  const serviceDir = tempDir();
-  await outsideHost(serviceDir, { FAKE_HOST_VERSION: "0.0.0+old" });
-  const marked = await supervised(serviceDir, { expectedVersion: "0.0.0+new" });
-  marked.supervisor.start();
-  await until(() => marked.supervisor.state.phase === "ready");
-  assert.equal(marked.supervisor.state.mode, "attached");
-  assert.equal(marked.supervisor.state.updateNeeded, true);
-
-  const appDir = tempDir();
-  const old = await outsideHost(appDir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" });
-  const replaced = await supervised(appDir, { expectedVersion: "0.0.0+new" }, { FAKE_HOST_VERSION: "0.0.0+new" });
-  replaced.supervisor.start();
-  await until(() => replaced.supervisor.state.mode === "owned" && replaced.supervisor.state.phase === "ready");
-  await until(() => !alive(old.pid!));
-  assert.equal(readHostRecord(appDir)!.version, "0.0.0+new");
-  assert.equal(replaced.spawned(), 1);
+test("version: a host of another version is attached and marked, never ended, whoever owns it", async () => {
+  for (const owner of ["service", "app"]) {
+    const dir = tempDir();
+    const host = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: owner });
+    const marked = await supervised(dir, { expectedVersion: "0.0.0+new" }, { FAKE_HOST_VERSION: "0.0.0+new" });
+    marked.supervisor.start();
+    await until(() => marked.supervisor.state.phase === "ready");
+    assert.equal(marked.supervisor.state.mode, "attached", owner);
+    assert.equal(marked.supervisor.state.updateNeeded, true, owner);
+    assert.equal(marked.spawned(), 0, owner);
+    await marked.supervisor.stop();
+    assert.equal(alive(host.pid!), true, owner);
+  }
 });
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// Review r1 finding 3: a replacement never starts while the old host is still alive.
-test("replacing a host that does not exit holds the new host until it is gone", async () => {
-  const dir = tempDir();
-  const old = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" });
-  let calls = 0;
-  const { supervisor, spawned } = await supervised(
-    dir,
-    {
-      expectedVersion: "0.0.0+new",
-      stuckRetryMs: 50,
-      killGroup: (pgid, grace, wait) => (++calls === 1 ? Promise.resolve(false) : killGroup(pgid, grace, wait)),
-    },
-    { FAKE_HOST_VERSION: "0.0.0+new" },
-  );
-  supervisor.start();
-  await until(() => supervisor.state.phase === "stuck");
-  assert.equal(spawned(), 0, "nothing starts beside a host that did not exit");
-  assert.equal(alive(old.pid!), true);
-  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
-  assert.equal(alive(old.pid!), false);
-  assert.equal(spawned(), 1);
-});
 
 // Review r1 finding 4 / r2 finding 1: an older host (record without instance) may have been
 // started by hand: it is never signalled, and the app says what blocks it.
@@ -266,37 +239,6 @@ test("a blocked start backs off and starts a host once the holder is gone", asyn
   assert.ok(spawned() <= 4, `${spawned()} starts in 600 ms`);
   process.kill(old.pid!, "SIGKILL");
   await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
-});
-
-// Review r2 finding 3: a replaced group whose leader exited but whose agent lives still blocks.
-test("a replaced host's group that outlives its leader holds the next host", async () => {
-  const dir = tempDir();
-  const old = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_MODE: "grandchild", FAKE_HOST_PIDS: join(dir, "old-pids") });
-  let calls = 0;
-  const { supervisor, spawned } = await supervised(
-    dir,
-    {
-      expectedVersion: "0.0.0+new",
-      stuckRetryMs: 100,
-      killGroup: (pgid, grace, wait) => {
-        calls += 1;
-        if (calls === 1) {
-          process.kill(old.pid!, "SIGKILL"); // the leader goes, its agent stays
-          return Promise.resolve(false);
-        }
-        return calls < 4 ? Promise.resolve(false) : killGroup(pgid, grace, wait);
-      },
-    },
-    { FAKE_HOST_VERSION: "0.0.0+new" },
-  );
-  supervisor.start();
-  await until(() => supervisor.state.phase === "stuck");
-  await until(() => !alive(old.pid!));
-  await pause(250);
-  assert.equal(spawned(), 0, "nothing starts while the old group has a process");
-  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
-  const agent = Number(readFileSync(join(dir, "old-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
-  assert.equal(alive(agent), false, "the old agent was ended before the new host started");
 });
 
 // Review r2 finding 9: an attached host must give a token too.
@@ -347,60 +289,6 @@ test("quit: an owned host reports busy threads; detaching leaves it running for 
   assert.equal(next.supervisor.state.mode, "attached");
   assert.equal(next.supervisor.state.pid, pid);
   assert.equal(spawned(), 1, "one host in total (both supervisors share the pids file)");
-});
-
-test("quit: an attached host reports no work of this app's and cannot be detached", async () => {
-  const dir = tempDir();
-  await outsideHost(dir, { FAKE_HOST_BUSY: "3" });
-  const { supervisor } = await supervised(dir);
-  supervisor.start();
-  await until(() => supervisor.state.phase === "ready");
-  assert.equal(await supervisor.workStatus(), null);
-  assert.equal(await supervisor.detachAndRelease(), false);
-});
-// Final review finding 1: a restart while a replacement is ending the old group must not start a
-// host beside that group, even if the kill reports success while an agent of the group lives.
-test("restart during a replacement waits for the old group to be empty", async () => {
-  const dir = tempDir();
-  const old = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_MODE: "grandchild", FAKE_HOST_PIDS: join(dir, "old-pids") });
-  const agent = () => Number(readFileSync(join(dir, "old-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
-  await until(() => existsSync(join(dir, "old-pids")) && readFileSync(join(dir, "old-pids"), "utf8").includes("agent "));
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  let first = true;
-  const { supervisor, spawned } = await supervised(
-    dir,
-    {
-      expectedVersion: "0.0.0+new",
-      stuckRetryMs: 100,
-      // For the old group: ends only the leader and reports success while its agent lives on.
-      // Any other group (the new host, at stop) is ended for real.
-      killGroup: async (pgid, grace, wait) => {
-        if (pgid !== old.pid) return killGroup(pgid, grace, wait);
-        try {
-          process.kill(old.pid!, "SIGKILL");
-        } catch {}
-        if (first) {
-          first = false;
-          await gate;
-        }
-        return true;
-      },
-    },
-    { FAKE_HOST_VERSION: "0.0.0+new" },
-  );
-  supervisor.start();
-  await until(() => !alive(old.pid!));
-  void supervisor.restart();
-  await pause(300);
-  assert.equal(spawned(), 0, "restart does not start beside the old group");
-  release();
-  await pause(400);
-  assert.equal(spawned(), 0, "a kill that reported success with the group alive still holds");
-  assert.equal(supervisor.state.phase, "stuck");
-  process.kill(agent(), "SIGKILL");
-  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
-  assert.equal(spawned(), 1);
 });
 
 // Final review finding 2: only an explicit app owner, in host.json and in /health, makes a host
@@ -467,60 +355,6 @@ test("stop during an in-flight detach waits for it and then leaves the host runn
   assert.equal(alive(pid), true);
 });
 
-// Final review 570fbc8bc4 finding 3: an earlier replacement's late cleanup must not clear a newer
-// replacement's pending group.
-test("a late cleanup of an earlier replacement does not release a newer replacement's group", async () => {
-  const dir = tempDir();
-  const a = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_PIDS: join(dir, "a-pids") });
-  let releaseA!: () => void;
-  const gateA = new Promise<void>((resolve) => (releaseA = resolve));
-  let releaseB!: () => void;
-  const gateB = new Promise<void>((resolve) => (releaseB = resolve));
-  let b: ChildProcess | null = null;
-  const { supervisor, spawned } = await supervised(
-    dir,
-    {
-      expectedVersion: "0.0.0+new",
-      stuckRetryMs: 100,
-      killGroup: async (pgid, grace, wait) => {
-        if (pgid === a.pid) {
-          try {
-            process.kill(a.pid!, "SIGKILL");
-          } catch {}
-          await gateA;
-          return true;
-        }
-        if (b !== null && pgid === b.pid) {
-          try {
-            process.kill(b.pid!, "SIGKILL"); // the leader only: B's agent lives on
-          } catch {}
-          await gateB;
-          return true;
-        }
-        return killGroup(pgid, grace, wait);
-      },
-    },
-    { FAKE_HOST_VERSION: "0.0.0+new" },
-  );
-  supervisor.start();
-  await until(() => !alive(a.pid!)); // replacement A is ending A, held at its gate
-  b = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_MODE: "grandchild", FAKE_HOST_PIDS: join(dir, "b-pids") });
-  await until(() => readFileSync(join(dir, "b-pids"), "utf8").includes("agent "));
-  const bAgent = Number(readFileSync(join(dir, "b-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
-  void supervisor.restart(); // A's group is empty: the next look-up finds B and starts replacing it
-  await until(() => !alive(b!.pid!));
-  releaseA(); // A's late cleanup
-  await pause(200);
-  releaseB();
-  await pause(200);
-  void supervisor.restart();
-  await pause(400);
-  assert.equal(spawned(), 0, "nothing starts while B's agent lives");
-  assert.equal(supervisor.state.phase, "stuck");
-  process.kill(bAgent, "SIGKILL");
-  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
-});
-
 // Final review 570fbc8bc4 finding 6: a verified host of another version that cannot be proven
 // replaceable (Windows records pgid 0) is used and marked, not left blocked.
 test("a host of another version without its own group recorded is attached with update needed", async () => {
@@ -538,4 +372,71 @@ test("a host of another version without its own group recorded is attached with 
   assert.equal(supervisor.state.pid, host.pid);
   assert.equal(signalled, 0);
   assert.equal(spawned(), 0);
+});
+
+// Final review 30e7866181 finding 1: restart and quit never end a host that detached itself, even
+// before the app saw it ready.
+test("restart leaves a host running that detached itself, and attaches to it", async () => {
+  const dir = tempDir();
+  const { supervisor, spawned } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const response = await fetch(`http://127.0.0.1:${supervisor.state.announce!.port}/lifecycle/detach`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${supervisor.state.token}` },
+  });
+  assert.equal(response.status, 200);
+  await supervisor.restart();
+  await until(() => supervisor.state.mode === "attached" && supervisor.state.phase === "ready");
+  assert.equal(alive(pid), true);
+  assert.equal(supervisor.state.pid, pid);
+  assert.equal(spawned(), 1, "no second host");
+});
+
+test("quit leaves a host running that detached itself before the app saw it ready", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_ANNOUNCE_DELAY_MS: "5000" });
+  supervisor.start();
+  await until(() => readHostRecord(dir) !== null && supervisor.state.pid !== null);
+  const record = readHostRecord(dir)!;
+  const pid = record.pid;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  assert.notEqual(supervisor.state.phase, "ready");
+  const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/detach`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${record.token}` },
+  });
+  assert.equal(response.status, 200);
+  await supervisor.stop();
+  assert.equal(alive(pid), true);
+});
+
+// Final review 30e7866181 finding 3: a count answered by a host that is no longer current is
+// unknown, so quit asks.
+test("a work count answered after the app stopped owning that host is unknown", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, { attachWatchMs: 60_000 }, { FAKE_HOST_BUSY: "0", FAKE_HOST_LIFECYCLE_DELAY_MS: "500" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const pending = supervisor.workStatus(3_000);
+  // The host detaches itself meanwhile; restart then attaches to it (it stays alive and its late
+  // "zero" does arrive), so the answer is about a host this app no longer owns.
+  await fetch(`http://127.0.0.1:${supervisor.state.announce!.port}/lifecycle/detach`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${supervisor.state.token}` },
+  });
+  await supervisor.restart();
+  await until(() => supervisor.state.mode === "attached");
+  assert.equal(alive(pid), true);
+  assert.equal(await pending, null);
 });

@@ -4,8 +4,8 @@
 // - One server per machine (PRD /lifecycle, docs/DECISIONS.md 2026-11-29). With `dataDir` set,
 //   start() first reads <dataDir>/host.json (./hostAttach.ts): a live host that answers as itself is
 //   attached (mode "attached"), never killed and never started twice; only none / dead / silent
-//   records lead to a spawn. A live app-owned host of another version is replaced; a service host
-//   of another version is attached and shown as needing an update. A spawned host that finds the
+//   records lead to a spawn. A live host of another version is attached and shown as needing an
+//   update: the supervisor signals only the host it spawned in this run. A spawned host that finds the
 //   data dir already served exits 75 (ALREADY_RUNNING_EXIT) and the supervisor looks again
 //   (phase "blocked") instead of counting a crash. While attached, /health is checked every
 //   attachWatchMs (one timer); a host that stops answering is looked up again.
@@ -15,7 +15,8 @@
 //   or below it and one signal to -pgid reaches the whole tree the host owns.
 // - Quitting ends this machine's work when the app owns the host (structure/10_processes.md):
 //   stop() sends SIGTERM to the group, then SIGKILL to whatever is left after the grace period. An
-//   attached host is only disconnected.
+//   attached host is only disconnected, and so is a spawned host whose own server now says owner
+//   "service" (detached through its route); stop() and restart() wait for a detach in flight.
 // - A host that exits on its own is a crash: its leftover group is killed, then it is restarted
 //   under GOAT v1's recovery policy, lifted verbatim in ./backend/DesktopBackendRecoveryPolicy.ts
 //   (jittered 1 s .. 30 s, at most 5 restarts per 10 minutes, then a crash-loop pause; delay index
@@ -40,7 +41,6 @@ import {
   healthOf,
   probeHost,
   processAlive,
-  provenHost,
   readHostRecord,
   type HostOwner,
   type HostRecord,
@@ -221,14 +221,6 @@ export class HostSupervisor {
   #attachTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTries = 0;
-  /**
-   * A replaced host's group that may still have processes: nothing new starts until it is empty.
-   * `op` names the replacement that recorded it; only that one may clear it or retry it.
-   */
-  #pending: { readonly group: number; readonly op: number } | null = null;
-  #replaceOp = 0;
-  /** Instance (host.json / health) of the host this app started and saw ready. */
-  #ownedInstance: string | null = null;
   /** A detach request in flight; stop() waits for it. */
   #detaching: Promise<boolean> | null = null;
   /** /health identity of the host process being started (dataDir only). */
@@ -278,15 +270,6 @@ export class HostSupervisor {
       this.#spawn();
       return;
     }
-    if (this.#pending !== null) {
-      if (groupAlive(this.#pending.group)) {
-        this.#holdForPendingGroup();
-        return;
-      }
-      this.#log(`host group ${this.#pending.group} is gone`);
-      this.#pending = null;
-      this.#set({ stuckGroup: null });
-    }
     const lookup = ++this.#lookup;
     this.#looking = true;
     this.#set({ phase: "starting", pid: null, announce: null, mode: null, token: null, owner: null, updateNeeded: false });
@@ -297,19 +280,9 @@ export class HostSupervisor {
         if (probe.kind === "live") {
           const expected = this.#opts.expectedVersion ?? null;
           const mismatch = expected !== null && probe.record.version !== expected;
-          if (mismatch && probe.record.owner === "app") {
-            if (await provenHost(probe.record)) {
-              if (lookup !== this.#lookup || this.#stopping) return;
-              // An app-owned host of another build: this app replaces it (PRD /lifecycle).
-              this.#log(`host ${probe.record.pid} runs ${probe.record.version || "an unknown version"}, this app ships ${expected}; replacing it`);
-              await this.#replace(probe.record, lookup);
-              return;
-            }
-            if (lookup !== this.#lookup || this.#stopping) return;
-            // Not provably this app's to end (no own group recorded, e.g. Windows, or it now says
-            // "service"): use it and say an update is needed.
-            this.#log(`host ${probe.record.pid} runs another version but cannot be proven replaceable; attaching`);
-          }
+          // Another version is used and marked "update needed", never ended: the app signals only
+          // the host it started in this run. (An app-owned host ends with its own app's stdin, so a
+          // live one belongs to a running or detached app whose work must not be cut.)
           this.#looking = false;
           if (probe.record.token === null) {
             // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
@@ -346,77 +319,6 @@ export class HostSupervisor {
       this.#blockedTimer = null;
       if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
     }, delay);
-  }
-
-  /**
-   * Ends a recorded host this app may replace, then looks again before starting anything. The
-   * target is revalidated first (provenHost); one that does not end stays "stuck" and nothing new
-   * starts beside it.
-   */
-  async #replace(record: HostRecord, lookup: number): Promise<void> {
-    if (!(await provenHost(record))) {
-      if (lookup !== this.#lookup || this.#stopping) return;
-      this.#looking = false;
-      this.#waitBlocked(`pid ${record.pid} is no longer the recorded host; not ending it`);
-      return;
-    }
-    if (lookup !== this.#lookup || this.#stopping) return;
-    // Recorded before the first signal and cleared only once the group is seen empty, so no start
-    // path (restart, a later look-up, crash recovery) can run beside a group still alive.
-    const group = record.pgid ?? record.pid;
-    const op = ++this.#replaceOp;
-    this.#pending = { group, op };
-    await this.#endRecordedHost(record);
-    // Only this replacement's record may be cleared, and only once its group is seen empty.
-    if (this.#pending?.op === op && !groupAlive(group)) {
-      this.#pending = null;
-      this.#set({ stuckGroup: null });
-    }
-    if (lookup !== this.#lookup || this.#stopping) return;
-    this.#looking = false;
-    if (this.#pending !== null) {
-      this.#log(`host pid=${record.pid} did not exit; holding the next host until its group is gone`);
-      this.#holdForPendingGroup();
-      return;
-    }
-    this.#attachOrSpawn();
-  }
-
-  /** "stuck" on a replaced group: signal it again every stuckRetryMs, then look again once empty. */
-  #holdForPendingGroup(): void {
-    const pending = this.#pending;
-    if (pending === null) return;
-    this.#set({ phase: "stuck", stuckGroup: pending.group, pid: null, mode: null, announce: null, token: null });
-    this.#clearBlocked();
-    this.#blockedTimer = setTimeout(() => {
-      this.#blockedTimer = null;
-      if (this.#stopping || this.#pending?.op !== pending.op) return;
-      void (this.#opts.killGroup ?? killGroup)(pending.group, 0, this.#opts.killWaitMs).then(() => {
-        // A newer replacement or a restart may own the next step by now.
-        if (this.#pending?.op !== pending.op) return;
-        if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
-      });
-    }, this.#opts.stuckRetryMs ?? 5_000);
-  }
-
-  /** SIGTERM, then SIGKILL after the grace: the host's group on unix, its pid where there is none. */
-  async #endRecordedHost(record: HostRecord): Promise<boolean> {
-    const grace = this.#opts.stopGraceMs ?? 5_000;
-    if (record.pgid !== null || process.platform === "win32") {
-      // unix: the host's group; Windows: its pid and process tree (killGroup is platform-aware).
-      return (this.#opts.killGroup ?? killGroup)(record.pgid ?? record.pid, grace, this.#opts.killWaitMs);
-    }
-    const signal = (name: NodeJS.Signals) => {
-      try {
-        process.kill(record.pid, name);
-      } catch {
-        // Already gone.
-      }
-    };
-    signal("SIGTERM");
-    if (await waitUntil(() => !processAlive(record.pid), grace)) return true;
-    signal("SIGKILL");
-    return waitUntil(() => !processAlive(record.pid), this.#opts.killWaitMs ?? 2_000);
   }
 
   #attach(record: HostRecord, updateNeeded: boolean): void {
@@ -488,7 +390,7 @@ export class HostSupervisor {
       // A restart in progress is ending the old group; it sees #stopping and starts nothing new.
       if (this.#restartInProgress !== null) await this.#restartInProgress;
       const child = this.#child;
-      if (child?.pid !== undefined && (await this.#detachedElsewhere())) {
+      if (child?.pid !== undefined && (await this.#childDetached(child.pid))) {
         // The server says it is "service" now (detached by its own route): not ours to end.
         this.#log("host reports owner service; leaving it running");
         this.#generation += 1;
@@ -520,7 +422,8 @@ export class HostSupervisor {
    */
   async workStatus(timeoutMs = 1_500): Promise<{ readonly busyThreads: number } | null> {
     const { mode, phase, token, announce } = this.#state;
-    if (mode !== "owned" || phase !== "ready" || token === null || announce?.port == null) return null;
+    const child = this.#child;
+    if (mode !== "owned" || phase !== "ready" || token === null || announce?.port == null || child === null) return null;
     try {
       const response = await fetch(`http://127.0.0.1:${announce.port}/lifecycle`, {
         headers: { authorization: `Bearer ${token}` },
@@ -531,6 +434,8 @@ export class HostSupervisor {
         return null;
       }
       const body = (await response.json()) as { busyThreads?: unknown };
+      // The count is about the host it was asked of: a restart meanwhile makes it unknown.
+      if (this.#child !== child || this.#state.mode !== "owned") return null;
       return typeof body.busyThreads === "number" ? { busyThreads: body.busyThreads } : null;
     } catch {
       return null;
@@ -578,16 +483,20 @@ export class HostSupervisor {
     return this.#detaching;
   }
 
-  /** The owned host's own server now reports owner "service" (it was detached through its route). */
-  async #detachedElsewhere(): Promise<boolean> {
+  /**
+   * Whether the host this app spawned (pid) now says owner "service": detached through its own
+   * route, possibly before this app saw it ready. Read from host.json written by that very pid and
+   * that server's /health; before it serves, it cannot have been detached.
+   */
+  async #childDetached(pid: number): Promise<boolean> {
     const dataDir = this.#opts.dataDir;
-    const instance = this.#ownedInstance;
-    if (dataDir === undefined || instance === null) return false;
+    if (dataDir === undefined) return false;
     const record = readHostRecord(dataDir);
-    if (record === null || record.instance !== instance) return false;
+    if (record === null || record.pid !== pid) return false;
     const health = await healthOf(record, 1_000);
     return health !== null && health.owner === "service";
   }
+
 
   #restartInProgress: Promise<void> | null = null;
 
@@ -605,6 +514,18 @@ export class HostSupervisor {
     }
     if (this.#restartInProgress !== null) return this.#restartInProgress;
     this.#restartInProgress = (async () => {
+      // A detach in flight decides first whether the host is still ours to restart.
+      if (this.#detaching !== null) await this.#detaching;
+      if (this.#state.mode === "attached" || this.#stopping) return;
+      if (this.#child?.pid !== undefined && (await this.#childDetached(this.#child.pid))) {
+        // Detached through its own route: not ours to end; use it as an attached host.
+        this.#log("restart: the host reports owner service; attaching instead of restarting it");
+        this.#generation += 1;
+        this.#child = null;
+        this.#endLookups();
+        this.#attachOrSpawn();
+        return;
+      }
       this.#endLookups();
       if (this.#restartTimer !== null) {
         clearTimeout(this.#restartTimer);
@@ -672,7 +593,6 @@ export class HostSupervisor {
     this.#healthy = false;
     this.#reachedReady = false;
     this.#healthIdentity = null;
-    this.#ownedInstance = null;
     this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false });
     let child: ChildProcess;
     try {
@@ -792,7 +712,6 @@ export class HostSupervisor {
         return;
       }
       this.#set({ token: record.token, owner: record.owner });
-      this.#ownedInstance = record.instance;
     }
     this.#reachedReady = true;
     this.#blockedTries = 0;

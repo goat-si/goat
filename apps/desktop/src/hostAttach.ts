@@ -119,7 +119,7 @@ export type HostProbe =
   | { readonly kind: "dead"; readonly record: HostRecord }
   /** The process lives but its port does not answer as it (starting, hung, or the pid was reused). */
   | { readonly kind: "silent"; readonly record: HostRecord }
-  /** An older goat2-host's record whose process is alive: never attached, replaced only if proven. */
+  /** An older goat2-host's record whose process is alive: never attached and never signalled. */
   | { readonly kind: "legacy"; readonly record: HostRecord }
   /** Alive and answering as itself: attach. */
   | { readonly kind: "live"; readonly record: HostRecord };
@@ -133,18 +133,4 @@ export async function probeHost(
   if (!(options.isAlive ?? processAlive)(record.pid)) return { kind: "dead", record };
   if (record.legacy) return { kind: "legacy", record };
   return (await answersAs(record, options.timeoutMs)) ? { kind: "live", record } : { kind: "silent", record };
-}
-
-/**
- * Whether this record's process may be ended by the app: a current record with an explicit
- * `owner: "app"`, whose group is the host's own (pgid = pid: goat2-host calls setpgid(0, 0)),
- * answering /health as itself with `owner: "app"`. An older (legacy) record never proves it: a
- * goat2-host from before instance/owner may have been started by hand, so it is never signalled.
- */
-export async function provenHost(record: HostRecord): Promise<boolean> {
-  if (record.legacy || record.owner !== "app" || record.pgid !== record.pid) return false;
-  // The running server must say so too: an explicit "app" owner in /health (a detached or
-  // service host answers "service").
-  const health = await healthOf(record);
-  return health !== null && health.owner === "app";
 }

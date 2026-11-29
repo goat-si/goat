@@ -578,7 +578,7 @@ if (!app.requestSingleInstanceLock()) {
         const info = {
           type: "info" as const,
           message: "This machine's host runs on its own",
-          detail: "GOAT 2 attached to a host that was already running (a service or a server started by hand). Restart it with \"goat2-host service restart\" or where it was started.",
+          detail: "GOAT 2 attached to a host that was already running (started by hand, or kept running after a quit). Stop it with \"goat2-host stop\", or restart it where it was started.",
           buttons: ["OK"],
         };
         void (win ? dialog.showMessageBox(win, info) : dialog.showMessageBox(info));
@@ -632,6 +632,18 @@ let quitting = false;
 let askBeforeQuit = true;
 
 async function confirmQuit(): Promise<"stop" | "keep" | "cancel"> {
+  // The count and the answer are about one host: if it changed while asking (crash restart,
+  // detach), ask again about the current one.
+  for (;;) {
+    const asked = { pid: supervisor.state.pid, mode: supervisor.state.mode };
+    const answer = await confirmQuitOnce();
+    if (supervisor.state.pid === asked.pid && supervisor.state.mode === asked.mode) return answer;
+    if (answer === "cancel") return "cancel";
+    log("quit: the host changed while asking; asking again");
+  }
+}
+
+async function confirmQuitOnce(): Promise<"stop" | "keep" | "cancel"> {
   const ownedLive = supervisor.state.mode === "owned" && supervisor.state.pid !== null;
   const prompt = quitPrompt({
     ask: askBeforeQuit,
