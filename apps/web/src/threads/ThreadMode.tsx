@@ -209,7 +209,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={() => sideChat.toggleSideChat(selected.id)} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
       main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
-        <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />
+        {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
+            until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
+        {ui.threadId !== null && selected === null && !snap.cardsCaughtUp
+          ? <div data-thread-opening="" aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />
+          : <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />}
         <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
       </div>} />
   );
