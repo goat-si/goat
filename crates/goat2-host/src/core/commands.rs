@@ -1384,7 +1384,26 @@ pub(crate) fn provider_change(
                 Reason::InvalidRequest,
                 format!("provider {wanted} is turned off in settings"),
             )),
-            Some(_) => Ok(Some(selection.instance_id.clone())),
+            Some(_) => {
+                // A move takes the model with it: one only another driver lists would run under
+                // the wrong driver there too (custom ids stay allowed, as for same-instance
+                // changes above).
+                if let Some(other) = host
+                    .inner
+                    .providers
+                    .model_elsewhere(&wanted, &selection.model)
+                {
+                    let (to, theirs) = provider_names(host, &wanted, &other);
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        format!(
+                            "{} is a {theirs} model; pick a {to} model.",
+                            selection.model
+                        ),
+                    ));
+                }
+                Ok(Some(selection.instance_id.clone()))
+            }
         };
     }
     let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
