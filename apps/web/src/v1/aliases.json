@@ -7,6 +7,7 @@
   "@base-ui/react/select": "apps/web/src/v1/seam/base-ui/select.ts",
   "@base-ui/react/toast": "apps/web/src/v1/seam/base-ui/toast.ts",
   "@base-ui/react/tooltip": "apps/web/src/v1/seam/base-ui/tooltip.ts",
+  "@goat/client-runtime/assembly-highlighting": "apps/web/src/v1/packages/client-runtime/src/assemblyHighlighting.ts",
   "@goat/client-runtime/change-request-links": "apps/web/src/v1/packages/client-runtime/src/changeRequestLinks.ts",
   "@goat/client-runtime/clock": "apps/web/src/v1/packages/client-runtime/src/clock.ts",
   "@goat/client-runtime/connection": "apps/web/src/v1/seam/packages/client-runtime/src/connection/index.ts",

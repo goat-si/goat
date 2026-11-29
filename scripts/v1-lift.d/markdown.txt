@@ -48,3 +48,4 @@ packages/client-runtime/src/workspaceBasenameLookup.ts
 apps/web/src/sourceControlPresentation.tsx
 apps/web/src/components/pullRequest/pullRequestIcons.tsx
 apps/web/src/components/SourceControlIconArtwork.tsx
+packages/client-runtime/src/assemblyHighlighting.ts

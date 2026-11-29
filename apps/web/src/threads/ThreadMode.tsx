@@ -157,24 +157,10 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   const [queueOpen, setQueueOpen] = useState(true);
   const running = thread.activeRunId !== null;
   useTicker(running);
-  const scroller = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHost();
   const outbox = card ? snap.outbox.filter((o) => o.target.threadId === card.id) : [];
-  // New content at the end scrolls to the bottom; an older page prepended keeps the reader's place.
-  const anchor = useRef<{ first: string | undefined; last: string | undefined; height: number }>({ first: undefined, last: undefined, height: 0 });
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    // Keys follow what the v1 timeline draws: the log lines, and the streamed text (a growing answer stays in view).
-    const first = view?.lines[0]?.seq.toString();
-    const last = `${view?.lines.at(-1)?.seq ?? 0}:${Object.values(view?.streaming ?? {}).reduce((n, t) => n + t.length, 0)}`;
-    const prev = anchor.current;
-    if (last !== prev.last) el.scrollTop = el.scrollHeight;
-    else if (first !== prev.first) el.scrollTop += el.scrollHeight - prev.height;
-    anchor.current = { first, last, height: el.scrollHeight };
-  });
   const run = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
@@ -248,31 +234,32 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : send;
   return (
-    <P.ThreadMain
-      timeline={<div ref={scroller} style={{ flex: 1, minHeight: 0, overflow: "auto" }}
-        onScroll={(e) => { if (card && thread.hasOlder && e.currentTarget.scrollTop < 40) client.readOlder(card.id); }}>
-        {card ? <P.Timeline root={{ "data-timeline": card.id }}>
-          {thread.hasOlder && <div {...(btn("Load earlier messages", () => client.readOlder(card.id)) as object)} data-load-older=""
-            style={{ color: "#5D5D5DD9", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12.5, padding: "0 0 12px", textAlign: "center" }}>Load earlier messages</div>}
-          {view && <V1Boundary style={{ display: "contents" }}>
-            <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
-              renderMessage={(m) => m.role === "user" ? <P.TlUser text={m.text} /> : <P.TlAnswer text={m.text} />} />
-          </V1Boundary>}
-          {outbox.map((o) => (
-            <div key={o.clientRequestId} data-outbox={o.status}>
-              <P.TlUser text={o.text} />
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: -12, paddingBottom: 12, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px" }}>
-                <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
-                {(o.status === "unconfirmed" || o.status === "failed") && <>
-                  <span {...(btn("Resend", () => client.resend(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Resend</span>
-                  <span {...(btn("Delete", () => client.discard(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Delete</span>
-                </>}
+    <div data-thread-main="" style={{ backgroundColor: "#FFFFFF", boxSizing: "border-box", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+      {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
+          to the end and pages older history itself. */}
+      {card && view ? (
+        // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
+        <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+          <div className="relative flex min-h-0 flex-1 flex-col bg-background">
+          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
+            cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+            history={{ hasOlder: thread.hasOlder, loading: false, onLoadOlder: () => client.readOlder(card.id) }}
+            footer={outbox.length > 0 ? <div className="mx-auto w-full max-w-3xl px-5">{outbox.map((o) => (
+              <div key={o.clientRequestId} data-outbox={o.status}>
+                <P.TlUser text={o.text} />
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: -12, paddingBottom: 12, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px" }}>
+                  <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
+                  {(o.status === "unconfirmed" || o.status === "failed") && <>
+                    <span {...(btn("Resend", () => client.resend(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Resend</span>
+                    <span {...(btn("Delete", () => client.discard(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Delete</span>
+                  </>}
+                </div>
               </div>
-            </div>
-          ))}
-        </P.Timeline> : null}
-      </div>}
-      composer={<>
+            ))}</div> : null} />
+          </div>
+        </V1Boundary>
+      ) : <div style={{ flex: 1, minHeight: 0 }} />}
+      <>
         {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
@@ -284,7 +271,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
           plus={plannedProps("attachments")} access={plannedProps("settings-accounts")} spinner={running ? <span data-spin="" style={{ display: "inline-flex" }}><P.ComposerSpinner /></span> : null}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />} effort={plannedProps("runtime-picker-change")}
           send={dock.primary ?? sendButton} />
-      </>}
-    />
+      </>
+    </div>
   );
 }

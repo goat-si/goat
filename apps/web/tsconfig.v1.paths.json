@@ -29,6 +29,9 @@
       "@base-ui/react/tooltip": [
         "./src/v1/seam/base-ui/tooltip.ts"
       ],
+      "@goat/client-runtime/assembly-highlighting": [
+        "./src/v1/packages/client-runtime/src/assemblyHighlighting.ts"
+      ],
       "@goat/client-runtime/change-request-links": [
         "./src/v1/packages/client-runtime/src/changeRequestLinks.ts"
       ],

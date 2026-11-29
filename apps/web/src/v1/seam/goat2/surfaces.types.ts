@@ -125,8 +125,13 @@ export declare const V1ThreadTimeline: ComponentType<{
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
-  renderMessage: (message: V1TimelineMessage) => import("react").ReactNode;
   onOpenThread: (threadId: string) => void;
+  /** Rows after the last entry (GOAT 2's outbox). */
+  footer?: import("react").ReactNode;
+  /** Older log pages (v1 TimelineHistoryControl). */
+  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
+  cwd?: string | undefined;
+  awaitingUser?: "approval" | "input" | null;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

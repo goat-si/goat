@@ -167,3 +167,4 @@ apps/web/src/components/chat/threadFindStore.ts
 apps/web/src/components/chat/threadFindPosition.ts
 apps/web/src/components/chat/TimelineV2EventRow.tsx
 packages/client-runtime/src/state/threadWorkflows.ts
+apps/web/src/hooks/useIncrementalTimelineEntries.ts
