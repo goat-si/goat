@@ -166,6 +166,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "error":
     case "command_result":
       return none(state);
+    default:
+      // Future host frames and feeds not yet consumed by this UI are ignored.
+      return none(state);
   }
 }
 
