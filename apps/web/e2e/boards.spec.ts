@@ -48,6 +48,15 @@ export async function sideBySide(page: Page, id: string) {
   await page.bringToFront();
 }
 
+/** Opens a run on a demo thread, as the host does before any text streams (run.started after the thread's last line). */
+async function startRun(page: Page, threadId: string) {
+  await page.evaluate((id) => {
+    const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const subId = [...fake.threadSubs].find(([, t]) => t === id)![0];
+    fake.emit({ type: "thread_event", subId, threadId: id, line: { v: 1, seq: 1_000_000, at: new Date().toISOString(), type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
+  }, threadId);
+}
+
 test("2R-1 bot home", async ({ page }) => {
   await open(page, "2R-1");
   await expect(page.getByLabel("Message Reviewer")).toBeVisible();
@@ -212,6 +221,8 @@ test("answers render v1 markdown: table, fenced code with language, bold/italic,
     fake.emit({ type: "text_append", subId, threadId: "t-billing", itemId: "it-live", offset: o, text: t });
   }, [offset, text] as const);
   const parts = ["Partial:\n\n| a | b |\n", "| --- | --- |\n| 1 |", " 2 |\n"];
+  // Streams live inside a run (the host opens it first; gap G12 ends a run's streams with it).
+  await startRun(page, "t-billing");
   let offset = 0;
   for (const part of parts) { await stream(offset, part); offset += part.length; await page.waitForTimeout(50); }
   await expect(tl.locator("table", { hasText: "a" }).last()).toContainText("2");
@@ -235,6 +246,7 @@ test("bot chat shows a streaming answer growing with each delta (no new log line
     const subId = [...fake.threadSubs].find(([, id]) => id === "t-reviewer")![0];
     fake.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset: o, text: t });
   }, [offset, text] as const);
+  await startRun(page, "t-reviewer");
   await emit(0, "Checking the ");
   await expect(page.getByText("Checking the", { exact: false }).last()).toBeVisible();
   await emit(13, "fallback now.");
@@ -244,6 +256,7 @@ test("bot chat shows a streaming answer growing with each delta (no new log line
 test("bot chat answers render v1 markdown in the gray bubble (gap G8): bold, list, inline code, table", async ({ page }) => {
   await open(page, "2R-1");
   const text = "- **확실한 것:** `goat2` 빌드는 통과\n- 남은 것: 리뷰\n\n| # | 항목 |\n|---|---|\n| 1 | 빌드 |\n";
+  await startRun(page, "t-reviewer");
   await page.evaluate((t) => {
     const fake = (window as unknown as { __goat2Fake: { threadSubs: Map<string, string>; emit: (f: unknown) => void } }).__goat2Fake;
     const subId = [...fake.threadSubs].find(([, id]) => id === "t-reviewer")![0];

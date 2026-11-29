@@ -111,22 +111,44 @@ describe("thread fold", () => {
 
 describe("text_append", () => {
   it("a run's run.finished ends what still streams in that run, and only that (gap G12: no live answer after Stop)", () => {
-    let s = run(withSub(), { type: "text_append", subId: "s1", threadId: "t", itemId: "early", offset: 0, text: "before any run" });
+    // A stream that began before any run line belongs to the run that starts next (its start line came late).
+    let s = run(withSub(), { type: "text_append", subId: "s1", threadId: "t", itemId: "early", offset: 0, text: "before the start line" });
     s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })));
     s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 0, text: "1 2 3" });
     s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 5, text: " 4" });
     s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "think", offset: 0, text: "hm", streamKind: "reasoning_text" });
-    expect(s.threads.t!.streamRuns).toEqual({ early: null, cut: "r1", think: "r1" });
+    expect(s.threads.t!.streamRuns).toEqual({ early: "r1", cut: "r1", think: "r1" });
     s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
-    expect(s.threads.t!.streaming).toEqual({ early: "before any run" });
-    expect(s.threads.t!.streamKinds).toEqual({ early: "assistant_text" });
-    expect(s.threads.t!.streamRuns).toEqual({ early: null });
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.threads.t!.streamKinds).toEqual({});
+    // Late text for an ended stream is dropped, with no resync.
+    const late = apply(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 7, text: " 5" });
+    expect(late.outgoing).toEqual([]);
+    expect(late.state.threads.t!.streaming).toEqual({});
     // The next run streams again from scratch.
     s = run(s, ev(line(3, "t", { type: "run.started", runId: "r2", inputIds: [], generation: 2, engineRef: null })));
     s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "next", offset: 0, text: "1 … 200" });
     expect(s.threads.t!.streamRuns!.next).toBe("r2");
   });
-
+  it("a reconnect's snapshot of a stream whose run already ended in the replay is dropped, with its later text (G12 review P1)", () => {
+    // The host captures live streams before the replay and sends their snapshots after it; Stop can land in between.
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 0, text: "1 … 87" });
+    expect(s.threads.t!.streaming).toEqual({});
+    const later = apply(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 6, text: " 88" });
+    expect(later.outgoing).toEqual([]);
+    expect(later.state.threads.t!.streaming).toEqual({});
+  });
+  it("a replay that starts at a checkpoint with an active run ties its snapshots to that run (G12 review P2)", () => {
+    const fold = { activeRunId: "r7", activeRunInputIds: [], activeRunReachedEngine: true, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 1, runs: 7, items: 3 }, queuedInputs: [] };
+    let s = run(withSub(), ev(line(40, "t", { type: "checkpoint", card: card("t", 1), fold } as unknown as Parameters<typeof line>[2])));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "live", offset: 0, text: "still going" });
+    expect(s.threads.t!.streamRuns).toEqual({ live: "r7" });
+    s = run(s, ev(line(41, "t", { type: "run.finished", runId: "r7", outcome: "completed" })));
+    expect(s.threads.t!.streaming).toEqual({});
+  });
   it("appends at the UTF-16 offset and asks for a resync on mismatch", () => {
     const base = withSub();
     const a = apply(base, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 0, text: "hi 👋" });

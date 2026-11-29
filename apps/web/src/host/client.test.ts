@@ -100,6 +100,9 @@ describe("client + fake host", () => {
     const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
     const emit = (offset: number, text: string) => (fake as unknown as { emit: (f: unknown) => void }).emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset, text });
     const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    // Streams live inside a run (gap G12): the host opens it first.
+    (fake as unknown as { emit: (f: unknown) => void }).emit({ type: "thread_event", subId, threadId: "t-reviewer", line: { v: 1, seq: 1_000_000, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
+    await tick(1);
     const before = deriveThreadCached(view());
     emit(0, "Hel");
     await tick(1);

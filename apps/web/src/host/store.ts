@@ -27,6 +27,9 @@ export interface ThreadView {
    * streams, so a cut-off answer never stays live after Stop (the host files the cut-off text as an interrupted item
    * just before run.finished, lane E; v1 ends an interrupted turn inside that turn). */
   streamRuns?: Record<string, string | null>;
+  /** Items whose run ended while (or before) they streamed: later text for them is dropped, never resynced (G12 review:
+   * a reconnect's snapshot can arrive after the replayed run.finished). */
+  endedStreams?: Record<string, true>;
   /** Latest live token usage (thread_usage frame, not stored by the host); the card's contextUsage is the fallback. */
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
@@ -105,15 +108,17 @@ export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
     (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
-/** The run open at the end of these lines (run.started without its run.finished), or null. Scans back to the last run
- * line only; called once per streamed item. */
-export function openRunOf(lines: ReadonlyArray<LogLine>): string | null {
+/** Who owns a stream that starts now, from the end of these lines: the open run's id; null when the last run line ends
+ * a run (run.finished, or a checkpoint with no active run), so the stream belongs to an ended run; undefined when the
+ * lines say nothing about runs. Scans back to the last run line only; called once per streamed item. */
+export function streamOwnerOf(lines: ReadonlyArray<LogLine>): string | null | undefined {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i]!;
     if (l.type === "run.finished") return null;
     if (l.type === "run.started") return l.runId;
+    if (l.type === "checkpoint") return l.fold.activeRunId ?? null;
   }
-  return null;
+  return undefined;
 }
 
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
@@ -169,13 +174,19 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.streamKinds = kinds;
           if (next.streamRuns) { const { [line.item.id]: _run, ...runs } = next.streamRuns; next.streamRuns = runs; }
         }
+        if (line.type === "run.started" && next.streamRuns && Object.values(next.streamRuns).includes(null)) {
+          // A stream that began before any run line is the starting run's (its start line came after the first delta).
+          next.streamRuns = Object.fromEntries(Object.entries(next.streamRuns).map(([id, r]) => [id, r ?? line.runId]));
+        }
         if (line.type === "run.finished" && next.streamRuns) {
-          // Gap G12: whatever of this run still streams ends with it (no live row after the run's end).
+          // Gap G12: whatever of this run still streams ends with it (no live row after the run's end), and later text for
+          // it is dropped.
           const ended = Object.keys(next.streamRuns).filter((id) => next.streamRuns![id] === line.runId);
           if (ended.length > 0) {
             const streaming = { ...next.streaming }; const kinds = { ...next.streamKinds }; const runs = { ...next.streamRuns };
-            for (const id of ended) { delete streaming[id]; delete kinds[id]; delete runs[id]; }
-            next.streaming = streaming; next.streamKinds = kinds; next.streamRuns = runs;
+            const gone = { ...next.endedStreams };
+            for (const id of ended) { delete streaming[id]; delete kinds[id]; delete runs[id]; gone[id] = true; }
+            next.streaming = streaming; next.streamKinds = kinds; next.streamRuns = runs; next.endedStreams = gone;
           }
         }
         return next;
@@ -208,14 +219,22 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const text = frame.offset === 0 ? frame.text : have + frame.text;
         return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: { kind, text } } } });
       }
+      // G12: text for a stream whose run ended is dropped (no resync, no live row).
+      if (t.endedStreams?.[frame.itemId]) return none(state);
       const have = t.streaming[frame.itemId] ?? "";
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
       const kinds = (v: ThreadView) => ({ ...v.streamKinds, [frame.itemId]: v.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text" });
       if (frame.offset === 0) {
+        // The item's first delta (or a resync snapshot of it) ties it to the run open now. A snapshot that arrives after
+        // its run already ended (a reconnect sends snapshots after the replayed lines) is dropped, and so is its later text.
+        const known = t.streamRuns?.[frame.itemId];
+        const owner = known !== undefined ? known : streamOwnerOf(t.lines);
+        if (owner === null && known === undefined) {
+          return none(withThread(state, frame.threadId, (v) => ({ ...v, endedStreams: { ...v.endedStreams, [frame.itemId]: true } })));
+        }
         return none(withThread(state, frame.threadId, (v) => ({
           ...v, streaming: { ...v.streaming, [frame.itemId]: frame.text }, streamKinds: kinds(v),
-          // The item's first delta (or a resync snapshot of it) ties it to the run open now.
-          streamRuns: v.streamRuns?.[frame.itemId] !== undefined ? v.streamRuns : { ...v.streamRuns, [frame.itemId]: openRunOf(v.lines) },
+          streamRuns: { ...v.streamRuns, [frame.itemId]: known ?? owner ?? null },
         })));
       }
       if (frame.offset !== have.length) {
