@@ -1749,3 +1749,197 @@ mod review_round_3 {
         );
     }
 }
+
+mod review_round_4 {
+    //! One test per finding of review round 4 on 59128481af.
+    use super::*;
+    use crate::worktree::create::{ExistingBranch, test_hooks::BEFORE_BRANCH_MOVE};
+    use crate::worktree::git::{DROPPED_KEY_MARKER, LineSplitter, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn finding_1_a_key_header_cut_at_any_point_fails_closed() {
+        let header = "-----BEGIN RSA PRIVATE KEY-----";
+        for kept in 0..=header.len() {
+            let cap = 64;
+            let line = format!("{}{header}", "y".repeat(cap - kept));
+            let mut lines = LineSplitter::new(cap);
+            let mut out = Vec::new();
+            lines.push(format!("{line}\nMIIEsecretbody\n").as_bytes(), &mut |l| {
+                out.push(l.to_string())
+            });
+            let mut log = PreparationLog::new();
+            for l in &out {
+                log.append(l);
+            }
+            log.append("-----END RSA PRIVATE KEY-----");
+            let text = log.render().unwrap_or_default();
+            assert!(!text.contains("MIIEsecretbody"), "kept {kept}: {text}");
+            if kept < header.len() {
+                assert!(
+                    out[0].ends_with(DROPPED_KEY_MARKER),
+                    "kept {kept}: {}",
+                    out[0]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_git_error_details_are_redacted() {
+        let stderr = "remote: -----BEGIN OPENSSH PRIVATE KEY-----\nremote: b3BlbnNzaC1rZXktdjE\nremote: -----END OPENSSH PRIVATE KEY-----\nfatal: password: hunter2 rejected\n";
+        let summary = stderr_summary(stderr).unwrap();
+        assert!(
+            !summary.contains("b3BlbnNzaC1rZXktdjE") && !summary.contains("hunter2"),
+            "{summary}"
+        );
+        // a fake git failing with a credential in stderr: the error carries no secret
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho \"fatal: unable to access 'https://jun:ghp_0123456789abcdefghij@github.com/x.git/'\" >&2\nexit 128\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let remote = crate::worktree::create::RemoteBranch {
+            remote_name: "origin".into(),
+            branch_name: "main".into(),
+        };
+        let err = crate::worktree::create::fetch_worktree_base_commit(
+            &Git::new(&fake),
+            dir.path(),
+            &remote,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            !err.detail.contains("ghp_0123456789abcdefghij"),
+            "{}",
+            err.detail
+        );
+        assert!(
+            err.detail.contains("https://***@github.com"),
+            "{}",
+            err.detail
+        );
+        let err = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["status"],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !err.detail.contains("ghp_0123456789abcdefghij"),
+            "{}",
+            err.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_3_a_concurrent_commit_on_a_reused_branch_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        // a branch behind main with no worktree, so reuse moves it to the base
+        sh(&root, &["branch", "behind"]);
+        std::fs::write(root.join("README.md"), "newer\n").unwrap();
+        sh(&root, &["commit", "-q", "-am", "main moves on"]);
+        let racer = root.clone();
+        BEFORE_BRANCH_MOVE.lock().unwrap().insert(
+            "behind".into(),
+            Box::new(move || {
+                // another process commits on the branch after GOAT inspected it
+                sh(
+                    &racer,
+                    &[
+                        "commit-tree",
+                        "-m",
+                        "theirs",
+                        "-p",
+                        "behind",
+                        "behind^{tree}",
+                    ],
+                );
+                let sha = sh(
+                    &racer,
+                    &[
+                        "commit-tree",
+                        "-m",
+                        "theirs",
+                        "-p",
+                        "behind",
+                        "behind^{tree}",
+                    ],
+                );
+                sh(&racer, &["update-ref", "refs/heads/behind", &sha]);
+            }),
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut inp = input(&root, dir.path(), "behind");
+        inp.reuse_existing_branch = true;
+        let before = sh(&root, &["rev-parse", "main"]);
+        let err = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::BranchAlreadyExists, "{err:?}");
+        assert!(
+            err.detail.contains("changed while GOAT was checking it"),
+            "{}",
+            err.detail
+        );
+        let tip = sh(&root, &["log", "-1", "--format=%s", "behind"]);
+        assert_eq!(tip, "theirs", "the concurrent commit stays on the branch");
+        assert_ne!(sh(&root, &["rev-parse", "behind"]), before);
+    }
+
+    #[tokio::test]
+    async fn finding_4_retry_continues_a_checkout_that_got_a_collision_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        // the generated folder is taken by something else
+        let probe = create_worktree(&git, &input(&root, dir.path(), "probe/name"), &sink)
+            .await
+            .unwrap();
+        let name = crate::worktree::names::generated_worktree_name(
+            "coll/one",
+            &crate::worktree::create::repository_paths(&git, &root)
+                .await
+                .unwrap()
+                .git_common_dir
+                .to_string_lossy(),
+        );
+        let taken = probe.path.parent().unwrap().join(&name);
+        std::fs::create_dir_all(&taken).unwrap();
+        // the first attempt lands in <name>-2 and fails in its post-checkout hook
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let mut inp = input(&root, dir.path(), "coll/one");
+        let failed = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert!(
+            failed.detail.contains(&format!("{name}-2")),
+            "{}",
+            failed.detail
+        );
+        inp.reuse_existing_branch = true;
+        let retried = create_worktree(&git, &inp, &sink).await.unwrap();
+        assert_eq!(retried.existing, Some(ExistingBranch::Reused));
+        assert!(
+            retried
+                .path
+                .to_string_lossy()
+                .ends_with(&format!("{name}-2"))
+        );
+    }
+}

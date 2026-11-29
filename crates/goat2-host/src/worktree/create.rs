@@ -767,6 +767,23 @@ fn project_file_submodules(worktree: &Path) -> SubmoduleMode {
     SubmoduleMode::default()
 }
 
+/// `<base>-<N>` beside `base` (the names [`available_worktree_path`] gives).
+fn is_suffixed_variant(candidate: &Path, base: &Path) -> bool {
+    let (Some(name), Some(base_name)) = (candidate.file_name(), base.file_name()) else {
+        return false;
+    };
+    let (name, base_name) = (name.to_string_lossy(), base_name.to_string_lossy());
+    let suffixed = name
+        .strip_prefix(base_name.as_ref())
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    suffixed
+        && match (candidate.parent(), base.parent()) {
+            (Some(a), Some(b)) => real(a) == real(b),
+            _ => false,
+        }
+}
+
 fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -877,9 +894,11 @@ pub async fn create_worktree(
         fast_forwarded = state.tip != state.base_sha;
         if let Some(at) = &checked_out_at {
             let at_str = at.to_string_lossy();
+            // A generated folder may have been given a -N suffix by the attempt that left it.
             let same = is_same_worktree_path(&at_str, &target)
                 || is_same_worktree_path(&at_str, &real(&path).to_string_lossy())
-                || real(at) == real(&path);
+                || real(at) == real(&path)
+                || (input.path.is_none() && is_suffixed_variant(at, &path));
             if !same {
                 return Err(conflict(format!(
                     "is checked out at {at_str}, outside this launch's worktree folder {target}"
@@ -917,13 +936,31 @@ pub async fn create_worktree(
             existing = Some(ExistingBranch::Reused);
         } else {
             if fast_forwarded {
-                git.run(
-                    OP,
-                    cwd,
-                    &["branch", "--force", "--", branch, &state.base_sha],
-                    GitOptions::default(),
-                )
-                .await?;
+                #[cfg(test)]
+                test_hooks::before_branch_move(branch);
+                // Compare-and-swap against the tip that was inspected, so a commit another process
+                // made since is never lost (v1 force-moves the branch, GitVcsDriverCore.ts:3901-3909).
+                let moved = git
+                    .run(
+                        OP,
+                        cwd,
+                        &[
+                            "update-ref",
+                            "-m",
+                            "goat: continue branch at its base",
+                            &format!("refs/heads/{branch}"),
+                            &state.base_sha,
+                            &state.tip,
+                        ],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                if !moved.success() {
+                    return Err(conflict("changed while GOAT was checking it".into()));
+                }
             }
             existing = Some(ExistingBranch::Added);
         }
@@ -1339,6 +1376,19 @@ pub(crate) mod test_hooks {
         let paused = PAUSE_BEFORE_UNLOCK.lock().unwrap().remove(path);
         if paused {
             std::future::pending::<()>().await;
+        }
+    }
+
+    /// Runs once before a reused branch is moved to its base, so a test can race it.
+    #[allow(clippy::type_complexity)]
+    pub(crate) static BEFORE_BRANCH_MOVE: LazyLock<
+        Mutex<std::collections::HashMap<String, Box<dyn FnOnce() + Send>>>,
+    > = LazyLock::new(Default::default);
+
+    pub(crate) fn before_branch_move(branch: &str) {
+        let hook = BEFORE_BRANCH_MOVE.lock().unwrap().remove(branch);
+        if let Some(hook) = hook {
+            hook();
         }
     }
 

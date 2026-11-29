@@ -539,11 +539,14 @@ impl LineSplitter {
         }
         let text = String::from_utf8_lossy(&self.partial);
         if self.overflow {
-            let marker = if self.dropped_key_opening {
-                DROPPED_KEY_MARKER
-            } else {
-                ""
-            };
+            // Fail closed when the cut hid a PEM opening: in the dropped part, across the cut, or
+            // as a header whose start was kept and whose rest was dropped.
+            let marker =
+                if self.dropped_key_opening || super::redact::has_unfinished_key_opening(&text) {
+                    DROPPED_KEY_MARKER
+                } else {
+                    ""
+                };
             sink(&format!("{}…{marker}", mask_unfinished(&text)));
         } else {
             sink(&text);
@@ -601,9 +604,16 @@ impl Stream {
 
 /// The last meaningful stderr lines, for a failure message.
 pub(crate) fn stderr_summary(stderr: &str) -> Option<String> {
-    let lines: Vec<&str> = stderr
+    // Error details reach threads and reports, so they are redacted like the preparation log:
+    // line by line, carrying open PEM blocks, before the last lines are kept.
+    let mut open_keys = Vec::new();
+    let redacted: Vec<String> = stderr
         .split(['\n', '\r'])
-        .map(str::trim)
+        .map(|l| super::redact::redact_log_line(l, &mut open_keys))
+        .collect();
+    let lines: Vec<&str> = redacted
+        .iter()
+        .map(|l| l.trim())
         .filter(|l| !l.is_empty())
         .collect();
     if lines.is_empty() {
