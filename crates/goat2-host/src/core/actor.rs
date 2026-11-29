@@ -75,6 +75,9 @@ impl Refusal {
 
 pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 
+/// How often a thread action is decided again when another write lands first.
+const ORGANIZE_ATTEMPTS: usize = 4;
+
 /// Answer to an accepted input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputAck {
@@ -111,6 +114,12 @@ pub enum Msg {
     ResumeQueue(Reply<()>),
     Resolve(Resolution, Reply<()>),
     Queue(QueueEdit, Reply<()>),
+    /// A thread action (settle, snooze, ...) decided against the actor's own run state
+    /// (`crate::thread_actions`).
+    Organize(
+        crate::thread_actions::OrganizeOp,
+        Reply<goat2_contracts::ThreadCard>,
+    ),
     ChildResult {
         outcome: ChildOutcome,
         delivered_in_wait: bool,
@@ -142,6 +151,7 @@ impl std::fmt::Debug for Msg {
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
+            Msg::Organize(..) => "organize",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
             Msg::Started { .. } => "started",
@@ -328,6 +338,50 @@ impl Actor {
         events: Vec<LogEvent>,
         durable: bool,
     ) -> Result<crate::store::Appended, Refusal> {
+        self.write_with_inner(events, durable)
+    }
+
+    /// A write built from the thread's current card and committed only on that card (another
+    /// task may write between the read and the write: the auto-settle sweep, a pin, a rename);
+    /// built again on the newer card otherwise. Fails like [Self::write].
+    fn write_on_card(
+        &self,
+        build: impl Fn(&ThreadCard) -> Vec<LogEvent>,
+    ) -> Result<crate::store::Appended, Refusal> {
+        for _ in 0..ORGANIZE_ATTEMPTS * 2 {
+            if self.is_fenced() {
+                return Err(fenced_refusal());
+            }
+            let card = self
+                .host
+                .inner
+                .store
+                .card(&self.id)
+                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+            match self
+                .host
+                .append_if(&self.id, &crate::store::card_cursor(&card), build(&card))
+            {
+                Ok(Some(appended)) => return Ok(appended),
+                Ok(None) => continue,
+                Err(err) => {
+                    tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                    self.trip_fence();
+                    return Err(fenced_refusal());
+                }
+            }
+        }
+        Err(Refusal::new(
+            Reason::Internal,
+            "the thread kept changing; try again",
+        ))
+    }
+
+    fn write_with_inner(
+        &self,
+        events: Vec<LogEvent>,
+        durable: bool,
+    ) -> Result<crate::store::Appended, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
@@ -433,6 +487,11 @@ impl Actor {
                 let _ = reply.send(result);
                 self.maybe_start();
             }
+            Msg::Organize(op, reply) => {
+                let result = self.organize(op).await;
+                let _ = reply.send(result);
+                self.maybe_start();
+            }
             Msg::ChildResult {
                 outcome,
                 delivered_in_wait,
@@ -486,15 +545,18 @@ impl Actor {
     // ------------------------------------------------------------------ inputs
 
     async fn accept(&mut self, input: NewInput) -> Result<InputAck, Refusal> {
-        self.accept_with(input, Vec::new()).await
+        self.accept_with(input, Vec::new(), false).await
     }
 
     /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
     /// wake input land together, so a crash cannot keep one without the other).
+    /// `automatic`: an engine continuation (set by the actor itself, never from a client's
+    /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
     async fn accept_with(
         &mut self,
         input: NewInput,
         pre: Vec<LogEvent>,
+        automatic: bool,
     ) -> Result<InputAck, Refusal> {
         // A fenced thread would never run it: refused, never accepted silently.
         if self.is_fenced() {
@@ -508,7 +570,7 @@ impl Actor {
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         let mode = input
             .mode
-            .unwrap_or_else(|| input_mode_for(card.follow_up_mode));
+            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
         if matches!(input.from, InputSource::User | InputSource::System)
@@ -517,6 +579,7 @@ impl Actor {
             self.held = false;
         }
         let input_id = InputId::new(new_id("in"));
+        let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let accepted = InputAccepted {
             input_id: input_id.clone(),
             from: input.from.clone(),
@@ -525,9 +588,21 @@ impl Actor {
             attachments: input.attachments.clone(),
             client_request_id: input.client_request_id,
         };
-        let mut events = pre;
-        events.push(LogEvent::InputAccepted(accepted));
-        self.write(events)?;
+        // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
+        // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
+        // write in between).
+        self.write_on_card(|card| {
+            let mut events = pre.clone();
+            if let Some(change) = crate::thread_actions::on_input_accepted(
+                card,
+                automatic,
+                crate::thread_actions::now_ms(),
+            ) {
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events.push(LogEvent::InputAccepted(accepted.clone()));
+            events
+        })?;
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             input_id: input_id.clone(),
@@ -927,13 +1002,17 @@ impl Actor {
         let replaced: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&replaced);
         match self
-            .accept(NewInput {
-                from: InputSource::System,
-                text,
-                attachments: Vec::new(),
-                mode: Some(InputMode::Followup),
-                client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
-            })
+            .accept_with(
+                NewInput {
+                    from: InputSource::System,
+                    text,
+                    attachments: Vec::new(),
+                    mode: Some(InputMode::Followup),
+                    client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
+                },
+                Vec::new(),
+                true,
+            )
             .await
         {
             Ok(ack) => self.continuations.push((ack.input_id, key)),
@@ -2173,7 +2252,7 @@ impl Actor {
             }
             // The waiter went away in between: fall through to a normal wake.
             let _ = self
-                .accept_with(wake_input(&outcome, &child_title), Vec::new())
+                .accept_with(wake_input(&outcome, &child_title), Vec::new(), false)
                 .await;
             return;
         }
@@ -2181,6 +2260,7 @@ impl Actor {
             .accept_with(
                 wake_input(&outcome, &child_title),
                 vec![LogEvent::ChildReported(reported)],
+                false,
             )
             .await;
     }
@@ -2386,13 +2466,38 @@ impl Actor {
                 "the engine that asked has stopped; the request can only be cancelled",
             ));
         }
-        self.write(vec![LogEvent::RequestResolved(RequestResolved {
+        let resolved = RequestResolved {
             request_id: r.request_id.clone(),
             outcome: r.outcome.clone(),
             option_id: r.option_id.clone(),
             text: r.text.clone(),
             answers: r.answers.clone(),
-        })])?;
+        };
+        // v1 Orchestrator.ts:8333-8347: answering an engine's question ends a snooze (a
+        // cancelled or declined question leaves it). The engine has the answer already, so the
+        // resolution is written unconditionally (never lost to card contention): only this actor
+        // sets a snooze and the other writers can only clear it, so clearing it again is safe.
+        let answered_engine_question = engine_key.is_some()
+            && request.kind == RequestKind::Question
+            && r.outcome == RequestOutcome::Answered;
+        let snoozed = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .is_some_and(|card| card.snoozed_until.is_some() || card.snoozed_at.is_some());
+        let mut events = Vec::new();
+        if answered_engine_question && snoozed {
+            events.push(LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    snoozed_until: Some(None),
+                    snoozed_at: Some(None),
+                    ..goat2_contracts::ThreadChanged::default()
+                },
+            )));
+        }
+        events.push(LogEvent::RequestResolved(resolved));
+        self.write(events)?;
         if request.kind == RequestKind::Signin {
             self.host.forget_signin_link(&r.request_id);
         }
@@ -2417,6 +2522,83 @@ impl Actor {
                 .await;
         }
         Ok(())
+    }
+
+    /// A thread action: decided on the card, fold and this actor's run state, then the open
+    /// questions and automatic inputs it withdraws, then its one `thread.changed`.
+    async fn organize(
+        &mut self,
+        op: crate::thread_actions::OrganizeOp,
+    ) -> Result<goat2_contracts::ThreadCard, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        let not_found = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+        let store = self.host.inner.store.clone();
+        // Writes that do not pass through this actor (pin, archive, rename, the auto-settle sweep)
+        // can land at any time: the change commits only on the card it was decided on, and is
+        // decided again on the newer card otherwise.
+        for _ in 0..ORGANIZE_ATTEMPTS {
+            let card = store.card(&self.id).ok_or_else(not_found)?;
+            let fold = store.fold(&self.id).ok_or_else(not_found)?;
+            let facts = crate::thread_actions::ActorFacts {
+                running: !matches!(self.phase, Phase::Idle),
+                pending: self.pending(),
+                automatic: self
+                    .continuations
+                    .iter()
+                    .map(|(id, _)| id.clone())
+                    .collect(),
+            };
+            let plan = crate::thread_actions::decide(
+                &op,
+                &card,
+                &fold,
+                &facts,
+                crate::thread_actions::now_ms(),
+            )?;
+            if !plan.cancel_requests.is_empty() || !plan.cancel_inputs.is_empty() {
+                for request_id in plan.cancel_requests {
+                    self.resolve(Resolution {
+                        request_id,
+                        outcome: RequestOutcome::Cancel,
+                        option_id: None,
+                        text: None,
+                        answers: None,
+                    })
+                    .await?;
+                }
+                for input_id in plan.cancel_inputs {
+                    self.edit_queue(QueueEdit::Cancel { input_id }).await?;
+                }
+                // Decide again on the card these withdrawals produced.
+                continue;
+            }
+            let Some(change) = plan.change else {
+                return Ok(card);
+            };
+            if self.is_fenced() {
+                return Err(fenced_refusal());
+            }
+            match self.host.append_if(
+                &self.id,
+                &crate::store::card_cursor(&card),
+                vec![LogEvent::ThreadChanged(Box::new(change))],
+            ) {
+                Ok(Some(appended)) => return Ok(appended.card),
+                // Another write came first: decide again on the newer card.
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                    self.trip_fence();
+                    return Err(fenced_refusal());
+                }
+            }
+        }
+        Err(Refusal::new(
+            Reason::Internal,
+            "the thread kept changing; try again",
+        ))
     }
 
     async fn edit_queue(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
