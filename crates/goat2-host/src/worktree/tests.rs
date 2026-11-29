@@ -1562,3 +1562,134 @@ mod review_round_6 {
         );
     }
 }
+
+mod review_round_7 {
+    //! The findings of review round 7 on 9474e6129e.
+    use super::*;
+    use crate::worktree::git::{GitOptions, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fake(dir: &Path, body: &str) -> PathBuf {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn finding_1_interleaved_streams_keep_their_own_folds() {
+        let dir = tempfile::tempdir().unwrap();
+        // stderr opens a folded header, stdout prints in between, stderr continues it
+        let git = Git::new(fake(
+            dir.path(),
+            "echo 'Authorization: Bearer' >&2; sleep 0.2; echo 'stdout progress'; sleep 0.2; printf '\\tfoldsecretvalue\\n' >&2; exit 1",
+        ));
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let err = git
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                GitOptions {
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("foldsecretvalue"), "{text}");
+        assert!(text.contains("stdout progress"), "{text}");
+        assert!(!err.detail.contains("foldsecretvalue"), "{}", err.detail);
+        // the setup script's two streams too
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: "echo 'Authorization: Bearer' >&2; sleep 0.2; echo 'stdout line'; sleep 0.2; printf '\\tfoldsecretvalue\\n' >&2".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("foldsecretvalue"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_header_right_after_a_dangling_value_keeps_its_fold() {
+        let lines = [
+            "Authorization: Bearer",
+            "Cookie: a=1",
+            " b=cookiesecretvalue",
+            "after",
+        ];
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        let text = log.render().unwrap();
+        assert!(!text.contains("cookiesecretvalue"), "{text}");
+        assert!(text.ends_with("after"), "{text}");
+        let joined = lines.join("\n");
+        assert!(
+            !stderr_summary(&joined)
+                .unwrap()
+                .contains("cookiesecretvalue")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(fake(
+            dir.path(),
+            &format!("printf '{}\\n' >&2; exit 1", lines.join("\\n")),
+        ));
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!out.stderr.contains("cookiesecretvalue"), "{}", out.stderr);
+    }
+
+    #[tokio::test]
+    async fn finding_3_a_streamed_blank_line_ends_a_fold() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(fake(
+            dir.path(),
+            "printf 'Authorization: Bearer abcdefghijklmnop\\r\\n\\r\\n  indented and harmless\\r\\n' >&2; exit 1",
+        ));
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            out.stderr.contains("indented and harmless"),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("abcdefghijklmnop"), "{}", out.stderr);
+    }
+}

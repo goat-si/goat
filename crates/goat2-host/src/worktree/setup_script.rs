@@ -174,8 +174,10 @@ async fn read_lines(
 ) {
     let mut lines = LineSplitter::new(PARTIAL_LINE_MAX);
     let mut buf = vec![0u8; 8192];
+    // This stream's own redaction state: the other stream's lines never break its folds.
+    let mut state = super::redact::LineState::default();
     let mut sink = |raw: &str| {
-        let line = clean_line(raw);
+        let line = super::redact::redact_log_line(&clean_line(raw), &mut state);
         if !line.trim().is_empty() {
             on_line(&line);
         }

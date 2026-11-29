@@ -631,8 +631,10 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
     }
     let continues_header = state.folded_header && text.starts_with([' ', '\t']);
     if continues_header || state.value_next {
-        state.value_next = false;
-        state.folded_header = continues_header;
+        // The line is hidden whole, but it may itself open a header or leave a value pending
+        // (`Authorization: Bearer` then `Cookie: a=1` then ` b=secret`).
+        state.folded_header = continues_header || CREDENTIAL_HEADER.is_match(text);
+        state.value_next = !continues_header && DANGLING_AUTHORIZATION.is_match(text);
         let _ = mask_private_keys(text, &mut state.open_keys);
         return MASK.to_string();
     }
