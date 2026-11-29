@@ -7,6 +7,9 @@
 //   recommended one is marked, as the dock guide fixes. Answers go back as decided + optionId.
 // Every request is "live" and dismissible: the host closes requests an engine can no longer answer, and every
 // question / decision accepts cancel (P2-E). Feedback on decline does not reach engines yet: supportsFeedback false.
+// The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
+// it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
+// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
 import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
@@ -16,10 +19,12 @@ export type Goat2OpenRequest = RequestOpened & { readonly at?: string };
 export interface Goat2DockRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
-  /** Bot decisions: request id -> option label -> option id. */
+  /** Bot decisions: request id -> the option ids offered (each option's v1 value is its id). */
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** GOAT 2 resend asks (answered resend / dropped). */
   readonly resendRequests: ReadonlySet<string>;
+  /** Requests whose waiting item is not loaded: shown, dismissible, never answered. */
+  readonly unloaded: ReadonlySet<string>;
 }
 
 export const DECISION_QUESTION_ID = "decision";
@@ -40,35 +45,47 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
   const userInputs: ThreadPendingUserInput[] = [];
   const decisionOptionIds = new Map<string, ReadonlyMap<string, string>>();
   const resendRequests = new Set<string>();
+  const unloaded = new Set<string>();
+  const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
+    unloaded.add(requestId);
+    userInputs.push({
+      requestId,
+      createdAt,
+      questions: [question({ id: `unloaded:${requestId}`, header, question: summary, options: [], allowCustomAnswer: false })],
+      responseCapability: "not_resumable",
+      dismissible: true,
+    });
+  };
   for (const r of open) {
     const requestId = RuntimeRequestId.make(r.requestId);
     const createdAt = r.at ?? "";
-    const item = items[r.requestId];
+    const item = r.item ?? items[r.requestId];
     if (r.kind === "approval") {
       const a = item?.type === "approval_request" ? item : null;
+      if (!a) { notLoaded(requestId, createdAt, "Approval", r.summary); continue; }
       approvals.push({
         requestId,
-        requestKind: (a?.requestKind ?? "permission") as ProviderRequestKind,
+        requestKind: a.requestKind as ProviderRequestKind,
         createdAt,
-        detail: a?.prompt ?? r.summary,
-        ...(a?.reason ? { reason: a.reason } : {}),
-        ...(a?.options ? { options: a.options as ReadonlyArray<ProviderApprovalOption> } : {}),
+        ...(a.prompt !== undefined ? { detail: a.prompt } : {}),
+        ...(a.reason ? { reason: a.reason } : {}),
+        ...(a.options ? { options: a.options as ReadonlyArray<ProviderApprovalOption> } : {}),
         responseCapability: "live",
         supportsFeedback: false,
       });
     } else if (r.kind === "question") {
       const q = item?.type === "user_input_request" ? item : null;
+      if (!q) { notLoaded(requestId, createdAt, "Question", r.summary); continue; }
       userInputs.push({
         requestId,
         createdAt,
-        // A question whose item is not loaded yet still docks with its summary as a free-text question.
-        questions: q ? q.questions.map(question) : [question({ id: "answer", header: "Question", question: r.summary, options: [], allowCustomAnswer: true })],
+        questions: q.questions.map(question),
         responseCapability: "live",
         dismissible: true,
       });
     } else if (r.kind === "decision") {
       const options = r.options ?? [];
-      decisionOptionIds.set(r.requestId, new Map(options.map((o) => [o.label, o.id])));
+      decisionOptionIds.set(r.requestId, new Map(options.map((o) => [o.id, o.id])));
       userInputs.push({
         requestId,
         createdAt,
@@ -76,7 +93,8 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
           id: DECISION_QUESTION_ID,
           header: "Decision",
           question: r.context ? `${r.summary}\n\n${r.context}` : r.summary,
-          options: options.map((o) => ({ label: o.label, description: o.id === r.recommended ? `${o.consequence} (Recommended)` : o.consequence })),
+          // The option id is the answer (v1 option value), so two options with one label stay apart.
+          options: options.map((o) => ({ label: o.label, value: o.id, description: o.id === r.recommended ? `${o.consequence} (Recommended)` : o.consequence })),
           allowCustomAnswer: false,
         })],
         responseCapability: "live",
@@ -106,7 +124,7 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
       });
     }
   }
-  return { approvals, userInputs, decisionOptionIds, resendRequests };
+  return { approvals, userInputs, decisionOptionIds, resendRequests, unloaded };
 }
 
 export type Goat2Resolve =
@@ -116,6 +134,7 @@ export type Goat2Resolve =
 
 /** The resolve_request body for v1's built answers (buildPendingUserInputAnswers), or null if a decision's choice is unknown. */
 export function resolveBody(requestId: string, answers: Record<string, unknown>, dock: Goat2DockRequests): Goat2Resolve | null {
+  if (dock.unloaded.has(requestId)) return null;
   if (dock.resendRequests.has(requestId)) {
     const chosen = answers[RESEND_QUESTION_ID];
     return chosen === RESEND_LABEL ? { outcome: "resend" } : chosen === DROP_LABEL ? { outcome: "dropped" } : null;

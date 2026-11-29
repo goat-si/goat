@@ -22,6 +22,19 @@ const project = (lines: LogLine[], streaming: Record<string, string> = {}) => pr
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
 describe("projectGoat2Thread", () => {
+  it("keeps one quiet line per ask: waiting, then the answer; a runless ask too", () => {
+    const opened = (seq: number, requestId: string, runId: string | null, summary: string): LogLine =>
+      line(seq, at(seq), { type: "request.opened", requestId, runId, itemId: null, kind: "decision", summary,
+        options: [{ id: "merge", label: "Merge", consequence: "Lands now" }] });
+    const notices = (p: ReturnType<typeof project>) => p.visibleTurnItems.filter((r) => r.item.type === "system_notice").map((r) => (r.item as { message: string }).message);
+    const lines = [accepted(1, "i1", "go"), started(2, "r1", ["i1"]), opened(3, "rq1", "r1", "Merge PR #7712?\nmore"), opened(4, "rq2", null, "Tag the release?")];
+    expect(notices(project(lines))).toEqual(["Asked: Merge PR #7712? · waiting", "Asked: Tag the release? · waiting"]);
+    const p = project([...lines, line(5, at(5), { type: "request.resolved", requestId: "rq1", outcome: "decided", optionId: "merge" }),
+      line(6, at(6), { type: "request.resolved", requestId: "rq2", outcome: "cancel" })]);
+    expect(p.undecodable).toEqual([]);
+    expect(notices(p)).toEqual(["Asked: Merge PR #7712? · Answered: Merge", "Asked: Tag the release? · Dismissed"]);
+  });
+
   it("decodes user, tool and assistant items with v1's schema", () => {
     const p = project([accepted(1, "i1", "hello"), started(2, "r1", ["i1"]), command(3, "r1", "c1", "ls"), answer(4, "r1", "a1", "done"), finished(5, "r1")]);
     expect(p.undecodable).toEqual([]);

@@ -165,12 +165,17 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
-  const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems, draft, setDraft });
+  const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
+    hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
   const submit = async () => {
     if (busy.current) return;
-    if (!(await dock.beforeSend())) return;
+    // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
+    if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
     if (!text) return;
+    // An open approval is declined only when the message really goes out (not while a model change is pending).
+    if (!editing && card && modelChangePending(card.id)) return;
+    if (!editing && !(await dock.beforeSend())) return;
     busy.current = true; setSubmitting(true);
     try { await submitText(text); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
   };
@@ -184,7 +189,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
       // While a model change is pending the message stays in the composer (sending would race the change).
       if (modelChangePending(card.id)) return;
       client.sendMessage({ threadId: card.id }, text, card.followUpMode === "followup" ? "followup" : "steer");
-      setDraft("");
+      setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
@@ -253,7 +258,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
         </div>}
         <P.ThreadComposer banner={banner} drawer={dock.drawer}
           input={<textarea className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
-            onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
+            onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
           plus={plannedProps("attachments")} access={plannedProps("settings-accounts")} spinner={running ? <span data-spin="" style={{ display: "inline-flex" }}><P.ComposerSpinner /></span> : null}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />} effort={plannedProps("runtime-picker-change")}

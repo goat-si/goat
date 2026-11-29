@@ -14,7 +14,8 @@
 // unknown has no v1 rendering.
 import { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import * as Schema from "effect/Schema";
-import type { ContentStreamKind, LogLine, TurnItem } from "../../../../host/wire.ts";
+import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
+import { askAnswer } from "../../../../host/askAnswer.ts";
 
 export interface Goat2ThreadInput {
   readonly threadId: string;
@@ -67,6 +68,15 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
   let ordinal = 0;
+  // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
+  const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  const ask = (r: RequestOpened, at: string) => {
+    if (asks.has(r.requestId)) return;
+    const summary = r.summary.split("\n")[0] ?? "";
+    const entry = { ...base(threadId, `ask:${r.requestId}`, r.runId, at, "completed", ordinal++), type: "system_notice", message: `Asked: ${summary} · waiting`, severity: "info" } as Encoded;
+    asks.set(r.requestId, { opened: r, entry });
+    place(entry);
+  };
 
   const lastIndexOfRun = (runId: string) => {
     for (let i = order.length - 1; i >= 0; i--) if (order[i]!.runId === runId) return i;
@@ -117,6 +127,7 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
         for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
           if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, from: q.source.kind });
         }
+        for (const r of line.fold.openRequests) ask(r, line.at);
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
           activeRunId = line.fold.activeRunId;
           activeRunStartedAt = line.at; // checkpoints are written at run ends; an active run here is a recovery case
@@ -169,6 +180,18 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
           echoed.add(item.messageId);
         }
         place(fromTurnItem(item));
+        break;
+      }
+      case "request.opened":
+        ask(line, line.at);
+        break;
+      case "request.resolved": {
+        const a = asks.get(line.requestId);
+        if (a) {
+          const summary = a.opened.summary.split("\n")[0] ?? "";
+          a.entry["message"] = `Asked: ${summary} · ${askAnswer(a.opened, line)}`;
+          a.entry["updatedAt"] = line.at;
+        }
         break;
       }
       default:

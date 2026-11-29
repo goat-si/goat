@@ -211,7 +211,8 @@ export class FakeHost implements Transport {
         }
         if (waiting?.type === "user_input_request") {
           const missing = waiting.questions.filter((q) => q.required !== false && frame.answers?.[q.id] === undefined);
-          if (frame.outcome !== "answered" || missing.length) return this.fail("invalid_request", "Answer the required questions.");
+          // Like the host (actor.rs answer check): a question takes answered, or cancel / decline without answers.
+          if (frame.outcome !== "cancel" && frame.outcome !== "decline" && (frame.outcome !== "answered" || missing.length)) return this.fail("invalid_request", "Answer the required questions.");
         }
         this.append(t, { type: "request.resolved", requestId: frame.requestId, outcome: frame.outcome, ...(frame.optionId ? { optionId: frame.optionId } : {}), ...(frame.text ? { text: frame.text } : {}), ...(frame.answers ? { answers: frame.answers } : {}) });
         if (frame.answers && typeof window !== "undefined") (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers = frame.answers; // tests read it

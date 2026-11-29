@@ -3,11 +3,15 @@
 // (ComposerBanner.Attachment / Root / Row, warning + spacious for an approval, info for questions); the answer state is
 // v1 usePendingThreadRequests.ts's (drafts per request, question index, responding ids), without v1's draft store:
 // - one request at a time, approvals first, then questions oldest first (v1 pendingApprovals[0] / pendingUserInputs);
-// - the composer input is the active question's free-text answer (v1 setPendingUserInputCustomAnswer); a choice-only
-//   question disables it; placeholders are v1 composerPlaceholder;
+// - while a question is active the composer input is that question's free-text answer (v1
+//   setPendingUserInputCustomAnswer, written from the input's change, onInput); the person's unsent message is kept
+//   aside and comes back when no question is active (v1 keeps the prompt apart from the pending answer); a
+//   choice-only question disables the input; placeholders are v1 composerPlaceholder; initialAnswer seeds the draft
+//   (v1 seedUserInputDraftAnswers);
 // - the composer's primary button is v1 ComposerPrimaryActions (Previous / Next question / Submit answer(s));
 // - sending while an approval is open declines it, then the typed text goes to the agent (v1's decline + redirect);
-// - answers go back once (guarded) with resolve_request; a dismiss sends cancel.
+// - answers go back once (guarded) with resolve_request; a dismiss sends cancel; a request whose item is not loaded
+//   is never answered (requests.ts unloaded).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./dock.css";
 import { decodeMsg } from "gt-react";
@@ -18,6 +22,7 @@ import {
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
+import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner.tsx";
@@ -44,10 +49,13 @@ export interface V1RequestDockInput {
   readonly requestItems: Readonly<Record<string, TurnItem>>;
   /** Sends resolve_request; resolves to an error message, or null when the host accepted it. */
   readonly resolve: (body: Goat2ResolveRequest) => Promise<string | null>;
-  /** The composer's text and its setter: while a question is open it is that question's free-text answer. */
+  /** The composer's text and its setter. The dock sets it when a question becomes active or leaves. */
   readonly draft: string;
   readonly setDraft: (text: string) => void;
+  /** No answers can go out (the host is not connected). */
   readonly disabled?: boolean;
+  /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
+  readonly suspended?: boolean;
 }
 
 export interface V1RequestDock {
@@ -61,8 +69,12 @@ export interface V1RequestDock {
   readonly inputDisabled: boolean;
   /** v1's primary actions (Previous / Next question / Submit) replacing Send while a question is open, else null. */
   readonly primary: ReactNode;
+  /** The composer input changed: while a question is active this is its typed answer. */
+  readonly onInput: (text: string) => void;
   /** The person sends. Resolves true when GOAT 2 should still send the draft as a message (an approval was declined). */
   readonly submit: () => Promise<boolean>;
+  /** Some open request's item is not loaded (it is in an older page). */
+  readonly missingItems: boolean;
   readonly error: string | null;
 }
 
@@ -70,6 +82,7 @@ type Drafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
+  const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems);
   const [drafts, setDrafts] = useState<Drafts>({});
   const [indexes, setIndexes] = useState<Record<string, number>>({});
@@ -80,23 +93,33 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const approval = dock.approvals[0] ?? null;
   const userInput = approval ? null : (dock.userInputs[0] ?? null);
   const requestKey = userInput?.requestId ?? null;
-  const answers = requestKey ? (drafts[requestKey] ?? {}) : {};
+  const answersOf = (d: Drafts, key: string, questions: NonNullable<typeof userInput>["questions"]) =>
+    seedUserInputDraftAnswers(questions, d[key] ?? {}) as Record<string, PendingUserInputDraftAnswer>;
+  const answers = userInput ? answersOf(drafts, userInput.requestId, userInput.questions) : {};
   const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, indexes[requestKey!] ?? 0) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
+  const activeRequestId = approval?.requestId ?? requestKey;
 
-  // The composer text is the active question's free-text answer; switching question shows that question's own text.
-  const shownQuestion = useRef<string | null>(null);
+  // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
+  // for now (suspended). Entering a question keeps the message aside; leaving the questions brings it back.
+  const mode = suspended ? "suspended" : requestKey && activeQuestion ? `${requestKey}:${activeQuestion.id}` : null;
+  const shownMode = useRef<string | null>(null);
+  const message = useRef<string | null>(null);
   useEffect(() => {
-    const key = requestKey && activeQuestion ? `${requestKey}:${activeQuestion.id}` : null;
-    if (key === shownQuestion.current) return;
-    shownQuestion.current = key;
-    if (key) setDraft(answers[activeQuestion!.id]?.customAnswer ?? "");
+    const prev = shownMode.current;
+    if (prev === mode) return;
+    shownMode.current = mode;
+    if (mode === "suspended") return;
+    if (mode === null) {
+      if (message.current !== null) setDraft(message.current);
+      message.current = null;
+      return;
+    }
+    if (message.current === null) message.current = prev === null ? draft : "";
+    setDraft(answers[activeQuestion!.id]?.customAnswer ?? "");
   });
-  useEffect(() => {
-    if (!requestKey || !activeQuestion) return;
-    if ((answers[activeQuestion.id]?.customAnswer ?? "") === draft) return;
-    setDrafts((d) => ({ ...d, [requestKey]: { ...d[requestKey], [activeQuestion.id]: setPendingUserInputCustomAnswer(d[requestKey]?.[activeQuestion.id], draft, activeQuestion) } }));
-  }, [draft, requestKey, activeQuestion?.id]);
+  // An error belongs to the request it came from.
+  useEffect(() => { setError(null); }, [activeRequestId]);
 
   const send = async (body: Goat2ResolveRequest) => {
     if (inFlight.current.has(body.requestId)) return false;
@@ -114,6 +137,15 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     return true;
   };
 
+  const onInput = (text: string) => {
+    setDraft(text);
+    if (suspended || !userInput || !activeQuestion) return;
+    const key = userInput.requestId;
+    setDrafts((d) => {
+      const current = answersOf(d, key, userInput.questions);
+      return { ...d, [key]: { ...current, [activeQuestion.id]: setPendingUserInputCustomAnswer(current[activeQuestion.id], text, activeQuestion) } };
+    });
+  };
   const onRespondToApproval = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
     await send({ requestId, outcome: decision });
   };
@@ -121,18 +153,20 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     if (!userInput) return;
     const question = userInput.questions.find((q) => q.id === questionId);
     if (!question) return;
-    setDrafts((d) => ({
-      ...d,
-      [userInput.requestId]: { ...d[userInput.requestId], [questionId]: togglePendingUserInputOptionSelection(question, d[userInput.requestId]?.[questionId], optionValue) },
-    }));
-    setDraft("");
+    const key = userInput.requestId;
+    setDrafts((d) => {
+      const current = answersOf(d, key, userInput.questions);
+      return { ...d, [key]: { ...current, [questionId]: togglePendingUserInputOptionSelection(question, current[questionId], optionValue) } };
+    });
+    // v1: choosing an option replaces the typed answer.
+    if (!suspended && questionId === activeQuestion?.id) setDraft("");
   };
   const onAdvance = () => {
     if (!userInput || !progress) return;
     if (progress.isLastQuestion) {
       const built = buildPendingUserInputAnswers(userInput.questions, answers);
       const body = built ? resolveBody(userInput.requestId, built, dock) : null;
-      if (body) void send({ requestId: userInput.requestId, ...body }).then((ok) => { if (ok) setDraft(""); });
+      if (body) void send({ requestId: userInput.requestId, ...body });
       return;
     }
     if (!progress.canAdvance) return;
@@ -143,7 +177,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     setIndexes((i) => ({ ...i, [userInput.requestId]: Math.max(progress.questionIndex - 1, 0) }));
   };
   const onDismiss = (requestId: RuntimeRequestId) => {
-    void send({ requestId, outcome: "cancel" }).then((ok) => { if (ok) setDraft(""); });
+    void send({ requestId, outcome: "cancel" });
   };
 
   const disabled = input.disabled === true;
@@ -204,42 +238,42 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   // form, so the dock brings one (display: contents, no box) around the actions.
   const primary = userInput && progress ? (
     <form style={{ display: "contents" }} onSubmit={(event) => { event.preventDefault(); onAdvance(); }}>
-    <ComposerPrimaryActions
-      compact={false}
-      canOperateThread={!disabled}
-      pendingAction={{
-        questionIndex: progress.questionIndex,
-        isLastQuestion: progress.isLastQuestion,
-        canAdvance: progress.canAdvance,
-        isResponding,
-        isComplete: buildPendingUserInputAnswers(userInput.questions, answers) !== null,
-      }}
-      isRunning={false}
-      canInterrupt={false}
-      showPlanFollowUpPrompt={false}
-      promptHasText={draft.trim().length > 0}
-      isSendBusy={isResponding}
-      sendDisabledReason={null}
-      isConnecting={false}
-      isEnvironmentUnavailable={false}
-      isPreparingWorktree={false}
-      hasSendableContent={draft.trim().length > 0}
-      onSubmitMessage={(event) => { event.preventDefault(); onAdvance(); }}
-      onPreviousPendingQuestion={onPrevious}
-      onInterrupt={() => {}}
-      onImplementPlanInNewThread={() => {}}
-    />
+      <ComposerPrimaryActions
+        compact={false}
+        canOperateThread={!disabled && userInput.responseCapability === "live"}
+        pendingAction={{
+          questionIndex: progress.questionIndex,
+          isLastQuestion: progress.isLastQuestion,
+          canAdvance: progress.canAdvance,
+          isResponding,
+          isComplete: !dock.unloaded.has(userInput.requestId) && buildPendingUserInputAnswers(userInput.questions, answers) !== null,
+        }}
+        isRunning={false}
+        canInterrupt={false}
+        showPlanFollowUpPrompt={false}
+        promptHasText={draft.trim().length > 0}
+        isSendBusy={isResponding}
+        sendDisabledReason={null}
+        isConnecting={false}
+        isEnvironmentUnavailable={false}
+        isPreparingWorktree={false}
+        hasSendableContent={draft.trim().length > 0}
+        onSubmitMessage={(event) => { event.preventDefault(); onAdvance(); }}
+        onPreviousPendingQuestion={onPrevious}
+        onInterrupt={() => {}}
+        onImplementPlanInNewThread={() => {}}
+      />
     </form>
   ) : null;
 
   const submit = async () => {
     if (approval) {
       // v1: typing while an approval is open declines it and redirects the agent with the typed text.
-      if (draft.trim().length === 0) return false;
+      if (draft.trim().length === 0 || disabled) return false;
       return send({ requestId: approval.requestId, outcome: "decline" });
     }
     if (userInput) {
-      onAdvance();
+      if (!disabled) onAdvance();
       return false;
     }
     return true;
@@ -251,8 +285,9 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     placeholder,
     inputDisabled: activeQuestion !== null && activeQuestion.allowCustomAnswer === false,
     primary,
+    onInput,
     submit,
+    missingItems: dock.unloaded.size > 0,
     error,
   };
 }
-

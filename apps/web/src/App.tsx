@@ -148,7 +148,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const sidebar = ui.sidebarOpen ? <BotSidebar rows={rows} ui={ui} setUi={setUi} onNewBot={() => setNewBot(true)} /> : null;
   const mainArea = bot
-    ? <P.Main chat={<BotChat bot={bot} onOpenTask={(id) => setUi({ panelThreadId: id, panelOpen: true })} />} panel={!ui.panelOpen ? null : ui.panelThreadId ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null }))} /> : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} />} />
+    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => setUi({ panelThreadId: id, panelOpen: true })} />} panel={!ui.panelOpen ? null : ui.panelThreadId ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null }))} /> : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} />} />
     : <P.Main chat={<Disconnected />} panel={null} />;
   if (ui.mode === "threads") {
     return (
@@ -315,14 +315,18 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
   const [draft, setDraft] = useState("");
   const outbox = snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId));
   // Needs-you dock (structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
-  const dock = useComposerDock({ threadId: bot.threadId, openRequests: thread.openRequests, requestItems: thread.requestItems, draft, setDraft });
+  const dock = useComposerDock({ threadId: bot.threadId, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: thread.hasOlder, draft, setDraft });
   const send = async () => {
-    if (!(await dock.beforeSend())) return;
+    // A question in the dock: Enter answers it (Next question / Submit).
+    if (dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
-    // While a model change is pending the message stays in the composer (sending would race the change).
+    // While a model change is pending the message stays in the composer (sending would race the change); an open
+    // approval is declined only when the message really goes out.
     if (!text || modelChangePending(bot.threadId)) return;
+    if (!(await dock.beforeSend())) return;
     client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, bot.card?.followUpMode === "steer" ? "steer" : "followup");
-    setDraft("");
+    // Text typed while the approval was being declined stays.
+    setDraft((d) => (d.trim() === text ? "" : d));
   };
   const items: ReactNode[] = [];
   for (const e of thread.entries) {
@@ -356,7 +360,7 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
         <P.Composer
         drawer={dock.drawer}
         input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
-          onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
+          onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
           style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
         plus={plannedProps("attachments")}
         send={dock.primary ?? <P.ComposerSend button={btn("Send", () => void send(), { "aria-disabled": draft.trim() === "", "data-send": "" })} />}

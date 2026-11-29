@@ -48,9 +48,38 @@ describe("dockRequests", () => {
 
   it("answers a decision with decided + the chosen option's id", () => {
     const q = dock.userInputs[1]!.questions[0]!;
-    const answers = buildPendingUserInputAnswers([q], { [q.id]: togglePendingUserInputOptionSelection(q, undefined, "Fix first") });
+    // The panel toggles an option by its value, which is the decision option's id.
+    const answers = buildPendingUserInputAnswers([q], { [q.id]: togglePendingUserInputOptionSelection(q, undefined, "fix") });
     expect(resolveBody("ask_1", answers!, dock)).toEqual({ outcome: "decided", optionId: "fix" });
     expect(resolveBody("ask_1", { [DECISION_QUESTION_ID]: "Something else" }, dock)).toBeNull();
+  });
+
+  it("keeps two decision options with the same label apart", () => {
+    const d = dockRequests([{ requestId: "ask_2", runId: null, itemId: null, kind: "decision", summary: "Which?",
+      options: [{ id: "a", label: "Same", consequence: "first" }, { id: "b", label: "Same", consequence: "second" }] }], {});
+    const q = d.userInputs[0]!.questions[0]!;
+    const answers = buildPendingUserInputAnswers([q], { [q.id]: togglePendingUserInputOptionSelection(q, undefined, "b") });
+    expect(resolveBody("ask_2", answers!, d)).toEqual({ outcome: "decided", optionId: "b" });
+  });
+
+  it("uses a runless request's own item (RequestOpened.item)", () => {
+    const own = item("t", "", "it-own", T, { type: "user_input_request", requestId: "req-own", questions: [
+      { id: "branch", header: "Branch", question: "Pick a branch", options: [{ label: "main", description: "" }, { label: "release", description: "" }] }] });
+    const d = dockRequests([{ requestId: "req-own", runId: null, itemId: null, kind: "question", summary: "Pick a branch", item: own }], {});
+    expect(d.userInputs[0]!.questions.map((q) => q.id)).toEqual(["branch"]);
+    expect(d.unloaded.size).toBe(0);
+  });
+
+  it("fails closed when a request's item is not loaded: shown, dismissible, never answered", () => {
+    const d = dockRequests([
+      { requestId: "req-x", runId: "r1", itemId: "it-x", kind: "approval", summary: "Run it?", at: T },
+      { requestId: "req-y", runId: "r1", itemId: "it-y", kind: "question", summary: "Which one?", at: T },
+    ], {});
+    expect(d.approvals).toEqual([]);
+    expect(d.userInputs.map((u) => [u.requestId, u.responseCapability, u.dismissible, u.questions[0]!.question])).toEqual([
+      ["req-x", "not_resumable", true, "Run it?"], ["req-y", "not_resumable", true, "Which one?"],
+    ]);
+    expect(resolveBody("req-y", { anything: "x" }, d)).toBeNull();
   });
 
   it("docks a resend ask as Resend / Drop and a sign-in ask as a dismissible line", () => {

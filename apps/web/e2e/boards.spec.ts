@@ -2,6 +2,7 @@
 // the board's jpg, written to e2e/out/<id>-sbs.png, plus screen-level assertions and click-throughs.
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { item } from "../src/host/fakeHost.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +27,12 @@ async function open(page: Page, id: string) {
 const drawer = (page: Page) => page.locator("[data-chat-composer-top-drawer]");
 const choice = (page: Page, label: string) => drawer(page).locator("button[aria-pressed]", { has: page.getByText(label, { exact: true }) });
 const primary = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const T0 = "2026-11-28T06:41:00.000Z";
+// Adds a log line to a fake-host thread as the host would (tests only; FakeHost.append is TS-private).
+const fakeAppend = (page: Page, threadId: string, ev: Record<string, unknown>) => page.evaluate(([id, e]) => {
+  const fake = (window as unknown as { __goat2Fake: { world: { threads: Record<string, unknown> }; append: (t: unknown, ev: unknown) => void } }).__goat2Fake;
+  fake.append(fake.world.threads[id as string], e);
+}, [threadId, ev] as const);
 const received = (page: Page, type: string) => page.evaluate((t) => (window as unknown as { __goat2Fake: { received: Array<{ type: string } & Record<string, unknown>> } }).__goat2Fake.received.filter((f) => f.type === t), type);
 
 export async function sideBySide(page: Page, id: string) {
@@ -89,10 +96,10 @@ test("decision answer goes to the host from the dock; the transcript keeps the r
   // A choice-only question: the composer input is disabled until the decision is answered.
   await expect(page.getByLabel("Message Reviewer")).toBeDisabled();
   await expect(primary(page, "Submit answer")).toBeDisabled();
+  // Choosing the only question's option submits it after v1's 200 ms (ComposerPendingUserInputPanel auto-advance).
   await choice(page, "Fix first").click();
-  await primary(page, "Submit answer").click();
+  await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ outcome: "decided", optionId: "fix" })]);
   await expect(drawer(page)).toHaveCount(0);
-  expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ outcome: "decided", optionId: "fix" })]);
   await expect(page.getByText("Asked: Merge PR #7712 into main?")).toBeVisible();
   await expect(page.getByText("· Answered: Fix first")).toBeVisible();
   await expect(page.getByLabel("Message Reviewer")).toBeEnabled();
@@ -104,6 +111,14 @@ test("a dismissed decision sends cancel and frees the composer", async ({ page }
   await expect(drawer(page)).toHaveCount(0);
   expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ outcome: "cancel" })]);
   await expect(page.getByText("· Dismissed")).toBeVisible();
+});
+
+test("each bot keeps its own composer text", async ({ page }) => {
+  await open(page, "2R-1");
+  await page.locator("[data-bot-row=standup]").click();
+  await page.getByLabel("Message Standup").fill("for standup only");
+  await page.locator("[data-bot-row=scout]").click();
+  await expect(page.getByLabel("Message Scout")).toHaveValue("");
 });
 
 test("1KL4-1 rail search adds a bot", async ({ page }) => {
@@ -264,7 +279,7 @@ test("thread mode: start a thread, approve a request, workspace follows the wind
   }
 });
 
-test("thread view: questions page one at a time in the dock (n/N, Next question, Previous, Submit answers)", async ({ page }) => {
+test("thread view: questions page one at a time in the dock (n/N, Next question, Previous, auto-advance)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.locator("[data-thread-row=t-csv]").click();
   await expect(drawer(page)).toContainText("1/3");
@@ -276,40 +291,100 @@ test("thread view: questions page one at a time in the dock (n/N, Next question,
   await primary(page, "Next question").click();
   await expect(drawer(page)).toContainText("2/3");
   // Single-select: choosing advances after v1's 200 ms.
-  await choice(page, "Comma").click();
+  await choice(page, "report.csv").click();
   await expect(drawer(page)).toContainText("3/3");
   await primary(page, "Previous").click();
   await expect(drawer(page)).toContainText("2/3");
-  await page.keyboard.press("Escape");
+  await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "true");
   await primary(page, "Next question").click();
   await expect(drawer(page)).toContainText("3/3");
-  await choice(page, "report.csv").click();
-  await primary(page, "Submit answers").click();
+  // The last question's choice submits the request.
+  await choice(page, "Comma").click();
   await expect(drawer(page)).toHaveCount(0);
   const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);
-  expect(answers).toEqual({ columns: ["Date", "Amount"], format: "Comma", name: "report.csv" });
+  expect(answers).toEqual({ columns: ["Date", "Amount"], name: "report.csv", format: "Comma" });
 });
 
-test("question answers survive resolution exactly (choice-only input, typed text overrides the option)", async ({ page }) => {
+test("question answers survive resolution exactly (typed text overrides the option, choice-only input)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.locator("[data-thread-row=t-csv]").click();
   const box = page.getByLabel("Message", { exact: true });
   await choice(page, "Customer").click();
   await primary(page, "Next question").click();
+  await choice(page, "report.csv").click();
+  await expect(drawer(page)).toContainText("3/3");
   // The delimiter question is choice-only: the composer input is disabled.
   await expect(box).toBeDisabled();
   await expect(box).toHaveAttribute("placeholder", "Choose an option above");
-  await choice(page, "Semicolon").click();
-  await expect(drawer(page)).toContainText("3/3");
-  await choice(page, "report.csv").click();
+  await primary(page, "Previous").click();
   // The composer input is the active question's free-text answer; typing clears the chosen option (v1).
   await box.fill("  report q4.csv");
   await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "false");
-  await primary(page, "Submit answers").click();
+  await primary(page, "Next question").click();
+  await choice(page, "Semicolon").click();
   await expect(drawer(page)).toHaveCount(0);
   await expect(box).toHaveValue("");
   const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);
-  expect(answers).toEqual({ columns: ["Customer"], format: "Semicolon", name: "  report q4.csv" });
+  expect(answers).toEqual({ columns: ["Customer"], name: "  report q4.csv", format: "Semicolon" });
+});
+
+test("paging keeps each question's own answer when two questions in a row take typed text", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.locator("[data-thread-row=t-csv]").click();
+  const box = page.getByLabel("Message", { exact: true });
+  await box.fill("Region");
+  await primary(page, "Next question").click();
+  await expect(drawer(page)).toContainText("2/3");
+  await expect(box).toHaveValue("");
+  await choice(page, "report.csv").click();
+  await expect(drawer(page)).toContainText("3/3");
+  await primary(page, "Previous").click();
+  await primary(page, "Previous").click();
+  await expect(drawer(page)).toContainText("1/3");
+  await expect(box).toHaveValue("Region");
+  await primary(page, "Next question").click();
+  await expect(box).toHaveValue("");
+  await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a message typed before a question docks comes back once the question is answered", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const box = page.getByLabel("Message", { exact: true });
+  await box.fill("my long unsent message");
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null, item: { ...item("t-billing", "run-b2", "it-pick", T0, { type: "user_input_request", requestId: "req-pick",
+    questions: [{ id: "pick", header: "Branch", question: "Which branch?", options: [{ label: "main", description: "" }, { label: "release", description: "" }] }] }), status: "waiting" } });
+  await fakeAppend(page, "t-billing", { type: "request.opened", requestId: "req-pick", runId: "run-b2", itemId: "it-pick", kind: "question", summary: "Which branch?" });
+  await expect(drawer(page)).toContainText("Which branch?");
+  await expect(box).toHaveValue("");
+  await choice(page, "release").click();
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(box).toHaveValue("my long unsent message");
+  // The timeline keeps the record (v1 system notice).
+  await expect(page.locator("[data-timeline]")).toContainText("Asked: Which branch? · Answered: release");
+});
+
+test("dismissing a thread question sends cancel", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.locator("[data-thread-row=t-csv]").click();
+  await drawer(page).getByLabel("Dismiss question without answering").click();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ requestId: "req-cols", outcome: "cancel" })]);
+  await expect(page.locator("[data-timeline]")).toContainText("Asked: Which columns? · Dismissed");
+});
+
+test("saving an edited queued message leaves an open approval alone", async ({ page }) => {
+  await open(page, "1OXX-1");
+  const threadId = await page.locator("[data-timeline]").getAttribute("data-timeline");
+  await fakeAppend(page, threadId!, { type: "item.completed", runId: "run-b2", engineLocator: null, item: { ...item(threadId!, "run-b2", "it-ok", T0, { type: "approval_request", requestId: "req-ok", requestKind: "command", prompt: "pnpm test",
+    options: [{ decision: "accept", label: "Approve" }, { decision: "decline", label: "Decline" }] }), status: "waiting" } });
+  await fakeAppend(page, threadId!, { type: "request.opened", requestId: "req-ok", runId: "run-b2", itemId: "it-ok", kind: "approval", summary: "Run the tests?" });
+  await expect(drawer(page)).toContainText("pnpm test");
+  await page.getByLabel("Edit queued message").click();
+  await page.getByLabel("Message", { exact: true }).fill("edited while asked");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect(page.getByText("edited while asked")).toBeVisible();
+  expect(await received(page, "resolve_request")).toEqual([]);
+  await expect(drawer(page)).toContainText("pnpm test");
 });
 
 test("typing while an approval is open declines it and sends the text to the agent", async ({ page }) => {

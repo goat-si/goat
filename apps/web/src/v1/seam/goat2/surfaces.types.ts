@@ -134,13 +134,20 @@ export declare function useV1RequestDock(input: {
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;
   readonly draft: string;
   readonly setDraft: (text: string) => void;
+  /** No answers can go out (the host is not connected). */
   readonly disabled?: boolean;
+  /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
+  readonly suspended?: boolean;
 }): {
   readonly active: "approval" | "question" | null;
   readonly drawer: import("react").ReactNode;
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
   readonly primary: import("react").ReactNode;
+  /** The composer input changed (while a question is active, its typed answer). */
+  readonly onInput: (text: string) => void;
   readonly submit: () => Promise<boolean>;
+  /** Some open request's item is not loaded (it is in an older page). */
+  readonly missingItems: boolean;
   readonly error: string | null;
 };
