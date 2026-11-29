@@ -324,7 +324,7 @@ impl Translator {
             }),
             parent_item_id: parent.map(|p| Self::item_id(turn, p)),
             ordinal,
-            status,
+            status: status.clone(),
             title,
             started_at: Some(at.clone()),
             completed_at: (status != TurnItemStatus::Waiting && status != TurnItemStatus::Running)
@@ -826,7 +826,7 @@ impl Translator {
                         turn_id,
                         retry,
                         message,
-                        status,
+                        status.clone(),
                         status != TurnItemStatus::Failed,
                     ));
                 }
@@ -1168,7 +1168,7 @@ impl Translator {
             out.push(EngineEvent::SubagentUpdate {
                 turn_id: Some(turn.into()),
                 subagent_id: id.clone(),
-                status,
+                status: status.clone(),
                 title: Some(agent.into()),
                 progress: (!finished && !text.is_empty()).then(|| text.chars().take(200).collect()),
             });

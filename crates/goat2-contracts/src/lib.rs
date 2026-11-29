@@ -8,6 +8,9 @@
 //! Behaviour reference: goat-si/goat dev `packages/contracts/src/orchestrationV2.ts` and
 //! `providerCapabilityParts.ts` (see `PROVENANCE.md` in this crate).
 
+mod open_enum;
+pub(crate) use open_enum::open_enum;
+
 pub mod attention;
 pub mod bot;
 pub mod capabilities;

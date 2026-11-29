@@ -2,10 +2,10 @@
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
-import type { ChatAttachment } from "./ChatAttachment.ts";
-import type { FollowUpMode } from "./FollowUpMode.ts";
+import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
+import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { InputId } from "./InputId.ts";
-import type { InputMode } from "./InputMode.ts";
+import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
@@ -13,12 +13,12 @@ import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { RequestId } from "./RequestId.ts";
-import type { RequestOutcome } from "./RequestOutcome.ts";
-import type { RuntimeMode } from "./RuntimeMode.ts";
+import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
+import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
-import type { ThreadKind } from "./ThreadKind.ts";
+import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
 /**
@@ -39,8 +39,8 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputMode, attachments?: Array<ChatAttachment>, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKind, title?: string, botId?: BotId, parent?: ThreadId, modelSelection: ModelSelection, runtimeMode?: RuntimeMode, cwd?: string, text?: string, mode?: StartMode, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcome, text?: string, answers?: { [key in string]: JsonValue },
+environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, modelSelection: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */
-optionId?: string, } | { "type": "archive_thread", reqId: string, clientRequestId: string, threadId: ThreadId, archived: boolean, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId, title: string, } | { "type": "change_thread", reqId: string, clientRequestId: string, threadId: ThreadId, modelSelection?: ModelSelection, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "create_bot", reqId: string, clientRequestId: string, name: string, purpose: string, face: BotFace, modelSelection: ModelSelection, };
+optionId?: string, } | { "type": "archive_thread", reqId: string, clientRequestId: string, threadId: ThreadId, archived: boolean, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId, title: string, } | { "type": "change_thread", reqId: string, clientRequestId: string, threadId: ThreadId, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "create_bot", reqId: string, clientRequestId: string, name: string, purpose: string, face: BotFace, modelSelection: ModelSelection, };

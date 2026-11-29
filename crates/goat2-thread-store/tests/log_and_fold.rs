@@ -45,7 +45,7 @@ fn a_late_item_after_its_run_finished_is_kept_but_does_not_replace_a_newer_answe
     drop(store);
     let (store, report) = open(dir.path());
     assert_eq!(report.settled.len(), 1);
-    assert_eq!(report.settled[0].outcome, RunOutcome::Unknown);
+    assert_eq!(report.settled[0].outcome, RunOutcome::KnownUnknown);
     let card = store.card(&t).unwrap().unwrap();
     assert_eq!(card.needs_you.unwrap().kind, RequestKind::Resend);
     assert_eq!(card.latest_answer_excerpt, excerpt);
@@ -206,7 +206,7 @@ fn delivery_rules_keep_each_input_in_exactly_one_place() {
                 started("r1", &["a"]),
                 delivered("a", "r1", DeliveredAs::Turn, DeliveryOutcome::Accepted),
                 delivered("b", "r1", DeliveredAs::Steer, DeliveryOutcome::Declined),
-                delivered("c", "r1", DeliveredAs::Steer, DeliveryOutcome::Unknown),
+                delivered("c", "r1", DeliveredAs::Steer, DeliveryOutcome::KnownUnknown),
                 finished("r1", RunOutcome::Completed),
             ],
         )
@@ -243,7 +243,10 @@ fn delivery_rules_keep_each_input_in_exactly_one_place() {
     store
         .append(
             &t,
-            vec![started("r2", &["c"]), finished("r2", RunOutcome::Unknown)],
+            vec![
+                started("r2", &["c"]),
+                finished("r2", RunOutcome::KnownUnknown),
+            ],
         )
         .unwrap();
     let fold = replay(dir.path(), "t").1;
@@ -475,7 +478,7 @@ fn open_asks_counts_requests_for_a_person_and_not_resend_holds() {
                 finished("r1", RunOutcome::Completed),
                 input("i2", "y"),
                 started("r2", &["i2"]),
-                finished("r2", RunOutcome::Unknown),
+                finished("r2", RunOutcome::KnownUnknown),
             ],
         )
         .unwrap();

@@ -9,16 +9,16 @@ use crate::limits::{CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, NEEDS_YOU_SUMM
 use crate::log::Fold;
 use crate::model::{ModelSelection, RuntimeMode};
 
-/// Who created the thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadKind {
+crate::open_enum! {
+    /// Who created the thread.
+    pub enum ThreadKind => ThreadKindKnown {
     /// One per bot, forever.
-    Bot,
+    Bot => "bot",
     /// Started by a parent thread through MCP `thread.start`.
-    Worker,
+    Worker => "worker",
     /// Started by a person.
-    User,
+    User => "user",
+    }
 }
 
 /// Parent link, written on the child (`parent: {threadId, byItemId}`).
@@ -89,28 +89,28 @@ pub struct EngineRef {
     pub id: String,
 }
 
-/// Card status shown in lists and the inbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadStatus {
-    Idle,
-    Queued,
-    Running,
-    NeedsYou,
-    Failed,
+crate::open_enum! {
+    /// Card status shown in lists and the inbox.
+    pub enum ThreadStatus {
+    Idle => "idle",
+    Queued => "queued",
+    Running => "running",
+    NeedsYou => "needs_you",
+    Failed => "failed",
+    }
 }
 
-/// What kind of human step a request needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RequestKind {
-    Approval,
-    Question,
-    Signin,
+crate::open_enum! {
+    /// What kind of human step a request needs.
+    pub enum RequestKind {
+    Approval => "approval",
+    Question => "question",
+    Signin => "signin",
     /// A run settled as `unknown` waits for a person to choose resend or drop.
-    Resend,
+    Resend => "resend",
     /// A choice among options (v1 `goat_decision_request`). Silence never approves.
-    Decision,
+    Decision => "decision",
+    }
 }
 
 /// The open human request summarised on the card.
@@ -130,16 +130,16 @@ pub struct ChildCounts {
     pub total: u32,
 }
 
-/// How a message sent while a run is active is handled by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FollowUpMode {
+crate::open_enum! {
+    /// How a message sent while a run is active is handled by default.
+    pub enum FollowUpMode => FollowUpModeKnown {
     /// Mix into the current run at the next tool/model boundary (human and worker threads).
-    Steer,
+    Steer => "steer",
     /// Start a new run after the current one, one by one (bot threads).
-    Followup,
+    Followup => "followup",
     /// Merge inputs that arrive within [crate::limits::COLLECT_WINDOW_MS] into the next run.
-    Collect,
+    Collect => "collect",
+    }
 }
 
 /// One row per thread. Every text field is bounded.

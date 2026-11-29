@@ -14,27 +14,27 @@ use ts_rs::TS;
 
 use crate::ids::{ItemId, MessageId, PlanId, RequestId, RunId, ThreadId};
 
-/// v1 `OrchestrationV2TurnItemStatus`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnItemStatus {
-    Idle,
-    Pending,
-    Running,
-    Waiting,
-    Completed,
-    Failed,
-    Cancelled,
-    Interrupted,
+crate::open_enum! {
+    /// v1 `OrchestrationV2TurnItemStatus`.
+    pub enum TurnItemStatus {
+    Idle => "idle",
+    Pending => "pending",
+    Running => "running",
+    Waiting => "waiting",
+    Completed => "completed",
+    Failed => "failed",
+    Cancelled => "cancelled",
+    Interrupted => "interrupted",
+    }
 }
 
-/// v1 `OrchestrationV2NativeRefStrength`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NativeRefStrength {
-    Strong,
-    Weak,
-    None,
+crate::open_enum! {
+    /// v1 `OrchestrationV2NativeRefStrength`.
+    pub enum NativeRefStrength {
+    Strong => "strong",
+    Weak => "weak",
+    None => "none",
+    }
 }
 
 /// v1 `OrchestrationV2ProviderRef`: where the engine keeps this item.
@@ -52,50 +52,50 @@ pub struct NativeItemRef {
     pub ordinal: Option<u32>,
 }
 
-/// v1 `OrchestrationV2Actor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Actor {
-    User,
-    Agent,
-    System,
+crate::open_enum! {
+    /// v1 `OrchestrationV2Actor`.
+    pub enum Actor {
+    User => "user",
+    Agent => "agent",
+    System => "system",
+    }
 }
 
-/// v1 `OrchestrationV2CreationSource`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CreationSource {
-    Web,
-    Mobile,
-    Mcp,
-    Provider,
-    Server,
+crate::open_enum! {
+    /// v1 `OrchestrationV2CreationSource`.
+    pub enum CreationSource {
+    Web => "web",
+    Mobile => "mobile",
+    Mcp => "mcp",
+    Provider => "provider",
+    Server => "server",
+    }
 }
 
-/// v1 `OrchestrationV2UserMessageInputIntent`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum UserMessageInputIntent {
-    TurnStart,
-    QueuedTurn,
-    Steer,
-    PromotedQueuedToSteer,
+crate::open_enum! {
+    /// v1 `OrchestrationV2UserMessageInputIntent`.
+    pub enum UserMessageInputIntent {
+    TurnStart => "turn_start",
+    QueuedTurn => "queued_turn",
+    Steer => "steer",
+    PromotedQueuedToSteer => "promoted_queued_to_steer",
+    }
 }
 
-/// v1 `AssistantMessagePhase`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AssistantMessagePhase {
-    Commentary,
-    PartialAnswer,
-    FinalAnswer,
+crate::open_enum! {
+    /// v1 `AssistantMessagePhase`.
+    pub enum AssistantMessagePhase {
+    Commentary => "commentary",
+    PartialAnswer => "partial_answer",
+    FinalAnswer => "final_answer",
+    }
 }
 
-/// v1 assistant `delivery: "async"`: sent mid-turn, apart from the turn's answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AssistantDelivery {
-    Async,
+crate::open_enum! {
+    /// v1 assistant `delivery: "async"`: sent mid-turn, apart from the turn's answer.
+    pub enum AssistantDelivery {
+    Async => "async",
+    }
 }
 
 /// Where a large body or attachment lives inside the thread folder.
@@ -111,12 +111,12 @@ pub struct BlobRef {
     pub size_bytes: u64,
 }
 
-/// v1 `ChatAttachment` kinds Part 1 accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ChatAttachmentType {
-    Image,
-    File,
+crate::open_enum! {
+    /// v1 `ChatAttachment` kinds Part 1 accepts.
+    pub enum ChatAttachmentType => ChatAttachmentTypeKnown {
+    Image => "image",
+    File => "file",
+    }
 }
 
 /// v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.
@@ -137,13 +137,13 @@ pub struct ChatAttachment {
     pub blob: Option<BlobRef>,
 }
 
-/// v1 `OrchestrationV2PlanStep` status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanStepStatus {
-    Pending,
-    Running,
-    Completed,
+crate::open_enum! {
+    /// v1 `OrchestrationV2PlanStep` status.
+    pub enum PlanStepStatus {
+    Pending => "pending",
+    Running => "running",
+    Completed => "completed",
+    }
 }
 
 /// v1 `OrchestrationV2PlanStep`.
@@ -200,26 +200,26 @@ pub struct UserInputQuestion {
     pub required: Option<bool>,
 }
 
-/// v1 `ProviderRequestKind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ProviderRequestKind {
-    Command,
-    FileRead,
-    FileChange,
-    McpElicitation,
-    Permission,
+crate::open_enum! {
+    /// v1 `ProviderRequestKind`.
+    pub enum ProviderRequestKind {
+    Command => "command",
+    FileRead => "file-read",
+    FileChange => "file-change",
+    McpElicitation => "mcp-elicitation",
+    Permission => "permission",
+    }
 }
 
-/// v1 `ProviderApprovalDecision`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ApprovalDecision {
-    Accept,
-    AcceptForSession,
-    AcceptAlways,
-    Decline,
-    Cancel,
+crate::open_enum! {
+    /// v1 `ProviderApprovalDecision`.
+    pub enum ApprovalDecision {
+    Accept => "accept",
+    AcceptForSession => "acceptForSession",
+    AcceptAlways => "acceptAlways",
+    Decline => "decline",
+    Cancel => "cancel",
+    }
 }
 
 /// v1 `ProviderApprovalOption`.
@@ -287,24 +287,24 @@ pub struct WebSearchResult {
     pub snippet: Option<String>,
 }
 
-/// v1 `OrchestrationV2NoticeSeverity`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NoticeSeverity {
-    Info,
-    Warning,
+crate::open_enum! {
+    /// v1 `OrchestrationV2NoticeSeverity`.
+    pub enum NoticeSeverity {
+    Info => "info",
+    Warning => "warning",
+    }
 }
 
-/// v1 `OrchestrationV2ProviderFailureClass`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderFailureClass {
-    UsageLimit,
-    ProviderError,
-    TransportError,
-    PermissionError,
-    ValidationError,
-    Unknown,
+crate::open_enum! {
+    /// v1 `OrchestrationV2ProviderFailureClass`.
+    pub enum ProviderFailureClass {
+    UsageLimit => "usage_limit",
+    ProviderError => "provider_error",
+    TransportError => "transport_error",
+    PermissionError => "permission_error",
+    ValidationError => "validation_error",
+    KnownUnknown => "unknown",
+    }
 }
 
 /// v1 `OrchestrationV2ProviderFailure`. Producers redact credentials before construction.
@@ -342,12 +342,12 @@ pub struct ProviderRetry {
     pub retry_delay_ms: Option<u64>,
 }
 
-/// v1 subagent `origin`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentOrigin {
-    ProviderNative,
-    AppOwned,
+crate::open_enum! {
+    /// v1 subagent `origin`.
+    pub enum SubagentOrigin {
+    ProviderNative => "provider_native",
+    AppOwned => "app_owned",
+    }
 }
 
 /// A finished item, as `item.completed` stores it and the chat renderer draws it.

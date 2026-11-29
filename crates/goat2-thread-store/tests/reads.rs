@@ -164,7 +164,7 @@ fn a_checkpoint_missing_fold_keys_is_rejected_by_the_v1_format() {
                     input("i1", "x"),
                     started("r1", &["i1"]),
                     child_started("kid"),
-                    finished("r1", RunOutcome::Unknown),
+                    finished("r1", RunOutcome::KnownUnknown),
                 ],
             )
             .unwrap();

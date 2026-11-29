@@ -106,7 +106,7 @@ pub fn permission_mode(mode: RuntimeMode) -> &'static str {
         RuntimeMode::FullAccess => "yolo",
         RuntimeMode::AutoAcceptEdits => "auto_edit",
         RuntimeMode::Auto => "auto",
-        RuntimeMode::ApprovalRequired => "default",
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => "default",
     }
 }
 

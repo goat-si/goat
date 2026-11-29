@@ -843,9 +843,9 @@ async fn restart_settles_runs_and_wakes_parents() {
             .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Interrupted))
     );
     assert!(
-        ev(&unknown_thread)
-            .iter()
-            .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Unknown))
+        ev(&unknown_thread).iter().any(
+            |e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::KnownUnknown)
+        )
     );
     let fold = host.store().fold(&unknown_thread).unwrap();
     assert_eq!(fold.held_inputs.len(), 1);
@@ -2546,8 +2546,10 @@ async fn a_live_and_an_ended_subagent_still_let_the_idle_stop_happen() {
     eventually("running", || running(&t, &id)).await;
     let turn = t.fake.active_turn(&id).unwrap();
     let running_ = goat2_contracts::TurnItemStatus::Running;
-    t.fake
-        .emit(&id, subagent_update(Some(turn.clone()), "live", running_));
+    t.fake.emit(
+        &id,
+        subagent_update(Some(turn.clone()), "live", running_.clone()),
+    );
     t.fake
         .emit(&id, subagent_update(Some(turn.clone()), "ended", running_));
     t.fake.finish_turn(&id, "done");

@@ -14,6 +14,7 @@ mod error;
 pub mod fold;
 mod fsutil;
 mod index;
+mod known;
 mod line;
 mod log;
 mod store;

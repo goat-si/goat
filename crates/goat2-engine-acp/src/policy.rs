@@ -458,7 +458,7 @@ pub fn operation_disposition(
         return Disposition::Allow;
     }
     match policy.runtime_mode {
-        RuntimeMode::ApprovalRequired => Disposition::Ask,
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => Disposition::Ask,
         // Auto-accept covers file changes in the thread's own folders; the user decides the rest.
         RuntimeMode::AutoAcceptEdits => {
             if is_mutation_kind(kind) && mutation_stays_in_workspace(policy, changed) {
@@ -496,11 +496,16 @@ pub fn mcp_tool_approval_elicitation_disposition(
     if !is_mcp_approval {
         return None;
     }
-    Some(if policy.runtime_mode == RuntimeMode::ApprovalRequired {
-        Disposition::Ask
-    } else {
-        Disposition::Allow
-    })
+    Some(
+        if matches!(
+            policy.runtime_mode,
+            RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_)
+        ) {
+            Disposition::Ask
+        } else {
+            Disposition::Allow
+        },
+    )
 }
 
 /// The decisions a person can make on a permission request (v1 `ProviderApprovalDecision` minus cancel).
@@ -540,7 +545,7 @@ pub fn select_auto_approved_option(options: &[Value]) -> Option<String> {
 pub fn mode_allowed(mode: Option<RuntimeMode>, ceiling: RuntimeMode) -> bool {
     fn rank(mode: RuntimeMode) -> u8 {
         match mode {
-            RuntimeMode::ApprovalRequired => 0,
+            RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => 0,
             RuntimeMode::AutoAcceptEdits => 1,
             RuntimeMode::Auto => 2,
             RuntimeMode::FullAccess => 3,

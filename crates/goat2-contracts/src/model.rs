@@ -35,12 +35,12 @@ pub struct ModelSelection {
     pub options: Option<Vec<ProviderOptionSelection>>,
 }
 
-/// v1 `RuntimeMode` (`providerPolicy.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum RuntimeMode {
-    ApprovalRequired,
-    AutoAcceptEdits,
-    Auto,
-    FullAccess,
+crate::open_enum! {
+    /// v1 `RuntimeMode` (`providerPolicy.ts`).
+    pub enum RuntimeMode => RuntimeModeKnown {
+    ApprovalRequired => "approval-required",
+    AutoAcceptEdits => "auto-accept-edits",
+    Auto => "auto",
+    FullAccess => "full-access",
+    }
 }

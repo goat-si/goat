@@ -269,7 +269,7 @@ fn main() {
             "logsOpened": unclean.logs_opened,
             "settled": unclean.settled.len(),
             "interrupted": unclean.settled.iter().filter(|s| s.outcome == RunOutcome::Interrupted).count(),
-            "unknown": unclean.settled.iter().filter(|s| s.outcome == RunOutcome::Unknown).count(),
+            "unknown": unclean.settled.iter().filter(|s| s.outcome == RunOutcome::KnownUnknown).count(),
             "timings": unclean.timings,
         },
         "warmStart": summary(&warm),

@@ -125,8 +125,9 @@ async fn wait_for(
             .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
             .unwrap_or_else(|| panic!("events ended while waiting for {what}"));
         if let EngineEvent::RequestOpened { key, .. } = &event {
-            let outcome =
-                decide.unwrap_or_else(|| panic!("unexpected request while waiting for {what}"));
+            let outcome = decide
+                .clone()
+                .unwrap_or_else(|| panic!("unexpected request while waiting for {what}"));
             handle
                 .session
                 .answer_request(
@@ -171,14 +172,14 @@ async fn record(scenario: &str, model: &str, root: &Path) -> Transcript {
     match scenario {
         "basic" => {
             let mode = RuntimeMode::ApprovalRequired;
-            let mut h = start(&recorder, spec(&cwd, model, mode, None)).await;
+            let mut h = start(&recorder, spec(&cwd, model, mode.clone(), None)).await;
             accepted(&h, "Reply with exactly: GOAT2-OK", model, mode).await;
             wait_for(&mut h, "turn end", finished, None).await;
             h.session.shutdown().await;
         }
         "steer" => {
             let mode = RuntimeMode::AutoAcceptEdits;
-            let mut h = start(&recorder, spec(&cwd, model, mode, None)).await;
+            let mut h = start(&recorder, spec(&cwd, model, mode.clone(), None)).await;
             let turn = accepted(
                 &h,
                 "Run the shell command `sleep 6` exactly once, then reply with exactly: DONE",
@@ -202,7 +203,7 @@ async fn record(scenario: &str, model: &str, root: &Path) -> Transcript {
         }
         "interrupt" => {
             let mode = RuntimeMode::AutoAcceptEdits;
-            let mut h = start(&recorder, spec(&cwd, model, mode, None)).await;
+            let mut h = start(&recorder, spec(&cwd, model, mode.clone(), None)).await;
             let turn = accepted(
                 &h,
                 "Run the shell command `sleep 30` exactly once, then reply with exactly: DONE",
@@ -217,7 +218,7 @@ async fn record(scenario: &str, model: &str, root: &Path) -> Transcript {
         }
         "approval" => {
             let mode = RuntimeMode::ApprovalRequired;
-            let mut h = start(&recorder, spec(&cwd, model, mode, None)).await;
+            let mut h = start(&recorder, spec(&cwd, model, mode.clone(), None)).await;
             accepted(&h, "Run exactly this shell command once: touch approved.txt  Then reply with exactly: DONE", model, mode).await;
             wait_for(&mut h, "turn end", finished, Some(RequestOutcome::Accept)).await;
             h.session.shutdown().await;
@@ -226,12 +227,12 @@ async fn record(scenario: &str, model: &str, root: &Path) -> Transcript {
             // First process: create the thread (not recorded). Second process: resume + one turn.
             let mode = RuntimeMode::ApprovalRequired;
             let first_recorder = Recorder::new();
-            let mut first = start(&first_recorder, spec(&cwd, model, mode, None)).await;
-            accepted(&first, "Reply with exactly: FIRST", model, mode).await;
+            let mut first = start(&first_recorder, spec(&cwd, model, mode.clone(), None)).await;
+            accepted(&first, "Reply with exactly: FIRST", model, mode.clone()).await;
             wait_for(&mut first, "turn end", finished, None).await;
             first.session.shutdown().await;
             let resume = first.engine_ref.clone();
-            let mut h = start(&recorder, spec(&cwd, model, mode, Some(resume))).await;
+            let mut h = start(&recorder, spec(&cwd, model, mode.clone(), Some(resume))).await;
             accepted(&h, "Reply with exactly: RESUMED", model, mode).await;
             wait_for(&mut h, "turn end", finished, None).await;
             h.session.shutdown().await;

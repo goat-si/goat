@@ -273,7 +273,7 @@ impl AcpFlavor for Fx {
     /// v1 `fxPermissionDisposition` (acpSupport.ts:70-82).
     fn permission_disposition(&self, p: &RuntimePolicy, r: &Value) -> Disposition {
         let tool_call = r.get("toolCall").unwrap_or(&Value::Null);
-        match fx_session_mode_for_policy(p.runtime_mode) {
+        match fx_session_mode_for_policy(p.runtime_mode.clone()) {
             "auto" => Disposition::Ask,
             FX_FULL_ACCESS_MODE_ID => policy::permission_disposition(p, tool_call),
             _ => {

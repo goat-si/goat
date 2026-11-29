@@ -308,7 +308,9 @@ async fn approval_accept_runs_the_command() {
     assert_eq!(outcome(&rest), TurnOutcome::Done);
     let command = rest.iter().find_map(|e| match e {
         EngineEvent::ItemCompleted { item, .. } => match &item.body {
-            TurnItemBody::CommandExecution { input, .. } => Some((input.clone(), item.status)),
+            TurnItemBody::CommandExecution { input, .. } => {
+                Some((input.clone(), item.status.clone()))
+            }
             _ => None,
         },
         _ => None,
@@ -370,7 +372,7 @@ async fn approval_decline_denies_with_v1_text() {
         EngineEvent::ItemCompleted { item, .. }
             if matches!(item.body, TurnItemBody::FileChange { .. }) =>
         {
-            Some(item.status)
+            Some(item.status.clone())
         }
         _ => None,
     });
