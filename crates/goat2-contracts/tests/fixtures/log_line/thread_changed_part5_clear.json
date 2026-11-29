@@ -1,0 +1,15 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "seq": 1,
+  "type": "thread.changed",
+  "v": 1,
+  "workspace": null,
+  "snoozedUntil": null,
+  "snoozedAt": null,
+  "settledAt": null,
+  "unsettledAt": null,
+  "settledOverride": null,
+  "autoSettleDisabledAt": null,
+  "forkedFrom": null,
+  "titleSource": null
+}

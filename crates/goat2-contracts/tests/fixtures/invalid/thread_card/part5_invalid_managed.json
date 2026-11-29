@@ -1,0 +1,52 @@
+{
+  "appliedSeq": 1,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "providerInstanceId": "codex",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "runtimeMode": "auto",
+    "cwd": "example"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z",
+  "latestAnswerExcerpt": "example",
+  "archivedAt": null,
+  "workspace": {
+    "mode": "worktree",
+    "root": "/example",
+    "worktreePath": "/example-wt",
+    "branch": "task",
+    "baseRef": "main",
+    "managed": "yes",
+    "preparation": "ready"
+  },
+  "snoozedUntil": "2026-12-01T00:00:00Z",
+  "snoozedAt": "2026-11-29T00:00:00Z",
+  "settledAt": "2026-11-29T00:00:00Z",
+  "unsettledAt": "2026-11-29T01:00:00Z",
+  "settledOverride": "active",
+  "autoSettleDisabledAt": "2026-11-29T00:00:00Z",
+  "forkedFrom": {
+    "threadId": "parent",
+    "seq": 1,
+    "runId": null
+  },
+  "titleSource": "person"
+}
