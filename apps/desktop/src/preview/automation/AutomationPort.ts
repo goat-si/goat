@@ -21,8 +21,14 @@
 //    every lease and subscription of that client.
 // 3. fillSecret's value is a call argument only: origin and field are re-checked right before filling; it is never
 //    persisted, logged, emitted in an event or returned (receipts carry no value).
-// 4. State events carry generation, surfaceGeneration (new document or guest), controller and navStatus, with a reset
-//    reason so P3-S can invalidate refs.
+// 4. State events carry generation, surfaceGeneration (new document or guest), controller and a content-free nav
+//    state (phase, net error code, back/forward; no URL or title), with a reset reason so P3-S can invalidate refs.
+//
+// Delta after review FAIL on bf6678a (pool lane-cc-01): state events carry AutomationNavState instead of the
+// renderer's DesktopPreviewNavStatus (url/title); every lease method has a closed parameter schema (no
+// scriptToEvaluateOnLoad, no drag files, node targets by backendNodeId only); a port is bound to one thread by the
+// authenticated channel and every call and event is checked against it; request ids carry the desktop process
+// epoch, so after a desktop restart an old id answers unknown/epoch_changed and never dispatches.
 // 5. Every effecting call returns a receipt that tells refused (nothing sent) from dispatched or unknown, and
 //    receipt(requestId) answers again after a lost channel; a requestId the ledger does not hold answers
 //    unknown/not_in_ledger, never proof that nothing was sent. Effecting lease methods (EFFECTING_CDP_METHODS) need
@@ -35,6 +41,29 @@
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
 
 export const AUTOMATION_PORT_VERSION = 1 as const;
+
+/** Content-free navigation state (review P1-1 on bf6678a): the URL and title come only through observe(). */
+export interface AutomationNavState {
+  readonly phase: "idle" | "loading" | "loaded" | "failed";
+  /** Chromium net error code when failed; the page's error description is not carried. */
+  readonly errorCode?: number;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+}
+
+/** The renderer's nav status reduced to AutomationNavState. */
+export function toAutomationNavState(
+  status: DesktopPreviewNavStatus,
+  history: { readonly canGoBack: boolean; readonly canGoForward: boolean },
+): AutomationNavState {
+  const phase = status.kind === "Idle" ? "idle" : status.kind === "Loading" ? "loading" : status.kind === "Success" ? "loaded" : "failed";
+  return {
+    phase,
+    ...(status.kind === "LoadFailed" && Number.isInteger(status.code) ? { errorCode: status.code } : {}),
+    canGoBack: history.canGoBack === true,
+    canGoForward: history.canGoForward === true,
+  };
+}
 
 export interface AgentTabRef {
   readonly threadId: string;
@@ -60,6 +89,7 @@ export type AutomationRefusalReason =
   | "request_id_reused"
   | "not_in_control"
   | "no_history_entry"
+  | "params_not_allowed"
   | "disconnected";
 
 export interface AutomationRefusal {
@@ -80,7 +110,8 @@ export type AutomationReceipt =
       /** Absent when the ledger does not hold the request (reason "not_in_ledger"). */
       readonly ref?: AgentTabRef;
       readonly at?: number;
-      readonly reason: "lost_channel" | "not_in_ledger";
+      /** epoch_changed: the id belongs to an earlier desktop process; it may have been sent there, never here. */
+      readonly reason: "lost_channel" | "not_in_ledger" | "epoch_changed";
     };
 
 export type SurfaceResetReason = "opened" | "navigated" | "guest_replaced" | "taken_over" | "returned" | "closed";
@@ -94,7 +125,7 @@ export type AutomationEvent =
       readonly ref: AgentTabRef;
       readonly surfaceGeneration: number;
       readonly controller: AutomationController;
-      readonly navStatus: DesktopPreviewNavStatus;
+      readonly nav: AutomationNavState;
       readonly reset?: SurfaceResetReason;
     }
   | {
@@ -133,13 +164,19 @@ export interface CaptureResult {
 export interface AutomationPort {
   readonly version: typeof AUTOMATION_PORT_VERSION;
   /**
-   * Idempotent per requestId and bound to its thread and URL: a repeat answers the same tab while it lives, a repeat
-   * while the first is still opening answers unknown (no second tab), and the same id with another thread or URL is
-   * refused request_id_reused.
+   * The thread this port serves, bound by the authenticated host channel when the port is opened (review P1-3 on
+   * bf6678a). Every call refuses not_owner unless ref.threadId equals it, and subscribe delivers only its tabs' events.
+   */
+  readonly threadId: string;
+  /** This desktop process's epoch (128-bit random hex). Request ids are "<epoch>.<client>:<seq>". */
+  readonly epoch: string;
+  /**
+   * Opens an agent tab for this port's thread. Idempotent per requestId and bound to its URL: a repeat answers the
+   * same tab while it lives, a repeat while the first is still opening answers unknown (no second tab), and the same
+   * id with another URL is refused request_id_reused.
    */
   openAgentTab(input: {
     readonly requestId: string;
-    readonly threadId: string;
     readonly url: string;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
   closeAgentTab(requestId: string, ref: AgentTabRef): Promise<AutomationReceipt>;
@@ -242,6 +279,94 @@ export const CDP_EVENT_SCHEMAS: Readonly<Record<string, { readonly [key: string]
   "Page.javascriptDialogClosed": { result: "boolean" },
 };
 
+/** Parameter shapes (inbound, from the agent). Strings are allowed here: they go to the page, not to the agent. */
+export type CdpParamSchema = "number" | "boolean" | "string" | ReadonlySet<string> | readonly [CdpParamSchema] | { readonly [key: string]: CdpParamSchema };
+
+const MODIFIERS = "number";
+const MOUSE_BUTTON = new Set(["none", "left", "middle", "right", "back", "forward"]);
+const NODE_TARGET = { backendNodeId: "number" } as const;
+
+/**
+ * Closed parameter schemas per lease method (review P1-2 on bf6678a): unknown keys are refused. Page.reload takes
+ * no scriptToEvaluateOnLoad, Input.dispatchDragEvent no data.files, node methods take backendNodeId only (no objectId,
+ * which needs Runtime).
+ */
+export const CDP_PARAM_SCHEMAS: Readonly<Record<string, { readonly [key: string]: CdpParamSchema }>> = {
+  "DOM.getBoxModel": NODE_TARGET,
+  "DOM.getContentQuads": NODE_TARGET,
+  "DOM.scrollIntoViewIfNeeded": { ...NODE_TARGET, rect: { x: "number", y: "number", width: "number", height: "number" } },
+  "Page.getLayoutMetrics": {},
+  "Page.reload": { ignoreCache: "boolean" },
+  "Page.handleJavaScriptDialog": { accept: "boolean", promptText: "string" },
+  "Input.insertText": { text: "string" },
+  "Input.dispatchKeyEvent": {
+    type: new Set(["keyDown", "keyUp", "rawKeyDown", "char"]),
+    modifiers: MODIFIERS,
+    timestamp: "number",
+    text: "string",
+    unmodifiedText: "string",
+    keyIdentifier: "string",
+    code: "string",
+    key: "string",
+    windowsVirtualKeyCode: "number",
+    nativeVirtualKeyCode: "number",
+    autoRepeat: "boolean",
+    isKeypad: "boolean",
+    isSystemKey: "boolean",
+    location: "number",
+    commands: ["string"],
+  },
+  "Input.dispatchMouseEvent": {
+    type: new Set(["mousePressed", "mouseReleased", "mouseMoved", "mouseWheel"]),
+    x: "number",
+    y: "number",
+    modifiers: MODIFIERS,
+    timestamp: "number",
+    button: MOUSE_BUTTON,
+    buttons: "number",
+    clickCount: "number",
+    force: "number",
+    tangentialPressure: "number",
+    tiltX: "number",
+    tiltY: "number",
+    twist: "number",
+    deltaX: "number",
+    deltaY: "number",
+    pointerType: new Set(["mouse", "pen"]),
+  },
+  "Input.dispatchTouchEvent": {
+    type: new Set(["touchStart", "touchEnd", "touchMove", "touchCancel"]),
+    touchPoints: [{ x: "number", y: "number", radiusX: "number", radiusY: "number", rotationAngle: "number", force: "number", id: "number" }],
+    modifiers: MODIFIERS,
+    timestamp: "number",
+  },
+  "Input.dispatchDragEvent": {
+    type: new Set(["dragEnter", "dragOver", "drop", "dragCancel"]),
+    x: "number",
+    y: "number",
+    data: { items: [{ mimeType: "string", data: "string", title: "string" }], dragOperationsMask: "number" },
+    modifiers: MODIFIERS,
+  },
+};
+
+function paramsMatch(value: unknown, schema: CdpParamSchema): boolean {
+  if (schema === "number") return typeof value === "number" && Number.isFinite(value);
+  if (schema === "boolean") return typeof value === "boolean";
+  if (schema === "string") return typeof value === "string";
+  if (schema instanceof Set) return typeof value === "string" && schema.has(value);
+  if (Array.isArray(schema)) return Array.isArray(value) && value.every((item) => paramsMatch(item, schema[0] as CdpParamSchema));
+  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  const shape = schema as { readonly [key: string]: CdpParamSchema };
+  return Object.keys(value).every((key) => own(shape, key) && paramsMatch((value as Record<string, unknown>)[key], shape[key] as CdpParamSchema));
+}
+
+/** null when params fit the method's closed schema; else params_not_allowed (nothing sent). */
+export function checkCdpParams(method: string, params: Record<string, unknown> | undefined): AutomationRefusal | null {
+  if (!own(CDP_PARAM_SCHEMAS, method)) return refusal("method_not_allowed", `${method} is not available on an automation lease.`);
+  if (params === undefined || paramsMatch(params, CDP_PARAM_SCHEMAS[method] as { readonly [key: string]: CdpParamSchema })) return null;
+  return refusal("params_not_allowed", `${method} was called with parameters outside its automation schema.`);
+}
+
 export const CDP_ALLOWED_METHODS: ReadonlySet<string> = new Set(Object.keys(CDP_RESULT_SCHEMAS));
 export const CDP_ALLOWED_EVENTS: ReadonlySet<string> = new Set(Object.keys(CDP_EVENT_SCHEMAS));
 
@@ -299,6 +424,8 @@ export const refusal = (reason: AutomationRefusalReason, message: string): Autom
 
 /** The per-call checks every lease call and event repeats (amendment 1). */
 export function checkLeaseCall(input: {
+  /** The thread the port is bound to (authenticated channel). */
+  readonly boundThreadId: string;
   readonly ref: AgentTabRef;
   readonly current: { readonly threadId: string; readonly generation: number; readonly controller: AutomationController; readonly devtoolsOpen: boolean } | null;
   readonly leaseLive: boolean;
@@ -306,6 +433,7 @@ export function checkLeaseCall(input: {
   readonly requestId?: string;
 }): AutomationRefusal | null {
   const { ref, current } = input;
+  if (ref.threadId !== input.boundThreadId) return refusal("not_owner", `Tab ${ref.tabId} is not this thread's.`);
   if (current === null) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
   if (current.threadId !== ref.threadId) return refusal("not_owner", `Tab ${ref.tabId} belongs to another thread.`);
   if (current.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${current.generation}, not ${ref.generation}.`);
@@ -350,8 +478,18 @@ export function createBoundedQueue(maxQueued: number, deliver: (event: Automatio
   };
 }
 
-/** A request id: "<client>:<seq>", seq a non-negative integer that grows per client (P3-S: hostGeneration + counter). */
-export const REQUEST_ID_PATTERN = /^([^:\s]{1,128}):(\d{1,15})$/;
+/**
+ * A request id: "<epoch>.<client>:<seq>". epoch is the desktop process's AutomationPort.epoch (32 hex), client is the
+ * caller's namespace (P3-S: host-<hostGeneration>), seq a non-negative integer that grows per client.
+ */
+export const REQUEST_ID_PATTERN = /^([0-9a-f]{32})\.([^:\s]{1,95}):(\d{1,15})$/;
+
+/** A fresh epoch for a desktop process. */
+export const newAutomationEpoch = (): string => {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+};
 
 /** What reserve() decided: only "new" may dispatch; everything else sends nothing. */
 export type Reservation =
@@ -366,23 +504,26 @@ export type Reservation =
  * (unknown or its receipt) without dispatching, and an id at or below the client's eviction high-water mark replays
  * unknown/not_in_ledger, so an evicted request can never dispatch twice. settle() is monotonic: the first receipt of
  * a reservation is final. In-flight reservations are never evicted. openAgentTab ids are kept for the life of their
- * tab and replay the same tab.
+ * tab and replay the same tab. The ledger lives in desktop memory with its process epoch: after a restart every old id
+ * answers unknown/epoch_changed.
  */
-export function createReceiptLedger(limit = 1024) {
+export function createReceiptLedger(epoch: string, limit = 1024) {
   const receipts = new Map<string, { readonly fingerprint: string; readonly receipt: AutomationReceipt }>();
   const inFlight = new Map<string, string>();
   const evictedHighWater = new Map<string, number>();
   const opens = new Map<string, { readonly fingerprint: string; readonly ref?: AgentTabRef }>();
   const parse = (requestId: string) => {
     const match = REQUEST_ID_PATTERN.exec(requestId);
-    return match ? { client: match[1] as string, seq: Number(match[2]) } : null;
+    return match ? { epoch: match[1] as string, client: `${match[1]}.${match[2]}`, seq: Number(match[3]) } : null;
   };
   const unknown = (requestId: string): AutomationReceipt => ({ kind: "unknown", requestId, reason: "not_in_ledger" });
   return {
     reserve(requestId: string, fingerprint: string): Reservation {
       const id = parse(requestId);
       if (id === null)
-        return { kind: "refused", receipt: refusal("request_id_required", "A request id must be <client>:<seq>.") };
+        return { kind: "refused", receipt: refusal("request_id_required", "A request id must be <epoch>.<client>:<seq>.") };
+      // An id from an earlier desktop process (review P1-4 on bf6678a): it may have been sent there; never send it here.
+      if (id.epoch !== epoch) return { kind: "replay", receipt: { kind: "unknown", requestId, reason: "epoch_changed" } };
       const answered = receipts.get(requestId);
       if (answered !== undefined)
         return answered.fingerprint === fingerprint
