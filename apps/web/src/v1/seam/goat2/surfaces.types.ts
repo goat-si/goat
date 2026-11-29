@@ -43,6 +43,10 @@ export declare const NewThreadHero: ComponentType;
 export declare const NewThreadToolbar: ComponentType;
 /** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
+/** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
+export declare const NewThreadDetailsToggle: ComponentType;
+/** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
+export declare function resetNewThreadWorkspace(): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */

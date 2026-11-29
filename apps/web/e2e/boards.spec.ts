@@ -1273,6 +1273,18 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await expect(toolbar).toContainText("Select ref");
   await expect(card).toContainText("Add project script");
   await expect(card).toContainText("Select ref");
+  // The header's thread panel control (v1 PanelLayoutControls) hides and shows the inline card.
+  const detailsToggle = page.getByRole("button", { name: "Toggle thread details panel" });
+  await detailsToggle.click();
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(0);
+  await detailsToggle.click();
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(1);
+  // The default (Local, no ref) leaves the workspace to the host: no workspaceStrategy.
+  await page.getByLabel("Message", { exact: true }).fill("on the checkout");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  expect((await received(page, "start_thread"))[0]!.workspaceStrategy).toBeUndefined();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   // Select ref: the host lists no refs yet (lane C list_refs); v1's picker shows its empty state (BranchPicker.tsx:194).
   await toolbar.getByText("Select ref").click();
   await expect(page.getByRole("status").filter({ hasText: "No refs found." })).toBeVisible();
@@ -1283,8 +1295,9 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await expect(toolbar).toContainText("New worktree");
   await page.getByLabel("Message", { exact: true }).fill("in a worktree");
   await page.getByLabel("Message", { exact: true }).press("Enter");
-  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
-  expect((await received(page, "start_thread"))[0]).toMatchObject({ cwd: "/Users/you/api-server", workspaceStrategy: { type: "worktree", baseRef: "HEAD" } });
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
+  // v1: New worktree starts from the remote by default (newWorktreesStartFromOrigin, useComposerSelection.ts:251-263).
+  expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/api-server", workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
   await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toBeVisible();
   // Add project script: v1's editor; saving answers with the projects module's reason.
   await card.getByRole("button", { name: "Add project script" }).click();
@@ -1293,6 +1306,12 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await dialog.getByPlaceholder("bun test", { exact: true }).fill("pnpm test");
   await dialog.getByRole("button", { name: "Save action" }).click();
   await expect(page.getByText("Project scripts are not available yet: the projects module is not on this host yet").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  // A narrow window: the canvas cannot fit the card beside the chat, so the header control opens it as a popover.
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(0);
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  await expect(page.getByRole("dialog").filter({ hasText: "Add project script" })).toBeVisible();
   await page.keyboard.press("Escape");
   // No project: v1 offers no workspace modes, refs or scripts for the scratch folder.
   await page.locator("[data-new-thread-hero]").getByRole("button", { name: "or start without a project" }).click();

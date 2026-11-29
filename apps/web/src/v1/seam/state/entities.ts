@@ -45,8 +45,8 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return [];
 }
 
-/** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2 serves no v1 server
- * config, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
+/** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2's one config (below) reports
+ * no capabilities, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
   {

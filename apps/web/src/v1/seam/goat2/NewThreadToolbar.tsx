@@ -10,7 +10,7 @@ import { BranchToolbar } from "../../components/BranchToolbar";
 import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
 import type { DraftId } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat/contracts";
 
 export function NewThreadToolbar() {
@@ -30,7 +30,7 @@ export function NewThreadToolbar() {
         showGitControls={project.id !== GOAT2_SCRATCH_PROJECT_ID}
         draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
         envMode={draft.workspace.envMode}
-        onEnvModeChange={(envMode) => setNewThreadWorkspace({ envMode })}
+        onEnvModeChange={chooseNewThreadEnvMode}
         startFromOrigin={draft.workspace.startFromOrigin}
         onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
         envLocked={false}

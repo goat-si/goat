@@ -11,6 +11,7 @@ import { useSyncExternalStore } from "react";
 import type { Project as WireProject, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { environmentProjectsOf } from "./sidebar/sidebarProjects";
+import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** The no-project folder: the host's default working folder (start_thread without cwd). */
@@ -61,13 +62,36 @@ export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
   return listedProjects();
 }
 export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
-  if (projects !== state.hostProjects || unavailable !== state.projectsUnavailable) set({ ...state, hostProjects: projects, projectsUnavailable: unavailable });
+  if (projects === state.hostProjects && unavailable === state.projectsUnavailable) return;
+  const before = newThreadProject(state).id;
+  set({ ...state, hostProjects: projects, projectsUnavailable: unavailable });
+  // A newer project can become the default target (listedProjects reads the state just set): its workspace starts
+  // fresh, as on any project change.
+  if (newThreadProject(state).id !== before && state.workspace !== LOCAL_WORKSPACE) set({ ...state, workspace: LOCAL_WORKSPACE });
 }
 
 /** Targets the new thread at a project (v1 useNewThreadHandler / setLogicalProjectDraftThreadId). */
 export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey: string | null = null) {
-  // v1 resets the workspace when the draft moves project unless the person chose it (draftWorkspaceEdited).
-  set({ ...state, projectId: projectRef.projectId, logicalProjectKey, workspace: projectRef.projectId === state.projectId ? state.workspace : LOCAL_WORKSPACE });
+  // v1 opens the target project's own draft (DraftHeroHeadline.tsx:189-201), whose workspace starts from the project's
+  // defaults: GOAT 2's one draft starts its workspace fresh whenever the effective project changes.
+  const before = newThreadProject(state).id;
+  const next = { ...state, projectId: projectRef.projectId, logicalProjectKey };
+  set(newThreadProject(next).id === before ? next : { ...next, workspace: LOCAL_WORKSPACE });
+}
+/** v1's env mode change for a draft (useComposerSelection.ts:251-263): New worktree takes startFromOrigin from the
+ * newWorktreesStartFromOrigin setting (v1 default on, settings.ts:1307; GOAT 2 serves no such setting yet) and drops a
+ * worktree path. */
+export const NEW_WORKTREES_START_FROM_ORIGIN = true;
+export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
+  setNewThreadWorkspace({
+    envMode,
+    startFromOrigin: resolveNewDraftStartFromOrigin({ envMode, newWorktreesStartFromOrigin: NEW_WORKTREES_START_FROM_ORIGIN }),
+    ...(envMode === "worktree" ? { worktreePath: null } : {}),
+  });
+}
+/** v1 drops the draft after a send: the next new thread starts on the project checkout again. */
+export function resetNewThreadWorkspace() {
+  if (state.workspace !== LOCAL_WORKSPACE) set({ ...state, workspace: LOCAL_WORKSPACE });
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
 export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
@@ -109,7 +133,12 @@ export function newThreadDefaultModel(s: NewThreadDraftState = state): ModelSele
  * strategy (the no-project folder is not a repository). */
 export function newThreadWorkspaceStrategy(s: NewThreadDraftState = state): WorkspaceStrategy | undefined {
   if (newThreadProject(s).id === GOAT2_SCRATCH_PROJECT_ID) return undefined;
-  const { envMode, branch, startFromOrigin } = s.workspace;
-  if (envMode === "worktree") return { type: "worktree", baseRef: branch ?? "HEAD", ...(startFromOrigin ? { startFromOrigin: true } : {}) };
+  const { envMode, branch, worktreePath, startFromOrigin } = s.workspace;
+  // A branch already checked out in a worktree keeps that worktree (v1 resolveDraftEnvModeAfterBranchChange).
+  if (worktreePath !== null) return { type: "existing_worktree", worktreePath, ...(branch !== null ? { branch } : {}) };
+  // GOAT 2 difference: v1 seeds the base from the checkout's current branch (git status) and refuses a send without one
+  // (composerTurnPlan.ts:40-43); GOAT 2 has no git status yet, so the base is HEAD (v1's server default too,
+  // ChannelDispatcher.ts:366) until a ref is chosen.
+  if (envMode === "worktree") return { type: "worktree", baseRef: branch ?? "HEAD", startFromOrigin };
   return branch === null ? undefined : { type: "root", branch };
 }

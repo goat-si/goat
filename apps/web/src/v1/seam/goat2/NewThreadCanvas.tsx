@@ -3,22 +3,24 @@
 // the workspace row (BranchToolbar panel layout), Open in, the project's scripts with Add project script, and Select ref.
 // Props are v1's for a draft; GOAT 2 has one machine, no editors list from the host and no project scripts command yet
 // (lane P5-P), so running, adding, editing or deleting a script answers with that reason in v1's own result shape.
-// GOAT 2 difference: only the new thread is wrapped in the canvas (a started thread's timeline keeps its current layout
-// until the details card lands for started threads).
+// The header's thread panel control (NewThreadDetailsToggle.tsx) shows, hides or (narrow canvas) opens it as a popover.
+// GOAT 2 differences: only the new thread is wrapped in the canvas (a started thread's timeline keeps its current layout
+// until the details card lands for started threads); the composer stays centred in the pane (v1 wraps it in
+// .chat-composer-lane, which moves it beside an inline card).
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { ProjectId, type ThreadId } from "@goat/contracts";
-import { useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, setNewThreadDetailsPresentation } from "./newThreadDetails";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { ThreadDetailsPanel } from "../../components/chat/ThreadDetailsPanel";
 import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
-import { PopoverCreateHandle } from "../../components/ui/popover";
 import type { ProjectScriptActionResult } from "../../components/projectScriptEditor";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 
 /** Why scripts cannot run or change yet (the host has no project scripts command). */
 export const GOAT2_SCRIPTS_UNAVAILABLE = "Project scripts are not available yet: the projects module is not on this host yet";
@@ -30,8 +32,6 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
   const isProject = project.id !== GOAT2_SCRATCH_PROJECT_ID;
-  const anchor = useRef<Element | null>(null);
-  const handle = useRef(PopoverCreateHandle()).current;
   const environments: ReadonlyArray<EnvironmentOption> = [
     { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },
   ];
@@ -40,9 +40,9 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
       <ChatCanvas composerOverlayElement={null}>
         {children}
         <ThreadDetailsPanel
-          anchor={anchor}
-          handle={handle}
-          onPresentationChange={() => {}}
+          anchor={newThreadDetailsAnchor}
+          handle={NEW_THREAD_DETAILS_HANDLE}
+          onPresentationChange={setNewThreadDetailsPresentation}
           environmentId={GOAT2_ENVIRONMENT_ID}
           threadId={GOAT2_NEW_THREAD_DRAFT_ID as ThreadId}
           projectId={project.id}
@@ -62,7 +62,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           envLocked={false}
           availableEnvironments={environments}
           environmentsWithoutProject={NO_MACHINES}
-          onEnvModeChange={(envMode) => setNewThreadWorkspace({ envMode })}
+          onEnvModeChange={chooseNewThreadEnvMode}
           envMode={draft.workspace.envMode}
           startFromOrigin={draft.workspace.startFromOrigin}
           onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
