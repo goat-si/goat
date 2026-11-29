@@ -107,3 +107,5 @@ Dev Claude turn left).
 | R-H resilience + placement | `goat2_fleet_place` · `~/Developer/goat2_fleet_place` | macbookpro2 | R-I | not launched |
 | P3-M mobile browser (not a standalone gate) | `goat2_mobile_browser` · `~/Developer/goat2_mobile_browser` | mac-studio | P3-B + P3-U | not launched |
 | P3-D2 / R-G / P5-D parity = lane D | `goat2_parity` | juns-macbook-pro | throughout | lane D thread |
+
+| SQ send-when-idle (Part 1 fix) | `goat2_send_idle` (GOAT-managed worktree) | macbookpro2 | now | `mcp:c1beadb3-bcdc-4b04-9c51-32332ee44358` |
