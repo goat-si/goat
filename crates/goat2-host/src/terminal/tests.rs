@@ -619,3 +619,88 @@ async fn a_live_terminal_whose_stream_the_core_closed_is_attached_again() {
         .count();
     assert_eq!(attaches, 2);
 }
+
+#[tokio::test]
+async fn open_once_is_idempotent_and_keeps_a_terminal_whose_attach_must_wait() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let first = terminals
+        .open_once("k1", "thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let again = terminals
+        .open_once("k1", "thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(first, again);
+    assert_eq!(
+        terminals
+            .open_once("k1", "thr_1", "/other", vec![], 80, 24)
+            .await,
+        Err(TerminalError::IdempotencyConflict)
+    );
+    assert_eq!(
+        core.log().iter().filter(|l| l.starts_with("run")).count(),
+        1
+    );
+
+    // The core created the terminal but cannot attach yet: open still answers with it.
+    core.refuse_attach(true);
+    let waiting = terminals
+        .open_once("k2", "thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    assert!(waiting.live);
+    core.refuse_attach(false);
+    let mut sub = terminals
+        .subscribe(&waiting.address, None, 1024, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "PAINT").await;
+}
+
+#[tokio::test]
+async fn a_restarting_kept_terminal_keeps_its_last_output_until_the_core_says_restarted() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let a = info.address.clone();
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "PAINT").await;
+    core.refuse_attach(true);
+    core.close_streams(&a, json!({"reason": "signaled", "signal": 9}));
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "signaled");
+    // Still live in the core, but no new shell yet: the ended attach and its output stand.
+    let during = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(during.exited.unwrap()["reason"], "signaled");
+    assert!(
+        String::from_utf8(during.read.read.data)
+            .unwrap()
+            .contains("PAINT")
+    );
+    let mut waiting = during.events;
+    core.refuse_attach(false);
+    core.event("restarted", &a);
+    assert_eq!(next_event(&mut waiting).await, TerminalEvent::Restarted);
+    let after = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert!(after.exited.is_none());
+    assert!(
+        core.log()
+            .iter()
+            .all(|l| !l.contains("no resize notifications")),
+        "{:?}",
+        core.log()
+    );
+}

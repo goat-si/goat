@@ -81,6 +81,8 @@ pub enum TerminalError {
     Ended(String),
     #[error("{0:?} is not a terminal address (t7)")]
     BadAddress(String),
+    #[error("clientRequestId was already used with different arguments")]
+    IdempotencyConflict,
     #[error(transparent)]
     Core(#[from] HcError),
 }
@@ -115,6 +117,8 @@ pub enum TerminalEvent {
     Exited {
         reason: Value,
     },
+    /// After `Exited` with `signaled`: the core started the kept terminal's new shell; subscribe again.
+    Restarted,
 }
 
 /// Where a reader is: positions count bytes of one attach's buffer, so they mean nothing in another.
@@ -329,7 +333,12 @@ pub struct TerminalService {
     registry: Arc<Mutex<Registry>>,
     attaching: Arc<tokio::sync::Mutex<()>>,
     next_epoch: Arc<AtomicU64>,
+    /// Recent `open_once` results by clientRequestId, with their arguments (oldest first).
+    opens: tokio::sync::Mutex<VecDeque<OpenRecord>>,
 }
+
+/// One `open_once` result: clientRequestId, its arguments, the answer.
+type OpenRecord = (String, String, Result<TerminalInfo, TerminalError>);
 
 impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
@@ -337,8 +346,7 @@ impl TerminalService {
         // Epochs differ across host starts, so a cursor from before a restart reads as a reset.
         let base = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.as_micros() as u64)
-            << 8;
+            .map_or(1, |d| d.as_micros() as u64);
         Self {
             config,
             owner: Owner { data_label },
@@ -346,6 +354,7 @@ impl TerminalService {
             registry: Arc::default(),
             attaching: Arc::default(),
             next_epoch: Arc::new(AtomicU64::new(base)),
+            opens: tokio::sync::Mutex::default(),
         }
     }
 
@@ -432,8 +441,41 @@ impl TerminalService {
         let info = self.owner.info(&record).ok_or_else(|| {
             TerminalError::Core(HcError::Protocol("terminal.run lost GOAT's labels".into()))
         })?;
-        self.attach(&info.address, cols, rows).await?;
-        Ok(info)
+        // The terminal exists now. An attach that fails for a passing reason (the core still
+        // spawning it) leaves it to the first subscribe; only a terminal that is no longer ours fails.
+        match self.attach(&info.address, cols, rows).await {
+            Err(e @ TerminalError::NotOwned(_)) => Err(e),
+            Ok(_) | Err(_) => Ok(info),
+        }
+    }
+
+    /// [`Self::open`] once per `client_request_id`: a repeat with the same arguments gets the first
+    /// result, with other arguments [`TerminalError::IdempotencyConflict`].
+    pub async fn open_once(
+        &self,
+        client_request_id: &str,
+        thread_id: &str,
+        cwd: &str,
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalInfo, TerminalError> {
+        let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows])).expect("json");
+        let mut opens = self.opens.lock().await;
+        if let Some((_, first_args, result)) = opens.iter().find(|(k, _, _)| k == client_request_id)
+        {
+            return if *first_args == args {
+                result.clone()
+            } else {
+                Err(TerminalError::IdempotencyConflict)
+            };
+        }
+        let result = self.open(thread_id, cwd, argv, cols, rows).await;
+        if opens.len() >= 256 {
+            opens.pop_front();
+        }
+        opens.push_back((client_request_id.to_string(), args, result.clone()));
+        result
     }
 
     /// This host's terminals for a thread, live and finished.
@@ -462,7 +504,7 @@ impl TerminalService {
             .expect("registry")
             .attached
             .get(address)
-            .filter(|a| a.ready.load(Ordering::Acquire) || a.exited().is_some())
+            .filter(|a| a.ready.load(Ordering::Acquire))
             .cloned()
     }
 
@@ -642,13 +684,27 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
     {
         return Ok(found.clone());
     }
-    let reply = t
+    // resize_notifications: the core tells this viewer the grid others set, so `resize` knows the real size.
+    let reply = match t
         .client
         .call(
             "terminal.attach",
-            json!({"terminal": t.address, "cols": t.cols, "rows": t.rows, "history": ATTACH_HISTORY_LINES}),
+            json!({"terminal": t.address, "cols": t.cols, "rows": t.rows, "history": ATTACH_HISTORY_LINES,
+                "resize_notifications": true}),
         )
-        .await?;
+        .await
+    {
+        Ok(reply) => reply,
+        // A kept terminal between its lost program and the new shell ("retry after the restarted
+        // event"): the ended attach and its last output stand until the core says `restarted`.
+        Err(HcError::Rpc { kind, .. })
+            if kind == "unavailable"
+                && let Some(ended) = t.registry.lock().expect("registry").attached.get(&t.address).cloned() =>
+        {
+            return Ok(ended);
+        }
+        Err(e) => return Err(e.into()),
+    };
     let channel = reply
         .get("channel")
         .and_then(Value::as_u64)
@@ -816,6 +872,21 @@ async fn watch_labels(
                             .is_none()
                     {
                         registry.lock().expect("registry").revoke(address);
+                    }
+                }
+                Some("event") if params["type"] == "restarted" => {
+                    let ended = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .expect("registry")
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    if let Some(ended) = ended
+                        && ended.exited().is_some()
+                    {
+                        let _ = ended.events.send(TerminalEvent::Restarted);
                     }
                 }
                 Some("missed") => {

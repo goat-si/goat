@@ -21,6 +21,8 @@ struct FakeState {
     streams: Vec<(String, mpsc::UnboundedSender<Vec<u8>>, u32)>,
     /// event subscriptions: (connection writer, channel)
     event_streams: Vec<(mpsc::UnboundedSender<Vec<u8>>, u32)>,
+    /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
+    refuse_attach: bool,
     log: Vec<String>,
 }
 
@@ -95,6 +97,22 @@ impl FakeCore {
             // Split the line in two frames: the client must reassemble lines.
             let _ = out.send(frame::encode(*channel, frame::DATA, &line[..10]));
             let _ = out.send(frame::encode(*channel, frame::DATA, &line[10..]));
+        }
+    }
+
+    pub fn refuse_attach(&self, refuse: bool) {
+        self.state.lock().unwrap().refuse_attach = refuse;
+    }
+
+    /// A terminal event for subscribers (`restarted`, ...).
+    pub fn event(&self, kind: &str, address: &str) {
+        let st = self.state.lock().unwrap();
+        let event = json!({"jsonrpc": "2.0", "method": "event",
+            "params": {"seq": 3, "type": kind, "terminal": address, "data": {}}});
+        let mut line = serde_json::to_vec(&event).unwrap();
+        line.push(b'\n');
+        for (out, channel) in &st.event_streams {
+            let _ = out.send(frame::encode(*channel, frame::DATA, &line));
         }
     }
 
@@ -206,13 +224,27 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                 "terminal.get" => {
                                     json!({"jsonrpc": "2.0", "id": id, "result": st.terminals[i]})
                                 }
+                                "terminal.attach" if st.refuse_attach => {
+                                    st.log.push(format!("attach refused {a}"));
+                                    error(
+                                        &id,
+                                        "unavailable",
+                                        format!("{a} is lost, waiting for its new shell"),
+                                    )
+                                }
                                 "terminal.attach" => {
                                     let channel = next_channel;
                                     next_channel += 1;
                                     channels.insert(channel, a.clone());
                                     st.log.push(format!(
-                                        "attach {a} {}x{}",
-                                        params["cols"], params["rows"]
+                                        "attach {a} {}x{}{}",
+                                        params["cols"],
+                                        params["rows"],
+                                        if params["resize_notifications"] == true {
+                                            ""
+                                        } else {
+                                            " (no resize notifications)"
+                                        }
                                     ));
                                     st.streams.push((a.clone(), out.clone(), channel));
                                     after = Some(frame::encode(

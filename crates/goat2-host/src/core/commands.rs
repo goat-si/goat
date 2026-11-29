@@ -1139,6 +1139,10 @@ impl WsHost for Host {
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }
+
+    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+        Some(self.inner.terminals.clone())
+    }
 }
 
 #[cfg(test)]

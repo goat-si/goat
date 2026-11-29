@@ -11,9 +11,10 @@ pub mod frame;
 pub mod history;
 pub mod paths;
 pub mod service;
+pub(crate) mod ws;
 
 #[cfg(all(test, unix))]
-mod fake_core;
+pub(crate) mod fake_core;
 #[cfg(all(test, unix))]
 mod tests;
 

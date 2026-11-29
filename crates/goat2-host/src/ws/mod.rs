@@ -139,6 +139,7 @@ async fn connection(socket: WebSocket, app: App) {
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
     let mut last_seen = Instant::now();
+    let mut terminal_conn = crate::terminal::ws::Conn::default();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
@@ -152,6 +153,9 @@ async fn connection(socket: WebSocket, app: App) {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => { error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None)); continue; } };
+                        // Terminal frames (lane P3-T) are served by the terminal module, outside the command lock.
+                        let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>| { if let Some((old,_)) = subs.insert(sub_id,(handle,None)) { old.abort(); } };
+                            match crate::terminal::ws::handle(frame, &app.host, &tx, &mut terminal_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
@@ -612,6 +616,7 @@ mod tests {
         lines: broadcast::Sender<ThreadLive>,
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
+        terminals: Option<Arc<crate::terminal::TerminalService>>,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -656,6 +661,9 @@ mod tests {
         fn stalled_ms_since(&self, _: Instant) -> u64 {
             self.stalled_ms.load(std::sync::atomic::Ordering::SeqCst)
         }
+        fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+            self.terminals.clone()
+        }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -686,6 +694,11 @@ mod tests {
         }
     }
     async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
+        setup_with(None).await
+    }
+    async fn setup_with(
+        terminals: Option<Arc<crate::terminal::TerminalService>>,
+    ) -> (tempfile::TempDir, Arc<Fake>, String) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
         store.create(&ThreadId::from("t"), created()).unwrap();
@@ -697,6 +710,7 @@ mod tests {
             lines,
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
+            terminals,
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1066,5 +1080,107 @@ mod tests {
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
         assert_eq!(read(&mut ws).await["type"], "card_changed");
+    }
+
+    /// The next frame matching `want` (pings and other frames in between are skipped).
+    async fn read_until(ws: &mut Socket, want: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let frame = read(ws).await;
+            if want(&frame) {
+                return frame;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_frames_open_stream_type_list_and_close_and_refuse_foreign_terminals() {
+        use crate::terminal::fake_core::{FakeCore, record};
+        let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig {
+                data_dir: "/Users/test/.goat2-dev".into(),
+                socket: core.socket.clone(),
+                hc_program: None,
+                history_lines: 5_000,
+                history_bytes: 1 << 20,
+            },
+        ));
+        let (_dir, _host, url) = setup_with(Some(terminals)).await;
+        let mut ws = connect(&url).await;
+        let result =
+            |req: &'static str| move |f: &Value| f["type"] == "command_result" && f["reqId"] == req;
+
+        write(&mut ws, json!({"type":"terminal_open","reqId":"o1","clientRequestId":"k1","threadId":"t","cols":80,"rows":24})).await;
+        let opened = read_until(&mut ws, result("o1")).await;
+        assert_eq!(opened["ok"], true, "{opened}");
+        let terminal = opened["value"]["terminal"].clone();
+        assert_eq!(
+            terminal["cwd"], "/tmp",
+            "the thread's folder is the default"
+        );
+        assert_eq!(terminal["threadId"], "t");
+        let id = terminal["terminalId"].as_str().unwrap().to_string();
+
+        write(
+            &mut ws,
+            json!({"type":"subscribe_terminal","subId":"s1","terminalId":id,"cols":80,"rows":24}),
+        )
+        .await;
+        let mut shown = String::new();
+        while !shown.contains("PAINT") {
+            let out = read_until(&mut ws, |f| f["type"] == "terminal_output").await;
+            assert!(out["cursor"]["epoch"].is_u64());
+            shown.push_str(out["data"].as_str().unwrap());
+        }
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+        )
+        .await;
+        let echo = read_until(&mut ws, |f| f["type"] == "terminal_output").await;
+        assert_eq!(echo["data"], "echo:ls\r");
+
+        write(
+            &mut ws,
+            json!({"type":"terminal_list","reqId":"l1","clientRequestId":"k2","threadId":"t"}),
+        )
+        .await;
+        let listed = read_until(&mut ws, result("l1")).await;
+        assert_eq!(
+            listed["value"]["terminals"].as_array().unwrap().len(),
+            1,
+            "{listed}"
+        );
+
+        // A person's own terminal: refused, and input to it is an error frame.
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c0","clientRequestId":"k3","terminalId":"t1"}),
+        )
+        .await;
+        let refused = read_until(&mut ws, result("c0")).await;
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["error"]["reason"], "not_allowed");
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":"t1","data":"rm -rf /\r"}),
+        )
+        .await;
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(err["code"], "terminal_error");
+
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(exited["reason"], "killed");
+        assert_eq!(exited["subId"], "s1");
+        assert!(
+            core.log().iter().all(|l| l.split(' ').nth(1) != Some("t1")),
+            "{:?}",
+            core.log()
+        );
     }
 }
