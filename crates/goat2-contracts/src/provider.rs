@@ -520,9 +520,9 @@ pub struct ServerProviderEntry {
         with = "running_programs",
         skip_serializing_if = "Option::is_none"
     )]
-    #[ts(optional, as = "Option<Vec<ServerProviderRunningProgram>>")]
-    #[schemars(with = "Vec<ServerProviderRunningProgram>", length(max = 64))]
-    pub running_programs: Option<Vec<ServerProviderRunningProgram>>,
+    #[ts(optional, as = "Option<Vec<ProviderRunningProgram>>")]
+    #[schemars(with = "Vec<ProviderRunningProgram>", length(max = 64))]
+    pub running_programs: Option<Vec<ProviderRunningProgram>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auth_flow: Option<ProviderAuthState>,
@@ -596,7 +596,7 @@ crate::open_enum! {
 pub struct ServerProviderCompatibilityAdvisory {
     #[serde(with = "crate::probe::program_wire::open_string")]
     #[ts(as = "ServerProviderCompatibilityStatus")]
-    #[schemars(with = "ServerProviderCompatibilityStatus", length(min = 1, max = 128))]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
     pub status: ServerProviderCompatibilityStatus,
     #[serde(
         default,
@@ -604,7 +604,7 @@ pub struct ServerProviderCompatibilityAdvisory {
         skip_serializing_if = "Option::is_none"
     )]
     #[ts(optional, as = "Option<ServerProviderCompatibilityStatus>")]
-    #[schemars(with = "ServerProviderCompatibilityStatus", length(min = 1, max = 128))]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
     pub latest_version_status: Option<ServerProviderCompatibilityStatus>,
     #[serde(with = "crate::probe::program_wire::message_nullable")]
     #[ts(as = "Option<String>")]
@@ -635,7 +635,7 @@ pub struct ServerProviderCompatibilityAdvisory {
 pub struct ServerProviderVersionAdvisory {
     #[serde(with = "crate::probe::program_wire::open_string")]
     #[ts(as = "ServerProviderVersionAdvisoryStatus")]
-    #[schemars(with = "ServerProviderVersionAdvisoryStatus", length(min = 1, max = 128))]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
     pub status: ServerProviderVersionAdvisoryStatus,
     #[serde(with = "crate::probe::program_wire::version_nullable")]
     #[ts(as = "Option<String>")]
@@ -687,7 +687,7 @@ pub struct ServerProviderVersionAdvisory {
 pub struct ServerProviderUpdateState {
     #[serde(with = "crate::probe::program_wire::open_string")]
     #[ts(as = "ServerProviderUpdateStatus")]
-    #[schemars(with = "ServerProviderUpdateStatus", length(min = 1, max = 128))]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
     pub status: ServerProviderUpdateStatus,
     #[serde(with = "nullable_timestamp")]
     #[ts(as = "Option<String>")]
@@ -713,7 +713,7 @@ pub struct ServerProviderUpdateState {
 /// One program backing running provider sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ServerProviderRunningProgram {
+pub struct ProviderRunningProgram {
     #[serde(with = "crate::probe::program_wire::path")]
     #[ts(as = "String")]
     #[schemars(with = "String", length(min = 1, max = 4096))]
@@ -751,10 +751,10 @@ mod nullable_timestamp {
     }
 }
 mod running_programs {
-    use super::ServerProviderRunningProgram;
+    use super::ProviderRunningProgram;
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
     pub fn serialize<S: Serializer>(
-        v: &Option<Vec<ServerProviderRunningProgram>>,
+        v: &Option<Vec<ProviderRunningProgram>>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         if v.as_ref().is_some_and(|v| v.len() > 64) {
@@ -764,7 +764,7 @@ mod running_programs {
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
-    ) -> Result<Option<Vec<ServerProviderRunningProgram>>, D::Error> {
+    ) -> Result<Option<Vec<ProviderRunningProgram>>, D::Error> {
         let v = Vec::deserialize(d)?;
         if v.len() > 64 {
             return Err(de::Error::custom("too many running programs"));

@@ -4,9 +4,9 @@ import type { ProviderCapabilities } from "./ProviderCapabilities.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderProbeResult } from "./ProviderProbeResult.ts";
+import type { ProviderRunningProgram } from "./ProviderRunningProgram.ts";
 import type { ProviderSetup } from "./ProviderSetup.ts";
 import type { ServerProviderCompatibilityAdvisory } from "./ServerProviderCompatibilityAdvisory.ts";
-import type { ServerProviderRunningProgram } from "./ServerProviderRunningProgram.ts";
 import type { ServerProviderUpdateState } from "./ServerProviderUpdateState.ts";
 import type { ServerProviderVersionAdvisory } from "./ServerProviderVersionAdvisory.ts";
 
@@ -22,7 +22,7 @@ compatibilityAdvisory?: ServerProviderCompatibilityAdvisory, versionAdvisory?: S
 /**
  * Programs backing live sessions, including older binaries awaiting restart.
  */
-runningPrograms?: Array<ServerProviderRunningProgram>, authFlow?: ProviderAuthState, install?: ProviderInstallState,
+runningPrograms?: Array<ProviderRunningProgram>, authFlow?: ProviderAuthState, install?: ProviderInstallState,
 /**
  * Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.
  */

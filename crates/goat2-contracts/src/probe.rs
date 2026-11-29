@@ -257,6 +257,10 @@ pub struct ProviderProbeResult {
 pub(crate) mod program_wire {
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 
+    pub fn bounded_open_enum_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type": "string", "minLength": 1, "maxLength": 128})
+    }
+
     fn valid(s: &str, max: usize, nonempty: bool) -> bool {
         s.encode_utf16().count() <= max && (!nonempty || !s.is_empty())
     }
@@ -375,7 +379,7 @@ pub(crate) mod program_wire {
     pub mod others {
         use super::*;
         pub fn serialize<S: Serializer>(
-            v: &Vec<super::super::ProviderProgramOther>,
+            v: &Vec<super::super::ProviderOtherInstall>,
             s: S,
         ) -> Result<S::Ok, S::Error> {
             if v.len() > 16 {
@@ -385,7 +389,7 @@ pub(crate) mod program_wire {
         }
         pub fn deserialize<'de, D: Deserializer<'de>>(
             d: D,
-        ) -> Result<Vec<super::super::ProviderProgramOther>, D::Error> {
+        ) -> Result<Vec<super::super::ProviderOtherInstall>, D::Error> {
             let v = Vec::deserialize(d)?;
             if v.len() > 16 {
                 return Err(de::Error::custom("too many other programs"));
@@ -405,7 +409,7 @@ crate::open_enum! {
 }
 crate::open_enum! {
     /// Installation tool responsible for the selected program.
-    pub enum ProviderProgramInstallTool {
+    pub enum ProviderInstallTool {
         VitePlus => "vitePlus", Npm => "npm", Pnpm => "pnpm", Bun => "bun", Yarn => "yarn",
         Volta => "volta", Homebrew => "homebrew", HomebrewCask => "homebrewCask",
         CodexStandalone => "codexStandalone", ClaudeNative => "claudeNative", OpenCodeNative => "opencodeNative",
@@ -416,11 +420,11 @@ crate::open_enum! {
 /// The installation mechanism and its user-facing update command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderProgramInstall {
+pub struct ProviderInstall {
     #[serde(with = "program_wire::open_string")]
-    #[ts(as = "ProviderProgramInstallTool")]
-    #[schemars(with = "ProviderProgramInstallTool", length(min = 1, max = 128))]
-    pub tool: ProviderProgramInstallTool,
+    #[ts(as = "ProviderInstallTool")]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
+    pub tool: ProviderInstallTool,
     #[serde(with = "program_wire::label")]
     #[ts(as = "String")]
     #[schemars(with = "String", length(min = 1, max = 200))]
@@ -439,7 +443,7 @@ pub struct ProviderProgramInstall {
 /// An installation found but not selected for launches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderProgramOther {
+pub struct ProviderOtherInstall {
     #[serde(with = "program_wire::path")]
     #[ts(as = "String")]
     #[schemars(with = "String", length(min = 1, max = 4096))]
@@ -462,7 +466,7 @@ pub struct ProviderProgramOther {
     pub version: Option<String>,
     #[serde(with = "program_wire::open_string")]
     #[ts(as = "ProviderProgramOrigin")]
-    #[schemars(with = "ProviderProgramOrigin", length(min = 1, max = 128))]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
     pub origin: ProviderProgramOrigin,
 }
 
@@ -492,7 +496,7 @@ pub struct ProviderProgram {
     pub version: Option<String>,
     #[serde(with = "program_wire::open_string")]
     #[ts(as = "ProviderProgramSource")]
-    #[schemars(with = "ProviderProgramSource", length(min = 1, max = 128))]
+    #[schemars(schema_with = "crate::probe::program_wire::bounded_open_enum_schema")]
     pub source: ProviderProgramSource,
     #[serde(
         default,
@@ -500,10 +504,10 @@ pub struct ProviderProgram {
         skip_serializing_if = "Option::is_none"
     )]
     #[ts(optional)]
-    #[schemars(with = "ProviderProgramInstall")]
-    pub install: Option<ProviderProgramInstall>,
+    #[schemars(with = "ProviderInstall")]
+    pub install: Option<ProviderInstall>,
     #[serde(with = "program_wire::others")]
-    #[ts(as = "Vec<ProviderProgramOther>")]
-    #[schemars(with = "Vec<ProviderProgramOther>", length(max = 16))]
-    pub others: Vec<ProviderProgramOther>,
+    #[ts(as = "Vec<ProviderOtherInstall>")]
+    #[schemars(with = "Vec<ProviderOtherInstall>", length(max = 16))]
+    pub others: Vec<ProviderOtherInstall>,
 }

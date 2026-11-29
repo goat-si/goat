@@ -153,13 +153,17 @@ export class FakeProviders {
       case "cancel_provider_update":
       case "restart_provider_sessions": {
         const e = this.entry(f.instanceId);
-        if (!e) return this.missing(f.instanceId);
+        if (!e) return { ok: false, error: { code: "not_found", reason: "provider_not_found", message: "No such provider instance.", retryable: false } };
         if (f.type === "cancel_provider_update") return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "No update is running.", retryable: false } };
         if (f.type === "update_provider") {
           const at = this.now();
           this.replace({ ...e, updateState: { status: "unchanged", startedAt: at, finishedAt: at, message: "Already up to date.", output: null } });
         } else {
-          this.replace({ ...e, runningPrograms: e.runningPrograms?.filter((program) => program.current || program.threads !== program.idleThreads) ?? [] });
+          const runningPrograms = e.runningPrograms?.map((program) => program.current
+            ? program
+            : { ...program, threads: program.threads - program.idleThreads, idleThreads: 0 })
+            .filter((program) => program.current || program.threads > 0) ?? [];
+          this.replace({ ...e, runningPrograms });
         }
         return { ok: true, value: {} };
       }

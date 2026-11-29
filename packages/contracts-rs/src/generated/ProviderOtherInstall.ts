@@ -4,4 +4,4 @@ import type { ProviderProgramOrigin } from "./ProviderProgramOrigin.ts";
 /**
  * An installation found but not selected for launches.
  */
-export type ProviderProgramOther = { path: string, realPath?: string, version?: string, origin: ProviderProgramOrigin, };
+export type ProviderOtherInstall = { path: string, realPath?: string, version?: string, origin: ProviderProgramOrigin, };

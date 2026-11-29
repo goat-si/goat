@@ -64,23 +64,23 @@ fn v1_advisory_nullability_defaults_and_output_bound() {
 
 #[test]
 fn running_program_version_is_absent_only_and_counts_are_u32() {
-    use goat2_contracts::ServerProviderRunningProgram;
+    use goat2_contracts::ProviderRunningProgram;
     let v = json!({"path":"/bin/codex","threads":u32::MAX,"idleThreads":0,"current":true});
-    let decoded: ServerProviderRunningProgram = serde_json::from_value(v.clone()).unwrap();
+    let decoded: ProviderRunningProgram = serde_json::from_value(v.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), v);
     let mut null_version = v.clone();
     null_version["version"] = Value::Null;
-    assert!(serde_json::from_value::<ServerProviderRunningProgram>(null_version).is_err());
+    assert!(serde_json::from_value::<ProviderRunningProgram>(null_version).is_err());
     for field in ["threads", "idleThreads"] {
         let mut too_large = v.clone();
         too_large[field] = json!(u64::from(u32::MAX) + 1);
-        assert!(serde_json::from_value::<ServerProviderRunningProgram>(too_large).is_err());
+        assert!(serde_json::from_value::<ProviderRunningProgram>(too_large).is_err());
     }
 }
 
 #[test]
 fn approved_install_tools_are_known_and_roundtrip() {
-    use goat2_contracts::ProviderProgramInstallTool;
+    use goat2_contracts::ProviderInstallTool;
     for literal in [
         "vitePlus",
         "npm",
@@ -98,12 +98,12 @@ fn approved_install_tools_are_known_and_roundtrip() {
         "mise",
         "unknown",
     ] {
-        let tool: ProviderProgramInstallTool = serde_json::from_value(json!(literal)).unwrap();
+        let tool: ProviderInstallTool = serde_json::from_value(json!(literal)).unwrap();
         assert!(tool.is_known(), "{literal}");
         assert_eq!(serde_json::to_value(tool).unwrap(), json!(literal));
     }
     for literal in ["homebrewFormula", "openCodeNative", "manual"] {
-        let tool: ProviderProgramInstallTool = serde_json::from_value(json!(literal)).unwrap();
+        let tool: ProviderInstallTool = serde_json::from_value(json!(literal)).unwrap();
         assert!(!tool.is_known(), "{literal}");
     }
 }

@@ -57,6 +57,35 @@
       },
       "type": "object"
     },
+    "ProviderInstall": {
+      "description": "The installation mechanism and its user-facing update command.",
+      "properties": {
+        "canUpdate": {
+          "type": "boolean"
+        },
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "updateCommand": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "label",
+        "canUpdate"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -187,119 +216,13 @@
       ],
       "type": "string"
     },
-    "ProviderProgram": {
-      "description": "Program selected for provider launches and alternative installations.",
-      "properties": {
-        "install": {
-          "$ref": "#/$defs/ProviderProgramInstall"
-        },
-        "others": {
-          "items": {
-            "$ref": "#/$defs/ProviderProgramOther"
-          },
-          "maxItems": 16,
-          "type": "array"
-        },
-        "path": {
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string"
-        },
-        "realPath": {
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string"
-        },
-        "source": {
-          "$ref": "#/$defs/ProviderProgramSource"
-        },
-        "version": {
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "path",
-        "source",
-        "others"
-      ],
-      "type": "object"
-    },
-    "ProviderProgramInstall": {
-      "description": "The installation mechanism and its user-facing update command.",
-      "properties": {
-        "canUpdate": {
-          "type": "boolean"
-        },
-        "label": {
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string"
-        },
-        "tool": {
-          "$ref": "#/$defs/ProviderProgramInstallTool"
-        },
-        "updateCommand": {
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool",
-        "label",
-        "canUpdate"
-      ],
-      "type": "object"
-    },
-    "ProviderProgramInstallTool": {
-      "anyOf": [
-        {
-          "enum": [
-            "vitePlus",
-            "npm",
-            "pnpm",
-            "bun",
-            "yarn",
-            "volta",
-            "homebrew",
-            "homebrewCask",
-            "codexStandalone",
-            "claudeNative",
-            "opencodeNative",
-            "macports",
-            "nix",
-            "mise",
-            "unknown"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
-    "ProviderProgramOrigin": {
-      "anyOf": [
-        {
-          "enum": [
-            "path",
-            "chatgptApp",
-            "codexPackages"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    },
-    "ProviderProgramOther": {
+    "ProviderOtherInstall": {
       "description": "An installation found but not selected for launches.",
       "properties": {
         "origin": {
-          "$ref": "#/$defs/ProviderProgramOrigin"
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
         },
         "path": {
           "maxLength": 4096,
@@ -323,20 +246,46 @@
       ],
       "type": "object"
     },
-    "ProviderProgramSource": {
-      "anyOf": [
-        {
-          "enum": [
-            "path",
-            "configured",
-            "env"
-          ],
+    "ProviderProgram": {
+      "description": "Program selected for provider launches and alternative installations.",
+      "properties": {
+        "install": {
+          "$ref": "#/$defs/ProviderInstall"
+        },
+        "others": {
+          "items": {
+            "$ref": "#/$defs/ProviderOtherInstall"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
           "type": "string"
         },
-        {
+        "realPath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
           "type": "string"
         }
-      ]
+      },
+      "required": [
+        "path",
+        "source",
+        "others"
+      ],
+      "type": "object"
     },
     "ServerProviderAuth": {
       "description": "v1 `ServerProviderAuth`.",

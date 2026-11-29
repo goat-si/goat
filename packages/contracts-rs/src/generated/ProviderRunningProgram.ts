@@ -3,4 +3,4 @@
 /**
  * One program backing running provider sessions.
  */
-export type ServerProviderRunningProgram = { path: string, version?: string, threads: number, idleThreads: number, current: boolean, };
+export type ProviderRunningProgram = { path: string, version?: string, threads: number, idleThreads: number, current: boolean, };
