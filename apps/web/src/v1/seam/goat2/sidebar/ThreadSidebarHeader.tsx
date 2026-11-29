@@ -108,7 +108,7 @@ export function ThreadSidebarHeader(props: {
     // disabled state with the reason). A disabled SidebarMenuButton takes no pointer or focus, so the tooltip hangs on a
     // focusable wrapper around it.
     <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} data-projects-unavailable="" aria-label={`Filter threads by project (unavailable: ${unavailable})`} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/70" />}>
+      <TooltipTrigger render={<span tabIndex={0} role="button" aria-disabled="true" data-projects-unavailable="" aria-label={`Filter threads by project (unavailable: ${unavailable})`} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/70" />}>
         <SidebarMenuButton size="icon" type="button" disabled aria-hidden tabIndex={-1} className="relative size-7 shrink-0">
           <FolderIcon className="size-4" />
         </SidebarMenuButton>

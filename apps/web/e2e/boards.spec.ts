@@ -1090,7 +1090,7 @@ test("while the host refuses projects, the project filter shows v1's disabled st
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
     for (const subId of fake.projectSubs) fake.emit({ type: "error", subId, code: "not_available", message: "the projects module is not on this host yet" });
   });
-  const filter = page.getByLabel("Filter threads by project (unavailable: the projects module is not on this host yet)", { exact: true });
+  const filter = page.getByRole("button", { name: "Filter threads by project (unavailable: the projects module is not on this host yet)", exact: true });
   await expect(filter).toBeVisible();
   // The folder button itself is v1's disabled state; the reason shows on hover.
   await expect(filter.locator("button")).toBeDisabled();
