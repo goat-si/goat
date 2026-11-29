@@ -132,8 +132,12 @@ fn fresh(r: &ScreenTargetRef, ended: bool) -> State {
     }
 }
 
-/// Where events go. Called after the state change is complete and never under the shared lock of
-/// [`ScreenCursorPhases::track`], so a sink may call back into the same phases object.
+/// Where events go. Called after the state change is complete. Through [`ScreenCursorPhases::track`]
+/// and [`ScreenCursorPhases::shared`] it runs after the shared lock is released, so a sink may call
+/// back into the same phases object. Two threads can therefore deliver events out of order; every
+/// surface keeps only the highest sequence per owner (`packages/agent-cursor` `acceptsCursorState`,
+/// v1 `CursorStateOrdering.ts:16-39`), so order is restored where it is drawn. A sink should not
+/// panic (push to a channel); a panic while a guard is already unwinding is caught and dropped.
 pub type CursorSink = Arc<dyn Fn(CursorPhaseEvent) + Send + Sync>;
 
 /// Host-owned phase port (v1 `ScreenCursorPhases`). A guest can request a host call but cannot
@@ -226,7 +230,14 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    fn started_event(&mut self, r: &ScreenTargetRef, call: CallKey) -> Option<CursorPhaseEvent> {
+    /// Like [`Self::host_call_started`] but returns the event instead of publishing it (for
+    /// [`Self::shared`]). The direct methods publish synchronously and suit a phases object that
+    /// is not shared behind a mutex.
+    pub fn started_event(
+        &mut self,
+        r: &ScreenTargetRef,
+        call: CallKey,
+    ) -> Option<CursorPhaseEvent> {
         let tkey = turn_key(r);
         let active = self.turn_generations.get(&tkey).cloned();
         let state = self.state(r)?;
@@ -256,7 +267,12 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    fn settled_event(&mut self, r: &ScreenTargetRef, call: &CallKey) -> Option<CursorPhaseEvent> {
+    /// [`Self::host_call_settled`] returning its event (see [`Self::started_event`]).
+    pub fn settled_event(
+        &mut self,
+        r: &ScreenTargetRef,
+        call: &CallKey,
+    ) -> Option<CursorPhaseEvent> {
         let state = self.targets.get_mut(&target_key(r))?;
         if state.ended || state.ref_generation != r.generation {
             return None;
@@ -278,7 +294,12 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    fn end_cell_event(&mut self, r: &ScreenTargetRef, cell_id: &str) -> Option<CursorPhaseEvent> {
+    /// [`Self::end_cell`] returning its event (see [`Self::started_event`]).
+    pub fn end_cell_event(
+        &mut self,
+        r: &ScreenTargetRef,
+        cell_id: &str,
+    ) -> Option<CursorPhaseEvent> {
         let state = self.targets.get_mut(&target_key(r))?;
         if state.ended || state.ref_generation != r.generation {
             return None;
@@ -301,16 +322,24 @@ impl ScreenCursorPhases {
 
     /// v1 `ended`: hide (`yielded` on takeover) and keep this generation down.
     pub fn ended(&mut self, r: &ScreenTargetRef, reason: CursorHideReason) {
+        let event = self.ended_event(r, reason);
+        self.send(event);
+    }
+
+    /// [`Self::ended`] returning its event (see [`Self::started_event`]).
+    pub fn ended_event(
+        &mut self,
+        r: &ScreenTargetRef,
+        reason: CursorHideReason,
+    ) -> Option<CursorPhaseEvent> {
         let key = target_key(r);
         match self.targets.get(&key) {
             Some(state) if !state.ended && state.ref_generation == r.generation => {}
-            _ => return,
+            _ => return None,
         }
         // Finish v1's transition (mark ended, clear pending, remove the target, record the terminal
         // generation) before publishing.
-        let Some(mut state) = self.targets.remove(&key) else {
-            return;
-        };
+        let mut state = self.targets.remove(&key)?;
         state.ended = true;
         state.pending.clear();
         self.terminal_generations.insert(key, r.generation);
@@ -319,8 +348,22 @@ impl ScreenCursorPhases {
         } else {
             AgentCursorPhase::Hidden
         };
-        let event = next_event(&mut state, phase, Some(reason));
-        self.send(Some(event));
+        Some(next_event(&mut state, phase, Some(reason)))
+    }
+
+    /// Run one operation on shared phases and publish its event after the lock is released, e.g.
+    /// `ScreenCursorPhases::shared(&p, |p| p.ended_event(&target, CursorHideReason::Takeover))`.
+    pub fn shared(
+        phases: &Arc<Mutex<Self>>,
+        op: impl FnOnce(&mut Self) -> Option<CursorPhaseEvent>,
+    ) {
+        let (event, publish) = {
+            let mut locked = lock(phases);
+            (op(&mut locked), locked.publish.clone())
+        };
+        if let Some(event) = event {
+            publish(event);
+        }
     }
 
     /// v1 `finishTurn`: forget every target of a finished turn.
@@ -382,7 +425,12 @@ impl Drop for HostCallGuard {
                 locked.publish.clone(),
             )
         };
-        if let Some(event) = event {
+        let Some(event) = event else { return };
+        if std::thread::panicking() {
+            // A second panic while unwinding would abort the process; the state is already settled,
+            // so a failing sink only loses this one event.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(event)));
+        } else {
             publish(event);
         }
     }
@@ -581,5 +629,49 @@ mod tests {
         // The call is settled: nothing is pending, so ending the target hides it at once.
         lock(&p).ended(&r, CursorHideReason::Ended);
         assert_eq!(*seen.lock().unwrap(), ["resting", "hidden"]);
+    }
+
+    #[test]
+    fn a_sink_that_panics_on_every_event_does_not_abort_while_unwinding() {
+        let p = Arc::new(Mutex::new(ScreenCursorPhases::new(|_| {
+            panic!("sink failed")
+        })));
+        let r = target("target", 1);
+        let shared = p.clone();
+        let target_ref = r.clone();
+        // The start event panics; the guard's settle event panics again during unwinding. Without
+        // the catch in Drop this aborts the test binary instead of returning Err.
+        let result = std::panic::catch_unwind(move || {
+            let _call = ScreenCursorPhases::track(&shared, &target_ref, 1.into());
+        });
+        assert!(result.is_err());
+        assert!(!p.is_poisoned());
+        assert_eq!(
+            lock(&p).generation_of(&r, Some(&1.into())),
+            1,
+            "call 1 is no longer pending"
+        );
+        assert!(
+            lock(&p).settled_event(&r, &1.into()).is_none(),
+            "already settled"
+        );
+    }
+
+    #[test]
+    fn shared_publishes_after_the_lock_so_the_sink_can_re_enter() {
+        let cell: Arc<std::sync::OnceLock<Arc<Mutex<ScreenCursorPhases>>>> = Arc::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (back, out) = (cell.clone(), seen.clone());
+        let p = Arc::new(Mutex::new(ScreenCursorPhases::new(move |e| {
+            let _reentered = lock(back.get().unwrap());
+            out.lock()
+                .unwrap()
+                .push(e.snapshot.phase.as_str().to_owned());
+        })));
+        cell.set(p.clone()).ok();
+        let r = target("target", 1);
+        ScreenCursorPhases::shared(&p, |p| p.started_event(&r, 1.into()));
+        ScreenCursorPhases::shared(&p, |p| p.ended_event(&r, CursorHideReason::Takeover));
+        assert_eq!(*seen.lock().unwrap(), ["thinking", "yielded"]);
     }
 }
