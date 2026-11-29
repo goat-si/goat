@@ -1,0 +1,11 @@
+{
+  "threadId": "thread-1",
+  "requestId": "req-1",
+  "answer": {
+    "type": "reference",
+    "reference": {
+      "provider": "1password",
+      "reference": "op://Vault/Item/password"
+    }
+  }
+}

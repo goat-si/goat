@@ -1,0 +1,28 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "type": "thread_created",
+    "targetThreadId": "thread-2",
+    "targetRunId": null,
+    "targetProviderInstanceId": "codex",
+    "targetModel": "gpt-5"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "threadId": "thread-1",
+  "requestId": "req-1",
+  "answer": {
+    "type": "save_card",
+    "number": "0000000000000",
+    "expiryMonth": "01",
+    "expiryYear": "2030",
+    "cvc": "000",
+    "name": "Fixture Name"
+  }
+}

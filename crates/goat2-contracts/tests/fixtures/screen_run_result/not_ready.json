@@ -1,0 +1,21 @@
+{
+  "runId": "run-1",
+  "turnId": "turn-1",
+  "cellId": "cell-2",
+  "status": "failed",
+  "error": {
+    "code": "unavailable",
+    "message": "Screen recording is off",
+    "effectStarted": false,
+    "nextStep": "Ask the person to allow screen recording in System Settings",
+    "cellId": "cell-2"
+  },
+  "console": [],
+  "availability": [
+    {
+      "kind": "app",
+      "available": false,
+      "reason": "helper_unavailable"
+    }
+  ]
+}

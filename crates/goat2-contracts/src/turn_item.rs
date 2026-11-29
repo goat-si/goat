@@ -12,7 +12,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{ItemId, MessageId, PlanId, RequestId, RunId, ThreadId};
+use crate::ids::{
+    CheckpointId, CheckpointScopeId, ItemId, MessageId, PlanId, ProviderInstanceId, RequestId,
+    RunId, ThreadId,
+};
+use crate::vcs::{CheckpointFileSummary, CheckpointFileTotals};
 
 crate::open_enum! {
     /// v1 `OrchestrationV2TurnItemStatus`.
@@ -272,6 +276,22 @@ pub enum CommandAction {
     },
 }
 
+/// v1 `OrchestrationV2FileSearchResult` (Part 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchResult {
+    pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<u32>")]
+    pub line: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<u32>")]
+    pub column: Option<std::num::NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preview: Option<String>,
+}
+
 /// v1 `OrchestrationV2WebSearchResult`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -486,6 +506,31 @@ pub enum TurnItemBody {
         #[ts(optional)]
         results: Option<Vec<WebSearchResult>>,
     },
+    /// Part 3: a file search by the engine (v1 `file_search`).
+    FileSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pattern: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        results: Option<Vec<FileSearchResult>>,
+    },
+    /// Part 3: a turn checkpoint and the files it changed (v1 `checkpoint`).
+    Checkpoint {
+        checkpoint_id: CheckpointId,
+        scope_id: CheckpointScopeId,
+        files: Vec<CheckpointFileSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        files_total: Option<CheckpointFileTotals>,
+    },
+    /// Part 3: this thread started another thread (v1 `thread_created`).
+    ThreadCreated {
+        target_thread_id: ThreadId,
+        target_run_id: Option<RunId>,
+        target_provider_instance_id: ProviderInstanceId,
+        target_model: String,
+    },
     /// MCP and dynamic tool calls.
     DynamicTool {
         tool_name: Option<String>,
@@ -565,6 +610,9 @@ impl TurnItemBody {
             Self::FileChange { .. } => "file_change",
             Self::CommandExecution { .. } => "command_execution",
             Self::WebSearch { .. } => "web_search",
+            Self::FileSearch { .. } => "file_search",
+            Self::Checkpoint { .. } => "checkpoint",
+            Self::ThreadCreated { .. } => "thread_created",
             Self::DynamicTool { .. } => "dynamic_tool",
             Self::Compaction { .. } => "compaction",
             Self::SystemNotice { .. } => "system_notice",

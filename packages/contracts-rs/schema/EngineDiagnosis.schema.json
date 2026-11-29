@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "BrowserEngine": {
+      "anyOf": [
+        {
+          "enum": [
+            "aside",
+            "ego",
+            "builtin"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "EngineDiagnosisState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "not_installed",
+            "not_running",
+            "not_signed_in",
+            "busy"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "GOAT 2: one engine's readiness on one device.",
+  "properties": {
+    "checkedAt": {
+      "description": "When the check ran (ISO 8601).",
+      "type": "string"
+    },
+    "device": {
+      "type": "string"
+    },
+    "engine": {
+      "$ref": "#/$defs/BrowserEngine"
+    },
+    "nextStep": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "$ref": "#/$defs/EngineDiagnosisState"
+    }
+  },
+  "required": [
+    "device",
+    "engine",
+    "state",
+    "checkedAt"
+  ],
+  "title": "EngineDiagnosis",
+  "type": "object"
+}

@@ -1,0 +1,8 @@
+{
+  "threadId": "thread-1",
+  "requestId": "req-1",
+  "answer": {
+    "type": "save",
+    "secret": "not-a-secret"
+  }
+}
