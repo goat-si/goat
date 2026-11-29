@@ -114,9 +114,16 @@ const attachFamily = Atom.family((key: string) => {
         publish();
       },
     });
+    let subId: string | undefined;
+    let waitingForAttach = false;
     const stop = client.watchTerminal(terminalId, grid, (frame) => {
+      if (frame.subId !== undefined && frame.subId !== subId) {
+        subId = frame.subId;
+        waitingForAttach = false;
+      }
       switch (frame.type) {
         case "terminal_output": {
+          if (frame.reset) waitingForAttach = false;
           const newAttach = buffer.version === 0 || frame.reset || frame.gap;
           if (newAttach) {
             const now = new Date().toISOString();
@@ -133,15 +140,16 @@ const attachFamily = Atom.family((key: string) => {
             buffer = applyTerminalAttachStreamEvent(buffer, {
               type: "output", threadId, terminalId, data: frame.data,
             });
-            if (buffer.status !== "running") buffer = { ...buffer, status: "running" };
+            if (buffer.status !== "running") buffer = { ...buffer, status: "running", error: null };
           }
           break;
         }
         case "terminal_exited":
-          // The host follows a kept shell across these events. Avoid v1's exit-driven close
-          // while that subscription is still waiting for a new attach.
-          if (frame.reason === "core_disconnected" || frame.reason === "signaled") {
-            buffer = { ...buffer, status: "starting", version: buffer.version + 1 };
+          // The first loss waits for reset on this subscription. An exit without an
+          // intervening attach is the host's final answer, even if the reason repeats.
+          if (!waitingForAttach && (frame.reason === "core_disconnected" || frame.reason === "signaled")) {
+            waitingForAttach = true;
+            buffer = { ...buffer, status: "starting", error: null, version: buffer.version + 1 };
           } else if (frame.reason === "not_owned") {
             buffer = { ...buffer, status: "error", error: "The host no longer owns this terminal.", version: buffer.version + 1 };
           } else {

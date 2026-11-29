@@ -1,8 +1,8 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import {
   consumePendingTerminalFocus,
@@ -17,6 +17,18 @@ import {
 
 const threadRef = (threadId: string) =>
   scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(threadId));
+
+const terminalSurface = (terminalId: string) => ({
+  id: `terminal:${terminalId}`, kind: "terminal" as const, terminalIds: [terminalId], activeTerminalId: terminalId,
+});
+
+const setPanel = (
+  ref: ReturnType<typeof threadRef>,
+  surfaces: Array<ReturnType<typeof terminalSurface> | { id: string; kind: "diff" }>,
+  activeSurfaceId: string,
+) => useRightPanelStore.setState((state) => ({
+  byThreadKey: { ...state.byThreadKey, [scopedThreadKey(ref)]: { isOpen: true, activeSurfaceId, surfaces } },
+}));
 
 // Node has no DOM; entry only listens on the root's document for focus changes.
 const enterThread = (ref: ReturnType<typeof threadRef>) =>
@@ -260,18 +272,12 @@ describe("focusTerminal", () => {
 
   it("focuses the panel terminal a closed surface falls back to", () => {
     const ref = threadRef("panel-fallback");
-    const panel = useRightPanelStore.getState();
-    panel.openTerminal(ref, "a");
-    panel.open(ref, "diff");
-    const { activeSurfaceId: diffSurfaceId } = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      ref,
-    );
+    const terminal = terminalSurface("a");
+    setPanel(ref, [terminal, { id: "diff", kind: "diff" }], "diff");
     const focus = vi.fn(() => true);
     const unregister = registerTerminalFocusTarget({ threadRef: ref, terminalId: "a", focus });
-    expect(diffSurfaceId).not.toBeNull();
 
-    useRightPanelStore.getState().closeSurface(ref, diffSurfaceId!);
+    setPanel(ref, [terminal], terminal.id);
     focusActivePanelTerminal(ref);
 
     expect(focus).toHaveBeenCalledTimes(1);
@@ -280,13 +286,9 @@ describe("focusTerminal", () => {
 
   it("closing a surface's last terminal focuses the terminal surface it falls back to", () => {
     const ref = threadRef("panel-terminal-fallback");
-    const panel = useRightPanelStore.getState();
-    panel.openTerminal(ref, "b");
-    panel.openTerminal(ref, "a");
-    const surfaceA = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      ref,
-    ).activeSurfaceId!;
+    const terminalA = terminalSurface("a");
+    const terminalB = terminalSurface("b");
+    setPanel(ref, [terminalB, terminalA], terminalA.id);
     const focusB = vi.fn(() => true);
     const unregister = registerTerminalFocusTarget({
       threadRef: ref,
@@ -294,7 +296,7 @@ describe("focusTerminal", () => {
       focus: focusB,
     });
 
-    panel.closeTerminal(ref, surfaceA, "a");
+    setPanel(ref, [terminalB], terminalB.id);
     focusActivePanelTerminal(ref);
 
     expect(focusB).toHaveBeenCalledTimes(1);
@@ -303,32 +305,19 @@ describe("focusTerminal", () => {
 
   it("refocuses the panel terminal only when closing changed the active surface", () => {
     const ref = threadRef("panel-after-close");
-    const panel = useRightPanelStore.getState();
-    panel.openTerminal(ref, "a");
-    const terminalSurfaceId = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      ref,
-    ).activeSurfaceId!;
-    panel.open(ref, "diff");
-    const diffSurfaceId = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      ref,
-    ).activeSurfaceId!;
+    const terminal = terminalSurface("a");
+    const diff = { id: "diff", kind: "diff" as const };
+    setPanel(ref, [terminal, diff], terminal.id);
     const focus = vi.fn(() => true);
     const unregister = registerTerminalFocusTarget({ threadRef: ref, terminalId: "a", focus });
 
-    panel.activateSurface(ref, terminalSurfaceId);
-    panel.closeSurface(ref, diffSurfaceId);
-    focusPanelTerminalAfterClose(ref, terminalSurfaceId);
+    setPanel(ref, [terminal], terminal.id);
+    focusPanelTerminalAfterClose(ref, terminal.id);
     expect(focus).not.toHaveBeenCalled();
 
-    panel.open(ref, "diff");
-    const reopenedDiffId = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      ref,
-    ).activeSurfaceId!;
-    panel.closeSurface(ref, reopenedDiffId);
-    focusPanelTerminalAfterClose(ref, reopenedDiffId);
+    setPanel(ref, [terminal, diff], diff.id);
+    setPanel(ref, [terminal], terminal.id);
+    focusPanelTerminalAfterClose(ref, diff.id);
     expect(focus).toHaveBeenCalledTimes(1);
     unregister();
   });

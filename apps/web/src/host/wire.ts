@@ -20,5 +20,8 @@ export type CommandBody<T extends CommandType = CommandType> = T extends Command
   : never;
 export type CommandResult = FrameOf<HostFrame, "command_result">;
 export type TerminalFrame = FrameOf<HostFrame, "terminal_output" | "terminal_exited" | "error">;
+// The host identifies a stopped input queue in the unscoped terminal_error message.
+export const TERMINAL_INPUT_OVERFLOW = ": input stopped: the terminal core is not keeping up; open the terminal view again";
+export const TERMINAL_INPUT_STOPPED = ": input stopped after an overflow; open the terminal view again";
 export type LogType = LogLine["type"];
 export type LineOf<T extends LogType> = Extract<LogLine, { type: T }>;

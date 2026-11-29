@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { beforeEach, expect, it } from "vite-plus/test";
 
@@ -18,15 +18,19 @@ beforeEach(() => {
 });
 
 it("reopens the existing panel and selects a running terminal in its split", () => {
-  const panels = useRightPanelStore.getState();
-  panels.openTerminal(threadRef, "terminal-1");
-  const surfaceId = selectThreadRightPanelState(
-    useRightPanelStore.getState().byThreadKey,
-    threadRef,
-  ).activeSurfaceId!;
-  panels.splitTerminal(threadRef, surfaceId, "setup-install");
-  panels.activateTerminal(threadRef, surfaceId, "terminal-1");
-  panels.close(threadRef);
+  const surfaceId = "terminal:terminal-1";
+  useRightPanelStore.setState({
+    byThreadKey: {
+      [scopedThreadKey(threadRef)]: {
+        isOpen: false,
+        activeSurfaceId: surfaceId,
+        surfaces: [{
+          id: surfaceId, kind: "terminal",
+          terminalIds: ["terminal-1", "setup-install"], activeTerminalId: "terminal-1",
+        }],
+      },
+    },
+  });
 
   revealThreadTerminal(threadRef, "setup-install");
   expect(

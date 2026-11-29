@@ -2,6 +2,7 @@
 import { apply, botRows, emptyState, emptyThread, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 
@@ -150,6 +151,19 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "error" && frame.code === "terminal_error" && frame.subId === undefined && frame.reqId === undefined
+      && frame.message.endsWith(TERMINAL_INPUT_OVERFLOW)) {
+      const terminalId = frame.message.slice(0, -TERMINAL_INPUT_OVERFLOW.length);
+      this.terminalInput.delete(terminalId);
+      // The overflow notice is followed by refusals for writes already in flight. Only the
+      // overflow notice starts recovery. Preserve each view's output cursor and latest size.
+      const affected = [...this.terminalSubs.values()].filter((watch) => watch.terminalId === terminalId);
+      for (const watch of affected) {
+        watch.receive(frame);
+        if (this.terminalWatches.has(watch)) this.subscribeTerminal(watch);
+      }
+      return;
+    }
     if (frame.type === "terminal_output" || frame.type === "terminal_exited" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
       if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
@@ -340,7 +354,9 @@ export class HostClient {
   }
 
   private subscribeTerminal(watch: TerminalWatch) {
-    if (watch.subId !== null) this.terminalSubs.delete(watch.subId);
+    if (watch.subId !== null && this.terminalSubs.delete(watch.subId)) {
+      this.send({ type: "unsubscribe", subId: watch.subId });
+    }
     const subId = `terminal-${++this.subCounter}`;
     watch.subId = subId;
     this.terminalSubs.set(subId, watch);

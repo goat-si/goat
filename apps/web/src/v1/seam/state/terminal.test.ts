@@ -9,7 +9,16 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { installTerminalHost, setTerminalVisible, terminalEnvironment } from "./terminal";
 
-it("buffers hidden output and clears the renderer history on either a gap or a reset", () => {
+function withTerminal(run: (view: {
+  emit: (frame: HostFrame) => void;
+  replay: () => string;
+  status: () => string;
+  error: () => string | null;
+  subId: string;
+  terminalId: string;
+  sent: ClientFrame[];
+  threadId: ThreadId;
+}) => void) {
   const sent: ClientFrame[] = [];
   const receivers = new Set<(frame: HostFrame) => void>();
   const transport: Transport = {
@@ -32,29 +41,77 @@ it("buffers hidden output and clears the renderer history on either a gap or a r
   try {
     const subscribe = sent.find((frame) => frame.type === "subscribe_terminal");
     expect(subscribe?.terminalId).toBe(terminalId);
-    const emit = (epoch: number, position: number, data: string, flags: { gap?: boolean; reset?: boolean } = {}) => {
-      for (const receive of receivers) {
-        receive({ type: "terminal_output", subId: subscribe!.subId, terminalId, cursor: { epoch, position }, data, ...flags });
-      }
-    };
-    const replay = () => {
+    const buffer = () => {
       const result = appAtomRegistry.get(atom);
       if (result._tag !== "Success") throw new Error("Expected an attached terminal");
-      return terminalOutputReplay(result.value.output);
+      return result.value;
     };
-    emit(12, 6, "before");
-    expect(replay()).toBe("before");
-    setTerminalVisible(threadId, false);
-    emit(12, 57, "after gap", { gap: true });
-    emit(12, 65, " and more");
-    expect(replay()).toBe("before");
-    setTerminalVisible(threadId, true);
-    expect(replay()).toBe("after gap and more");
-    emit(13, 3, "new", { reset: true });
-    expect(replay()).toBe("new");
+    run({
+      emit: (frame) => { for (const receive of receivers) receive(frame); },
+      replay: () => terminalOutputReplay(buffer().output),
+      status: () => buffer().status,
+      error: () => buffer().error,
+      subId: subscribe!.subId, terminalId, sent, threadId,
+    });
   } finally {
     unmount();
     setTerminalVisible(threadId, false);
     removeHost();
   }
+}
+
+it("buffers hidden output and clears the renderer history on either a gap or a reset", () => {
+  withTerminal(({ emit, replay, subId, terminalId, threadId }) => {
+    const output = (epoch: number, position: number, data: string, flags: { gap?: boolean; reset?: boolean } = {}) =>
+      emit({ type: "terminal_output", subId, terminalId, cursor: { epoch, position }, data, ...flags });
+    output(12, 6, "before");
+    expect(replay()).toBe("before");
+    setTerminalVisible(threadId, false);
+    output(12, 57, "after gap", { gap: true });
+    output(12, 65, " and more");
+    expect(replay()).toBe("before");
+    setTerminalVisible(threadId, true);
+    expect(replay()).toBe("after gap and more");
+    output(13, 3, "new", { reset: true });
+    expect(replay()).toBe("new");
+  });
+});
+
+it.each(["signaled", "core_disconnected"] as const)("keeps the view on the same subscription through %s and reset", (reason) => {
+  withTerminal(({ emit, replay, status, subId, terminalId, sent }) => {
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 3 }, data: "old" });
+    emit({ type: "terminal_exited", subId, terminalId, reason });
+    expect(status()).toBe("starting");
+    expect(replay()).toBe("old");
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 2, position: 3 }, data: "new", reset: true });
+    expect(status()).toBe("running");
+    expect(replay()).toBe("new");
+    emit({ type: "terminal_exited", subId, terminalId, reason: "killed" });
+    expect(status()).toBe("exited");
+    expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
+  });
+});
+
+it("treats the final reason after a signaled shell as final even if the reason repeats", () => {
+  withTerminal(({ emit, status, subId, terminalId, sent }) => {
+    const loss = { type: "terminal_exited" as const, subId, terminalId, reason: "signaled" };
+    emit(loss);
+    expect(status()).toBe("starting");
+    emit(loss);
+    expect(status()).toBe("exited");
+    expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
+  });
+});
+
+it("keeps the last output and displays the host error if core recovery fails", () => {
+  withTerminal(({ emit, replay, status, error, subId, terminalId, sent }) => {
+    const message = `${terminalId}: could not attach again to the terminal`;
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 4 }, data: "last" });
+    emit({ type: "terminal_exited", subId, terminalId, reason: "core_disconnected" });
+    emit({ type: "error", subId, code: "terminal_error", message });
+    expect(status()).toBe("error");
+    expect(error()).toBe(message);
+    expect(replay()).toBe("last");
+    expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
+  });
 });

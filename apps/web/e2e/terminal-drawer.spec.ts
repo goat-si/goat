@@ -1,10 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { FakeHost } from "../src/host/fakeHost.ts";
 
 interface TerminalTestWindow extends Window {
-  __goat2Fake?: {
-    received: Array<{ type: string; terminalId?: string }>;
-    send: (frame: { type: "terminal_input"; terminalId: string; data: string }) => void;
-  };
+  __goat2Fake?: Pick<FakeHost, "received" | "send" | "terminals">;
   __terminalPaints?: string[];
 }
 
@@ -109,4 +107,33 @@ test("switching threads retains three drawers and returns to the original shell"
   await expect(terminal.locator(input)).toHaveCount(1);
   await expect(page.locator("[data-thread-terminal-drawer]")).toHaveCount(3);
   expect(await countFrames(page, "terminal_open")).toBe(4);
+});
+
+test("the drawer follows a replacement shell on its existing subscription until a final exit", async ({ page }) => {
+  await openThreadPage(page);
+  await page.locator("[data-thread-row=t-copy]").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const terminal = page.locator(drawer);
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const id = fake.received.find((frame) => frame.type === "subscribe_terminal")!.terminalId!;
+    fake.terminals.end(id, "signaled");
+    fake.terminals.recover(id, { type: "restart", data: "replacement shell" });
+  });
+  await expect.poll(() => painted(page, "replacement shell")).toBe(true);
+  await expect(terminal.locator(input)).toHaveCount(1);
+  expect(await countFrames(page, "subscribe_terminal")).toBe(1);
+  expect(await countFrames(page, "terminal_close")).toBe(0);
+
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const id = fake.received.find((frame) => frame.type === "subscribe_terminal")!.terminalId!;
+    fake.terminals.end(id, "signaled");
+    fake.terminals.recover(id, { type: "final", reason: "stopped_by_restart" });
+  });
+  await expect(terminal.locator(input)).toHaveCount(0);
+  expect(await countFrames(page, "subscribe_terminal")).toBe(1);
+  expect(await countFrames(page, "terminal_close")).toBe(1);
 });
