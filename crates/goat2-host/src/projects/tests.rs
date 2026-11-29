@@ -1182,3 +1182,35 @@ fn windows_case_sensitive_folders_stay_distinct() {
     projects.create(create("p2", &env.repo("Dev"))).unwrap();
     assert_eq!(projects.list(false).len(), 2);
 }
+
+// Review round 3: the feed sends whole lists, so changes made before a subscriber reads come as one
+// newest list that holds them all.
+#[test]
+fn changes_before_a_subscriber_reads_arrive_in_the_newest_list() {
+    let env = env();
+    let projects = env.open();
+    let mut rx = projects.subscribe();
+    rx.borrow_and_update();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    projects.create(create("p2", &env.repo("b"))).unwrap();
+    projects
+        .update(ProjectPatch {
+            title: Some(text("Renamed")),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    assert!(rx.has_changed().unwrap());
+    let list = rx.borrow_and_update().clone();
+    let mut ids: Vec<_> = list.iter().map(|p| p.id.clone()).collect();
+    ids.sort();
+    assert_eq!(ids, vec![pid("p1"), pid("p2")]);
+    assert_eq!(
+        list.iter()
+            .find(|p| p.id == pid("p1"))
+            .unwrap()
+            .title
+            .as_str(),
+        "Renamed"
+    );
+    assert_eq!(list, projects.list(false));
+}

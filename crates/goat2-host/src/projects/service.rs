@@ -129,7 +129,9 @@ pub struct Projects {
     /// Held for each whole change; reads take only `rows`.
     ops: Mutex<()>,
     /// Live projects (deleted ones left out) in stored order, for the `projects` frame (C5-2c): set
-    /// when the file is opened and after every change it holds.
+    /// when the file is opened and after every change it holds. Each value is the whole list, so a
+    /// subscriber that falls behind gets the newest list, which already holds every change it missed
+    /// (the same rule as the `providers` feed); no change is lost, intermediate lists may be skipped.
     live: tokio::sync::watch::Sender<Vec<Project>>,
     /// Exclusive lock on `projects.json.lock`, released when this instance drops.
     _owner: fs::File,
