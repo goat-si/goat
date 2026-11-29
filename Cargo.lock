@@ -973,6 +973,7 @@ dependencies = [
  "goat2-thread-store",
  "libc",
  "rand 0.9.5",
+ "regex",
  "reqwest",
  "rmcp",
  "serde",
@@ -985,6 +986,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "uuid",
 ]
 

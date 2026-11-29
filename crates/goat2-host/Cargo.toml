@@ -48,6 +48,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
+regex = "1"
+unicode-segmentation = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -11,6 +11,7 @@ pub mod core;
 pub mod cursor;
 pub mod engine;
 pub mod mcp;
+pub mod projects;
 pub mod providers;
 pub mod server;
 pub mod stall;
