@@ -1,0 +1,227 @@
+// GOAT 2 mount of v1's right panel tab frame (P3-W, docs/lanes/PART3.md; PRD part3/sidebar.md section 8).
+// The tab row, tabs, widths, "+" menu, "Open a surface" launcher, sheet and resize shell are the lifted v1 files
+// (RightPanelTabs.tsx, RightPanelTab.tsx, usePanelTabLayout.ts, RightPanelSheet.tsx, PreviewPanelShell.tsx) and the
+// tab list is v1's rightPanelStore (per-thread, persisted on this device). This file is GOAT 2 code doing what v1
+// ChatView.tsx:4116-4168 and chat/useRightPanelActions.ts do: wire the store's actions into the frame.
+// Changes from v1, each written down in docs/PROVENANCE.md:
+// - The top row holds only tabs, "+", full view and collapse (PRD part3/sidebar.md "맨 위 줄"): the inline panel passes
+//   v1's PanelLayoutControls with only the right panel toggle and the maximize control as layoutControls, where v1 ChatView
+//   overlays the window controls (ChatRightPanel.tsx drops layoutControls inline; WorkspaceTitlebarControls).
+// - A surface whose page has not landed yet shows a Planned shell naming what it will do (structure/60_planned.md);
+//   each lane (P3-B browser, P3-T terminal, P3-F files, P3-D diff, P3-G pull requests) replaces its shell. The side chat
+//   tab draws P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
+// - Availability follows v1's rules in GOAT 2 terms: a workspace folder stands in for v1's active project, the
+//   browser/device need nothing more. The two pull request surfaces are not offered until GOAT 2 threads carry pull
+//   requests (P3-G adds them back): v1's disabled reasons ("This thread's branch has no pull request yet") would state
+//   something GOAT 2 does not know (review finding on 34b31a17), so they use v1's offeredSurfaces filter instead.
+import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { nextTerminalId } from "@goat/shared/terminalLabels";
+import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { useMemo, type ReactNode } from "react";
+import { RightPanelTabs } from "../../../components/RightPanelTabs";
+import { RightPanelSheet } from "../../../components/RightPanelSheet";
+import type { RightPanelLauncherSurface } from "../../../components/rightPanelSurfaceAvailability";
+import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
+import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
+import { useMediaQuery } from "../../../hooks/useMediaQuery";
+import { useStableCallback } from "../../../hooks/useStableCallback";
+import { usePanelAnimationSettings, usePanelPresence } from "../../../panelAnimations";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../../rightPanelLayout";
+import {
+  selectThreadRightPanelState,
+  useRightPanelStore,
+  type RightPanelSurface,
+} from "../../../rightPanelStore";
+import type { ShortcutMatchContext } from "../../../keybindings";
+import { isElectron } from "../../../env";
+import { Planned } from "../../../../planned/Planned.tsx";
+import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
+
+/** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
+export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
+  return scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId ?? "goat2-new-thread"));
+}
+
+const NO_PENDING: ReadonlySet<string> = new Set();
+/** Every v1 launcher surface except the pull request pair (see the header). */
+const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
+const NO_SESSIONS = {} as const;
+const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
+
+const PLANNED_BY_KIND: Record<Exclude<RightPanelSurface["kind"], "side-chat">, PlannedId> = {
+  preview: "panel-browser",
+  terminal: "panel-terminal",
+  files: "panel-files",
+  file: "panel-files",
+  diff: "panel-diff",
+  "pull-request": "panel-pull-requests",
+  "pull-requests": "panel-pull-requests",
+  device: "panel-device",
+};
+
+function PlannedSurface({ surface }: { surface: Exclude<RightPanelSurface, { kind: "side-chat" }> }) {
+  const id = PLANNED_BY_KIND[surface.kind];
+  return (
+    <div data-planned-surface={surface.kind} className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <Planned id={id} />
+      <p className="max-w-xs text-muted-foreground text-sm">{PLANNED[id].what}</p>
+    </div>
+  );
+}
+
+/** v1 terminal ids (terminalLabels.ts nextTerminalId: "term-<n>", labelled "Terminal <n>"), unique within the panel. */
+const newTerminalId = (surfaces: readonly RightPanelSurface[]) =>
+  nextTerminalId(surfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : [])));
+
+export interface V1ThreadRightPanelProps {
+  readonly threadId: string | null;
+  /** The thread's workspace folder; v1 offers terminal and files only with an active project. */
+  readonly cwd: string | null;
+  /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
+  readonly container: HTMLElement | null;
+  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
+  readonly sideChat?: ReactNode;
+}
+
+export function useThreadRightPanel(threadId: string | null) {
+  const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
+  // Booleans only: the thread view (ThreadMode) uses this hook, and a tab opening or closing must not re-render it.
+  const open = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).isOpen);
+  const savedMaximized = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref).maximized === true);
+  const sheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY) && !savedMaximized;
+  const maximized = open && savedMaximized;
+  // v1 useRightPanelActions.ts:170-184, 222-231, 248-252.
+  const close = useStableCallback(() => {
+    const store = useRightPanelStore.getState();
+    store.setMaximized(ref, false);
+    store.close(ref);
+  });
+  const toggle = useStableCallback(() => {
+    if (open) close();
+    else useRightPanelStore.getState().toggleVisibility(ref);
+  });
+  const toggleMaximized = useStableCallback(() => {
+    if (!open) return;
+    useRightPanelStore.getState().setMaximized(ref, !maximized);
+  });
+  return { ref, open, maximized, sheet, close, toggle, toggleMaximized };
+}
+
+export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
+  const panel = useThreadRightPanel(props.threadId);
+  const { active: animationsActive, durationMs } = usePanelAnimationSettings();
+  // v1 ChatView.tsx:996-1003,4115: the panel stays mounted only while open and for its close animation, so a closed
+  // panel keeps no tab row, resize observers or surface mounted.
+  const presence = usePanelPresence(panel.open, true, animationsActive, scopedThreadKey(panel.ref), durationMs);
+  if (!presence.present) return null;
+  return <PresentRightPanel {...props} panel={panel} animationsActive={animationsActive} durationMs={durationMs} />;
+}
+
+function PresentRightPanel(
+  props: V1ThreadRightPanelProps & {
+    readonly panel: ReturnType<typeof useThreadRightPanel>;
+    readonly animationsActive: boolean;
+    readonly durationMs: number;
+  },
+) {
+  const { panel, animationsActive, durationMs } = props;
+  const { ref, open, maximized, sheet } = panel;
+  const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
+  const inlineSize = usePreviewPanelInlineSize({
+    container: props.container,
+    widthStorageKey: `goat:preview-panel-width:${scopedThreadKey(ref)}`,
+  });
+  const store = useRightPanelStore.getState;
+  const hasWorkspace = props.cwd !== null && props.cwd !== "";
+  const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
+  const getShortcutContext = useStableCallback(
+    (): ShortcutMatchContext => ({
+      terminalFocus: false,
+      terminalOpen: false,
+      previewFocus: false,
+      previewOpen: activeSurface?.kind === "preview",
+      isWeb: !isElectron,
+      isDesktop: isElectron,
+    }),
+  );
+  const layoutControls = open ? (
+    <div className="mr-px flex items-center">
+      <PanelLayoutControls
+        showThreadPanelControl={false}
+        showTerminalControl={false}
+        terminalAvailable={false}
+        terminalOpen={false}
+        terminalShortcutLabel={null}
+        threadPanelOpen={false}
+        threadPanelPresentation="popover"
+        threadPanelShortcutLabel={null}
+        rightPanelAvailable
+        rightPanelOpen={open}
+        rightPanelShortcutLabel={null}
+        rightPanelMaximized={maximized}
+        onToggleMaximized={panel.toggleMaximized}
+        onToggleTerminal={() => {}}
+        onToggleThreadPanel={() => {}}
+        onToggleRightPanel={panel.toggle}
+      />
+    </div>
+  ) : null;
+  const content = activeSurface === null ? null : activeSurface.kind === "side-chat" ? (
+    props.sideChat ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat}</div> : null
+  ) : (
+    <PlannedSurface surface={activeSurface} />
+  );
+  const tabs = (mode: "inline" | "sheet") => (
+    <RightPanelTabs
+      mode={mode}
+      open={open}
+      maximized={mode === "inline" ? maximized : false}
+      inlineSize={inlineSize}
+      layoutControls={layoutControls}
+      keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+      getShortcutContext={getShortcutContext}
+      surfaces={state.surfaces}
+      environmentId={ref.environmentId}
+      activeSurfaceId={activeSurface?.id ?? null}
+      pendingSurfaceIds={NO_PENDING}
+      previewSessions={NO_SESSIONS}
+      desktopByTabId={NO_SESSIONS}
+      terminalLabelsById={NO_TERMINAL_LABELS}
+      onActivate={(surface) => store().activateSurface(ref, surface.id)}
+      onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
+      onCloseSurface={(surface) => store().closeSurface(ref, surface.id)}
+      onCloseOtherSurfaces={(surface) => store().closeOtherSurfaces(ref, surface.id)}
+      onCloseSurfacesToRight={(surface) => store().closeSurfacesToRight(ref, surface.id)}
+      onCloseAllSurfaces={() => store().closeAllSurfaces(ref)}
+      onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
+      onCopyFilePath={(relativePath) => void navigator.clipboard?.writeText(relativePath)}
+      onAddBrowser={() => store().openBrowser(ref, null)}
+      onAddBrowserInProfile={() => store().openBrowser(ref, null)}
+      onAddTerminal={() => store().openTerminal(ref, newTerminalId(state.surfaces))}
+      onAddDiff={() => store().open(ref, "diff")}
+      onAddFiles={() => store().open(ref, "files")}
+      onAddPullRequest={() => {}}
+      onAddPullRequests={() => store().open(ref, "pull-requests")}
+      onAddDevice={() => store().open(ref, "device")}
+      browserAvailable
+      terminalAvailable={hasWorkspace}
+      diffAvailable={hasWorkspace}
+      filesAvailable={hasWorkspace}
+      pullRequestAvailable={false}
+      pullRequestsAvailable={false}
+      deviceAvailable
+      offeredSurfaces={OFFERED_SURFACES}
+    >
+      {content}
+    </RightPanelTabs>
+  );
+  // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
+  if (!sheet) return tabs("inline");
+  return (
+    <RightPanelSheet animationDurationMs={animationsActive ? durationMs : 0} open={open} onClose={panel.close}>
+      {tabs("sheet")}
+    </RightPanelSheet>
+  );
+}

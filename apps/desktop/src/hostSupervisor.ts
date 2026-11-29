@@ -46,6 +46,7 @@ import {
   type HostOwner,
   type HostRecord,
 } from "./hostAttach.ts";
+import { processIdentity, proveReplaceable, type ReplaceProof } from "./hostOwnership.ts";
 
 /** goat2-host's exit code when another host already serves the data dir (server.rs ALREADY_RUNNING_EXIT). */
 export const ALREADY_RUNNING_EXIT = 75;
@@ -79,9 +80,14 @@ export interface HostState {
   readonly owner: HostOwner | null;
   /** The attached host runs another version than the one this app ships. */
   readonly updateNeeded: boolean;
+  /** "Restart GOAT host" waits for the attached host's running work to finish, then replaces it. */
+  readonly replaceQueued: boolean;
   /** Why the app is waiting instead of starting a host (phase "blocked"); null otherwise. */
   readonly blockedBy: string | null;
 }
+
+/** What "Restart GOAT host" did with an attached host. */
+export type ReplaceOutcome = ReplaceProof | { readonly kind: "replaced"; readonly previousPid: number };
 
 /** First JSON line the host prints on stdout (owner contract 2026-11-28). */
 export interface HostAnnounce {
@@ -133,6 +139,8 @@ export interface HostSupervisorOptions {
   readonly onState?: (state: HostState) => void;
   readonly stopGraceMs?: number;
   readonly killWaitMs?: number;
+  /** How often "Restart GOAT host … after the current runs finish" asks again (default 5 s). */
+  readonly idleRetryMs?: number;
   /** How often a group that survived SIGKILL is signalled again (default 5 s). */
   readonly stuckRetryMs?: number;
   /** Overrides killGroup (tests simulate a group that survives SIGKILL). */
@@ -211,6 +219,7 @@ export class HostSupervisor {
     token: null,
     owner: null,
     updateNeeded: false,
+    replaceQueued: false,
     blockedBy: null,
   };
   #stopping = false;
@@ -357,6 +366,8 @@ export class HostSupervisor {
         if (ok) return this.#watchAttached(record, lookup, 0);
         if (misses + 1 < 2) return this.#watchAttached(record, lookup, misses + 1);
         this.#log(`attached host pid=${record.pid} stopped answering; looking again`);
+        // A restart queued for that host has nothing left to wait for.
+        this.cancelReplaceWhenIdle();
         this.#set({ mode: null, announce: null, token: null, pid: null });
         this.#attachOrSpawn();
       });
@@ -383,6 +394,7 @@ export class HostSupervisor {
   /** Ends the host and everything in its process group. Idempotent. */
   stop(): Promise<void> {
     if (this.#stopPromise !== null) return this.#stopPromise;
+    this.cancelReplaceWhenIdle();
     this.#stopping = true;
     this.#endLookups();
     for (const wake of this.#stuckWakers) wake();
@@ -570,6 +582,144 @@ export class HostSupervisor {
     }
     const gone = await Promise.race([exited.then(() => true), sleep(grace).then(() => false)]);
     return gone ? "signal" : "leave";
+  }
+
+  #idleTimer: ReturnType<typeof setTimeout> | null = null;
+  #idleCancel: (() => void) | null = null;
+
+  /**
+   * "Restart GOAT host" on a host this app attached to (owner rule 2026-11-29, R-L slice 1b). The
+   * host is replaced only when proven started by this app (hostOwnership.ts, v1's owner log
+   * and runtime record) and idle, and the host makes the last decision itself (stop-if-idle, under
+   * the lifecycle lock that also decides a detach). Then its proven group is cleaned and this app
+   * starts its own host. Anything else changes nothing and says why.
+   */
+  replaceAttached(ownerId: string, stillWanted: () => boolean = () => true): Promise<ReplaceOutcome> {
+    if (this.#stopping || this.#restartInProgress !== null) {
+      return Promise.resolve({ kind: "refused", reason: "the host is already stopping or restarting." });
+    }
+    const dataDir = this.#opts.dataDir;
+    if (this.#state.mode !== "attached" || dataDir === undefined) {
+      return Promise.resolve({ kind: "refused", reason: "this app is not attached to a host it could replace." });
+    }
+    let outcome: ReplaceOutcome = { kind: "refused", reason: "the host changed meanwhile." };
+    this.#restartInProgress = (async () => {
+      const proof = await proveReplaceable({ dataDir, ownerId });
+      // The proof is about the host this app is attached to; if that changed meanwhile, nothing.
+      const changed = proof.kind !== "refused" && proof.record.pid !== this.#state.pid;
+      if (this.#stopping || this.#state.mode !== "attached" || changed) return;
+      if (proof.kind !== "proven") {
+        outcome = proof;
+        return;
+      }
+      const { record } = proof;
+      // A queued restart that was cancelled while this attempt ran sends nothing.
+      if (!stillWanted()) {
+        outcome = { kind: "refused", reason: "cancelled." };
+        return;
+      }
+      let status: number | null = null;
+      let busy = 0;
+      try {
+        const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-idle`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${record.token}` },
+          signal: AbortSignal.timeout(3_000),
+        });
+        status = response.status;
+        if (status === 409) {
+          const body = (await response.json().catch(() => ({}))) as { busyThreads?: unknown };
+          busy = typeof body.busyThreads === "number" ? body.busyThreads : 0;
+        } else {
+          await response.body?.cancel().catch(() => undefined);
+        }
+      } catch {
+        // No answer: nothing was accepted.
+      }
+      if (status === 409 && busy > 0) {
+        outcome = { kind: "busy", record, busyThreads: busy };
+        return;
+      }
+      if (status !== 200) {
+        outcome = {
+          kind: "refused",
+          reason: status === 409 ? "the host refused: it is detached or already stopping." : "the host did not accept the stop.",
+        };
+        return;
+      }
+      // Accepted by the host: this app ends it and starts its own.
+      this.#endLookups();
+      this.#log(`replacing attached host pid=${record.pid} version=${record.version}: proven started by this app and idle`);
+      this.#set({ phase: "restarting", mode: null, pid: null, announce: null, token: null, owner: null, updateNeeded: false });
+      const deadline = Date.now() + (this.#opts.stopGraceMs ?? 5_000) + 5_000;
+      while (processAlive(record.pid) && Date.now() < deadline) await sleep(100);
+      // The host stops its engines (own groups) itself. Only if its leader is still running, with the
+      // identity host.json recorded (never a reused pid), is its group signalled.
+      if (processAlive(record.pid) && (await processIdentity(record.pid)) === record.identity) {
+        const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid!, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
+        if (!empty) this.#log(`replaced host group ${record.pgid} still has processes after SIGKILL`);
+      }
+      outcome = { kind: "replaced", previousPid: record.pid };
+      if (!this.#stopping) this.#attachOrSpawn();
+    })().finally(() => {
+      this.#restartInProgress = null;
+    });
+    return this.#restartInProgress.then(() => outcome);
+  }
+
+  /**
+   * Replace once no run is in flight ("after the current runs finish"): the proof is repeated every
+   * idleRetryMs (default 5 s) while it reports busy. stop() or cancelReplaceWhenIdle() ends the wait.
+   */
+  replaceAttachedWhenIdle(ownerId: string): Promise<ReplaceOutcome> {
+    this.cancelReplaceWhenIdle();
+    return new Promise((resolve) => {
+      let refusedOnce = false;
+      const cancel = () => {
+        if (this.#idleTimer !== null) clearTimeout(this.#idleTimer);
+        this.#idleTimer = null;
+        this.#idleCancel = null;
+        this.#set({ replaceQueued: false });
+        resolve({ kind: "refused", reason: "cancelled." });
+      };
+      const attempt = () => {
+        this.#idleTimer = null;
+        const waitedFor = this.#state.pid;
+        void this.replaceAttached(ownerId, () => this.#idleCancel === cancel).then((outcome) => {
+          if (this.#idleCancel !== cancel) return;
+          if (outcome.kind === "refused") {
+            if (this.#state.mode !== "attached" || this.#state.pid !== waitedFor) {
+              // The host it waited for is gone (stopped by hand, or replaced): nothing to restart.
+              cancel();
+              return;
+            }
+            if (!refusedOnce && !this.#stopping) {
+              // A host on its way out fails the proof before the attached watch notices: look once
+              // more before telling the person it cannot be restarted.
+              refusedOnce = true;
+              this.#idleTimer = setTimeout(attempt, Math.max(this.#opts.idleRetryMs ?? 5_000, (this.#opts.attachWatchMs ?? 5_000) * 2 + 500));
+              return;
+            }
+          } else {
+            refusedOnce = false;
+          }
+          if (outcome.kind === "busy" && !this.#stopping) {
+            this.#idleTimer = setTimeout(attempt, this.#opts.idleRetryMs ?? 5_000);
+            return;
+          }
+          this.#idleCancel = null;
+          this.#set({ replaceQueued: false });
+          resolve(outcome);
+        });
+      };
+      this.#idleCancel = cancel;
+      this.#set({ replaceQueued: true });
+      attempt();
+    });
+  }
+
+  cancelReplaceWhenIdle(): void {
+    this.#idleCancel?.();
   }
 
   #restartInProgress: Promise<void> | null = null;

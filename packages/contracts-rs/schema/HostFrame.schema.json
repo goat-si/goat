@@ -173,6 +173,129 @@
         }
       ]
     },
+    "AgentCursorOwner": {
+      "description": "v1 `AgentCursorOwner`: who owns the cursor and which update this is.",
+      "properties": {
+        "environmentId": {
+          "description": "The machine (v1 `EnvironmentId`).",
+          "type": "string"
+        },
+        "generation": {
+          "description": "Bumped when the owner changes; a lower generation is stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "sequence": {
+          "description": "Bumped on every update within a generation; a lower sequence is stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetId": {
+          "description": "The tab or app window the cursor is drawn over.",
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "environmentId",
+        "runId",
+        "turnId",
+        "targetId",
+        "generation",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "AgentCursorPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "moving",
+            "acting",
+            "thinking",
+            "resting",
+            "yielded",
+            "hidden"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AgentCursorPoint": {
+      "description": "v1 `ComputerUseOverlayPoint`: the cursor's place as a fraction (0 to 1) of the target's\nwidth and height. Each surface (browser panel, phone letterbox, recording, native overlay) maps\nit onto its own size, so all of them draw the same point.",
+      "properties": {
+        "fx": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fy": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "fx",
+        "fy"
+      ],
+      "type": "object"
+    },
+    "AgentCursorSnapshot": {
+      "description": "v1 `AgentCursorSnapshot` plus the GOAT 2 point, label and needs-you flag.",
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/AgentCursorOwner"
+        },
+        "label": {
+          "description": "Short text beside the cursor (the bot or agent name).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsYou": {
+          "description": "The agent is waiting on a person; drawn in the needs-you colour.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentCursorPhase"
+        },
+        "point": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentCursorPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while hidden or yielded, or before the first action."
+        }
+      },
+      "required": [
+        "identity",
+        "phase"
+      ],
+      "type": "object"
+    },
     "AgentSurfaceErrorCode": {
       "description": "Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in\n[CommandError::reason].",
       "enum": [
@@ -413,6 +536,121 @@
         "cardSeq"
       ],
       "type": "object"
+    },
+    "ChannelAttentionEvent": {
+      "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "botName": {
+          "type": "string"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "generation": {
+          "description": "v1 `Schema.Int`, within the safe wire integer range.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChannelAttentionKind"
+        },
+        "occurredAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelAttentionRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "description": "At most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread that needs attention (v1 `taskId`)."
+        }
+      },
+      "required": [
+        "botId",
+        "threadId",
+        "eventId",
+        "sequence",
+        "kind",
+        "generation",
+        "occurredAt",
+        "botName"
+      ],
+      "type": "object"
+    },
+    "ChannelAttentionKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "question",
+            "approval",
+            "sign_in",
+            "failed",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ChannelAttentionRequest": {
+      "description": "v1 `ChannelAttentionRequest` (`ChannelTaskApprovalRef` fields + kind): which request on which thread\nneeds the person. v1 `host` / `environmentId` are not carried (Part 2 is local).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ChannelAttentionRequestKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "requestId",
+        "threadId",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ChannelAttentionRequestKind": {
+      "description": "v1 `ChannelAttentionRequest.kind`: an engine request, or a durable approval handoff.",
+      "enum": [
+        "runtime",
+        "handoff"
+      ],
+      "type": "string"
     },
     "ChannelBotNote": {
       "properties": {
@@ -815,7 +1053,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,\n`bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer\nrefused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different\narguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or\n`reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,\n`payload_too_large`; `unavailable` / `not_available` (the command's host module has not\nlanded yet); `invalid_request` / `invalid_request`; `internal` / `internal`.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,\n`bot_not_found`; `permission_denied` / `not_allowed`; `conflict` / `steer_refused` (a steer\nrefused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different\narguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or\n`reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,\n`payload_too_large`; `conflict` / `stale_run` (the thread received another run before\nsettlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not\nlanded yet); `invalid_request` / `invalid_request`; `internal` / `internal`.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -966,7 +1204,7 @@
               "type": "null"
             }
           ],
-          "description": "`terminal_open`: the terminal started."
+          "description": "`terminal_open` / `terminal_open_tui`: the terminal started."
         },
         "terminals": {
           "description": "`terminal_list`: the thread's terminals.",
@@ -1085,6 +1323,228 @@
       ],
       "type": "string"
     },
+    "DecisionDock": {
+      "description": "Destination of an inbox item in the thread's needs-you dock.",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    "DecisionEscalation": {
+      "description": "v1 `DecisionItem.escalation`: set once the parent agent handed the item to the person.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "DecisionFrom": {
+      "description": "v1 `DecisionItem.from` (local fields).",
+      "properties": {
+        "parentThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The local thread that launched or delegated the asking thread."
+        },
+        "parentThreadTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DecisionItem": {
+      "description": "v1 `DecisionItem`: one inbox row.",
+      "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answeredBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answeredByLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "context": {
+          "type": "string"
+        },
+        "counted": {
+          "default": false,
+          "description": "True when listed and routed to the person; older rows default to false.",
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "dock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionDock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "escalation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionEscalation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/DecisionFrom"
+        },
+        "humanRequired": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Request kind for a projected pending request."
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/DecisionOption"
+          },
+          "type": "array"
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionPending"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recommended": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routedTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/DecisionSource"
+        },
+        "status": {
+          "$ref": "#/$defs/DecisionStatus"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "from",
+        "title",
+        "context",
+        "options",
+        "status",
+        "createdAt",
+        "updatedAt",
+        "humanRequired"
+      ],
+      "type": "object"
+    },
     "DecisionOption": {
       "description": "One choice of a `decision` request.",
       "properties": {
@@ -1105,6 +1565,83 @@
         "consequence"
       ],
       "type": "object"
+    },
+    "DecisionPending": {
+      "description": "v1 `DecisionItem.pending`: the engine request a `pending_request` item projects.",
+      "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionPendingApproval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/UserInputQuestion"
+          },
+          "type": "array"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId",
+        "questions"
+      ],
+      "type": "object"
+    },
+    "DecisionPendingApproval": {
+      "description": "v1 `DecisionItem.pending.approval`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderRequestKind"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "DecisionRoute": {
+      "description": "v1 `DecisionItem.routedTo`: who is asked first while the item is open.",
+      "enum": [
+        "parent",
+        "person"
+      ],
+      "type": "string"
+    },
+    "DecisionSource": {
+      "description": "v1 `DecisionItem.source`: a durable decision, or an engine request projected into the inbox.",
+      "enum": [
+        "decision",
+        "pending_request"
+      ],
+      "type": "string"
+    },
+    "DecisionStatus": {
+      "description": "v1 `DecisionStatus`.",
+      "enum": [
+        "open",
+        "answered",
+        "expired",
+        "withdrawn"
+      ],
+      "type": "string"
     },
     "DeliveredAs": {
       "anyOf": [
@@ -1515,6 +2052,105 @@
       ],
       "type": "object"
     },
+    "GoatBotAlerts": {
+      "anyOf": [
+        {
+          "enum": [
+            "needs_you",
+            "needs_you_and_results",
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HandoffTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffTargetKnown"
+        },
+        {
+          "$ref": "#/$defs/HandoffTargetUnknown"
+        }
+      ],
+      "description": "What the request holds (v1 `Target`, `PreviewHandoffs.ts:54-56`). Persisted, so open: a\ntarget kind from a newer build round-trips as [HandoffTarget::Unknown] and is shown generically."
+    },
+    "HandoffTargetKnown": {
+      "description": "The target kinds this build knows.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The agent's browser tab.",
+          "properties": {
+            "kind": {
+              "const": "browser",
+              "type": "string"
+            },
+            "tabId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The asking thread's computer use control on this machine.",
+          "properties": {
+            "controlId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "desktop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "controlId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HandoffTargetUnknown": {
+      "additionalProperties": true,
+      "description": "A target kind from a newer build. Never originated by this build (the store refuses an append\ncarrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`\n(3h-1 rule: the newer build that wrote it validated it). Its TypeScript `kind` is branded (as\nthe C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "browser",
+              "desktop"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
       "properties": {
@@ -1537,6 +2173,198 @@
         "runId",
         "inputs"
       ],
+      "type": "object"
+    },
+    "HostAdmission": {
+      "description": "waitingThreadIds lists threads whose next run is held by pressure, oldest first, capped at 1000.\nWaiting is the true count, so waitingThreadIds may be truncated.\nmaxRuns is null without a fixed cap, and is set only by GOAT2_MAX_RUNS or tests.",
+      "properties": {
+        "maxRuns": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waitingThreadIds": {
+          "items": {
+            "$ref": "#/$defs/ThreadId"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "running",
+        "waiting",
+        "waitingThreadIds",
+        "maxRuns"
+      ],
+      "type": "object"
+    },
+    "HostDiskPressure": {
+      "properties": {
+        "availableBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "$ref": "#/$defs/HostPressureLevel"
+        },
+        "since": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "level",
+        "since",
+        "availableBytes",
+        "totalBytes"
+      ],
+      "type": "object"
+    },
+    "HostPressure": {
+      "properties": {
+        "eventLoopDelayMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/HostPressureLevel"
+        },
+        "loadPerCore": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/$defs/HostPressureReason"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "since": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "since",
+        "reasons",
+        "loadPerCore",
+        "eventLoopDelayMs"
+      ],
+      "type": "object"
+    },
+    "HostPressureLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "elevated",
+            "critical"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostPressureReason": {
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/HostPressureReasonLevel"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*\\S[^\\r\\n\\u0085\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "signal": {
+          "$ref": "#/$defs/HostPressureSignal"
+        }
+      },
+      "required": [
+        "signal",
+        "level",
+        "message"
+      ],
+      "type": "object"
+    },
+    "HostPressureReasonLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "elevated",
+            "critical"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostPressureSignal": {
+      "anyOf": [
+        {
+          "enum": [
+            "load",
+            "cpu",
+            "memory",
+            "disk",
+            "event_loop"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostSettings": {
+      "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
+      "properties": {
+        "goatBotAlerts": {
+          "$ref": "#/$defs/GoatBotAlerts",
+          "default": "needs_you",
+          "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
+        }
+      },
       "type": "object"
     },
     "IdentityCapabilities": {
@@ -2319,9 +3147,330 @@
       ],
       "type": "object"
     },
+    "Project": {
+      "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoPull": {
+          "description": "Opt-in: background sync performs network I/O and may move the checkout.",
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadEnvMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCustomTitle": {
+          "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "pinnedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectIcon"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repositoryIdentity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspaceRoot",
+        "defaultModelSelection",
+        "scripts",
+        "createdAt",
+        "updatedAt",
+        "deletedAt"
+      ],
+      "type": "object"
+    },
+    "ProjectIcon": {
+      "anyOf": [
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "lucide",
+              "type": "string"
+            },
+            "monogram": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "monogramText": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "emoji": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "emoji",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "monogram",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "not": {
+                "enum": [
+                  "lucide",
+                  "emoji",
+                  "monogram"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectIconColor": {
+      "anyOf": [
+        {
+          "enum": [
+            "gray",
+            "red",
+            "orange",
+            "amber",
+            "yellow",
+            "lime",
+            "green",
+            "emerald",
+            "teal",
+            "cyan",
+            "sky",
+            "blue",
+            "indigo",
+            "violet",
+            "purple",
+            "fuchsia",
+            "pink",
+            "rose"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
+    },
+    "ProjectScript": {
+      "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
+      "properties": {
+        "async": {
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "description": "Lets the check also run for threads in the shared checkout.",
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command",
+        "icon",
+        "runOnWorktreeCreate"
+      ],
+      "type": "object"
+    },
+    "ProjectScriptIcon": {
+      "anyOf": [
+        {
+          "enum": [
+            "play",
+            "test",
+            "lint",
+            "configure",
+            "build",
+            "debug"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
@@ -3164,6 +4313,152 @@
       ],
       "type": "object"
     },
+    "RepositoryIdentity": {
+      "description": "v1 RepositoryIdentity (environment.ts:414-425). The sidebar groups projects by\n`origin.canonicalKey ?? canonicalKey` (v1 repositoryGroupingKeyOf, environment.ts:428-430).",
+      "properties": {
+        "canonicalKey": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/RepositoryIdentityLocator"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/RepositoryOrigin"
+        },
+        "owner": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^\\s*(?:[a-z][a-z0-9-]*)\\s*$",
+          "type": "string"
+        },
+        "rootPath": {
+          "description": "Work tree root, or the git dir for a bare repository.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "webUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonicalKey",
+        "locator"
+      ],
+      "type": "object"
+    },
+    "RepositoryIdentityLocator": {
+      "description": "v1 RepositoryIdentityLocator (environment.ts:400-404).",
+      "properties": {
+        "remoteName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/RepositoryLocatorSource"
+        }
+      },
+      "required": [
+        "source",
+        "remoteName",
+        "remoteUrl"
+      ],
+      "type": "object"
+    },
+    "RepositoryLocatorSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "git-remote"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RepositoryOrigin": {
+      "description": "v1 RepositoryOrigin (environment.ts:407-411).",
+      "properties": {
+        "canonicalKey": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonicalKey"
+      ],
+      "type": "object"
+    },
+    "RequestHandoff": {
+      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.\n\nThe host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:\n\"Finish a step in ...\", \"Finish a step on this computer\", \"The agent's browser tab ...\", \"The\ncomputer this environment runs on ...\") and never from page content; a tab title, if used, is\nthe agent's own label. The contract refuses any text containing \"://\", so no URL is ever\nstored; page text in general cannot be detected reliably and is the host's rule.\n\nBounds: `title` 200, `location` 300 and target ids 256, counted by serde in UTF-16 units after\nECMAScript trimming (authoritative); the JSON Schema's `maxLength` counts code points before\ntrimming, the closest bound it can state, so padded or astral text at a bound may differ (the\nresidual accepted in C5-1, C5-2b and host_status).",
+      "properties": {
+        "location": {
+          "maxLength": 300,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/HandoffTarget"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "title",
+        "location"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -3176,7 +4471,10 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -3195,6 +4493,25 @@
             "string",
             "null"
           ]
+        },
+        "expiresAt": {
+          "description": "When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host\nthen resolves it `expired`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop\nheld and what the person does there. Resolution outcomes: see [crate::handoff_request]."
         },
         "item": {
           "anyOf": [
@@ -3221,6 +4538,13 @@
         "kind": {
           "$ref": "#/$defs/RequestKind"
         },
+        "openedAt": {
+          "description": "Fold-only opening time, copied from the log line; absent in old caches means unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "options": {
           "description": "Kind `decision`: the choices offered (v1 `goat_decision_request`).",
           "items": {
@@ -3230,6 +4554,17 @@
             "array",
             "null"
           ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who asked; absent = `engine`."
         },
         "recommended": {
           "description": "Kind `decision`: the recommended option id. Silence never approves it.",
@@ -3251,6 +4586,17 @@
             }
           ]
         },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestSecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.\nNever the value: the answer travels in `answer_secret_request` and is never written here."
+        },
         "summary": {
           "description": "At most [crate::limits::NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
           "type": "string"
@@ -3262,6 +4608,20 @@
         "summary"
       ],
       "type": "object"
+    },
+    "RequestOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "engine",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "RequestOutcome": {
       "anyOf": [
@@ -3275,7 +4635,10 @@
             "answered",
             "decided",
             "resend",
-            "dropped"
+            "dropped",
+            "expired",
+            "withdrawn",
+            "saved"
           ],
           "type": "string"
         },
@@ -3319,6 +4682,49 @@
       "required": [
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    "RequestSecret": {
+      "description": "What a `request.opened` of kind `secret` asks for: [SecretRequest] without its request id,\nstatus and machine (the request and its resolution carry those). No value is ever stored.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "siteOrigin": {
+          "description": "As [SecretRequest::site_origin].",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "reason"
       ],
       "type": "object"
     },
@@ -3488,6 +4894,35 @@
         "client-boundary"
       ],
       "type": "string"
+    },
+    "SecretDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "code",
+            "secret",
+            "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ServerProviderAuth": {
       "description": "v1 `ServerProviderAuth`.",
@@ -4141,9 +5576,30 @@
         "kind": {
           "$ref": "#/$defs/ThreadKind"
         },
+        "lastActivityAt": {
+          "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer\nfires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "latestAnswerExcerpt": {
           "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
           "type": "string"
+        },
+        "latestRunCompletedAt": {
+          "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "needsYou": {
           "anyOf": [
@@ -4155,12 +5611,29 @@
             }
           ]
         },
+        "needsYouAt": {
+          "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "openAsks": {
           "description": "Open requests that need a person (`fold.openRequests` except kind `resend`), folded by the\nstore. Omitted when 0.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "openResends": {
+          "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "parent": {
           "anyOf": [
@@ -4330,6 +5803,13 @@
             }
           ]
         },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake timestamp; null clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modelSelection": {
           "anyOf": [
             {
@@ -4353,6 +5833,17 @@
             "string",
             "null"
           ]
+        },
+        "providerInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Host-written with modelSelection only while the thread has never started."
         },
         "runtimeMode": {
           "anyOf": [
@@ -5866,6 +7357,59 @@
   "description": "Frames the host sends.",
   "oneOf": [
     {
+      "description": "Whole, live, non-persisted host status snapshot.",
+      "properties": {
+        "admission": {
+          "$ref": "#/$defs/HostAdmission"
+        },
+        "disk": {
+          "$ref": "#/$defs/HostDiskPressure"
+        },
+        "pressure": {
+          "$ref": "#/$defs/HostPressure"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "host_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "pressure",
+        "disk",
+        "admission"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Whole list of live projects in the host's stored order; no host field.",
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "projects",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "projects"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "providers": {
           "items": {
@@ -5885,6 +7429,75 @@
         "type",
         "subId",
         "providers"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Every open inbox item, whole (answer for `subscribe_inbox`).",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/DecisionItem"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "inbox",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "items"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "New bot attention events in `sequence` order (answer for `subscribe_attention`).",
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/ChannelAttentionEvent"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "attention",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "events"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The current host settings (answer for `subscribe_settings`).",
+      "properties": {
+        "settings": {
+          "$ref": "#/$defs/HostSettings"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "settings"
       ],
       "type": "object"
     },
@@ -6087,6 +7700,31 @@
         "subId",
         "threadId",
         "cursor"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Ephemeral cursor state, never written to goat.jsonl or the card: latest only per\n(threadId, snapshot.identity.targetId). Delivered to connections subscribed with\n`subscribe_thread`; after `thread_caught_up` the host sends each live target's current\nsnapshot so reconnects redraw, without a new subscription command. The host coalesces\neach target to at most one frame per animation tick (about 30/s). When a run or target\nends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.\nSurfaces own ordering by identity generation and sequence.",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/AgentCursorSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "agent_cursor",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "snapshot"
       ],
       "type": "object"
     },

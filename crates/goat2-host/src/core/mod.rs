@@ -67,6 +67,12 @@ pub struct HostOptions {
     /// How long a background subagent that reported its end keeps its origin turn and the
     /// engine's idle protection while its finished item is still on the way.
     pub subagent_item_grace: Duration,
+    /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
+    /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
+    pub auto_settle_after: Option<Duration>,
+    /// How often the auto-settle sweep reads the card index (PRD part5/thread-actions.md: hourly
+    /// and at start).
+    pub auto_settle_sweep: Duration,
 }
 
 impl HostOptions {
@@ -91,6 +97,11 @@ impl HostOptions {
             memory_sample: Duration::from_secs(ENGINE_MEMORY_SAMPLE_SECS),
             max_wait: Duration::from_secs(60),
             subagent_item_grace: Duration::from_secs(60),
+            auto_settle_after: Some(Duration::from_millis(
+                (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
+                    * crate::thread_actions::rules::DAY_MS) as u64,
+            )),
+            auto_settle_sweep: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -212,6 +223,10 @@ pub(crate) struct Inner {
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub terminals: Arc<crate::terminal::TerminalService>,
+    /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
+    /// frame of each thread's subscribers.
+    pub cursor: Arc<crate::cursor::CursorHub>,
+    pub cursor_phases: crate::cursor::ScreenCursorPhases,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -222,6 +237,10 @@ pub(crate) struct Inner {
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Per-thread lock held from a log write until its lines and card are broadcast, so live
+    /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
+    /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
+    publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -303,6 +322,8 @@ impl Host {
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
         ));
+        let cursor = crate::cursor::CursorHub::new();
+        let cursor_phases = cursor.phases();
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -330,11 +351,14 @@ impl Host {
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
+                cursor,
+                cursor_phases,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 acp_registry: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
+                publish_order: Mutex::new(HashMap::new()),
             }),
         };
         Ok(host)
@@ -434,9 +458,11 @@ impl Host {
         let started = Instant::now();
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
+        self.spawn_cursor_flusher();
         commands::load_bots(self)?;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
+        crate::thread_actions::timers::start(self);
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.
@@ -677,8 +703,67 @@ impl Host {
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
         let appended = self.inner.store.append(id, events)?;
         self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    /// Create a thread and broadcast its first line, under the same per-thread publish order as
+    /// appends (a write that sees the new card cannot broadcast before `thread.created`).
+    pub(crate) fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> StoreResult<Appended> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.create(id, created)?;
+        self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
+        self.inner
+            .publish_order
+            .lock()
+            .expect("publish order")
+            .entry(id.clone())
+            .or_default()
+            .clone()
+    }
+
+    /// Append and broadcast only if the thread is still at `expected` (the card a decision was
+    /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
+    pub(crate) fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_if(id, expected, events)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Append events built from the thread's current card, as one step with the read (no other
+    /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
+    pub(crate) fn append_decided(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_decided(id, &mut build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
         Ok(appended)
     }
 
@@ -1008,6 +1093,18 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// The agent cursor's frame flusher: sleeps until a held snapshot is due (no timer at rest).
+    fn spawn_cursor_flusher(&self) {
+        let task = tokio::spawn(self.inner.cursor.clone().run());
+        self.track(&task);
+    }
+
+    /// The host-owned agent cursor phases (`screen_run` P3-S and computer use P3-U report host calls,
+    /// points and ends here; the bot's `screen.cursor.*` cell API reads and toggles it).
+    pub fn cursor_phases(&self) -> crate::cursor::ScreenCursorPhases {
+        self.inner.cursor_phases.clone()
     }
 
     fn spawn_memory_sampler(&self) {

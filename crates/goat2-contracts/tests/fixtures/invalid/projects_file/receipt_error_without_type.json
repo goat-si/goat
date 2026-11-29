@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "projects": [],
+  "receipts": [
+    {
+      "clientRequestId": "k",
+      "tool": "project.create",
+      "projectId": "p",
+      "at": "2026-11-29T03:00:00.000Z",
+      "status": "rejected",
+      "error": {
+        "detail": "x"
+      }
+    }
+  ]
+}

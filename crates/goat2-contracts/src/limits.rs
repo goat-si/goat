@@ -11,6 +11,9 @@
 /// the log is never migrated.
 /// New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are
 /// additive under the no-downgrade rule: an older build must not read data written by a newer one.
+/// Step 3h-2 adds `RequestKind` `secret` / `usage_limit`, `RequestOutcome` `expired` / `withdrawn` /
+/// `saved`
+/// and the open enums `RequestOrigin`, `GoatBotAlerts` and `ChannelAttentionKind`, under that rule.
 pub const LOG_FORMAT_VERSION: u32 = 1;
 
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
@@ -41,7 +44,7 @@ pub const CHILD_SUMMARY_MAX_BYTES: usize = 8 * 1024;
 /// Item bodies above this many UTF-8 bytes go to `blobs/<itemId>.txt`.
 pub const BLOB_THRESHOLD_BYTES: usize = 64 * 1024;
 
-/// Concurrent runs across the host.
+/// Upper bound for the GOAT2_MAX_RUNS override; the host default has no fixed run cap.
 pub const MAX_CONCURRENT_RUNS: usize = 4;
 /// Concurrent agent process starts.
 pub const MAX_CONCURRENT_STARTS: usize = 2;

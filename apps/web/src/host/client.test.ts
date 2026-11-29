@@ -16,6 +16,17 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("ignores cursor and future frames and continues processing", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const emit = (frame: unknown) => (fake as unknown as { emit: (f: unknown) => void }).emit(frame);
+    const before = client.getSnapshot().state;
+    emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
+    emit({ type: "future_frame" });
+    expect(client.getSnapshot().state).toBe(before);
+    emit({ type: "ping", at: "now" });
+    expect(client.getSnapshot().connection).toBe("open");
+  });
   it("subscribes to cards and bots, then replays a thread", async () => {
     const { client } = setup();
     await tick(5);
@@ -174,6 +185,23 @@ describe("client + fake host", () => {
     expect(recorded).toHaveLength(2);
     expect(JSON.stringify(fake.received)).not.toContain(secret);
     expect(JSON.stringify(recorded[0])).toContain("apiKey");
+  });
+  it("a secret answer is refused and its value never reaches the received log or the dedupe cache", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const secret = "SECRET_SENTINEL_answer";
+    const body = { type: "answer_secret_request", threadId: "t-main", requestId: "rq-1", answer: { type: "save_login", username: secret, password: secret } } satisfies CommandBody<"answer_secret_request">;
+    const r = await client.command(body, "fixed-secret-id");
+    expect(r.ok).toBe(false);
+    expect(r.error?.reason).toBe("not_available");
+    // The same request id again still gets the refusal: nothing was cached under it.
+    const again = await client.command({ ...body, answer: { type: "decline" } }, "fixed-secret-id");
+    expect(again.error?.reason).toBe("not_available");
+    const cache = JSON.stringify([...(fake as unknown as { results: Map<string, unknown> }).results]);
+    for (const kept of [JSON.stringify(fake.received), cache]) {
+      expect(kept).not.toContain("SECRET_SENTINEL");
+    }
+    expect(JSON.stringify(fake.received)).toContain("save_login");
   });
   it("provider environment values and config paths never reach the received log or the dedupe cache", async () => {
     const { client, fake } = setup();

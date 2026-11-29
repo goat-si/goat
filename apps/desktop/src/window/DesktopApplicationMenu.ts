@@ -48,7 +48,7 @@ export function buildApplicationMenuTemplate(
       label: "File",
       submenu: [
         { label: "Start Host", click: actions.startHost },
-        { label: "Restart Host…", click: actions.restartHost },
+        { label: "Restart GOAT Host…", click: actions.restartHost },
         {
           label: "Close Developer Tools",
           accelerator: "CmdOrCtrl+W",

@@ -7,7 +7,7 @@ import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, LogLine, ThreadCard, TurnItem,
+  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, HostSettings, LogLine, ThreadCard, TurnItem,
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
@@ -44,6 +44,8 @@ export function redactAuthResponse(r: AuthResponse): AuthResponse {
 export function redactFrame(frame: ClientFrame): ClientFrame {
   if (frame.type === "terminal_input") return { ...frame, data: "<redacted>" };
   if (frame.type === "provider_auth_respond") return { ...frame, response: redactAuthResponse(frame.response) };
+  // A secret answer keeps only its kind (save, save_login, save_card, decline, reference).
+  if (frame.type === "answer_secret_request") return { ...frame, answer: { type: frame.answer.type } as typeof frame.answer };
   if (frame.type === "set_provider_instance") {
     // Environment values are secrets and config values can be home paths: names only.
     const out = { ...frame };
@@ -65,6 +67,11 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
   } as TurnItem;
 }
 
+/** A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). */
+function cascadeStamp(at: string): string {
+  return at.replace(/\.(\d{3})Z$/, ".$1000000Z");
+}
+
 export class FakeHost implements Transport {
   state: ConnectionState = "connecting";
   /** Tests only: when set, mark_read is refused with this error code. */
@@ -74,11 +81,16 @@ export class FakeHost implements Transport {
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
   private providerSubs = new Map<string, () => void>(); // subId -> stop
+  private settingsSubs = new Set<string>();
+  private projectSubs = new Set<string>();
+  private hostStatusSubs = new Set<string>();
+  private settings: HostSettings = { goatBotAlerts: "needs_you" };
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
     deliver: (frame) => this.deliver(frame),
   });
-  private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
+  // rerun: a state-free command (handoff_take_over) reserves its key for conflict checks but is never replayed.
+  private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId">; rerun?: boolean }>();
   private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   private readonly opts: Required<FakeOptions>;
   private closed = false;
@@ -98,7 +110,7 @@ export class FakeHost implements Transport {
   close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cardSubs.clear(); this.threadSubs.clear(); this.terminals.resetConnection();
+    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -149,6 +161,33 @@ export class FakeHost implements Transport {
         this.terminals.unsubscribe(frame.subId);
         this.providerSubs.get(frame.subId)?.();
         this.providerSubs.delete(frame.subId);
+        this.settingsSubs.delete(frame.subId);
+        this.projectSubs.delete(frame.subId);
+        this.hostStatusSubs.delete(frame.subId);
+        return;
+      // The demo host has no inbox items or bot attention events; settings are served from memory.
+      case "subscribe_inbox":
+        this.emit({ type: "inbox", subId: frame.subId, items: [] });
+        return;
+      case "subscribe_attention":
+        this.emit({ type: "attention", subId: frame.subId, events: [] });
+        return;
+      case "subscribe_settings":
+        this.settingsSubs.add(frame.subId);
+        this.emit({ type: "settings", subId: frame.subId, settings: this.settings });
+        return;
+      case "subscribe_host_status": {
+        this.hostStatusSubs.add(frame.subId);
+        const since = this.opts.now();
+        this.emit({ type: "host_status", subId: frame.subId,
+          pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+          disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } });
+        return;
+      }
+      case "subscribe_projects":
+        this.projectSubs.add(frame.subId);
+        this.emit({ type: "projects", subId: frame.subId, projects: [] });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -195,19 +234,27 @@ export class FakeHost implements Transport {
     // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
     const carriesValues = frame.type === "set_provider_instance"
       && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
-    if (frame.type === "provider_auth_respond" || carriesValues) {
+    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }
     const { reqId, clientRequestId, ...args } = frame;
     const key = JSON.stringify(args);
     const seen = this.results.get(clientRequestId);
-    if (seen) {
+    if (seen && (seen.args !== key || !seen.rerun)) {
       if (seen.args !== key) {
         this.emit({ type: "command_result", reqId, ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "This request id was already used for a different command.", retryable: false } });
       } else {
         this.emit({ ...seen.result, reqId, ...(seen.result.value ? { value: { ...seen.result.value, deduped: true } } : {}) } as CommandResult);
       }
+      return;
+    }
+    // A take over is state-free and repeatable, like the real host: its key is reserved with its
+    // arguments (another command reusing it conflicts) but every call is answered afresh.
+    if (frame.type === "handoff_take_over") {
+      const result = this.run(frame);
+      if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
+      this.emit({ ...result, reqId } as CommandResult);
       return;
     }
     const result = this.run(frame);
@@ -245,14 +292,16 @@ export class FakeHost implements Transport {
   }
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
-  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed", message: string): Omit<CommandResult, "reqId"> {
-    const code = reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
+  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed" | "stale_run", message: string): Omit<CommandResult, "reqId"> {
+    const code = reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
   private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "terminal_open_tui":
+        return this.unavailable("not_available", "unavailable", "Session hand-off is not available in the demo host.");
       case "terminal_list":
         return this.ok({ threadId: frame.threadId, terminals: this.terminals.list(frame.threadId) });
       case "terminal_close":
@@ -294,7 +343,8 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const run = this.activeRun(t);
         if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
-        this.touch(t, { status: "idle" });
+        // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
+        this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now() } : {}) });
         return this.ok({ threadId: t.card.id });
       }
       case "resume_queue": {
@@ -333,7 +383,7 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
-        this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) } });
+        this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) }, ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
       }
       case "rename_thread":
@@ -344,18 +394,48 @@ export class FakeHost implements Transport {
         else {
           // As the host (commands.rs archive_thread): a side chat archives alone; a main thread's archive takes its live
           // side chats with the same stamp, and unarchiving releases only those.
+          // Like the host, a cascade stamps nanoseconds and a direct archive milliseconds, so a side chat archived on
+          // its own in the same millisecond as its main thread is never taken for part of the cascade.
           const setArchived = (x: FakeThread, archivedAt: string | null) => { this.append(x, { type: "thread.changed", archivedAt }); this.touch(x, { archivedAt }); };
           if (t.card.sideChatOf) setArchived(t, frame.archived ? now : null);
           else if ((t.card.archivedAt !== null) !== frame.archived) {
             const sides = Object.values(this.world.threads).filter((x) => x.card.sideChatOf === t.card.id);
             const was = t.card.archivedAt;
-            setArchived(t, frame.archived ? now : null);
+            const cascade = cascadeStamp(now);
+            // Side chats first, as the host does, so a failure leaves the main thread open for a retry.
             for (const side of sides) {
-              if (frame.archived && side.card.archivedAt === null) setArchived(side, now);
+              if (frame.archived && side.card.archivedAt === null) setArchived(side, cascade);
               if (!frame.archived && was !== null && side.card.archivedAt === was) setArchived(side, null);
             }
+            setArchived(t, frame.archived ? cascade : null);
           }
         }
+        return this.ok({ threadId: t.card.id });
+      }
+      case "settle_thread":
+      case "unsettle_thread":
+      case "snooze_thread":
+      case "unsnooze_thread":
+      case "set_auto_settle": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (frame.type === "settle_thread" && frame.expectedLatestRunId) {
+          const last = [...t.lines].reverse().find((line) => line.type === "run.started");
+          if (!last || last.runId !== frame.expectedLatestRunId) return this.fail("stale_run", "The thread received another run before settlement.");
+        }
+        const patch = frame.type === "settle_thread" ? { settledAt: now }
+          : frame.type === "unsettle_thread" ? { settledAt: null }
+          : frame.type === "snooze_thread" ? { snoozedUntil: frame.snoozedUntil }
+          : frame.type === "unsnooze_thread" ? { snoozedUntil: null, ...(t.card.snoozedUntil ? { lastSnoozeWakeAt: now } : {}) }
+          : { autoSettleDisabledAt: frame.enabled ? null : now };
+        this.append(t, { type: "thread.changed", ...patch });
+        const next = { ...t.card };
+        if ("settledAt" in patch) { if (patch.settledAt) next.settledAt = patch.settledAt; else delete next.settledAt; }
+        if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
+        if ("autoSettleDisabledAt" in patch) { if (patch.autoSettleDisabledAt) next.autoSettleDisabledAt = patch.autoSettleDisabledAt; else delete next.autoSettleDisabledAt; }
+        if ("lastSnoozeWakeAt" in patch && patch.lastSnoozeWakeAt) next.lastSnoozeWakeAt = patch.lastSnoozeWakeAt;
+        t.card = next;
+        this.touch(t, {});
         return this.ok({ threadId: t.card.id });
       }
       case "pin_thread":
@@ -366,9 +446,10 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const card = t.card;
-        let patch: { pinnedAt?: string | null; pinOrderKey?: string | null } | null = null;
+        let patch: { pinnedAt?: string | null; pinOrderKey?: string | null; snoozedUntil?: string | null; lastSnoozeWakeAt?: string } | null = null;
         if (frame.type === "pin_thread") {
           if (!card.pinnedAt) patch = frame.orderKey ? { pinnedAt: now, pinOrderKey: frame.orderKey } : { pinnedAt: now };
+          if (card.snoozedUntil) patch = { ...patch, snoozedUntil: null, lastSnoozeWakeAt: now };
         } else if (frame.type === "unpin_thread") {
           if (card.pinnedAt || card.pinOrderKey) patch = { pinnedAt: null, pinOrderKey: null };
         } else {
@@ -380,6 +461,8 @@ export class FakeHost implements Transport {
           const next: ThreadCard = { ...card };
           if ("pinnedAt" in patch) { if (patch.pinnedAt) next.pinnedAt = patch.pinnedAt; else delete next.pinnedAt; }
           if ("pinOrderKey" in patch) { if (patch.pinOrderKey) next.pinOrderKey = patch.pinOrderKey; else delete next.pinOrderKey; }
+          if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
+          if (patch.lastSnoozeWakeAt) next.lastSnoozeWakeAt = patch.lastSnoozeWakeAt;
           t.card = next;
           this.touch(t, {});
         }
@@ -460,6 +543,25 @@ export class FakeHost implements Transport {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      case "update_settings": {
+        if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
+        return this.ok({});
+      }
+      case "answer_secret_request":
+        // Refused in command() before the dedupe cache; never reached.
+        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+      case "handoff_take_over":
+      {
+        // Checked like the real host (thread, open request, kind), then not available until a screen
+        // owner (P3-B tab, P3-U desktop) takes it.
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (!this.openRequestIds(t).has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
+        const opened = t.lines.find((l) => l.type === "request.opened" && l.requestId === frame.requestId);
+        if (opened?.type === "request.opened" && opened.kind !== "handoff") return this.fail("invalid_request", "Only a handoff request can be taken over.");
+        return this.unavailable("not_available", "unavailable", "Taking over an agent's screen is not available in the demo host.");
+      }
       case "mark_read":
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
@@ -529,7 +631,7 @@ export class FakeHost implements Transport {
       this.append(t, { type: "item.completed", runId, item: item(t.card.id, runId, `it-${runId}`, at, { type: "assistant_message", messageId: `m-${runId}`, text: "Demo host: no engine is connected here, so nothing ran.", streaming: false }), engineLocator: null });
       this.append(t, { type: "run.finished", runId, outcome: "completed" });
       const q = this.queued(t);
-      this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran." });
+      this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at });
       if (q.length) this.startDemoRun(t, [q[0]!]);
     }, this.opts.runStepMs);
   }

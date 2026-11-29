@@ -115,6 +115,7 @@ async fn turn(handle: &mut EngineHandle, mode: RuntimeMode) -> (Vec<EngineEvent>
                 attachments: vec![],
             }],
             &TurnSettings {
+                run_id: None,
                 model_selection: selection("mock-default"),
                 runtime_mode: mode,
             },
@@ -543,6 +544,7 @@ async fn agent_question_forms_round_trip() {
                     attachments: vec![],
                 }],
                 &TurnSettings {
+                    run_id: None,
                     model_selection: selection("mock-default"),
                     runtime_mode: RuntimeMode::ApprovalRequired,
                 },

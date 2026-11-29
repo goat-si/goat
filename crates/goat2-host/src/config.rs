@@ -11,6 +11,7 @@
 //! aliases for manual runs. A relative data dir is made absolute against the host's working
 //! directory.
 //! `GOAT2_ENGINE=fake` runs the scripted fake engine (UI work without Codex).
+//! `GOAT2_MAX_RUNS` sets the global run cap (default 4; the Part 1 demo uses 2), read in `server.rs`.
 //! `GOAT2_CODEX_BIN` is the Codex program the driver starts (absolute path, e.g. a fake codex
 //! app-server for parity runs); unset = `codex` on the host's PATH. The engine process
 //! inherits the host's environment except host identity and the UI token.
@@ -78,6 +79,10 @@ pub struct HostConfig {
     pub exit_on_stdin_close: bool,
     /// Recorded in `host.json`; decides whether the app may stop this host.
     pub owner: HostOwner,
+    /// `GOAT2_APP_OWNER_ID`: the desktop app that started this host, one id per data dir (v1's server owner
+    /// tag). Recorded in `host.json`, `/health` and the owner log, so that app can later prove
+    /// the host is its own before it replaces it. App-owned hosts only.
+    pub owner_id: Option<String>,
 }
 
 impl Command {
@@ -108,6 +113,10 @@ impl Command {
                 cfg.exit_on_stdin_close = false;
                 if std::env::var_os("GOAT2_HOST_OWNER").is_none() {
                     cfg.owner = HostOwner::Service;
+                }
+                if cfg.owner == HostOwner::Service {
+                    // A service belongs to no app.
+                    cfg.owner_id = None;
                 }
                 Ok(Self::Run { cfg, wait })
             }
@@ -143,6 +152,23 @@ impl HostConfig {
             Ok("app") | Err(_) => HostOwner::App,
             Ok("service") => HostOwner::Service,
             Ok(other) => return Err(format!("GOAT2_HOST_OWNER: unknown owner {other}")),
+        };
+        let owner_id = match std::env::var("GOAT2_APP_OWNER_ID") {
+            Ok(id) if id.is_empty() => None,
+            Ok(id)
+                if id.len() <= 64
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+            {
+                Some(id)
+            }
+            Ok(_) => {
+                return Err(
+                    "GOAT2_APP_OWNER_ID: letters, digits, - and _ only (at most 64)".to_owned(),
+                );
+            }
+            Err(_) => None,
         };
         let engine = match std::env::var("GOAT2_ENGINE").as_deref() {
             Ok("fake") => EngineChoice::Fake,
@@ -197,6 +223,11 @@ impl HostConfig {
             antigravity_bin,
             exit_on_stdin_close: true,
             owner,
+            owner_id: if owner == HostOwner::App {
+                owner_id
+            } else {
+                None
+            },
         })
     }
 }

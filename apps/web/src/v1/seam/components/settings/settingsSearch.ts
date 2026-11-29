@@ -96,6 +96,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
 const PROVIDER_ROWS = {
   providers: { id: "providers", title: "Providers" },
   "provider-health-interval": { id: "provider-health-interval", title: "Provider health checks" },
+  // P5-N: the Thread notifications row (v1 settingsSearch.ts:531-536).
+  "thread-notifications": { id: "thread-notifications", title: "Thread notifications" },
 } as const;
 
 // v1 settingsSearchBetaItems.ts:18-25: the tool-call visibility row's anchor id and title (P3-R).

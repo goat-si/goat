@@ -27,6 +27,10 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
+    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
+    /// another command reusing it is a conflict, but an identical repeat runs again instead of
+    /// replaying `reply`.
+    pub rerun: bool,
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -88,7 +92,7 @@ pub(crate) fn create_thread(
         ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
-    let appended = host.inner.store.create(
+    let appended = host.create(
         &id,
         ThreadCreated {
             kind: t.kind,
@@ -101,7 +105,6 @@ pub(crate) fn create_thread(
             follow_up_mode,
         },
     )?;
-    host.publish(&id, &appended);
     Ok(appended.card)
 }
 
@@ -197,6 +200,14 @@ fn digest_of(args: &Value) -> Value {
 
 /// Run one command with the dedupe rule.
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
+    // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
+    // implement delivery (structure/71 I-3). The reply never quotes the answer.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "secret answers are not available yet",
+        ));
+    }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
     };
@@ -208,17 +219,20 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
-    if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
             ));
         }
-        return entry.reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if !entry.rerun {
+            return entry.reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
     // before the lock was let go, so a repeat never runs the command again).
@@ -249,11 +263,42 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    // A registry search or install can take minutes (index fetch, npm, a download): it runs
-    // without the lock, so other commands are not held behind it.
+    // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
+    // arguments for conflict checks, but the reply is never replayed, so each call checks the
+    // request again (a repeat after it closed says so).
+    if let Command::HandoffTakeOver {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+    {
+        let reply = handoff_take_over(host, thread_id, request_id);
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        // Only a new reservation may evict: an identical repeat never clears the cache, so an
+        // unrelated command's retry still gets its cached reply.
+        if !dedupe.contains_key(&key) {
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun: true,
+                },
+            );
+        }
+        drop(dedupe);
+        drop(guard);
+        return reply;
+    }
+    // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
         frame,
-        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+        Command::SearchAcpRegistry { .. }
+            | Command::PrepareAcpRegistryAgent { .. }
+            | Command::TerminalOpenTui { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -290,6 +335,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             DedupeEntry {
                 args: Some(args),
                 reply: reply.clone(),
+                rerun: false,
             },
         );
     }
@@ -355,6 +401,24 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
+                .await
+                .map_err(refusal)?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
         Command::SendInput {
             client_request_id,
             thread_id,
@@ -569,24 +633,19 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             order_key,
             ..
         } => {
-            let card = host
-                .inner
-                .store
-                .card(&thread_id)
-                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-            if card.pinned_at.is_some() {
-                Ok(thread_value(&thread_id))
-            } else {
-                change(
-                    host,
-                    &thread_id,
-                    ThreadChanged {
-                        pinned_at: Some(Some(crate::util::now_rfc3339())),
-                        pin_order_key: order_key.map(Some),
-                        ..Default::default()
-                    },
-                )
-            }
+            // v1 thread.pin also brings a settled thread back and ends a snooze (P5-T), decided
+            // on the card it commits on (the auto-settle sweep may settle in between).
+            change_on_card(host, &thread_id, |card| {
+                // v1 Orchestrator.ts:2709-2727 refuses thread.pin on an archived thread.
+                if card.archived_at.is_some() {
+                    return Err(format!("Thread {} is archived.", card.id));
+                }
+                Ok(crate::thread_actions::pin_change(
+                    card,
+                    order_key.clone(),
+                    crate::thread_actions::now_ms(),
+                ))
+            })
         }
         Command::UnpinThread { thread_id, .. } => {
             let card = host
@@ -884,9 +943,19 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
-        | Command::MarkRead { .. } => Err(command_error(
+        | Command::MarkRead { .. }
+        | Command::SettleThread { .. }
+        | Command::UnsettleThread { .. }
+        | Command::SnoozeThread { .. }
+        | Command::UnsnoozeThread { .. }
+        | Command::SetAutoSettle { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
+        )),
+        // Lanes E and P2-E implement host settings (structure/71 I-2).
+        Command::UpdateSettings { .. } => Err(command_error(
+            Reason::NotAvailable,
+            "host settings are not available yet",
         )),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
     }
@@ -972,6 +1041,37 @@ async fn accept_url_auth(
     ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
         .await
         .is_ok()
+}
+
+/// A `thread.changed` decided on the thread's current card and committed only on that card;
+/// decided again on a newer one. `Ok(None)` from `decide` = nothing to write; `Err(message)` refuses
+/// (`not_allowed`).
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+fn change_on_card(
+    host: &Host,
+    thread_id: &ThreadId,
+    decide: impl Fn(&ThreadCard) -> Result<Option<ThreadChanged>, String>,
+) -> CommandReply {
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    }
+    // Decided and appended as one step with the card read (no other write lands between).
+    let mut refused = None;
+    host.append_decided(thread_id, |card| match decide(card) {
+        Ok(Some(changed)) => vec![LogEvent::ThreadChanged(Box::new(changed))],
+        Ok(None) => Vec::new(),
+        Err(refusal) => {
+            refused = Some(refusal);
+            Vec::new()
+        }
+    })
+    .map_err(store_error)?;
+    match refused {
+        Some(refusal) => Err(command_error(Reason::NotAllowed, refusal)),
+        None => Ok(thread_value(thread_id)),
+    }
 }
 
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
@@ -1189,6 +1289,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     for (key, thread_id, input_id) in found {
         dedupe.entry(key).or_insert(DedupeEntry {
             args: None,
+            rerun: false,
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id),
                 input_id: Some(input_id),
@@ -1238,6 +1339,48 @@ impl WsHost for Host {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         Some(self.inner.terminals.clone())
     }
+
+    fn watch_cursor(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        self.inner.cursor.subscribe(thread_id)
+    }
+}
+
+/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
+/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
+/// not have yet.
+#[allow(clippy::result_large_err)]
+fn handoff_take_over(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    request_id: &goat2_contracts::RequestId,
+) -> CommandReply {
+    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+        command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        )
+    })?;
+    let request = fold
+        .open_requests
+        .iter()
+        .find(|q| q.request_id == *request_id)
+        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+    if request.kind != goat2_contracts::RequestKind::Handoff {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "only a handoff request can be taken over",
+        ));
+    }
+    Err(command_error(
+        Reason::NotAvailable,
+        "taking over an agent's screen is not available in this host build yet",
+    ))
 }
 
 #[cfg(test)]

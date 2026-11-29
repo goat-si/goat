@@ -6388,3 +6388,429 @@ async fn a_failed_engine_start_records_its_reason_once() {
         .unwrap();
     assert_eq!(reason, "engine start failed: transport down");
 }
+
+#[tokio::test]
+async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
+    // The engine starts its turn and the agent calls GOAT at once, while start_turn has not
+    // answered the host yet (lane D: Part 1 criterion 5, fake codex calls ~1 ms after
+    // turn/started). One call, no retry.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "early-mcp", "work", InputMode::Followup).await;
+    eventually("the engine started its turn", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == bot => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let grant = t.host.grant(&token).expect("token valid");
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("the run is published before start_turn answers");
+    assert_eq!(
+        Some(me.run_id.clone()),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "early".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .card(&child)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        bot
+    );
+}
+
+#[tokio::test]
+async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
+    // The run is published for MCP before start_turn answers; if the engine then declines, a
+    // child the agent started in wait mode during that window must stop with the run.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "declined-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let host = t.host.clone();
+    tokio::spawn(async move {
+        host.thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "waited".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    let child = || {
+        t.host
+            .store()
+            .cards()
+            .into_iter()
+            .find(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == bot))
+            .map(|c| c.id)
+    };
+    eventually("the child started", || child().is_some()).await;
+    let child = child().unwrap();
+    eventually("the child is running", || running(&t, &child)).await;
+    eventually("the bot's start was declined", || {
+        resend_open(&t, &bot).is_some()
+    })
+    .await;
+    eventually("the child stopped with the declined run", || {
+        !running(&t, &child)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
+    // An agent's request in the start window counts as reaching the engine for the store; the
+    // declined start must still hold the person's input for resend or drop, never drop it.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "asked-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: None,
+                options: Vec::new(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    eventually("the start was declined", || resend_open(&t, &bot).is_some()).await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Unknown {
+            reason: "no answer".into(),
+        },
+    );
+    send(&t, &bot, "unknown-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: None,
+                options: Vec::new(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    eventually("the start answer was lost", || {
+        resend_open(&t, &bot).is_some()
+    })
+    .await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
+    // Lane A: the ask opens runless, so restart settlement sees no evidence that the run reached
+    // the engine and holds its input for resend or drop.
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let bot = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.fake.set_script(FakeScript {
+                turn_start_ms: 5000,
+                ..manual()
+            });
+            let bot = main_bot(&t);
+            send(&t, &bot, "crash-window", "work", InputMode::Followup).await;
+            eventually("the engine process started", || {
+                t.fake
+                    .calls()
+                    .iter()
+                    .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+            })
+            .await;
+            let me = caller(&t, &bot).await;
+            let asked = t
+                .host
+                .request_ask(
+                    &me,
+                    goat2_host::api::RequestAskArgs {
+                        kind: goat2_host::api::AskKind::Question,
+                        summary: "Which branch?".into(),
+                        detail: None,
+                        options: Vec::new(),
+                        client_request_id: None,
+                    },
+                )
+                .await;
+            assert!(
+                matches!(asked, SurfaceResult::NeedsHuman { .. }),
+                "{asked:?}"
+            );
+            bot
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+    assert!(resend_open(&t, &bot).is_some());
+    let fold = t.host.store().fold(&bot).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Question && r.run_id.is_none()),
+        "the agent's question is still open"
+    );
+}
+
+/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
+/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+#[tokio::test]
+async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff", None).await;
+    let open =
+        |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
+            LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: request_id.into(),
+                run_id: None,
+                item_id: None,
+                kind,
+                summary: "Finish a step in Sign in".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(goat2_contracts::RequestOrigin::Agent),
+                expires_at: None,
+                secret: None,
+                handoff,
+            })
+        };
+    let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "browser", "tabId": "tab-1"},
+        "title": "Finish a step in Sign in",
+        "location": "The agent's browser tab on this environment.",
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("question:1", RequestKind::Question, None),
+            ],
+        )
+        .unwrap();
+    let take = |thread_id: ThreadId, request_id: &str, key: &str| ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id,
+        request_id: request_id.into(),
+    };
+    let reason = |frame| async { t.host.command(frame).await.unwrap_err().reason };
+    assert_eq!(
+        reason(take("missing".into(), "handoff:1", "k1")).await,
+        "thread_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:9", "k2")).await,
+        "request_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "question:1", "k3")).await,
+        "invalid_request"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    // Nothing was written for any of them.
+    assert_eq!(count(&t, &id, "request.resolved"), 0);
+    // Not deduped: the same clientRequestId is checked again, before and after the request closes.
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::RequestResolved(
+                goat2_contracts::RequestResolved {
+                    request_id: "handoff:1".into(),
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                },
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "request_not_found"
+    );
+    // The key is still reserved with the take over's arguments: another command reusing it is a
+    // conflict, in either order.
+    let other = |key: &str| ClientFrame::UnsettleThread {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+    };
+    assert_eq!(reason(other("k4")).await, "idempotency_conflict");
+    assert_eq!(reason(other("k5")).await, "not_available");
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k5")).await,
+        "idempotency_conflict"
+    );
+}
+
+/// Lane C round 3: repeating a take over at the dedupe cache's capacity (4,096) never evicts it,
+/// so an unrelated command's retry still gets its cached reply.
+#[tokio::test]
+async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff-cap", None).await;
+    let pin: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "pin_thread", "reqId": "r", "clientRequestId": "keep", "threadId": id, "orderKey": "a0"
+    }))
+    .unwrap();
+    assert!(t.host.command(pin.clone()).await.unwrap().deduped.is_none());
+    let take = ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: "take".into(),
+        thread_id: id.clone(),
+        request_id: "handoff:none".into(),
+    };
+    let _ = t.host.command(take.clone()).await;
+    // The start, the pin and the take over hold three entries; fill to exactly 4,096.
+    for n in 0..4093 {
+        let _ = t
+            .host
+            .command(ClientFrame::UnsettleThread {
+                req_id: "r".into(),
+                client_request_id: format!("fill-{n}"),
+                thread_id: id.clone(),
+            })
+            .await;
+    }
+    let _ = t.host.command(take).await;
+    assert_eq!(
+        t.host.command(pin).await.unwrap().deduped,
+        Some(true),
+        "the pin's cached reply survived the repeat"
+    );
+}

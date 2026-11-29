@@ -5,8 +5,8 @@ import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
 import type { ClientFrame, CommandResult, HostFrame } from "./wire.ts";
 
-async function setup() {
-  const host = new FakeHost(demoWorld(), { runStepMs: 60_000 });
+async function setup(now?: () => string) {
+  const host = new FakeHost(demoWorld(), { runStepMs: 60_000, ...(now ? { now } : {}) });
   const frames: HostFrame[] = [];
   host.onFrame((frame) => frames.push(frame));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -52,4 +52,18 @@ it("archives a main thread's live side chats with it and releases only those on 
   expect(host.world.threads[mainId]!.card.archivedAt).toBeNull();
   expect(host.world.threads[cascaded]!.card.archivedAt).toBeNull();
   expect(host.world.threads[cleared]!.card.archivedAt).toBe(clearedAt);
+});
+
+it("keeps a side chat archived on its own in the same millisecond as its main thread when the main thread is unarchived", async () => {
+  const { host, command } = await setup(() => "2026-11-29T07:00:00.000Z");
+  const mainId = "t-copy";
+  const cascaded = (await command({ type: "start_thread", kind: "user", sideChatOf: mainId })).value!.threadId!;
+  const alone = (await command({ type: "start_thread", kind: "user", sideChatOf: mainId })).value!.threadId!;
+  await command({ type: "archive_thread", threadId: alone, archived: true });
+  await command({ type: "archive_thread", threadId: mainId, archived: true });
+  expect(host.world.threads[alone]!.card.archivedAt).toBe("2026-11-29T07:00:00.000Z");
+  expect(host.world.threads[cascaded]!.card.archivedAt).toBe(host.world.threads[mainId]!.card.archivedAt);
+  await command({ type: "archive_thread", threadId: mainId, archived: false });
+  expect(host.world.threads[cascaded]!.card.archivedAt).toBeNull();
+  expect(host.world.threads[alone]!.card.archivedAt).toBe("2026-11-29T07:00:00.000Z");
 });

@@ -85,6 +85,65 @@ pub enum ClientFrame {
     SubscribeProviders {
         sub_id: String,
     },
+    /// Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
+    /// every open item at once and again on each change.
+    SubscribeInbox {
+        sub_id: String,
+    },
+    /// Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`
+    /// frames carry events whose `sequence` is greater than `afterSequence` (all when absent).
+    /// A sequence never repeats.
+    SubscribeAttention {
+        sub_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::serde_util::safe_u64_opt"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "Option<u64>")]
+        after_sequence: Option<u64>,
+    },
+    /// Start the settings feed: `settings` at subscribe and after each change.
+    SubscribeSettings {
+        sub_id: String,
+    },
+    /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
+    #[serde(deserialize_with = "closed_subscribe_projects")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeProjects {
+        sub_id: String,
+    },
+    /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
+    /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
+    /// "This Mac is busy" and the pressure reasons.
+    #[serde(deserialize_with = "closed_subscribe_host_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeHostStatus {
+        sub_id: String,
+    },
+    /// Change host settings; absent fields stay as they are. Answered by `command_result`.
+    UpdateSettings {
+        req_id: String,
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+    },
+    /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
+    /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
+    /// thread without writing it to the log. Answered by `command_result`: ok, or an error whose
+    /// `reason` is a [crate::secret::SecretRequestFailureReason] value when the answer itself failed
+    /// (v1 `secretRequest.ts:53-84`), or one of the generic command reasons every command can return
+    /// (`not_available`, `invalid_request`, `thread_not_found`, `request_not_found`). Until lanes E
+    /// and P2-E deliver answers, the host refuses every answer with `not_available`.
+    AnswerSecretRequest {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        request_id: crate::ids::RequestId,
+        answer: crate::secret::SecretRequestAnswer,
+    },
     UpdateBot {
         req_id: String,
         client_request_id: String,
@@ -289,8 +348,17 @@ pub enum ClientFrame {
         cols: u16,
         rows: u16,
     },
+    /// Hand an idle thread's engine session to its interactive CLI in a terminal.
+    /// Answer: `command_result` with `terminal`.
+    TerminalOpenTui {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        cols: u16,
+        rows: u16,
+    },
     /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and
-    /// `terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.
+    /// `terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.
     TerminalList {
         req_id: String,
         client_request_id: String,
@@ -427,6 +495,72 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
+    /// Thread actions are answered by command_result; their effects arrive as thread.changed.
+    #[serde(deserialize_with = "closed_settle_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    SettleThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        expected_latest_run_id: Option<RunId>,
+    },
+    #[serde(deserialize_with = "closed_unsettle_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    UnsettleThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
+    /// v1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes
+    /// no log line, never replays a cached reply (each call is checked afresh) and changes nothing
+    /// in GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing
+    /// it is `idempotency_conflict`. The
+    /// host routes it to the lane that owns the target; handing the screen back is
+    /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing
+    /// command reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,
+    /// or one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open
+    /// request of another kind), `not_available` (no screen owner in this host build yet).
+    #[serde(deserialize_with = "closed_handoff_take_over")]
+    #[schemars(extend("additionalProperties" = false))]
+    HandoffTakeOver {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        request_id: crate::ids::RequestId,
+    },
+    #[serde(deserialize_with = "closed_snooze_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    SnoozeThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(deserialize_with = "valid_snooze_timestamp")]
+        #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+        snoozed_until: String,
+    },
+    #[serde(deserialize_with = "closed_unsnooze_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    UnsnoozeThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    #[serde(deserialize_with = "closed_set_auto_settle")]
+    #[schemars(extend("additionalProperties" = false))]
+    SetAutoSettle {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        enabled: bool,
+    },
     /// Pin a thread (v1 `thread.pin`, orchestrationV2.ts:2994-2999; Orchestrator.ts:3126-3140):
     /// written as `thread.changed {pinnedAt, pinOrderKey}`. Pinning a pinned thread changes nothing
     /// (it keeps its time and key). `orderKey` is the client's sort key (v1 fractional index); the
@@ -551,6 +685,12 @@ impl ClientFrame {
             Self::SendInput {
                 client_request_id, ..
             }
+            | Self::UpdateSettings {
+                client_request_id, ..
+            }
+            | Self::AnswerSecretRequest {
+                client_request_id, ..
+            }
             | Self::StartThread {
                 client_request_id, ..
             }
@@ -564,6 +704,24 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ArchiveThread {
+                client_request_id, ..
+            }
+            | Self::SettleThread {
+                client_request_id, ..
+            }
+            | Self::UnsettleThread {
+                client_request_id, ..
+            }
+            | Self::HandoffTakeOver {
+                client_request_id, ..
+            }
+            | Self::SnoozeThread {
+                client_request_id, ..
+            }
+            | Self::UnsnoozeThread {
+                client_request_id, ..
+            }
+            | Self::SetAutoSettle {
                 client_request_id, ..
             }
             | Self::PinThread {
@@ -612,6 +770,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::TerminalOpen {
+                client_request_id, ..
+            }
+            | Self::TerminalOpenTui {
                 client_request_id, ..
             }
             | Self::TerminalList {
@@ -714,7 +875,7 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deduped: Option<bool>,
-    /// `terminal_open`: the terminal started.
+    /// `terminal_open` / `terminal_open_tui`: the terminal started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminal: Option<crate::terminal::TerminalSummary>,
@@ -751,7 +912,8 @@ pub enum AgentSurfaceErrorCode {
 /// refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
 /// arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
 /// `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
-/// `payload_too_large`; `unavailable` / `not_available` (the command's host module has not
+/// `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
+/// settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
 /// landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -776,9 +938,36 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Whole, live, non-persisted host status snapshot.
+    HostStatus {
+        sub_id: String,
+        pressure: crate::HostPressure,
+        disk: crate::HostDiskPressure,
+        admission: crate::HostAdmission,
+    },
+    /// Whole list of live projects in the host's stored order; no host field.
+    Projects {
+        sub_id: String,
+        projects: Vec<crate::Project>,
+    },
     Providers {
         sub_id: String,
         providers: Vec<ServerProviderEntry>,
+    },
+    /// Every open inbox item, whole (answer for `subscribe_inbox`).
+    Inbox {
+        sub_id: String,
+        items: Vec<crate::decision::DecisionItem>,
+    },
+    /// New bot attention events in `sequence` order (answer for `subscribe_attention`).
+    Attention {
+        sub_id: String,
+        events: Vec<crate::attention::ChannelAttentionEvent>,
+    },
+    /// The current host settings (answer for `subscribe_settings`).
+    Settings {
+        sub_id: String,
+        settings: crate::settings::HostSettings,
     },
     /// Drop every card held for this subscription; fresh cards follow.
     CardsReset {
@@ -829,6 +1018,18 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
+    },
+    /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
+    /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
+    /// `subscribe_thread`; after `thread_caught_up` the host sends each live target's current
+    /// snapshot so reconnects redraw, without a new subscription command. The host coalesces
+    /// each target to at most one frame per animation tick (about 30/s). When a run or target
+    /// ends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.
+    /// Surfaces own ordering by identity generation and sequence.
+    AgentCursor {
+        sub_id: String,
+        thread_id: ThreadId,
+        snapshot: crate::AgentCursorSnapshot,
     },
     /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
     /// code units (JavaScript `string.length`) of text already sent for this item; on
@@ -920,6 +1121,55 @@ pub enum HostFrame {
         #[ts(optional)]
         signal: Option<i32>,
     },
+}
+
+// Variant-level deserializers keep the public enum shape and leave older frames open.
+// Map every parse failure to the same message so rejected input cannot leak into errors.
+macro_rules! closed_frame {
+    ($fn_name:ident, $output:ty, { $($(#[$attr:meta])* $field:ident: $ty:ty),+ $(,)? }, $result:expr) => {
+        fn $fn_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<$output, D::Error> {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Raw { $($(#[$attr])* $field: $ty),+ }
+            let raw = Raw::deserialize(d)
+                .map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+            Ok($result(raw))
+        }
+    };
+}
+
+closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
+    req_id: String, client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+    expected_latest_run_id: Option<RunId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_latest_run_id));
+closed_frame!(closed_unsettle_thread, (String, String, ThreadId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_handoff_take_over, (String, String, ThreadId, crate::ids::RequestId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, request_id: crate::ids::RequestId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.request_id));
+closed_frame!(closed_snooze_thread, (String, String, ThreadId, String), {
+    req_id: String, client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "valid_snooze_timestamp")]
+    snoozed_until: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.snoozed_until));
+closed_frame!(closed_unsnooze_thread, (String, String, ThreadId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_set_auto_settle, (String, String, ThreadId, bool), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, enabled: bool
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.enabled));
+
+fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if crate::serde_util::is_rfc3339(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("not an RFC 3339 timestamp"))
+    }
 }
 
 impl HostFrame {

@@ -19,6 +19,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "turn_item_body" => roundtrip::<TurnItemBody>(value),
         "client_frame" => roundtrip::<ClientFrame>(value),
         "host_frame" => roundtrip::<HostFrame>(value),
+        "host_pressure_reason" => roundtrip::<HostPressureReason>(value),
+        "host_pressure" => roundtrip::<HostPressure>(value),
+        "host_disk_pressure" => roundtrip::<HostDiskPressure>(value),
+        "host_admission" => roundtrip::<HostAdmission>(value),
         "provider_capabilities" => roundtrip::<ProviderCapabilities>(value),
         "thread_card" => roundtrip::<ThreadCard>(value),
         "card_file" => roundtrip::<CardFile>(value),
@@ -32,7 +36,19 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "provider_probe_result" => roundtrip::<ProviderProbeResult>(value),
         "server_provider_entry" => roundtrip::<ServerProviderEntry>(value),
         "goat_project_file" => roundtrip::<GoatProjectFile>(value),
+        "host_settings_file" => roundtrip::<HostSettingsFile>(value),
         "projects_file" => roundtrip::<ProjectsFile>(value),
+        "project" => roundtrip::<Project>(value),
+        "project_clone_input" => roundtrip::<ProjectCloneInput>(value),
+        "project_clone_result" => roundtrip::<ProjectCloneResult>(value),
+        "project_create_input" => roundtrip::<ProjectCreateInput>(value),
+        "project_create_result" => roundtrip::<ProjectCreateResult>(value),
+        "project_delete_input" => roundtrip::<ProjectDeleteInput>(value),
+        "project_list_input" => roundtrip::<ProjectListInput>(value),
+        "project_list_result" => roundtrip::<ProjectListResult>(value),
+        "project_read_input" => roundtrip::<ProjectReadInput>(value),
+        "project_read_result" => roundtrip::<ProjectReadResult>(value),
+        "project_update_input" => roundtrip::<ProjectUpdateInput>(value),
         "agent_cursor_snapshot" => roundtrip::<AgentCursorSnapshot>(value),
         "diff_scope" => roundtrip::<DiffScope>(value),
         "engine_diagnosis" => roundtrip::<EngineDiagnosis>(value),
@@ -44,6 +60,35 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "secret_request" => roundtrip::<SecretRequest>(value),
         "secret_request_answer_input" => roundtrip::<SecretRequestAnswerInput>(value),
         "secret_request_failure_reason" => roundtrip::<SecretRequestFailureReason>(value),
+        "worktrees_directory_status" => roundtrip::<WorktreesDirectoryStatus>(value),
+        "worktree_mcp_handoff_input" => roundtrip::<WorktreeMcpHandoffInput>(value),
+        "worktree_mcp_handoff_result" => roundtrip::<WorktreeMcpHandoffResult>(value),
+        "worktree_mcp_setup_script_status" => roundtrip::<WorktreeMcpSetupScriptStatus>(value),
+        "worktree_mcp_continuation_status" => roundtrip::<WorktreeMcpContinuationStatus>(value),
+        "worktree_mcp_status_result" => roundtrip::<WorktreeMcpStatusResult>(value),
+        "worktree_mcp_failure" => roundtrip::<WorktreeMcpFailure>(value),
+        "worktree_mcp_bound_thread" => roundtrip::<WorktreeMcpBoundThread>(value),
+        "worktree_mcp_inventory_entry" => roundtrip::<WorktreeMcpInventoryEntry>(value),
+        "worktree_mcp_inventory_input" => roundtrip::<WorktreeMcpInventoryInput>(value),
+        "worktree_mcp_inventory_result" => roundtrip::<WorktreeMcpInventoryResult>(value),
+        "worktree_mcp_remove_input" => roundtrip::<WorktreeMcpRemoveInput>(value),
+        "worktree_mcp_remove_result" => roundtrip::<WorktreeMcpRemoveResult>(value),
+        "worktree_mcp_cleanup_input" => roundtrip::<WorktreeMcpCleanupInput>(value),
+        "worktree_mcp_cleanup_entry" => roundtrip::<WorktreeMcpCleanupEntry>(value),
+        "worktree_mcp_cleanup_result" => roundtrip::<WorktreeMcpCleanupResult>(value),
+        "thread_organize_input" => roundtrip::<ThreadOrganizeInput>(value),
+        "thread_organize_result" => roundtrip::<ThreadOrganizeResult>(value),
+        "orchestrator_mcp_thread_search_input" => {
+            roundtrip::<OrchestratorMcpThreadSearchInput>(value)
+        }
+        "orchestrator_mcp_thread_search_match" => {
+            roundtrip::<OrchestratorMcpThreadSearchMatch>(value)
+        }
+        "orchestrator_mcp_thread_search_result" => {
+            roundtrip::<OrchestratorMcpThreadSearchResult>(value)
+        }
+        "request_secret_input" => roundtrip::<RequestSecretInput>(value),
+        "request_secret_result" => roundtrip::<RequestSecretResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -62,6 +107,10 @@ fn schema(root: &str) -> Value {
         "turn_item_body" => s!(TurnItemBody),
         "client_frame" => s!(ClientFrame),
         "host_frame" => s!(HostFrame),
+        "host_pressure_reason" => s!(HostPressureReason),
+        "host_pressure" => s!(HostPressure),
+        "host_disk_pressure" => s!(HostDiskPressure),
+        "host_admission" => s!(HostAdmission),
         "provider_capabilities" => s!(ProviderCapabilities),
         "thread_card" => s!(ThreadCard),
         "card_file" => s!(CardFile),
@@ -75,7 +124,19 @@ fn schema(root: &str) -> Value {
         "provider_probe_result" => s!(ProviderProbeResult),
         "server_provider_entry" => s!(ServerProviderEntry),
         "goat_project_file" => s!(GoatProjectFile),
+        "host_settings_file" => s!(HostSettingsFile),
         "projects_file" => s!(ProjectsFile),
+        "project" => s!(Project),
+        "project_clone_input" => s!(ProjectCloneInput),
+        "project_clone_result" => s!(ProjectCloneResult),
+        "project_create_input" => s!(ProjectCreateInput),
+        "project_create_result" => s!(ProjectCreateResult),
+        "project_delete_input" => s!(ProjectDeleteInput),
+        "project_list_input" => s!(ProjectListInput),
+        "project_list_result" => s!(ProjectListResult),
+        "project_read_input" => s!(ProjectReadInput),
+        "project_read_result" => s!(ProjectReadResult),
+        "project_update_input" => s!(ProjectUpdateInput),
         "agent_cursor_snapshot" => s!(AgentCursorSnapshot),
         "diff_scope" => s!(DiffScope),
         "engine_diagnosis" => s!(EngineDiagnosis),
@@ -87,6 +148,29 @@ fn schema(root: &str) -> Value {
         "secret_request" => s!(SecretRequest),
         "secret_request_answer_input" => s!(SecretRequestAnswerInput),
         "secret_request_failure_reason" => s!(SecretRequestFailureReason),
+        "worktrees_directory_status" => s!(WorktreesDirectoryStatus),
+        "worktree_mcp_handoff_input" => s!(WorktreeMcpHandoffInput),
+        "worktree_mcp_handoff_result" => s!(WorktreeMcpHandoffResult),
+        "worktree_mcp_setup_script_status" => s!(WorktreeMcpSetupScriptStatus),
+        "worktree_mcp_continuation_status" => s!(WorktreeMcpContinuationStatus),
+        "worktree_mcp_status_result" => s!(WorktreeMcpStatusResult),
+        "worktree_mcp_failure" => s!(WorktreeMcpFailure),
+        "worktree_mcp_bound_thread" => s!(WorktreeMcpBoundThread),
+        "worktree_mcp_inventory_entry" => s!(WorktreeMcpInventoryEntry),
+        "worktree_mcp_inventory_input" => s!(WorktreeMcpInventoryInput),
+        "worktree_mcp_inventory_result" => s!(WorktreeMcpInventoryResult),
+        "worktree_mcp_remove_input" => s!(WorktreeMcpRemoveInput),
+        "worktree_mcp_remove_result" => s!(WorktreeMcpRemoveResult),
+        "worktree_mcp_cleanup_input" => s!(WorktreeMcpCleanupInput),
+        "worktree_mcp_cleanup_entry" => s!(WorktreeMcpCleanupEntry),
+        "worktree_mcp_cleanup_result" => s!(WorktreeMcpCleanupResult),
+        "thread_organize_input" => s!(ThreadOrganizeInput),
+        "thread_organize_result" => s!(ThreadOrganizeResult),
+        "orchestrator_mcp_thread_search_input" => s!(OrchestratorMcpThreadSearchInput),
+        "orchestrator_mcp_thread_search_match" => s!(OrchestratorMcpThreadSearchMatch),
+        "orchestrator_mcp_thread_search_result" => s!(OrchestratorMcpThreadSearchResult),
+        "request_secret_input" => s!(RequestSecretInput),
+        "request_secret_result" => s!(RequestSecretResult),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -95,6 +179,77 @@ fn validator(root: &str) -> jsonschema::Validator {
         .with_draft(jsonschema::Draft::Draft202012)
         .build(&schema(root))
         .expect("compile schema")
+}
+
+#[test]
+fn request_secret_input_schema_and_serde_reject_the_same_inputs() {
+    use serde_json::json;
+    let schema = validator("request_secret_input");
+    for bad in [
+        json!({"reason": "r"}),
+        json!({"label": " ", "reason": "r"}),
+        json!({"label": "l", "reason": ""}),
+        json!({"label": "l", "reason": "r", "placeholder": "  "}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 999}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 3_600_001}),
+        json!({"label": "l", "reason": "r", "origin": "a".repeat(2049)}),
+        json!({"label": "l", "reason": "r", "origin": " "}),
+        json!({"label": "l", "reason": "r", "clientRequestId": "a".repeat(257)}),
+        json!({"label": "l", "reason": "r", "kind": "future"}),
+        json!({"label": "l", "reason": "r", "delivery": "env"}),
+    ] {
+        assert!(!schema.is_valid(&bad), "schema accepts {bad}");
+        assert!(
+            serde_json::from_value::<RequestSecretInput>(bad.clone()).is_err(),
+            "serde accepts {bad}"
+        );
+    }
+    for good in [
+        json!({"label": "l", "reason": "r", "timeoutMs": 1000}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 3_600_000}),
+        json!({"label": "l", "reason": "r", "origin": "a".repeat(2048),
+            "clientRequestId": "a".repeat(256), "kind": "secret", "delivery": "secretRef"}),
+        // Characters outside the BMP count once in the schema and in serde alike.
+        json!({"label": "l", "reason": "r", "clientRequestId": "\u{1F600}".repeat(256)}),
+        json!({"label": "l", "reason": "r", "origin": "\u{1F600}".repeat(2048)}),
+    ] {
+        assert!(schema.is_valid(&good), "schema rejects {good}");
+        assert!(serde_json::from_value::<RequestSecretInput>(good).is_ok());
+    }
+    for bad in [
+        json!({"label": "l", "reason": "r", "clientRequestId": "\u{1F600}".repeat(257)}),
+        json!({"label": "l", "reason": "r", "origin": "\u{1F600}".repeat(2049)}),
+    ] {
+        assert!(!schema.is_valid(&bad), "schema accepts {bad}");
+        assert!(serde_json::from_value::<RequestSecretInput>(bad).is_err());
+    }
+    // Padded input: the schema checks the untrimmed text, serde the trimmed one, so the schema is
+    // the stricter side and never accepts what serde refuses.
+    let padded =
+        json!({"label": "l", "reason": "r", "clientRequestId": format!(" {} ", "a".repeat(256))});
+    assert!(!schema.is_valid(&padded));
+    assert!(serde_json::from_value::<RequestSecretInput>(padded).is_ok());
+    // Numbers as an agent may spell them: raw JSON text, so 1e3 and 1000.0 stay floats.
+    let raw = |ms: &str| -> serde_json::Value {
+        serde_json::from_str(&format!(
+            r#"{{"label": "l", "reason": "r", "timeoutMs": {ms}}}"#
+        ))
+        .unwrap()
+    };
+    for ms in ["1000.0", "1e3", "3.6e6", "600000.0"] {
+        let value = raw(ms);
+        assert!(schema.is_valid(&value), "schema rejects {ms}");
+        let input: RequestSecretInput = serde_json::from_value(value).unwrap();
+        assert!(input.timeout_ms.is_some(), "{ms}");
+    }
+    for ms in ["1000.5", "999.0", "3600001.0", "-1000", "1e300"] {
+        let value = raw(ms);
+        assert!(!schema.is_valid(&value), "schema accepts {ms}");
+        assert!(
+            serde_json::from_value::<RequestSecretInput>(value).is_err(),
+            "serde accepts {ms}"
+        );
+    }
 }
 
 #[test]
@@ -171,6 +326,23 @@ fn invalid_inputs_are_rejected() {
         assert!(!validator(root).is_valid(&value), "schema accepted {path}");
         assert!(decode(root, value).is_err(), "serde accepted {path}");
     }
+}
+
+#[test]
+fn inbox_item_fields_round_trip_and_default_counted() {
+    let mut value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "decision_item" && f.name == "pending_request")
+        .unwrap()
+        .value;
+    value["kind"] = serde_json::json!("resend");
+    value["botId"] = serde_json::json!("bot-1");
+    value["dock"] = serde_json::json!({"threadId":"thread-1", "requestId":"request-1"});
+    value["counted"] = serde_json::json!(true);
+    assert_eq!(decode("decision_item", value.clone()).unwrap(), value);
+    assert!(validator("decision_item").is_valid(&value));
+    value.as_object_mut().unwrap().remove("counted");
+    assert_eq!(decode("decision_item", value).unwrap()["counted"], false);
 }
 
 #[test]
@@ -439,5 +611,300 @@ fn client_command_future_enums_are_rejected() {
             !validator("client_frame").is_valid(&value),
             "schema accepted {fixture}.{field}"
         );
+    }
+}
+
+/// `RequestOpened.expiresAt`: the schema pattern checks the RFC 3339 shape; calendar ranges
+/// (month lengths, leap years) are serde's alone, like the UTF-16 bound above. The store's append
+/// check uses the same validator as serde.
+#[test]
+fn expires_at_calendar_dates_are_checked_by_serde() {
+    let line = |expires: &str| {
+        serde_json::json!({"at":"2026-11-28T10:00:00Z","itemId":null,"requestId":"example","runId":null,
+            "seq":1,"summary":"example","type":"request.opened","v":1,"kind":"question","expiresAt":expires})
+    };
+    for ok in ["2028-02-29T00:00:00Z", "2026-11-30T09:00:00.000+09:00"] {
+        assert!(decode("log_line", line(ok)).is_ok(), "{ok}");
+        assert!(validator("log_line").is_valid(&line(ok)), "{ok}");
+    }
+    for impossible in [
+        "2026-02-31T12:00:00Z",
+        "2026-04-31T12:00:00Z",
+        "2026-02-29T00:00:00Z",
+    ] {
+        assert!(
+            decode("log_line", line(impossible)).is_err(),
+            "{impossible}"
+        );
+        assert!(
+            validator("log_line").is_valid(&line(impossible)),
+            "{impossible}"
+        );
+    }
+}
+
+#[test]
+fn project_results_reject_null_optional_fields() {
+    for (root, field) in [
+        ("project_list_result", "host"),
+        ("project_read_result", "host"),
+        ("project_create_result", "commitError"),
+    ] {
+        let mut value = common::fixtures()
+            .into_iter()
+            .find(|f| f.root == root)
+            .unwrap()
+            .value;
+        value[field] = Value::Null;
+        assert!(decode(root, value.clone()).is_err(), "serde {root}.{field}");
+        assert!(!validator(root).is_valid(&value), "schema {root}.{field}");
+    }
+}
+
+#[test]
+fn projects_file_receipts_are_bounded_on_write() {
+    let value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "projects_file" && f.name == "receipts")
+        .unwrap()
+        .value;
+    let mut file: ProjectsFile = serde_json::from_value(value).unwrap();
+    file.receipts = vec![file.receipts[0].clone(); 200];
+    let mut value = serde_json::to_value(&file).unwrap();
+    assert!(serde_json::from_value::<ProjectsFile>(value.clone()).is_ok());
+    let extra = value["receipts"][0].clone();
+    value["receipts"].as_array_mut().unwrap().push(extra);
+    assert!(serde_json::from_value::<ProjectsFile>(value).is_err());
+    file.receipts.push(file.receipts[0].clone());
+    assert!(serde_json::to_value(&file).is_err());
+}
+
+#[test]
+fn project_receipts_require_digest_and_accepted_result() {
+    let mut value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "projects_file" && f.name == "receipts")
+        .unwrap()
+        .value;
+    value["receipts"][0]["argsDigest"] = serde_json::json!("bad");
+    value["receipts"][0]["result"] = Value::Null;
+    assert!(decode("projects_file", value.clone()).is_err());
+    assert!(!validator("projects_file").is_valid(&value));
+}
+
+#[test]
+fn project_model_options_null_is_rejected() {
+    let value = serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"p","model":"m","options":null}});
+    assert!(decode("project_create_input", value.clone()).is_err());
+    assert!(!validator("project_create_input").is_valid(&value));
+}
+
+#[test]
+fn project_model_selection_normalizes_digest() {
+    let padded = serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"p","model":" m ","options":[{"id":" i ","value":" v "}]}});
+    let clean = serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"p","model":"m","options":[{"id":"i","value":"v"}]}});
+    let a: ProjectCreateInput = serde_json::from_value(padded).unwrap();
+    let b: ProjectCreateInput = serde_json::from_value(clean).unwrap();
+    assert_eq!(
+        project_args_digest(&a).unwrap(),
+        project_args_digest(&b).unwrap()
+    );
+}
+
+#[test]
+fn project_model_selection_rejects_blank_without_echo() {
+    for selection in [
+        serde_json::json!({"instanceId":"p","model":" \u{feff} "}),
+        serde_json::json!({"instanceId":"p","model":"m","options":[{"id":" \u{feff} ","value":true}]}),
+        serde_json::json!({"instanceId":"p","model":"m","options":[{"id":"i","value":" \u{feff} "}]}),
+    ] {
+        for (kind, base) in [
+            ("project_create_input", serde_json::json!({"title":"x"})),
+            ("project_update_input", serde_json::json!({"projectId":"p"})),
+        ] {
+            let mut value = base;
+            value["defaultModelSelection"] = selection.clone();
+            let error = decode(kind, value.clone()).unwrap_err().to_string();
+            assert!(!error.contains('\u{feff}'));
+            assert!(!validator(kind).is_valid(&value));
+        }
+    }
+}
+
+#[test]
+fn project_args_digest_is_canonical_and_normalized() {
+    let a: ProjectCreateInput =
+        serde_json::from_value(serde_json::json!({"title":" goat ","clientRequestId":"first"}))
+            .unwrap();
+    let b: ProjectCreateInput =
+        serde_json::from_value(serde_json::json!({"clientRequestId":"second","title":"goat"}))
+            .unwrap();
+    assert_eq!(
+        project_args_digest(&a).unwrap(),
+        project_args_digest(&b).unwrap()
+    );
+    let a: serde_json::Value = serde_json::from_str(r#"{"nested":{"z":1,"a":2},"x":3}"#).unwrap();
+    let b: serde_json::Value = serde_json::from_str(r#"{"x":3,"nested":{"a":2,"z":1}}"#).unwrap();
+    assert_eq!(
+        project_args_digest(&a).unwrap(),
+        project_args_digest(&b).unwrap()
+    );
+}
+
+#[test]
+fn project_receipt_write_refuses_missing_accepted_result() {
+    let value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "projects_file" && f.name == "receipts")
+        .unwrap()
+        .value;
+    let mut file: ProjectsFile = serde_json::from_value(value).unwrap();
+    file.receipts[0].result = None;
+    assert!(serde_json::to_value(file).is_err());
+}
+
+#[test]
+fn mcp_inputs_reject_unknown_fields_without_echoing_them() {
+    for (root, value) in [
+        (
+            "worktree_mcp_handoff_input",
+            serde_json::json!({"branch":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "worktree_mcp_inventory_input",
+            serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "worktree_mcp_remove_input",
+            serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "worktree_mcp_cleanup_input",
+            serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "thread_organize_input",
+            serde_json::json!({"action":"pin","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "orchestrator_mcp_thread_search_input",
+            serde_json::json!({"query":"hello","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+    ] {
+        let error = decode(root, value.clone()).unwrap_err();
+        assert!(
+            !error.contains("SENTINEL_FIELD") && !error.contains("SENTINEL_VALUE"),
+            "{root}: {error}"
+        );
+        assert!(
+            !validator(root).is_valid(&value),
+            "{root}: schema accepted unknown field"
+        );
+    }
+}
+
+#[test]
+fn project_inputs_reject_unknown_fields_without_echoing_them() {
+    let cases = [
+        (
+            "project_list_input",
+            serde_json::json!({"SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_read_input",
+            serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_delete_input",
+            serde_json::json!({"projectId":"p","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_clone_input",
+            serde_json::json!({"destinationPath":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","defaultModelSelection":{"instanceId":"codex","model":"x","options":[{"id":"x","value":true,"SENTINEL_FIELD":"SENTINEL_VALUE"}]}}),
+        ),
+        (
+            "project_create_input",
+            serde_json::json!({"title":"x","scripts":[{"id":"a","name":"a","command":"a","icon":"play","runOnWorktreeCreate":false,"SENTINEL_FIELD":"SENTINEL_VALUE"}]}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","projectIcon":{"kind":"emoji","emoji":"x","SENTINEL_FIELD":"SENTINEL_VALUE"}}),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (root, value) in cases {
+        let result = decode(root, value.clone());
+        match result {
+            Ok(_) => failures.push(format!("{root}: serde accepted unknown field")),
+            Err(e) if e.contains("SENTINEL_FIELD") || e.contains("SENTINEL_VALUE") => {
+                failures.push(format!("{root}: error exposed sentinel"))
+            }
+            Err(_) => {}
+        }
+        if validator(root).is_valid(&value) {
+            failures.push(format!("{root}: schema accepted unknown field"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+#[test]
+fn project_closed_enums_do_not_echo_unknown_values() {
+    for (root, value) in [
+        (
+            "project_clone_input",
+            serde_json::json!({"destinationPath":"x","protocol":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","defaultThreadEnvMode":"SENTINEL_VALUE"}),
+        ),
+        (
+            "project_update_input",
+            serde_json::json!({"projectId":"p","projectIcon":{"kind":"SENTINEL_VALUE"}}),
+        ),
+    ] {
+        let error = decode(root, value).unwrap_err();
+        assert!(
+            !error.contains("SENTINEL_VALUE"),
+            "{root}: error exposed sentinel"
+        );
+    }
+}
+
+#[test]
+fn project_closed_types_never_echo_bad_values_and_reject_duplicate_keys() {
+    let sentinel = "SENTINEL_VALUE";
+    for error in [
+        serde_json::from_str::<SourceControlCloneProtocol>(&format!("\"{sentinel}\""))
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<ThreadEnvModeKnown>(&format!("\"{sentinel}\""))
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<KnownProjectIcon>(&format!("{{\"kind\":\"{sentinel}\"}}"))
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<ProjectCreateInput>(r#"{"title":"a","title":"b"}"#)
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(!error.contains(sentinel));
     }
 }

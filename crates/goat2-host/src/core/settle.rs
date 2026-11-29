@@ -180,7 +180,8 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId) {
         };
         // Wait until the wake input is written before going on.
         let input = wake_input(&outcome, &title);
-        if let Err(refusal) = super::commands::ask(host, parent, |tx| Msg::Input(input, tx)).await {
+        // Queued, never refused: a thread held by its terminal UI runs it once the UI exits.
+        if let Err(refusal) = super::commands::ask(host, parent, |tx| Msg::Wake(input, tx)).await {
             tracing::warn!(thread = %parent, message = %refusal.message, "lost child result wake failed");
         }
     }

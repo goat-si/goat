@@ -119,6 +119,7 @@ pub fn answer(run: &str, id: &str, text: &str) -> LogEvent {
 
 pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: RequestId::new(id),
         run_id: run.map(RunId::new),
         item_id: None,
@@ -128,6 +129,10 @@ pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
         recommended: None,
         context: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
+        handoff: None,
     })
 }
 

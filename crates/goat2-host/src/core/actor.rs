@@ -20,10 +20,11 @@ use goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES;
 use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
-    DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged, InputDelivered,
-    InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent, QueuedInput,
-    RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted,
-    RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItemBody,
+    DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
+    InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent,
+    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
+    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
+    TurnItemBody,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -41,9 +42,10 @@ impl Drop for SettleStart {
     }
 }
 use crate::engine::{
-    EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec, SteerResult,
-    TurnOutcome, TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec,
+    SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
 };
+use crate::terminal::TerminalInfo;
 use crate::util::new_id;
 
 /// A new input for a thread.
@@ -103,6 +105,13 @@ pub struct Resolution {
 
 pub enum Msg {
     Input(NewInput, Reply<InputAck>),
+    /// A host-internal wake (a lost child result found at restart): queued like a child's
+    /// report, also while the session's terminal UI holds the thread, so it is never lost.
+    Wake(NewInput, Reply<InputAck>),
+    OpenTui((u16, u16), Reply<TerminalInfo>),
+    /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
+    /// work waiting for the session's terminal UI tries again.
+    TuiReleased,
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
@@ -111,6 +120,12 @@ pub enum Msg {
     ResumeQueue(Reply<()>),
     Resolve(Resolution, Reply<()>),
     Queue(QueueEdit, Reply<()>),
+    /// A thread action (settle, snooze, ...) decided against the actor's own run state
+    /// (`crate::thread_actions`).
+    Organize(
+        crate::thread_actions::OrganizeOp,
+        Reply<goat2_contracts::ThreadCard>,
+    ),
     ChildResult {
         outcome: ChildOutcome,
         delivered_in_wait: bool,
@@ -138,10 +153,14 @@ impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Msg::Input(..) => "input",
+            Msg::Wake(..) => "wake",
+            Msg::OpenTui(..) => "open_tui",
+            Msg::TuiReleased => "tui_released",
             Msg::Stop { .. } => "stop",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
+            Msg::Organize(..) => "organize",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
             Msg::Started { .. } => "started",
@@ -191,6 +210,12 @@ struct Actor {
     session: Option<Session>,
     pgen: u64,
     held: bool,
+    /// A cancelled start can still return a live process. Keep the hand-off fenced until reaped.
+    pending_starts: usize,
+    /// Read the durable TUI marker on the first admission and after every hand-off attempt.
+    tui_check_needed: bool,
+    /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).
+    tui_wait_armed: bool,
     not_before: Option<Instant>,
     idle_gen: u64,
     /// When an engine's AuthRequired last re-probed this thread's provider instance.
@@ -243,6 +268,9 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         session: None,
         pgen: 0,
         held: false,
+        pending_starts: 0,
+        tui_check_needed: true,
+        tui_wait_armed: false,
         not_before: None,
         idle_gen: 0,
         auth_reprobed_at: None,
@@ -328,6 +356,37 @@ impl Actor {
         events: Vec<LogEvent>,
         durable: bool,
     ) -> Result<crate::store::Appended, Refusal> {
+        self.write_with_inner(events, durable)
+    }
+
+    /// A write built from the thread's current card and committed only on that card (another
+    /// task may write between the read and the write: the auto-settle sweep, a pin, a rename);
+    /// built again on the newer card otherwise. Fails like [Self::write].
+    fn write_on_card(
+        &self,
+        build: impl Fn(&ThreadCard) -> Vec<LogEvent>,
+    ) -> Result<crate::store::Appended, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        // The read and the append are one step under the thread's write lock: never retried,
+        // never lost to another writer (the auto-settle sweep, a pin, a rename).
+        match self.host.append_decided(&self.id, |card| build(card)) {
+            Ok(Some(appended)) => Ok(appended),
+            Ok(None) => Err(Refusal::new(Reason::Internal, "nothing to write")),
+            Err(err) => {
+                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                self.trip_fence();
+                Err(fenced_refusal())
+            }
+        }
+    }
+
+    fn write_with_inner(
+        &self,
+        events: Vec<LogEvent>,
+        durable: bool,
+    ) -> Result<crate::store::Appended, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
@@ -409,7 +468,22 @@ impl Actor {
     async fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Input(input, reply) => {
+                let result = match self.check_tui_free().await {
+                    Ok(()) => self.accept(input).await,
+                    Err(refusal) => Err(refusal),
+                };
+                let _ = reply.send(result);
+            }
+            Msg::Wake(input, reply) => {
                 let result = self.accept(input).await;
+                let _ = reply.send(result);
+            }
+            Msg::TuiReleased => {
+                self.tui_wait_armed = false;
+                self.maybe_start();
+            }
+            Msg::OpenTui(size, reply) => {
+                let result = self.open_tui(size).await;
                 let _ = reply.send(result);
             }
             Msg::Stop { hold, reply } => {
@@ -419,9 +493,12 @@ impl Actor {
                 }
             }
             Msg::ResumeQueue(reply) => {
-                self.held = false;
-                let _ = reply.send(Ok(()));
-                self.maybe_start();
+                let result = self.check_tui_free().await;
+                if result.is_ok() {
+                    self.held = false;
+                    self.maybe_start();
+                }
+                let _ = reply.send(result);
             }
             Msg::Resolve(resolution, reply) => {
                 let result = self.resolve(resolution).await;
@@ -430,6 +507,11 @@ impl Actor {
             }
             Msg::Queue(edit, reply) => {
                 let result = self.edit_queue(edit).await;
+                let _ = reply.send(result);
+                self.maybe_start();
+            }
+            Msg::Organize(op, reply) => {
+                let result = self.organize(op).await;
                 let _ = reply.send(result);
                 self.maybe_start();
             }
@@ -442,7 +524,10 @@ impl Actor {
                 pgen,
                 start,
                 result,
-            } => self.on_started(pgen, start, result).await,
+            } => {
+                self.on_started(pgen, start, result).await;
+                self.pending_starts -= 1;
+            }
             Msg::Engine { pgen, event } => {
                 if pgen == self.pgen {
                     self.on_engine(event).await;
@@ -483,18 +568,158 @@ impl Actor {
         }
     }
 
+    /// Try the queue again when one of this host's terminals finishes, or after
+    /// [TUI_RECHECK] when the core is offline or an event was missed. One waiter per thread.
+    fn arm_tui_wait(&mut self, mut released: tokio::sync::watch::Receiver<u64>) {
+        if self.tui_wait_armed {
+            return;
+        }
+        self.tui_wait_armed = true;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let finished = async {
+                if released.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let _ = tokio::time::timeout(TUI_RECHECK, finished).await;
+            let _ = tx.send(Msg::TuiReleased);
+        });
+    }
+
+    async fn check_tui_free(&mut self) -> Result<(), Refusal> {
+        if !self.tui_check_needed {
+            return Ok(());
+        }
+        match self.host.inner.terminals.tui_holds(self.id.as_str()).await {
+            Ok(false) => {
+                self.tui_check_needed = false;
+                Ok(())
+            }
+            Ok(true) => Err(Refusal::new(
+                Reason::NotAllowed,
+                "This session is open in the terminal. Close it or send from there.",
+            )),
+            Err(_) => Err(Refusal::new(
+                Reason::NotAvailable,
+                "Could not verify that the session's terminal UI has closed. Try again when the terminal core is available.",
+            )),
+        }
+    }
+
+    async fn open_tui(&mut self, size: (u16, u16)) -> Result<TerminalInfo, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        self.prune_ended_subagents();
+        if !matches!(self.phase, Phase::Idle)
+            || self.pending_starts != 0
+            || !self.pending().is_empty()
+            || !self.live_subagents.is_empty()
+            || !self.session_requests.is_empty()
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "Wait for the current run and queued or background work to finish before opening the session in the terminal.",
+            ));
+        }
+        self.check_tui_free().await?;
+        let card = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        let native = card.engine_ref.ok_or_else(|| {
+            Refusal::new(
+                Reason::NotAllowed,
+                "Send a message in this thread to create an engine session first.",
+            )
+        })?;
+        let unsupported = || {
+            Refusal::new(
+                Reason::NotAvailable,
+                "This engine has no terminal UI to resume",
+            )
+        };
+        if !matches!(
+            native.driver,
+            EngineDriver::Codex | EngineDriver::ClaudeAgent
+        ) {
+            return Err(unsupported());
+        }
+        if native.id.is_empty() || native.id.starts_with('-') || native.id.contains('\0') {
+            return Err(Refusal::new(
+                Reason::NotAvailable,
+                "The engine session has no usable native ID.",
+            ));
+        }
+        if !tokio::fs::metadata(&card.engine.cwd)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            return Err(Refusal::new(
+                Reason::NotAvailable,
+                "The thread's working directory is unavailable.",
+            ));
+        }
+        let (factory, target) = self
+            .host
+            .inner
+            .providers
+            .factory_for_start(card.engine.provider_instance_id.as_str())
+            .map_err(|message| Refusal::new(Reason::NotAvailable, message))?;
+        // An instance home may be materialized and launch-argument files read: off the runtime.
+        let engine = card.engine.clone();
+        let launch =
+            tokio::task::spawn_blocking(move || factory.terminal_resume(&target, &native, &engine))
+                .await
+                .map_err(|_| {
+                    Refusal::new(
+                        Reason::NotAvailable,
+                        "Could not prepare the provider instance's terminal UI.",
+                    )
+                })?
+                .map_err(|err| match err {
+                    EngineError::Unsupported(_) => unsupported(),
+                    _ => Refusal::new(
+                        Reason::NotAvailable,
+                        "Could not prepare the provider instance's terminal UI.",
+                    ),
+                })?;
+        self.stop_session("handing off to terminal UI").await;
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        self.tui_check_needed = true;
+        self.host
+            .inner
+            .terminals
+            .open_tui(self.id.as_str(), &card.engine.cwd, size, launch)
+            .await
+            .map_err(|_| {
+                Refusal::new(
+                    Reason::NotAvailable,
+                    "Could not open the session's terminal UI.",
+                )
+            })
+    }
+
     // ------------------------------------------------------------------ inputs
 
     async fn accept(&mut self, input: NewInput) -> Result<InputAck, Refusal> {
-        self.accept_with(input, Vec::new()).await
+        self.accept_with(input, Vec::new(), false).await
     }
 
     /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
     /// wake input land together, so a crash cannot keep one without the other).
+    /// `automatic`: an engine continuation (set by the actor itself, never from a client's
+    /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
     async fn accept_with(
         &mut self,
         input: NewInput,
         pre: Vec<LogEvent>,
+        automatic: bool,
     ) -> Result<InputAck, Refusal> {
         // A fenced thread would never run it: refused, never accepted silently.
         if self.is_fenced() {
@@ -508,7 +733,7 @@ impl Actor {
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         let mode = input
             .mode
-            .unwrap_or_else(|| input_mode_for(card.follow_up_mode));
+            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
         if matches!(input.from, InputSource::User | InputSource::System)
@@ -517,6 +742,7 @@ impl Actor {
             self.held = false;
         }
         let input_id = InputId::new(new_id("in"));
+        let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let accepted = InputAccepted {
             input_id: input_id.clone(),
             from: input.from.clone(),
@@ -525,9 +751,21 @@ impl Actor {
             attachments: input.attachments.clone(),
             client_request_id: input.client_request_id,
         };
-        let mut events = pre;
-        events.push(LogEvent::InputAccepted(accepted));
-        self.write(events)?;
+        // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
+        // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
+        // write in between).
+        self.write_on_card(|card| {
+            let mut events = pre.clone();
+            if let Some(change) = crate::thread_actions::on_input_accepted(
+                card,
+                automatic,
+                crate::thread_actions::now_ms(),
+            ) {
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events.push(LogEvent::InputAccepted(accepted.clone()));
+            events
+        })?;
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             input_id: input_id.clone(),
@@ -624,6 +862,7 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        opened_at: None,
                         request_id,
                         run_id: Some(run_id.clone()),
                         item_id: None,
@@ -634,6 +873,10 @@ impl Actor {
                         options: None,
                         recommended: None,
                         item: None,
+                        origin: None,
+                        expires_at: None,
+                        secret: None,
+                        handoff: None,
                     }));
                 }
                 self.append(events);
@@ -868,6 +1111,7 @@ impl Actor {
             item
         });
         let mut opened = RequestOpened {
+            opened_at: None,
             request_id: request_id.clone(),
             run_id: None,
             item_id: Some(item_id),
@@ -880,6 +1124,10 @@ impl Actor {
             options: None,
             recommended: None,
             item,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -919,13 +1167,17 @@ impl Actor {
         let replaced: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&replaced);
         match self
-            .accept(NewInput {
-                from: InputSource::System,
-                text,
-                attachments: Vec::new(),
-                mode: Some(InputMode::Followup),
-                client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
-            })
+            .accept_with(
+                NewInput {
+                    from: InputSource::System,
+                    text,
+                    attachments: Vec::new(),
+                    mode: Some(InputMode::Followup),
+                    client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
+                },
+                Vec::new(),
+                true,
+            )
             .await
         {
             Ok(ack) => self.continuations.push((ack.input_id, key)),
@@ -977,6 +1229,19 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        // Internal wakes and replayed inputs can reach the scheduler without a fresh send. Watch
+        // for finished terminals before checking, so a TUI that exits right after is not missed.
+        let released = self
+            .tui_check_needed
+            .then(|| self.host.inner.terminals.watch_finished());
+        if let Err(refusal) = self.check_tui_free().await {
+            self.phase = Phase::Idle;
+            if let Some(released) = released {
+                tracing::info!(thread = %self.id, reason = %refusal.message, queued = self.pending().len(), "queued work waits for the session's terminal UI");
+                self.arm_tui_wait(released);
+            }
+            return;
+        }
         if self.session.is_some() {
             self.begin_run(permit, None).await;
             return;
@@ -1010,6 +1275,7 @@ impl Actor {
             instance: None,
         };
         self.phase = Phase::Starting(permit);
+        self.pending_starts += 1;
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
@@ -1222,11 +1488,32 @@ impl Actor {
             return;
         };
         let settings = TurnSettings {
+            run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode,
         };
         let inputs =
             engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
+        // The engine can call GOAT's MCP as soon as its turn starts, before start_turn answers:
+        // publish this run (and the live session) for the MCP checks now, not only when this
+        // message is done. A start that is not accepted ends the run through end_unstarted_run
+        // (or finish_run for Unknown), which settles any MCP work done in the window.
+        // Known gap: the MCP token belongs to the engine process, so a call from an older turn
+        // the driver is still waiting out at this point (Codex's start guard: a turn GOAT
+        // stopped, up to its stop grace, or a native turn) counts for this run.
+        let (pgen, slot) = (self.pgen, permit.slot());
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.active_run.as_ref() != Some(&run_id) {
+                rt.report = None;
+                rt.notified.clear();
+                rt.last_answer.clear();
+            }
+            rt.busy = true;
+            rt.active_run = Some(run_id.clone());
+            rt.run_slot = Some(slot);
+            rt.session_alive = true;
+            rt.process_generation = pgen;
+        });
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -1278,7 +1565,7 @@ impl Actor {
                     outcome: RunOutcome::Failed,
                     reason: Some(reason),
                 }));
-                self.append(events);
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1305,7 +1592,7 @@ impl Actor {
                         position: None,
                     })
                 }));
-                self.append(events);
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1318,16 +1605,29 @@ impl Actor {
                 // Written like a start that failed (no input.delivered declined): a declined
                 // delivery takes the input off the run, and the store holds only the inputs still
                 // on the run when it finishes. The run's reason records the engine's answer.
+                // If an agent already acted for this run in the start window (its request counts
+                // as reaching the engine for the store), the start-failure request would hold
+                // nothing and the inputs would be lost: they are held as maybe delivered instead,
+                // behind the same resend:<runId> request.
                 let run_id_for_report = run_id.clone();
-                self.append(vec![
-                    start_failed_hold(&run_id),
-                    LogEvent::RunFinished(RunFinished {
+                self.end_unstarted_run(&run_id_for_report, |actor| {
+                    let fold = actor.host.inner.store.fold(&actor.id).unwrap_or_default();
+                    let reached = fold.active_run_id.as_ref() == Some(&run_id)
+                        && fold.active_run_reached_engine;
+                    let mut events = if reached {
+                        actor.unknown_deliveries(&run_id)
+                    } else {
+                        vec![start_failed_hold(&run_id)]
+                    };
+                    events.push(LogEvent::RunFinished(RunFinished {
                         token_usage: None,
                         run_id,
                         outcome: RunOutcome::Failed,
                         reason: Some(reason),
-                    }),
-                ]);
+                    }));
+                    events
+                })
+                .await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1487,6 +1787,7 @@ impl Actor {
                     })));
                 }
                 events.push(LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id,
                     run_id: Some(run_id),
                     item_id: Some(item_id),
@@ -1499,6 +1800,10 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
+                    handoff: None,
                 }));
                 self.append(events);
             }
@@ -1561,6 +1866,9 @@ impl Actor {
                     self.finish_run(outcome, reason).await;
                 }
             }
+            // Lane E binds the agent's GOAT calls to this run from its event-forwarding task
+            // (EngineSession::reports_turn_started); nothing for the actor itself yet.
+            EngineEvent::TurnStarted { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
                     && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)
@@ -1841,6 +2149,7 @@ impl Actor {
             None => {
                 let request_id = RequestId::new(new_id("req"));
                 let recorded = self.append(vec![LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id: request_id.clone(),
                     run_id: run_id.clone(),
                     item_id: Some(goat2_contracts::ItemId::new(format!("signin:{request_id}"))),
@@ -1850,6 +2159,10 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
+                    handoff: None,
                 })]);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
@@ -1914,6 +2227,52 @@ impl Actor {
         events
     }
 
+    /// input.delivered {turn, unknown} for the active run's inputs that are still queued: the
+    /// store holds each behind resend:<runId> (maybe delivered, never re-sent by itself).
+    fn unknown_deliveries(&self, run_id: &RunId) -> Vec<LogEvent> {
+        let fold = self.host.inner.store.fold(&self.id).unwrap_or_default();
+        if fold.active_run_id.as_ref() != Some(run_id) {
+            return Vec::new();
+        }
+        fold.active_run_input_ids
+            .iter()
+            .filter(|id| fold.queued_inputs.iter().any(|q| &q.input_id == *id))
+            .map(|id| {
+                LogEvent::InputDelivered(InputDelivered {
+                    input_id: id.clone(),
+                    run_id: run_id.clone(),
+                    delivered_as: DeliveredAs::Turn,
+                    outcome: DeliveryOutcome::KnownUnknown,
+                })
+            })
+            .collect()
+    }
+
+    /// Ends a run whose turn never started (the engine declined or refused the start) the way
+    /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
+    /// was answered, so an agent may have acted for it: a write in progress commits first under
+    /// the fence, later ones see the run ended, and wait-mode children it started stop.
+    async fn end_unstarted_run(
+        &mut self,
+        run_id: &RunId,
+        events: impl FnOnce(&Self) -> Vec<LogEvent>,
+    ) {
+        let fence = self.host.fence_lock(&self.id);
+        let fenced = fence.lock_owned().await;
+        // Built under the fence: MCP writes for the run in the start window are all in by now.
+        let events = events(self);
+        self.append(events);
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.active_run.as_ref() == Some(run_id) {
+                rt.active_run = None;
+                rt.run_slot = None;
+            }
+        });
+        drop(fenced);
+        self.stop_wait_children(run_id);
+        self.host.forget_wait_mode(run_id);
+    }
+
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
         if !matches!(self.phase, Phase::Running(_)) {
@@ -1927,6 +2286,13 @@ impl Actor {
             return;
         };
         let mut events = Vec::new();
+        // A start whose answer was lost (its turn was never accepted): the inputs still queued
+        // are held as maybe delivered. Without this, an agent's request in the start window
+        // (which counts as reaching the engine) would let run.finished take them off the queue
+        // with nothing held.
+        if outcome == RunOutcome::KnownUnknown && run.turn_id.is_empty() {
+            events.extend(self.unknown_deliveries(&run.run_id));
+        }
         for (_, request_id) in &run.engine_requests {
             if self.is_open(request_id) {
                 events.push(LogEvent::RequestResolved(RequestResolved {
@@ -1956,6 +2322,7 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
                 run_id: Some(run.run_id.clone()),
                 item_id: None,
@@ -1966,6 +2333,10 @@ impl Actor {
                 options: None,
                 recommended: None,
                 item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
+                handoff: None,
             }));
         }
         self.append(events);
@@ -2067,7 +2438,7 @@ impl Actor {
             }
             // The waiter went away in between: fall through to a normal wake.
             let _ = self
-                .accept_with(wake_input(&outcome, &child_title), Vec::new())
+                .accept_with(wake_input(&outcome, &child_title), Vec::new(), false)
                 .await;
             return;
         }
@@ -2075,6 +2446,7 @@ impl Actor {
             .accept_with(
                 wake_input(&outcome, &child_title),
                 vec![LogEvent::ChildReported(reported)],
+                false,
             )
             .await;
     }
@@ -2163,6 +2535,14 @@ impl Actor {
                     | RequestOutcome::Decline
             ),
             RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+            // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
+            // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
+            RequestKind::Handoff => {
+                matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
+            }
+            // A secret is answered through answer_secret_request, and a usage limit is closed by
+            // the host when it clears (step 3h-2); resolve_request takes neither.
+            RequestKind::Secret | RequestKind::UsageLimit => false,
             RequestKind::Question => {
                 matches!(
                     r.outcome,
@@ -2277,18 +2657,17 @@ impl Actor {
                 "the engine that asked has stopped; the request can only be cancelled",
             ));
         }
-        self.write(vec![LogEvent::RequestResolved(RequestResolved {
+        let resolved = RequestResolved {
             request_id: r.request_id.clone(),
             outcome: r.outcome.clone(),
             option_id: r.option_id.clone(),
             text: r.text.clone(),
             answers: r.answers.clone(),
-        })])?;
-        if request.kind == RequestKind::Signin {
-            self.host.forget_signin_link(&r.request_id);
-        }
-        // An agent's own question (MCP request.ask): the answer comes back as an input.
-        if request.item_id.is_none()
+        };
+        // An agent's own question (MCP request.ask): the answer comes back as an input, written
+        // in the same append as the resolution (one write; lane A's tail repair can still keep a
+        // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
+        let answer_input = if request.item_id.is_none()
             && request.kind != RequestKind::Resend
             && r.outcome != RequestOutcome::Cancel
         {
@@ -2297,17 +2676,173 @@ impl Actor {
                 (None, Some(text)) => text.clone(),
                 (None, None) => format!("{:?}", r.outcome).to_lowercase(),
             };
-            let _ = self
-                .accept(NewInput {
-                    from: InputSource::System,
-                    text: format!("[answer to \"{}\"] {answer}", request.summary),
-                    attachments: Vec::new(),
-                    mode: Some(InputMode::Followup),
-                    client_request_id: format!("answer:{}", r.request_id),
-                })
-                .await;
+            Some(NewInput {
+                from: InputSource::System,
+                text: format!("[answer to \"{}\"] {answer}", request.summary),
+                attachments: Vec::new(),
+                mode: Some(InputMode::Followup),
+                client_request_id: format!("answer:{}", r.request_id),
+            })
+        } else {
+            None
+        };
+        if let Some(input) = answer_input {
+            self.accept_with(input, vec![LogEvent::RequestResolved(resolved)], false)
+                .await?;
+        } else {
+            // v1 Orchestrator.ts:8333-8347: answering an engine's question ends a snooze (a
+            // cancelled or declined question leaves it), decided on the card the batch commits
+            // on and never lost to another writer.
+            let answered_engine_question = engine_key.is_some()
+                && request.kind == RequestKind::Question
+                && r.outcome == RequestOutcome::Answered;
+            self.write_on_card(|card| {
+                let mut events = Vec::new();
+                if answered_engine_question && card.snoozed_until.is_some() {
+                    events.push(LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            snoozed_until: Some(None),
+                            snoozed_at: card.snoozed_at.as_ref().map(|_| None),
+                            ..goat2_contracts::ThreadChanged::default()
+                        },
+                    )));
+                }
+                events.push(LogEvent::RequestResolved(resolved.clone()));
+                events
+            })?;
+        }
+        if request.kind == RequestKind::Signin {
+            self.host.forget_signin_link(&r.request_id);
         }
         Ok(())
+    }
+
+    /// A thread action, decided once on the card and fold read under the thread's write lock
+    /// (writers outside this actor, such as a pin, an archive, an agent's request.ask or the
+    /// auto-settle sweep, either land before that read and are seen, or after the commit). One
+    /// append carries everything it does: withdrawn questions (`request.resolved` cancel),
+    /// dropped automatic inputs (`input.changed` cancelled) and its `thread.changed`. Telling the
+    /// engine about a withdrawn question comes after the commit; a failure there is logged and
+    /// changes nothing in the log (the question is closed either way, and settling leaves the
+    /// session to its idle stop).
+    async fn organize(
+        &mut self,
+        op: crate::thread_actions::OrganizeOp,
+    ) -> Result<goat2_contracts::ThreadCard, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        let store = self.host.inner.store.clone();
+        let id = self.id.clone();
+        let running = !matches!(self.phase, Phase::Idle);
+        let automatic: Vec<InputId> = self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let mut outcome: Option<Result<crate::thread_actions::Plan, Refusal>> = None;
+        let written = self.host.append_decided(&self.id, |card| {
+            let Some(fold) = store.fold(&id) else {
+                outcome = Some(Err(Refusal::new(
+                    Reason::ThreadNotFound,
+                    "thread not found",
+                )));
+                return Vec::new();
+            };
+            let pending: Vec<QueuedInput> = fold
+                .queued_inputs
+                .iter()
+                .filter(|q| !fold.active_run_input_ids.contains(&q.input_id))
+                .cloned()
+                .collect();
+            let facts = crate::thread_actions::ActorFacts {
+                running,
+                pending,
+                automatic: automatic.clone(),
+            };
+            match crate::thread_actions::decide(
+                &op,
+                card,
+                &fold,
+                &facts,
+                crate::thread_actions::now_ms(),
+            ) {
+                Err(refusal) => {
+                    outcome = Some(Err(refusal));
+                    Vec::new()
+                }
+                Ok(plan) => {
+                    let mut events: Vec<LogEvent> = plan
+                        .cancel_requests
+                        .iter()
+                        .map(|request_id| {
+                            LogEvent::RequestResolved(RequestResolved {
+                                request_id: request_id.clone(),
+                                outcome: RequestOutcome::Cancel,
+                                option_id: None,
+                                text: None,
+                                answers: None,
+                            })
+                        })
+                        .collect();
+                    events.extend(plan.cancel_inputs.iter().map(|input_id| {
+                        LogEvent::InputChanged(InputChanged {
+                            input_id: input_id.clone(),
+                            text: None,
+                            mode: None,
+                            cancelled: Some(true),
+                            position: None,
+                        })
+                    }));
+                    if let Some(change) = &plan.change {
+                        events.push(LogEvent::ThreadChanged(Box::new(change.clone())));
+                    }
+                    outcome = Some(Ok(plan));
+                    events
+                }
+            }
+        });
+        let appended = match written {
+            Ok(appended) => appended,
+            Err(err) => {
+                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                self.trip_fence();
+                return Err(fenced_refusal());
+            }
+        };
+        let plan = match outcome {
+            Some(Ok(plan)) => plan,
+            Some(Err(refusal)) => return Err(refusal),
+            None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        };
+        // After the commit: the engine hears about withdrawn runless questions, and dropped
+        // continuations are forgotten.
+        for request_id in &plan.cancel_requests {
+            let Some(key) = self
+                .session_requests
+                .iter()
+                .find(|(_, r)| r == request_id)
+                .map(|(k, _)| k.clone())
+            else {
+                continue;
+            };
+            self.session_requests.retain(|(k, _)| k != &key);
+            self.settled_session_keys.insert(key.clone());
+            if let Some(session) = &self.session {
+                let answer = RequestAnswer {
+                    outcome: RequestOutcome::Cancel,
+                    text: None,
+                    answers: None,
+                };
+                if session.session.answer_request(&key, answer).await.is_err() {
+                    tracing::warn!(thread = %self.id, "the engine did not take a withdrawn question");
+                }
+            }
+        }
+        self.continuations
+            .retain(|(input, _)| !plan.cancel_inputs.contains(input));
+        match appended {
+            Some(appended) => Ok(appended.card),
+            None => store
+                .card(&self.id)
+                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        }
     }
 
     async fn edit_queue(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
@@ -2561,6 +3096,9 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// Queued work held by the session's terminal UI looks again this often when no terminal event
+/// arrives (core offline or an event missed); normally a `finished` event wakes it at once.
+const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 /// Item id prefix of a runless engine request (`SessionRequestOpened`): marks it across a
 /// restart, when the session that raised it is gone.
 pub(crate) const SESSION_REQUEST_ITEM_PREFIX: &str = "engine-session:";
@@ -2629,6 +3167,7 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
         run_id: Some(run_id.clone()),
         item_id: None,
@@ -2638,6 +3177,10 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         options: None,
         recommended: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
+        handoff: None,
     })
 }
 

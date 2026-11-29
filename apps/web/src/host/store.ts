@@ -197,10 +197,20 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "providers":
       // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);
+    case "inbox":
+    case "attention":
+    case "settings":
+    case "projects":
+    case "host_status":
+      // These feeds belong to their own views; the thread store ignores them.
+      return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
     case "command_result":
+      return none(state);
+    default:
+      // Future host frames and feeds not yet consumed by this UI are ignored.
       return none(state);
   }
 }

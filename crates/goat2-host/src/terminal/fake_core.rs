@@ -3,11 +3,12 @@
 //! filters by its own labels.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
@@ -24,6 +25,17 @@ struct FakeState {
     /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
     refuse_attach: bool,
     log: Vec<String>,
+    tui_runs: Vec<TuiRun>,
+    /// How many `terminal.list` calls were answered.
+    lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
+}
+
+#[derive(Clone)]
+pub struct TuiRun {
+    pub params: Value,
+    /// The CLI's arguments after its program, as the launcher receives them.
+    pub args: Vec<OsString>,
+    pub env: std::collections::BTreeMap<OsString, OsString>,
 }
 
 pub struct FakeCore {
@@ -47,6 +59,7 @@ impl FakeCore {
         let state = Arc::new(Mutex::new(FakeState {
             next: preload.len() as u32 + 1,
             terminals: preload,
+            lists: Some(Arc::new(tokio::sync::watch::channel(0).0)),
             ..Default::default()
         }));
         let shared = state.clone();
@@ -72,6 +85,21 @@ impl FakeCore {
 
     pub fn log(&self) -> Vec<String> {
         self.state.lock().unwrap().log.clone()
+    }
+
+    pub fn tui_runs(&self) -> Vec<TuiRun> {
+        self.state.lock().unwrap().tui_runs.clone()
+    }
+
+    /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
+    pub fn lists(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.state
+            .lock()
+            .unwrap()
+            .lists
+            .as_ref()
+            .unwrap()
+            .subscribe()
     }
 
     /// Program output on every attach of `address`.
@@ -202,6 +230,21 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         let id = msg["id"].clone();
         let params = &msg["params"];
         let method = msg["method"].as_str().unwrap_or_default();
+        let tui_run = if method == "terminal.run"
+            && let Some(path) = params["env"][super::tui::LAUNCH_SOCKET].as_str()
+        {
+            let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.unwrap();
+            let payload: super::tui::Payload = serde_json::from_slice(&bytes).unwrap();
+            Some(TuiRun {
+                params: params.clone(),
+                args: payload.args,
+                env: payload.env.into_iter().collect(),
+            })
+        } else {
+            None
+        };
         let mut after: Option<Vec<u8>> = None;
         let reply = {
             let mut st = state.lock().unwrap();
@@ -209,10 +252,17 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 |st: &FakeState, a: &str| st.terminals.iter().position(|t| t["address"] == a);
             match method {
                 "terminal.run" => {
+                    st.tui_runs.extend(tui_run);
                     let address = format!("t{}", st.next);
                     st.next += 1;
                     st.log.push(format!("run {address}"));
                     let mut r = record(&address, params["labels"].clone(), "live");
+                    if params["argv"]
+                        .as_array()
+                        .is_some_and(|argv| !argv.is_empty())
+                    {
+                        r["argv"] = params["argv"].clone();
+                    }
                     r["cwd"] = params["cwd"].clone();
                     r["cols"] = params["size"]["cols"].clone();
                     r["rows"] = params["size"]["rows"].clone();
@@ -221,6 +271,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 }
                 "terminal.list" => {
                     st.log.push("list".into());
+                    if let Some(lists) = &st.lists {
+                        lists.send_modify(|n| *n += 1);
+                    }
                     json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": st.terminals, "hidden_finished": 0, "machines": []}})
                 }
                 "events.subscribe" => {

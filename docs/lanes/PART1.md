@@ -92,10 +92,24 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - Commit on `goat2_<lane>` and push it. When green locally, merge into `goat2` **locally**, one merger at a time:
   ```sh
   scripts/disk-preflight.sh || exit 1    # AGENTS.md: refuse below 40 GB free (before the lock, never under it)
-  L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$"
+  L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$ $(hostname -s)"
   until mkdir "$L" 2>/dev/null; do sleep 5; done; echo "$ME" > "$L/owner"
-  release() { if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi; }   # only ever remove YOUR lock; never fails
   cd ~/Developer/goat2
+  # Cross-machine lock (owner 2026-11-29): one ref on GitHub, taken atomically, so merges on different Macs/Linux
+  # never race each other's push. The lock value is a unique commit (same tree as origin/goat2) naming the owner.
+  RL=refs/locks/goat2-merge
+  git fetch -q origin goat2
+  RLV=$(git commit-tree "$(git rev-parse 'origin/goat2^{tree}')" -m "goat2-merge-lock owner=$ME at=$(date +%s)")
+  until git push -q --force-with-lease="$RL:" origin "$RLV:$RL" 2>/dev/null; do
+    # stale lock (holder died): steal only if it is older than 60 minutes, and only with a lease on its exact value
+    OLD=$(git ls-remote origin "$RL" | cut -f1)
+    if [ -n "$OLD" ] && git fetch -q origin "$RL" 2>/dev/null \
+       && [ $(( $(date +%s) - $(git log -1 --format=%ct FETCH_HEAD) )) -gt 3600 ]; then
+      git push -q --force-with-lease="$RL:$OLD" origin "$RLV:$RL" 2>/dev/null && break
+    fi
+    sleep 15
+  done
+  release() { git push -q --force-with-lease="$RL:$RLV" origin ":$RL" 2>/dev/null; if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi; }   # releases only YOUR locks (remote: lease on your value); never fails
   cleanup() { set +e; trap - ERR; git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }   # set +e: every step runs even if one fails
   set -o pipefail                        # never pipe a gate into rg/tail without it
   set -e                                 # stop at the first failing gate (with the trap below)
@@ -109,8 +123,13 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   cargo test --workspace
   pnpm -r typecheck                      # the TS side must stay green too
   if git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'; then cleanup; exit 1; fi   # no conflict markers (diff3 too); `! cmd` never fires ERR
-  git push origin goat2                  # plain push, NEVER force: a rejection means another lane (maybe on
-                                         # another machine) merged first -> cleanup, then redo merge + gates
+  git push origin goat2                  # plain push, NEVER force. With the cross-machine lock a rejection should not
+                                         # happen; if it does (someone pushed without the lock), cleanup and redo.
+
+  # Push rejected? If the only new origin commits are docs-only (every changed path under docs/, structure/,
+  # or a *.md / AGENTS.md file: `git diff --name-only HEAD~1..origin/goat2` after fetch shows nothing else), redo the
+  # merge on the new origin and push WITHOUT rerunning the code gates (the conflict-marker check still runs).
+  # Any code change on origin -> cleanup and rerun everything. (owner 2026-11-29)
   trap - ERR; release
   ```
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18

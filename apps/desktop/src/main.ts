@@ -8,11 +8,12 @@
 // Window, menu, protocol, single-instance and recovery behaviour are lifted from GOAT v1
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
@@ -147,8 +148,26 @@ const hostEnv: NodeJS.ProcessEnv = {
   // The host makes the UI token per server start and writes it to host.json (0600); the
   // supervisor reads it there, for a host it started and for one it attaches to.
   GOAT2_HOST_OWNER: "app",
+  // This app's id (one per data dir, kept in its settings): the host records it (host.json, /health, server-owner.log), so a later
+  // run of this app can prove a running host is its own before "Restart GOAT host" replaces it.
+  GOAT2_APP_OWNER_ID: appOwnerId(),
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
+
+/** userData/host-owner-id, made once per data dir's app settings (letters, digits and dashes). */
+function appOwnerId(): string {
+  const file = join(app.getPath("userData"), "host-owner-id");
+  try {
+    const id = readFileSync(file, "utf8").trim();
+    if (/^[A-Za-z0-9_-]{1,64}$/u.test(id)) return id;
+  } catch {
+    // First run: made below.
+  }
+  const id = randomUUID();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${id}\n`, { mode: 0o600 });
+  return id;
+}
 
 /** `goat2-host version` of the host this app ships; null when it cannot be asked. */
 function shippedHostVersion(): string | null {
@@ -189,6 +208,54 @@ const supervisor = new HostSupervisor({
   },
 });
 
+/**
+ * "Restart GOAT host" on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
+ * only when proven started by this app and idle (HostSupervisor.replaceAttached); with runs
+ * in flight it offers to restart after they finish; otherwise it says why not and changes nothing.
+ */
+async function restartAttachedHost(win: BrowserWindow | undefined): Promise<void> {
+  const show = (options: Electron.MessageBoxOptions) => (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  const ownerId = hostEnv.GOAT2_APP_OWNER_ID ?? "";
+  const notOurs = (reason: string) =>
+    show({
+      type: "info",
+      message: "GOAT can't restart this host",
+      // The command names this app's own data dir: a bare goat2-host stop means ~/.goat2.
+      detail: `GOAT 2 attached to a host that was already running, and ${reason} Only a host this app started, with no run in flight, is restarted from here. Stop it with: goat2-host stop --data-dir '${DATA_DIR}' (or where it was started), and GOAT starts its own.`,
+      buttons: ["OK"],
+    });
+  if (supervisor.state.replaceQueued) {
+    const { response } = await show({
+      type: "info",
+      message: "The host restarts after the current runs finish",
+      buttons: ["Keep Waiting", "Cancel Restart"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response === 1) supervisor.cancelReplaceWhenIdle();
+    return;
+  }
+  const outcome = await supervisor.replaceAttached(ownerId);
+  if (outcome.kind === "replaced") return;
+  if (outcome.kind === "refused") {
+    await notOurs(outcome.reason);
+    return;
+  }
+  // "proven" is never returned (a proven idle host is replaced); "busy" remains.
+  if (outcome.kind !== "busy") return;
+  const { response } = await show({
+    type: "question",
+    message: `${outcome.busyThreads} ${outcome.busyThreads === 1 ? "thread is" : "threads are"} running on this host`,
+    detail: "Restarting now would end that work. GOAT can restart the host as soon as the current runs finish.",
+    buttons: ["Restart After They Finish", "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return;
+  const later = await supervisor.replaceAttachedWhenIdle(ownerId);
+  if (later.kind === "refused" && later.reason !== "cancelled.") await notOurs(later.reason);
+}
+
 /** Windows load once the host's address and token are known. */
 function hostReady(state: HostState): boolean {
   return state.phase === "ready" && state.announce !== null;
@@ -218,7 +285,11 @@ const HOST_SUFFIX: Partial<Record<HostState["phase"], string>> = {
 function windowTitle(state: HostState): string {
   const suffix =
     (state.phase === "blocked" && state.blockedBy !== null ? state.blockedBy : HOST_SUFFIX[state.phase]) ??
-    (state.mode === "attached" && state.updateNeeded ? "host update needed" : undefined);
+    (state.mode === "attached" && state.replaceQueued
+      ? "host restarts after the current runs finish"
+      : state.mode === "attached" && state.updateNeeded
+        ? "host update needed: Restart GOAT Host…"
+        : undefined);
   return [DISPLAY_NAME, versionLabel, suffix].filter(Boolean).join(" · ");
 }
 
@@ -507,6 +578,41 @@ ipcMain.on("goat2:host-info", (event) => {
   };
 });
 
+// P5-N notifications. Only the app's own top frame may call these (as goat2:host-info).
+const trustedInvoke = (event: Electron.IpcMainInvokeEvent): boolean => {
+  const frame = event.senderFrame;
+  return frame !== null && frame.parent === null && isAppUrl(frame.url);
+};
+// A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
+// 916b5ccc1b2: only the asking window).
+ipcMain.handle("goat2:reveal-window", (event) => {
+  if (!trustedInvoke(event)) return;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) reveal(win);
+});
+// The dock / taskbar badge (v1 ipc/methods/notificationBadge.ts:10-47: same payload checks, a PNG overlay on Windows,
+// the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
+// not cleared while a window has focus as v1's unseen-notification count was.
+const BADGE_IMAGE = /^data:image\/png;base64,[a-z0-9+/]+={0,2}$/i;
+ipcMain.handle("goat2:set-notification-badge", (event, badge: unknown) => {
+  if (!trustedInvoke(event)) return;
+  const { count, image } = (typeof badge === "object" && badge !== null ? badge : {}) as { count?: unknown; image?: unknown };
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 2_147_483_647) return;
+  const png = typeof image === "string" && image.length <= 16_384 && BADGE_IMAGE.test(image) ? image : null;
+  try {
+    if (process.platform === "win32") {
+      const overlay = count > 0 && png ? nativeImage.createFromDataURL(png) : null;
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
+      }
+    } else {
+      app.setBadgeCount(count);
+    }
+  } catch (error) {
+    log(`notification badge not set: ${String(error)}`);
+  }
+});
+
 /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
 function openAppLink(url: string | undefined): boolean {
   if (url === undefined || !isAppUrl(url)) return false;
@@ -574,15 +680,7 @@ if (!app.requestSingleInstanceLock()) {
     const restartHost = () => {
       const win = mainWindow();
       if (supervisor.state.mode === "attached") {
-        // One server per machine: a host this app did not start is not this app's to restart.
-        const info = {
-          type: "info" as const,
-          message: "This machine's host runs on its own",
-          // The command names this app's own data dir: a bare goat2-host stop means ~/.goat2.
-          detail: `GOAT 2 attached to a host that was already running (started by hand, or kept running after a quit). Stop it with: goat2-host stop --data-dir '${DATA_DIR}' — or restart it where it was started.`,
-          buttons: ["OK"],
-        };
-        void (win ? dialog.showMessageBox(win, info) : dialog.showMessageBox(info));
+        void restartAttachedHost(win);
         return;
       }
       const options = {

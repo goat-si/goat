@@ -35,6 +35,15 @@
 //   mode health-other-instance   /health names another instance than host.json
 //   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
 //                           POST /lifecycle/detach rewrites host.json owner to service
+//   FAKE_HOST_BUSY_FILE     when set, the busy count is read from this file on every request
+//   GOAT2_APP_OWNER_ID      as goat2-host: an app-owned host records ownerId, startedAtMs and
+//                           dataDir in host.json and /health, and appends its start to
+//                           <dir>/server-owner.log (FAKE_HOST_OWNER_LOG=skip leaves the log alone)
+//   FAKE_HOST_HEALTH_DATA_DIR  dataDir /health reports instead of the real one
+//   POST /lifecycle/stop-if-idle  as goat2-host: 409 when detached or busy, else 200 and exit
+//   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
+//                             app's proof saw none)
+//   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -67,6 +76,9 @@ const dataDir = process.env.GOAT2_DATA_DIR;
 const instance = `fake-${process.pid}-${Date.now()}`;
 const generation = Number(process.env.FAKE_HOST_GENERATION ?? 1);
 const hostJson = dataDir ? join(dataDir, "host.json") : null;
+const appOwnerId = (process.env.GOAT2_HOST_OWNER ?? "app") === "app" ? (process.env.GOAT2_APP_OWNER_ID ?? "") : "";
+const busyNow = () =>
+  process.env.FAKE_HOST_BUSY_FILE ? Number(readFileSync(process.env.FAKE_HOST_BUSY_FILE, "utf8")) : Number(process.env.FAKE_HOST_BUSY ?? 0);
 // The host's own view of its record, kept in memory as goat2-host keeps its ownership: a record the
 // app cannot read (a test makes it unreadable) does not change what the host decides.
 let lastRecord = null;
@@ -118,7 +130,7 @@ const server = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/lifecycle") {
       return void setTimeout(() => {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ busyThreads: Number(process.env.FAKE_HOST_BUSY ?? 0), detached: record.owner === "service" }));
+        res.end(JSON.stringify({ busyThreads: busyNow(), detached: record.owner === "service" }));
       }, Number(process.env.FAKE_HOST_LIFECYCLE_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/detach") {
@@ -142,6 +154,27 @@ const server = createServer((req, res) => {
           if (thenExit) setTimeout(() => process.exit(0), 10);
         });
       }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/stop-if-idle") {
+      // As goat2-host: decided under one state, refused when detached or busy.
+      const refuse = (body) => {
+        res.writeHead(409, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (record.owner === "service") return void refuse({ refused: "detached" });
+      if (stopping) return void refuse({ refused: "stopping" });
+      const busy = busyNow();
+      if (process.env.FAKE_HOST_STOP_IDLE_BUSY) return void refuse({ refused: "busy", busyThreads: Number(process.env.FAKE_HOST_STOP_IDLE_BUSY) });
+      if (busy > 0) return void refuse({ refused: "busy", busyThreads: busy });
+      stopping = true;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ stopping: true }));
+      return void setTimeout(() => {
+        try {
+          if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+        } catch {}
+        process.exit(0);
+      }, 50);
     }
     if (req.method === "POST" && req.url === "/lifecycle/stop-if-owned") {
       if (process.env.FAKE_HOST_STOP_DROPS === "1") return void req.socket.destroy();
@@ -181,7 +214,11 @@ const server = createServer((req, res) => {
         owner = "app";
       }
     }
-    return void res.end(JSON.stringify({ ok: true, pid: process.pid, instance: answered, generation, owner }));
+    const health = { ok: true, pid: process.pid, instance: answered, generation, owner, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid) };
+    if (appOwnerId !== "") {
+      Object.assign(health, { ownerId: appOwnerId, startedAtMs: startedAt, dataDir: process.env.FAKE_HOST_HEALTH_DATA_DIR ?? dataDir });
+    }
+    return void res.end(JSON.stringify(health));
   }
   res.writeHead(status).end();
 });
@@ -200,6 +237,27 @@ server.listen(port, "127.0.0.1", () => {
         version: process.env.FAKE_HOST_VERSION ?? "0.0.0",
       });
       if (process.env.FAKE_HOST_NO_OWNER !== "1") record.owner = process.env.GOAT2_HOST_OWNER ?? "app";
+      if (appOwnerId !== "") {
+        Object.assign(record, {
+          ownerId: appOwnerId,
+          startedAtMs: startedAt,
+          dataDir,
+          // As goat2-host: its group leader's start time + executable.
+          identity:
+            process.env.FAKE_HOST_IDENTITY ??
+            // As goat2-host's process_identity: fixed locale and time zone, whatever this host's own.
+            execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], {
+              encoding: "utf8",
+              env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+            }).trim(),
+        });
+        if (process.env.FAKE_HOST_OWNER_LOG !== "skip") {
+          appendFileSync(
+            join(dataDir, "server-owner.log"),
+            JSON.stringify({ generation, owner: `app:${appOwnerId}`, instance, pid: process.pid, started_at_ms: startedAt }) + "\n",
+          );
+        }
+      }
     }
     writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
   }

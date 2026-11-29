@@ -105,6 +105,9 @@ test("host.json without an instance is a legacy record; pgid 0 (Windows) is no g
     version: "0.0.0",
     identity: null,
     legacy: false,
+    ownerId: null,
+    startedAtMs: null,
+    dataDir: null,
   });
 });
 
@@ -522,7 +525,13 @@ for (const [how, env] of [
     // A real read error (EACCES) on the record the host keeps.
     chmodSync(join(dir, "host.json"), 0o000);
     assert.equal(readHostRecordState(dir).kind, "unreadable");
-    await supervisor.stop();
+    // Bounded: a regression (a signal on a host that never exits) fails here instead of hanging.
+    await Promise.race([
+      supervisor.stop(),
+      pause(5_000).then(() => {
+        throw new Error("stop() did not settle");
+      }),
+    ]);
     assert.equal(signals, 0, "no group signal for a host that detached itself");
     assert.equal(alive(pid), true);
   });
@@ -623,4 +632,166 @@ test("a spawned host that never wrote its record (stuck before it serves) is end
   const pid = supervisor.state.pid!;
   await supervisor.stop();
   assert.equal(alive(pid), false);
+});
+
+// Owner rule 2026-11-29 (R-L slice 1b): "Restart GOAT host" replaces an attached host only when it is
+// proven started by this app install (v1 owner log + runtime record, matched by the host's own
+// /health) and idle; otherwise it says why and changes nothing.
+const OLD = { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" };
+
+async function attachedToOld(dir: string, hostEnv: Record<string, string>, extra: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {}) {
+  const old = await outsideHost(dir, { ...OLD, ...hostEnv });
+  const s = await supervised(dir, { expectedVersion: "0.0.0+new", ...extra }, { FAKE_HOST_VERSION: "0.0.0+new", GOAT2_APP_OWNER_ID: "install-a" });
+  s.supervisor.start();
+  await until(() => s.supervisor.state.phase === "ready" && s.supervisor.state.mode === "attached");
+  assert.equal(s.supervisor.state.updateNeeded, true);
+  return { old, ...s };
+}
+
+test("Restart GOAT host replaces an idle older host this app install started, and starts its own", async () => {
+  const dir = tempDir();
+  const { old, supervisor, spawned } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a" });
+  const outcome = await supervisor.replaceAttached("install-a");
+  assert.equal(outcome.kind, "replaced");
+  await until(() => !alive(old.pid!));
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(spawned(), 1, "exactly one host of its own");
+  assert.equal(supervisor.state.updateNeeded, false);
+});
+
+test("Restart GOAT host refuses a host it cannot prove its own, says why, and signals nothing", async () => {
+  const cases: Array<[string, Record<string, string>, RegExp]> = [
+    ["another install", { GOAT2_APP_OWNER_ID: "install-b" }, /another GOAT 2 app started it/],
+    ["a service", { GOAT2_HOST_OWNER: "service", GOAT2_APP_OWNER_ID: "install-a" }, /background host/],
+    ["no owner record", {}, /without an app owner record/],
+    ["no owner log line", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_OWNER_LOG: "skip" }, /owner log names another server start/],
+    ["another data dir on /health", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_HEALTH_DATA_DIR: "/nonexistent/elsewhere" }, /does not report the start/],
+    ["no process group (Windows shape)", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_PGID: "0" }, /process group cannot be proven/],
+    ["another process identity (reused pid)", { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_IDENTITY: "Mon Jan  1 00:00:00 2001 bogus" }, /not running as recorded/],
+  ];
+  for (const [name, env, reason] of cases) {
+    const dir = tempDir();
+    let signals = 0;
+    const { old, supervisor, spawned } = await attachedToOld(dir, env, {
+      killGroup: async () => {
+        signals += 1;
+        return true;
+      },
+    });
+    const outcome = await supervisor.replaceAttached("install-a");
+    assert.equal(outcome.kind, "refused", name);
+    assert.match(outcome.kind === "refused" ? outcome.reason : "", reason, name);
+    await pause(100);
+    assert.equal(alive(old.pid!), true, name);
+    assert.equal(signals, 0, name);
+    assert.equal(spawned(), 0, name);
+    assert.equal(supervisor.state.mode, "attached", name);
+    await supervisor.stop();
+  }
+});
+
+test("Restart GOAT host waits while runs are in flight and replaces the host once they finish", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  writeFileSync(busyFile, "2");
+  const { old, supervisor, spawned } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile }, { idleRetryMs: 50 });
+  const now = await supervisor.replaceAttached("install-a");
+  assert.equal(now.kind, "busy");
+  assert.equal(now.kind === "busy" ? now.busyThreads : 0, 2);
+  assert.equal(alive(old.pid!), true, "busy work is never cut");
+  const later = supervisor.replaceAttachedWhenIdle("install-a");
+  await until(() => supervisor.state.replaceQueued);
+  await pause(200);
+  assert.equal(alive(old.pid!), true, "still waiting while busy");
+  writeFileSync(busyFile, "0");
+  assert.equal((await later).kind, "replaced");
+  await until(() => !alive(old.pid!));
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.replaceQueued, false);
+  assert.equal(spawned(), 1);
+});
+
+test("a queued Restart GOAT host can be cancelled and leaves the host running", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  writeFileSync(busyFile, "1");
+  const { old, supervisor, spawned } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile }, { idleRetryMs: 50 });
+  const later = supervisor.replaceAttachedWhenIdle("install-a");
+  await until(() => supervisor.state.replaceQueued);
+  supervisor.cancelReplaceWhenIdle();
+  const outcome = await later;
+  assert.equal(outcome.kind, "refused");
+  writeFileSync(busyFile, "0");
+  await pause(200);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(spawned(), 0);
+  assert.equal(supervisor.state.replaceQueued, false);
+});
+
+// Final review 72d03cd886 finding 4: the host decides idle itself; work that started after the
+// app's proof saw none makes stop-if-idle refuse, and nothing is signalled or started.
+test("Restart GOAT host leaves the host running when it refuses as busy after an idle proof", async () => {
+  const dir = tempDir();
+  let signals = 0;
+  const { old, supervisor, spawned } = await attachedToOld(
+    dir,
+    { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_STOP_IDLE_BUSY: "1" },
+    {
+      killGroup: async () => {
+        signals += 1;
+        return true;
+      },
+    },
+  );
+  const outcome = await supervisor.replaceAttached("install-a");
+  assert.equal(outcome.kind, "busy");
+  await pause(100);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(signals, 0);
+  assert.equal(spawned(), 0);
+  assert.equal(supervisor.state.mode, "attached");
+});
+
+// Final review 72d03cd886 finding 3: a queued restart whose host goes away (stopped by hand) ends
+// quietly; the app's own host is not reported as "can't restart".
+test("a queued Restart GOAT host ends quietly when its host is stopped meanwhile", async () => {
+  const dir = tempDir();
+  const busyFile = join(dir, "busy");
+  writeFileSync(busyFile, "1");
+  const { old, supervisor } = await attachedToOld(dir, { GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_BUSY_FILE: busyFile }, { idleRetryMs: 50 });
+  const later = supervisor.replaceAttachedWhenIdle("install-a");
+  await until(() => supervisor.state.replaceQueued);
+  process.kill(old.pid!, "SIGTERM");
+  const outcome = await later;
+  assert.deepEqual(outcome, { kind: "refused", reason: "cancelled." });
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.replaceQueued, false);
+});
+
+// Final review 206415dfe1 finding 1: the host and the app read ps identity in different locales and
+// time zones (the host gets the login shell's LANG/TZ, an app opened from Finder none); the identity
+// is compared in one fixed form, so a host that is ours is still proven and replaced.
+test("Restart GOAT host proves its host across different locales and time zones", async () => {
+  const dir = tempDir();
+  const saved = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, TZ: process.env.TZ };
+  process.env.LANG = "ko_KR.UTF-8";
+  delete process.env.LC_ALL;
+  process.env.TZ = "Asia/Seoul";
+  try {
+    const { old, supervisor, spawned } = await attachedToOld(dir, {
+      GOAT2_APP_OWNER_ID: "install-a",
+      LANG: "ja_JP.UTF-8",
+      TZ: "America/New_York",
+    });
+    const outcome = await supervisor.replaceAttached("install-a");
+    assert.equal(outcome.kind, "replaced", JSON.stringify(outcome));
+    await until(() => !alive(old.pid!));
+    await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+    assert.equal(spawned(), 1);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

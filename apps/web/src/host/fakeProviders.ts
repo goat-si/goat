@@ -225,7 +225,19 @@ export class FakeProviders {
         return { ok: true, value: { registryPrepare: { agentId: a.id, version: a.version, distribution: a.distribution, prepared: true } } };
       }
       case "set_provider_instance": {
+        // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
+        // refusal of a new id that differs from an existing one only in letter case.
+        if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f.instanceId))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `instance id ${f.instanceId} must start with a letter and use only letters, digits, _ or - (at most 64)`, retryable: false } };
+        if (!this.entry(f.instanceId) && this.entries.some((e) => e.instanceId.toLowerCase() === f.instanceId.toLowerCase()))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `instance id ${f.instanceId} differs only in letter case from an existing instance`, retryable: false } };
         const prev = this.entry(f.instanceId);
+        // The real host keeps an instance's driver and, for a registry instance, its agent (providers/mod.rs
+        // set_instance, lane E goat2_host_instance_lock): a change is refused and nothing is saved.
+        if (prev && prev.driver !== f.driver)
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `${prev.instanceId} uses driver ${prev.driver}; it cannot change to ${f.driver}`, retryable: false } };
+        if (prev && prev.driver === "acpRegistry" && (prev.acpAgentId ?? null) !== (f.acpAgentId ?? null))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `${prev.instanceId} already runs agent ${prev.acpAgentId ?? "none"}; it cannot become ${f.acpAgentId ?? "none"}`, retryable: false } };
         const a = f.acpAgentId ? this.registry.find((x) => x.id === f.acpAgentId) : undefined;
         if (f.acpAgentId && !a && !prev) return { ok: false, error: { code: "not_found", reason: "agent_not_found", message: `${f.acpAgentId} is not in the ACP registry.`, retryable: false } };
         const base: ServerProviderEntry = prev ?? {
@@ -234,8 +246,8 @@ export class FakeProviders {
             models: [model("default", `${a?.name ?? f.driver} default`, true)], message: "Not signed in" }),
           ...(f.driver === "acpRegistry" ? { authFlow: agentAuth(f.instanceId) } : {}),
         };
-        // The whole instance is replaced, as lane E's host does (core/commands.rs SetProviderInstance): an omitted name
-        // or registry agent is cleared.
+        // The rest of the instance is replaced, as lane E's host does (core/commands.rs SetProviderInstance): an
+        // omitted name is cleared.
         const { displayName: _name, acpAgentId: _agent, ...rest } = base;
         this.replace({ ...rest, driver: f.driver, enabled: f.enabled, ...(f.displayName ? { displayName: f.displayName } : {}), ...(f.acpAgentId ? { acpAgentId: f.acpAgentId } : {}) });
         return { ok: true, value: {} };

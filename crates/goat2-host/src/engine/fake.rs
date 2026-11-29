@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, ItemId, MessageId, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId,
+    MessageId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::mpsc;
 
@@ -32,6 +32,9 @@ pub struct FakeScript {
     pub start_ms: u64,
     /// Fail every process start with this reason.
     pub fail_start: Option<String>,
+    /// Time `start_turn` takes to answer, whatever the answer (an agent can call GOAT's MCP in
+    /// that window; an accepted turn has already started).
+    pub turn_start_ms: u64,
 }
 
 impl Default for FakeScript {
@@ -41,6 +44,7 @@ impl Default for FakeScript {
             turn_ms: 50,
             start_ms: 0,
             fail_start: None,
+            turn_start_ms: 0,
         }
     }
 }
@@ -662,9 +666,23 @@ impl EngineSession for FakeSession {
                 shared
                     .active_turn
                     .insert(self.thread_id.clone(), turn_id.clone());
+                // Like Codex: the recorded turn is running, so its TurnStarted comes before any
+                // of its items (and possibly before this answer reaches the host).
+                if let Some(run_id) = &settings.run_id {
+                    let _ = self.tx.send(EngineEvent::TurnStarted {
+                        run_id: run_id.clone(),
+                        turn: EngineTurnRef {
+                            driver: shared.driver.clone().unwrap_or(EngineDriver::Codex),
+                            id: turn_id.clone(),
+                        },
+                    });
+                }
             }
             (result, shared.script.clone())
         };
+        if script.turn_start_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(script.turn_start_ms)).await;
+        }
         if let (TurnStartResult::Accepted { turn_id }, true) = (&result, script.auto_finish) {
             let text = inputs
                 .iter()
