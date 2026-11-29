@@ -30,6 +30,13 @@ const codexModel = (slug: string, name: string, isDefault = false): ServerProvid
       options: [{ id: "default", label: "Standard", isDefault: true }, { id: "fast", label: "Fast" }] }] },
 });
 
+/** A Cursor model with a Fast switch and no reasoning steps (engine-helper cursor catalog maps Cursor's "fast" to
+ * fastMode); Cursor reports Fast on as its default, which v1 shows as off until chosen (withImplicitFastModeDefault). */
+const cursorFastModel = (slug: string, name: string): ServerProviderModel => ({
+  ...model(slug, name),
+  capabilities: { optionDescriptors: [{ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: true }] },
+});
+
 const probe = (at: string, p: Partial<ProviderProbeResult> & Pick<ProviderProbeResult, "installed" | "status">): ProviderProbeResult =>
   ({ version: null, auth: { status: "unknown" }, models: [], checkedAt: at, ...p });
 
@@ -72,7 +79,7 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
     e("opencode", "opencode", probe(at, { installed: true, version: "1.19.4", cli: "present", status: "ready", auth: { status: "authenticated", label: "3 providers" },
       models: [model("openai/gpt-5", "GPT-5 (OpenAI)", true), model("opencode/big-pickle", "Big Pickle")] }), { setup: setup(true, true) }),
     e("cursor", "cursor", probe(at, { installed: true, version: null, status: "ready", auth: { status: "authenticated", label: "Cursor account", email: "you@example.com" },
-      models: [model("auto", "Auto", true), model("composer-2", "Composer 2")] }), { setup: setup(true, false) }),
+      models: [model("auto", "Auto", true), cursorFastModel("composer-2", "Composer 2")] }), { setup: setup(true, false) }),
     e("muse", "muse", probe(at, { installed: false, cli: "missing", status: "error", message: "Muse is not installed" }), { enabled: false, setup: setup(true, true) }),
     e("pi", "pi", probe(at, { installed: true, version: "0.42.0", cli: "present", status: "ready", auth: { status: "authenticated" },
       models: [model("default", "Pi settings model", true)] }), { setup: setup(false, true) }),
