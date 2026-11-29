@@ -167,3 +167,19 @@ describe("projectGoat2Thread", () => {
     expect(shape.some((k) => k === "work" || k === "turn-fold")).toBe(true);
   });
 });
+
+describe("running tool items in v1's timeline (P3-R)", () => {
+  it("draws a running command as a v1 running item; its item.completed line replaces it", () => {
+    const lines = [
+      line(1, at(1), { type: "input.accepted", inputId: "i1", from: { kind: "user" }, mode: "followup", text: "go", clientRequestId: "c1" }),
+      line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["i1"], generation: 1, engineRef: null }),
+    ];
+    const runningItem = { ...item("t", "r1", "cmd1", at(3), { type: "command_execution", input: "pnpm test" }), status: "running", completedAt: null } as never;
+    const p = projectGoat2Thread({ threadId: "t", lines, streaming: {}, running: { cmd1: runningItem } });
+    expect(p.undecodable).toEqual([]);
+    const live = p.visibleTurnItems.find((r) => r.item.id === "cmd1");
+    expect(live?.item.status).toBe("running");
+    const done = projectGoat2Thread({ threadId: "t", lines: [...lines, command(4, "r1", "cmd1", "pnpm test")], streaming: {}, running: {} });
+    expect(done.visibleTurnItems.filter((r) => r.item.id === "cmd1").map((r) => r.item.status)).toEqual(["completed"]);
+  });
+});

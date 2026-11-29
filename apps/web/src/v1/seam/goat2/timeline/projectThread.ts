@@ -25,6 +25,8 @@ export interface Goat2ThreadInput {
   readonly streaming: Readonly<Record<string, string>>;
   /** Stream kind per streaming item; absent means assistant_text (text_append without streamKind). */
   readonly streamKinds?: Readonly<Record<string, ContentStreamKind>>;
+  /** Tool items still running (HostFrame item_started via the host store, P3-R): drawn as v1 running items until their item.completed line. */
+  readonly running?: Readonly<Record<string, TurnItem>>;
 }
 
 export interface Goat2RunSummary {
@@ -222,13 +224,15 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
-export function withStreaming(projected: ProjectedLines, input: Pick<Goat2ThreadInput, "threadId" | "streaming" | "streamKinds">): ProjectedThread {
+export function withStreaming(projected: ProjectedLines, input: Pick<Goat2ThreadInput, "threadId" | "streaming" | "streamKinds" | "running">): ProjectedThread {
   const entries = Object.entries(input.streaming);
-  if (entries.length === 0) return projected;
+  // Running tool items first (v1 shows a running command as a turn item with status running), by their start ordinal.
+  const running = Object.values(input.running ?? {}).sort((a, b) => a.ordinal - b.ordinal);
+  if (entries.length === 0 && running.length === 0) return projected;
   const { threadId } = input;
   const { activeRunId, activeRunStartedAt } = projected;
   let ordinal = projected.nextOrdinal;
-  const order: Encoded[] = [];
+  const order: Encoded[] = running.map((item) => ({ ...fromTurnItem(item), ordinal: ordinal++ }));
   for (const [itemId, text] of entries) {
     const at = activeRunStartedAt ?? new Date(0).toISOString();
     const head = base(threadId, itemId, activeRunId, at, "running", ordinal++);

@@ -213,3 +213,29 @@ describe("send when idle never queues (lane SQ)", () => {
     expect(d.starting.map((q) => q.inputId)).toEqual(["s"]);
   });
 });
+
+describe("running tool items (P3-R, HostFrame item_started)", () => {
+  const cmd = (id: string, status: "running" | "completed" = "running") =>
+    ({ ...item("t", "r1", id, "2026-11-28T01:00:00Z", { type: "command_execution", input: "pnpm test" }), status }) as never;
+  const started = (id: string, subId = "s1"): HostFrame => ({ type: "item_started", subId, threadId: "t", item: cmd(id) });
+  it("keeps one running item per id (a start sent twice replaces itself) and ignores stale subscriptions", () => {
+    let s = run(withSub(), started("c1"), started("c1"), started("c2"));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c1", "c2"]);
+    expect(apply(s, started("c3", "stale")).state).toBe(s);
+  });
+  it("drops a running item on its item.completed, all on run.finished and thread_reset", () => {
+    let s = run(withSub(), started("c1"), started("c2"));
+    s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c1", "completed") })));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "completed" })));
+    expect(s.threads.t!.running).toEqual({});
+    s = run(s, started("c3"), { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.running).toEqual({});
+  });
+  it("a start replayed after its item.completed is ignored; the card leaving running drops the rest", () => {
+    let s = run(withSub(), ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c1", "completed") })), started("c1"));
+    expect(s.threads.t!.running).toEqual({});
+    s = run({ ...s, cardsSubId: "c1" }, started("c2"), { type: "card_changed", subId: "c1", card: card("t", 2, { status: "idle" }) });
+    expect(s.threads.t!.running).toEqual({});
+  });
+});
