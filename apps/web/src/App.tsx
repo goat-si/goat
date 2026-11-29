@@ -27,6 +27,7 @@ import { ProvidersProvider } from "./providers/context.tsx";
 import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
+import { followUpModeOf } from "./host/followUpMode.ts";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -356,7 +357,7 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     // approval is declined only when the message really goes out.
     if (!text || modelChangePending(bot.threadId)) return;
     if (!(await dock.beforeSend())) return;
-    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, bot.card?.followUpMode === "steer" ? "steer" : "followup");
+    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, followUpModeOf(bot.card));
     // Text typed while the approval was being declined stays.
     setDraft((d) => (d.trim() === text ? "" : d));
   };

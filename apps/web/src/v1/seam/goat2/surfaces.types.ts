@@ -204,7 +204,7 @@ export declare function useV1RequestDock(input: {
   readonly primary: import("react").ReactNode;
   /** The composer input changed (while a question is active, its typed answer). */
   readonly onInput: (text: string) => void;
-  readonly submit: () => Promise<boolean>;
+  readonly submit: (text?: string) => Promise<boolean>;
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
   readonly error: string | null;
