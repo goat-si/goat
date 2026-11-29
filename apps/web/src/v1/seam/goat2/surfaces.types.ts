@@ -21,6 +21,19 @@ export declare const ThreadTitlebarControls: ComponentType<{
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
 }>;
+/** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
+export declare const ThreadSidebarList: ComponentType<{
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly activeThreadId: string | null;
+  readonly foldOpen: boolean;
+  readonly onFoldOpenChange: (open: boolean) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onPin: (threadId: string, orderKey: string) => void;
+  readonly onUnpin: (threadId: string) => void;
+  readonly onRename: (threadId: string, title: string) => void;
+  readonly onMarkRead: (threadIds: ReadonlyArray<string>) => void;
+  readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+}>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
  * row). Render `probe` (invisible) inside a V1Boundary. */
 export declare function useThreadSidebarWidth(input: {

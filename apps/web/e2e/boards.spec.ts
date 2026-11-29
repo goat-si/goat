@@ -218,7 +218,7 @@ test("answers render v1 markdown: table, fenced code with language, bold/italic,
 
 test("a message the host has not logged yet is a v1 user row with the outbox status under it", async ({ page }) => {
   await open(page, "1N65-1");
-  await page.locator("[data-thread-row=t-billing]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-billing\"]").click();
   await page.getByLabel("Message", { exact: true }).fill("sent while offline");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   const tl = page.locator("[data-timeline=t-billing]");
@@ -239,9 +239,55 @@ test("bot chat shows a streaming answer growing with each delta (no new log line
   await expect(page.getByText("Checking the fallback now.")).toBeVisible();
 });
 
+// structure/72: a launched child folds under its launcher's row (v1 foldLaunchedThreads), listed once; a child that
+// needs you lifts its launcher into Priority; the Threads fold keeps its open state.
+const addChildCard = (page: Page, patch: Record<string, unknown>) => page.evaluate((p) => {
+  const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+  const base = fake.world.threads["t-billing"]!.card;
+  const card = { ...base, id: "t-child", title: "Child task", parent: { threadId: "t-billing", byItemId: "it-launch" }, status: "idle", needsYou: null, latestAnswerExcerpt: "", cardSeq: 9000, ...p };
+  for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+}, patch);
+
+test("a launched thread folds under its launcher, listed once", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, {});
+  const group = page.locator('[data-launch-group="goat2-local:t-billing"]');
+  await expect(group.getByRole("button", { name: /Launched threads: 1 thread/ })).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]')).toHaveCount(0);
+  await group.getByRole("button", { name: /Launched threads/ }).click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]')).toHaveCount(1);
+  await expect(group.locator('[data-sidebar-row="goat2-local:t-child"]')).toBeVisible();
+});
+
+test("a child that needs you lifts its launcher into Priority with the blue summary dot", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { status: "needs_you", needsYou: { kind: "approval", summary: "Run the tests?" } });
+  const group = page.locator('[data-launch-group="goat2-local:t-billing"]');
+  await expect(group.getByRole("button", { name: /1 needs you/ })).toBeVisible();
+  const dot = group.locator("button > span[aria-hidden] > span").first();
+  await expect(dot).toHaveCSS("background-color", "rgb(1, 105, 204)");
+  // The launcher's row is in Priority (above the Threads fold header); the child is not listed on its own.
+  const order = await page.locator('[data-testid=sidebar-priority-header], [data-sidebar-row="goat2-local:t-billing"], [data-testid=sidebar-settled-header]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
+  expect(order.indexOf("goat2-local:t-billing")).toBeGreaterThan(order.indexOf("sidebar-priority-header"));
+  expect(order.indexOf("goat2-local:t-billing")).toBeLessThan(order.indexOf("sidebar-settled-header"));
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]')).toHaveCount(0);
+});
+
+test("the Threads fold is collapsed by default and keeps its open state", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const toggle = page.getByTestId("sidebar-settled-shelf-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.locator("[data-thread-titlebar]").getByRole("link", { name: "Open GOAT Bot" }).click();
+  await expect(page.getByLabel("Message GOAT")).toBeVisible();
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await expect(page.getByTestId("sidebar-settled-shelf-toggle")).toHaveAttribute("aria-expanded", "true");
+});
+
 test("1N65-1 thread mode first entry", async ({ page }) => {
   await open(page, "1N65-1");
-  await expect(page.getByText("Priority (2)")).toBeVisible();
+  await expect(page.getByTestId("sidebar-priority-header")).toBeVisible();
   await sideBySide(page, "1N65-1");
 });
 
@@ -281,12 +327,10 @@ test("icons are real icons: no Paper stand-in shapes on bot home or thread mode"
   }
   // Thread rows lead with the thread's provider mark (v1 SidebarThreadRow ProviderInstanceIcon), the sidebar top with
   // the GOAT mark.
-  await expect(page.locator("[data-thread-row=t-auth] [data-provider-icon=codex] svg")).toBeVisible();
+  await expect(page.locator("[data-sidebar-row=\"goat2-local:t-auth\"] svg").first()).toBeVisible();
   const mark = page.locator("[data-goat-brand] svg").first();
   await expect(mark).toBeVisible();
   expect((await mark.boundingBox())!.width).toBe(16);
-  // Working rows lead with the project's v1 monogram (ProjectFavicon fallback), letters from the project name.
-  await expect(page.getByRole("button", { name: "Fix empty list fallback" }).locator("svg text")).toHaveText("OX");
 });
 
 test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count on the right; horns only when collapsed", async ({ page }) => {
@@ -310,7 +354,7 @@ test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count
   await expect(page.locator("[data-topbar] svg text").first()).toHaveText(/^[A-Z]{1,2}$/);
   // Back / forward walk the places the person went (v1 navigationHistory over window.history).
   await expect(bar.getByLabel("Go back")).toBeDisabled();
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   await expect(bar.getByLabel("Go back")).toBeEnabled();
   await bar.getByLabel("Go back").click();
   await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
@@ -319,7 +363,7 @@ test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count
   await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
   // Collapsed: the GOAT horns only.
   await bar.getByLabel("Toggle main sidebar").click();
-  await expect(page.locator("[data-sidebar-col] [data-thread-row]")).toHaveCount(0);
+  await expect(page.locator("[data-sidebar-col] [data-testid=sidebar-row-card]")).toHaveCount(0);
   await expect(bar.getByRole("link", { name: "Open GOAT Bot" })).not.toContainText("GOAT");
   await expect(bar.locator("[data-thread-sidebar-bell]")).toHaveCount(0);
   await bar.getByLabel("Toggle main sidebar").click();
@@ -344,7 +388,7 @@ test("picking an existing thread from the New thread draft keeps the draft in hi
   const bar = page.locator("[data-thread-titlebar]");
   await page.getByLabel("New thread").click();
   await expect(page.locator("[data-timeline]")).toHaveCount(0);
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
   await bar.getByLabel("Go back").click();
   await expect(page.locator("[data-timeline]")).toHaveCount(0);
@@ -403,7 +447,7 @@ test("narrow window: the sidebar keeps v1's width rule against the viewport; no 
 
 test("a reload keeps its own history entry's place (the saved ui state may be another tab's)", async ({ page }) => {
   await open(page, "1NEM-1");
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
   // The scene's saved state opens t-billing; the entry's own place wins.
   await page.reload();
@@ -440,7 +484,7 @@ test("the GOAT logo opens GOAT's home without another bot's worker panel", async
 test("thread mode: open a thread from the rail and back to bots", async ({ page }) => {
   await open(page, "2R-1");
   await page.getByRole("button", { name: "Threads", exact: true }).click();
-  await page.locator("[data-thread-row=t-billing]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-billing\"]").click();
   await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
   await page.getByRole("button", { name: "GOAT", exact: true }).first().click();
   await expect(page.getByLabel("Message GOAT")).toBeVisible();
@@ -468,7 +512,7 @@ test("thread view: reorder queued with arrow keys; edit state resets when switch
   await expect(page.locator("[data-timeline] ~ * , body").getByText(/regression test|second queued/).first()).toHaveText("second queued");
   await page.getByLabel("Edit queued message").first().click();
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("second queued");
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
   await expect(drawer(page)).toContainText("Command approval");
   await expect(drawer(page)).toContainText("bun run test:e2e");
@@ -481,7 +525,7 @@ test("thread mode: start a thread, approve a request, workspace follows the wind
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect(page.locator("[data-timeline]")).toContainText("Count the TODOs in api-server");
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   await expect(page.getByLabel("Message", { exact: true })).toHaveAttribute("placeholder", "Send a message to decline and redirect the agent");
   await drawer(page).getByRole("button", { name: "Approve", exact: true }).click();
   await expect(drawer(page)).toHaveCount(0);
@@ -495,7 +539,7 @@ test("thread mode: start a thread, approve a request, workspace follows the wind
 
 test("thread view: questions page one at a time in the dock (n/N, Next question, Previous, auto-advance)", async ({ page }) => {
   await open(page, "1NEM-1");
-  await page.locator("[data-thread-row=t-csv]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-csv\"]").click();
   await expect(drawer(page)).toContainText("1/3");
   await expect(drawer(page)).toContainText("Which columns go into the export?");
   await expect(primary(page, "Next question")).toBeDisabled();
@@ -521,7 +565,7 @@ test("thread view: questions page one at a time in the dock (n/N, Next question,
 
 test("question answers survive resolution exactly (typed text overrides the option, choice-only input)", async ({ page }) => {
   await open(page, "1NEM-1");
-  await page.locator("[data-thread-row=t-csv]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-csv\"]").click();
   const box = page.getByLabel("Message", { exact: true });
   await choice(page, "Customer").click();
   await primary(page, "Next question").click();
@@ -544,7 +588,7 @@ test("question answers survive resolution exactly (typed text overrides the opti
 
 test("paging keeps each question's own answer when two questions in a row take typed text", async ({ page }) => {
   await open(page, "1NEM-1");
-  await page.locator("[data-thread-row=t-csv]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-csv\"]").click();
   const box = page.getByLabel("Message", { exact: true });
   await box.fill("Region");
   await primary(page, "Next question").click();
@@ -579,7 +623,7 @@ test("a message typed before a question docks comes back once the question is an
 
 test("dismissing a thread question sends cancel", async ({ page }) => {
   await open(page, "1NEM-1");
-  await page.locator("[data-thread-row=t-csv]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-csv\"]").click();
   await drawer(page).getByLabel("Dismiss question without answering").click();
   await expect(drawer(page)).toHaveCount(0);
   expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ requestId: "req-cols", outcome: "cancel" })]);
@@ -603,7 +647,7 @@ test("saving an edited queued message leaves an open approval alone", async ({ p
 
 test("typing while an approval is open declines it and sends the text to the agent", async ({ page }) => {
   await open(page, "1NEM-1");
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   const box = page.getByLabel("Message", { exact: true });
   await box.fill("Skip the e2e suite, run the unit tests");
   await box.press("Enter");
@@ -621,14 +665,14 @@ test("thread mode guards: one thread per submit, send while running, one answer 
   await box.press("Enter");
   await page.locator("[data-send]").click({ force: true });
   await expect(page.locator("[data-timeline]")).toContainText("Only once please");
-  await expect(page.locator("[data-thread-row]").filter({ hasText: "Only once please" })).toHaveCount(1);
-  await page.locator("[data-thread-row=t-billing]").click();
+  await expect(page.locator("[data-testid=sidebar-row-card]").filter({ hasText: "Only once please" })).toHaveCount(1);
+  await page.locator("[data-sidebar-row=\"goat2-local:t-billing\"]").click();
   await box.fill("queue this");
   await expect(page.locator("[data-send]")).toBeVisible();
   await expect(page.getByLabel("Stop")).toBeVisible();
   await page.locator("[data-send]").click();
   await expect(page.getByText("queue this")).toBeVisible();
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   await drawer(page).getByRole("button", { name: "Approve", exact: true }).dblclick();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(drawer(page)).toHaveCount(0);
@@ -638,7 +682,7 @@ test("thread mode guards: one thread per submit, send while running, one answer 
 test("a slow host still gets one start_thread and one resolve_request per action", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1&latency=600");
-  await expect(page.getByText("Priority (2)")).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId("sidebar-priority-header")).toBeVisible({ timeout: 10000 });
   const count = (type: string) => page.evaluate((t) => ((window as unknown as { __goat2Fake: { received: Array<{ type: string }> } }).__goat2Fake.received.filter((f) => f.type === t).length), type);
   await page.getByLabel("New thread").click();
   const box = page.getByLabel("Message", { exact: true });
@@ -648,7 +692,7 @@ test("a slow host still gets one start_thread and one resolve_request per action
   await page.locator("[data-send]").click({ force: true });
   await expect(page.locator("[data-timeline]")).toContainText("Slow host thread", { timeout: 10000 });
   expect(await count("start_thread")).toBe(1);
-  await page.locator("[data-thread-row=t-auth]").click();
+  await page.locator("[data-sidebar-row=\"goat2-local:t-auth\"]").click();
   const approve = drawer(page).getByRole("button", { name: "Approve", exact: true });
   await expect(approve).toBeVisible({ timeout: 10000 });
   await approve.click();

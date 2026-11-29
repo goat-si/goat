@@ -15,6 +15,8 @@ export interface UiState {
   /** Bots added to the rail from "…" (the main bot is always there). */
   railBots: string[];
   readMarks: Record<string, string>;
+  /** Thread mode's Threads fold (structure/72): collapsed by default, remembered per person (v1 settled shelf). */
+  threadsFoldOpen?: boolean;
   /** Settings page path in settings mode (v1 SettingsPath, e.g. "/settings/providers") and its search (?instanceId=). */
   settingsPath?: string | undefined;
   settingsSearch?: Record<string, string> | undefined;

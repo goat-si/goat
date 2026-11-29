@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
@@ -50,33 +50,25 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
   const { now } = useHostContext();
-  const cards = Object.values(snap.cards).filter((c) => c.kind !== "bot" && !c.archivedAt);
-  const unread = (c: ThreadCard) => c.id !== ui.threadId && ui.readMarks[c.id] !== undefined && c.updatedAt > ui.readMarks[c.id]!;
-  const priority = cards.filter((c) => c.status === "needs_you").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
   const bellCount = needsYouCount(Object.values(snap.cards));
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
-  const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
-  useTicker(working.length > 0);
-
-  const status = (c: ThreadCard): ReactNode => {
-    if (c.needsYou) {
-      const k = c.needsYou.kind;
-      return k === "question" || k === "signin" ? <P.TlsInput label={k === "signin" ? "Sign in" : "Input"} /> : <P.TlsApproval label={k === "decision" ? "Decision" : k === "resend" ? "Resend" : "Approval"} />;
+  const client = useClient();
+  const providers = useProviderEntries();
+  // The list's cards (structure/72): thread cards, not bots or archived ones. Unread is the host's card.unread when it
+  // sends it, else this client's read marks (never the open thread).
+  const listCards = useMemo(() => {
+    const out: Record<string, ThreadCard> = {};
+    for (const c of Object.values(snap.cards)) {
+      if (c.kind === "bot" || c.archivedAt) continue;
+      const mark = ui.readMarks[c.id];
+      const unread = c.id !== ui.threadId && (c.unread ?? (mark !== undefined && c.updatedAt > mark));
+      out[c.id] = unread === (c.unread ?? false) ? c : { ...c, unread };
     }
-    if (c.status === "failed") return <P.TlsFailed />;
-    if (unread(c)) return <P.TlsDot />;
-    return null;
-  };
-  const row = (c: ThreadCard) => {
-    // v1 SidebarThreadRow: ProviderInstanceIcon size-3.5 opacity-60.
-    const props = { icon: <ThreadProviderIcon card={c} size={14} opacity={0.6} />, title: c.title, status: status(c), project: project(c), right: null,
-      root: btn(c.title, () => open(c.id), { "data-thread-row": c.id, "aria-current": ui.threadId === c.id ? "page" : undefined }) };
-    return ui.threadId === c.id ? <P.TlsRowSelected key={c.id} {...props} /> : <P.TlsRow key={c.id} {...props} />;
-  };
+    return out;
+  }, [snap.cards, ui.readMarks, ui.threadId]);
+  const command = (body: Parameters<typeof client.command>[0]) => { void client.command(body); };
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
@@ -84,18 +76,18 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
-      list={<P.ThreadList>
-        {priority.length > 0 && <P.TlsSection label={`Priority (${priority.length})`} />}
-        {priority.map(row)}
-        {rest.length > 0 && <P.TlsSectionThreads label="Threads" />}
-        {rest.map(row)}
-        <P.TlsSpacer />
-        {working.length > 0 && <P.TlsWorkingHeader count={working.length} root={btn(workingOpen ? "Collapse Working" : "Expand Working", () => setWorkingOpen((v) => !v), { "aria-expanded": workingOpen })} />}
-        {workingOpen && working.map((c) => (
-          <P.TlsWorkingRow key={c.id} avatar={<ProjectAvatar name={project(c)} />} title={c.title} time={duration(c.updatedAt, now().toISOString()).replace(/ \d+s$/, "")}
-            root={btn(c.title, () => open(c.id), { "data-thread-row": c.id })} />
-        ))}
-      </P.ThreadList>}
+      list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
+        <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
+          foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
+          onOpenThread={open}
+          onPin={(threadId, orderKey) => command({ type: "pin_thread", threadId, orderKey })}
+          onUnpin={(threadId) => command({ type: "unpin_thread", threadId })}
+          onRename={(threadId, title) => command({ type: "rename_thread", threadId, title })}
+          onMarkRead={(ids) => {
+            setUi((s) => ({ readMarks: { ...s.readMarks, ...Object.fromEntries(ids.map((id) => [id, new Date().toISOString()])) } }));
+            for (const id of ids) { const c = snap.cards[id]; if (c) command({ type: "mark_read", threadId: id, seq: c.appliedSeq }); }
+          }} />
+      </V1Boundary>}
     />
   ) : null;
   return (

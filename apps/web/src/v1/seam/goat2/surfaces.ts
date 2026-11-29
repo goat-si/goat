@@ -14,6 +14,7 @@ import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
+import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -21,6 +22,7 @@ export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
 export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
+export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.

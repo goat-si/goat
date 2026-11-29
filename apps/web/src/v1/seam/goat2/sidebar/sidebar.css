@@ -1,0 +1,14 @@
+/* GOAT 2 seam (lane F, wp8 / thread sidebar): launch-group summary dots in GOAT 2 colours (structure/72: needs you =
+   the blue dot, nothing else is blue; running = grey ring; finished = green). The lifted SidebarLaunchGroup draws v1's
+   bg-warning / bg-info / bg-success dots on its summary button; only those dots are restyled. v1 has no failed dot
+   state, so a failed child shows as finished. Listed in docs/PROVENANCE.md. */
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-warning {
+  background-color: #0169cc;
+}
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-info {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1.25px #5d5d5d;
+}
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-success {
+  background-color: #00bc7d;
+}
