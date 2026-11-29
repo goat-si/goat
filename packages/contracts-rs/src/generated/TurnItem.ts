@@ -3,6 +3,7 @@ import type { Actor } from "./Actor.ts";
 import type { ApprovalOption } from "./ApprovalOption.ts";
 import type { AssistantDelivery } from "./AssistantDelivery.ts";
 import type { AssistantMessagePhase } from "./AssistantMessagePhase.ts";
+import type { BrowserEngine } from "./BrowserEngine.ts";
 import type { ChatAttachment } from "./ChatAttachment.ts";
 import type { CheckpointFileSummary } from "./CheckpointFileSummary.ts";
 import type { CheckpointFileTotals } from "./CheckpointFileTotals.ts";
@@ -25,6 +26,9 @@ import type { ProviderRequestKind } from "./ProviderRequestKind.ts";
 import type { ProviderRetry } from "./ProviderRetry.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { ScreenCellActionKind } from "./ScreenCellActionKind.ts";
+import type { ScreenCellImageRef } from "./ScreenCellImageRef.ts";
+import type { ScreenRunStatus } from "./ScreenRunStatus.ts";
 import type { SubagentOrigin } from "./SubagentOrigin.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItemBodyUnknown } from "./TurnItemBodyUnknown.ts";
@@ -53,7 +57,11 @@ output?: JsonValue, outputOmitted?: boolean,
 /**
  * A muted one-line outcome for the row; display only.
  */
-toolSummary?: string, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "workspace_preparation", error: string,
+toolSummary?: string, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
+/**
+ * The cell's outcome. Named apart from the item's own `status`, which shares the object.
+ */
+cellStatus: ScreenRunStatus, action: ScreenCellActionKind, engine?: BrowserEngine, durationMs: number, images: Array<ScreenCellImageRef>, } | { "type": "workspace_preparation", error: string,
 /**
  * False only for invalid input; a retry does not send a new message.
  */

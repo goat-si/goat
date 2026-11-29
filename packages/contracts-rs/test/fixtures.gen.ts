@@ -3324,6 +3324,41 @@ export const log_event__item_reasoning = {
   "type": "item.completed"
 } satisfies LogEvent;
 
+export const log_event__item_screen_cell = {
+  "engineLocator": null,
+  "item": {
+    "action": "input",
+    "cellStatus": "completed",
+    "completedAt": "2026-11-30T10:00:02Z",
+    "durationMs": 1840,
+    "engine": "builtin",
+    "id": "cell-1",
+    "images": [
+      {
+        "attachmentId": "cell-1.after.png",
+        "byteLen": 183422,
+        "height": 800,
+        "mimeType": "image/png",
+        "width": 1280
+      }
+    ],
+    "nativeItemRef": null,
+    "ordinal": 4,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": "example",
+    "startedAt": "2026-11-30T10:00:00Z",
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "type": "screen_cell",
+    "updatedAt": "2026-11-30T10:00:02Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
 export const log_event__item_subagent = {
   "engineLocator": null,
   "item": {
@@ -4564,6 +4599,44 @@ export const log_line__item_reasoning = {
     "title": null,
     "type": "reasoning",
     "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_screen_cell = {
+  "at": "2026-11-30T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "action": "input",
+    "cellStatus": "completed",
+    "completedAt": "2026-11-30T10:00:02Z",
+    "durationMs": 1840,
+    "engine": "builtin",
+    "id": "cell-1",
+    "images": [
+      {
+        "attachmentId": "cell-1.after.png",
+        "byteLen": 183422,
+        "height": 800,
+        "mimeType": "image/png",
+        "width": 1280
+      }
+    ],
+    "nativeItemRef": null,
+    "ordinal": 4,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": "example",
+    "startedAt": "2026-11-30T10:00:00Z",
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "type": "screen_cell",
+    "updatedAt": "2026-11-30T10:00:02Z"
   },
   "runId": "example",
   "seq": 1,
@@ -7994,6 +8067,36 @@ export const turn_item__item_reasoning = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_screen_cell = {
+  "action": "input",
+  "cellStatus": "completed",
+  "completedAt": "2026-11-30T10:00:02Z",
+  "durationMs": 1840,
+  "engine": "builtin",
+  "id": "cell-1",
+  "images": [
+    {
+      "attachmentId": "cell-1.after.png",
+      "byteLen": 183422,
+      "height": 800,
+      "mimeType": "image/png",
+      "width": 1280
+    }
+  ],
+  "nativeItemRef": null,
+  "ordinal": 4,
+  "parentItemId": null,
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "runId": "example",
+  "startedAt": "2026-11-30T10:00:00Z",
+  "status": "completed",
+  "threadId": "example",
+  "title": null,
+  "type": "screen_cell",
+  "updatedAt": "2026-11-30T10:00:02Z"
+} satisfies TurnItem;
+
 export const turn_item__item_subagent = {
   "childThreadId": null,
   "completedAt": null,
@@ -8285,6 +8388,23 @@ export const turn_item_body__item_reasoning = {
   "streaming": true,
   "text": "example",
   "type": "reasoning"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_screen_cell = {
+  "action": "input",
+  "cellStatus": "completed",
+  "durationMs": 1840,
+  "engine": "builtin",
+  "images": [
+    {
+      "attachmentId": "cell-1.after.png",
+      "byteLen": 183422,
+      "height": 800,
+      "mimeType": "image/png",
+      "width": 1280
+    }
+  ],
+  "type": "screen_cell"
 } satisfies TurnItemBody;
 
 export const turn_item_body__item_subagent = {

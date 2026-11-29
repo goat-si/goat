@@ -103,6 +103,21 @@
       ],
       "type": "object"
     },
+    "BrowserEngine": {
+      "anyOf": [
+        {
+          "enum": [
+            "aside",
+            "ego",
+            "builtin"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ChatAttachment": {
       "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
       "properties": {
@@ -588,6 +603,95 @@
       "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
     },
+    "ScreenCellActionKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "observe",
+            "input",
+            "launch",
+            "mixed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenCellImageMime": {
+      "anyOf": [
+        {
+          "enum": [
+            "image/png",
+            "image/jpeg"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenCellImageRef": {
+      "description": "A thumbnail of a screen cell, kept in the thread's attachment store (redacted before storage,\nnever captured while secure input is focused); `attachmentId` is the id\n`create_asset_url {threadId, attachmentId}` takes. No bytes in the log.",
+      "properties": {
+        "attachmentId": {
+          "description": "1 to 128 characters of `[A-Za-z0-9._-]`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "type": "string"
+        },
+        "byteLen": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ScreenCellImageMime"
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "mimeType",
+        "width",
+        "height",
+        "byteLen"
+      ],
+      "type": "object"
+    },
+    "ScreenRunStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "stopped",
+            "deadline",
+            "resource_exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SubagentOrigin": {
       "anyOf": [
         {
@@ -631,7 +735,8 @@
               "system_notice",
               "error",
               "subagent",
-              "workspace_preparation"
+              "workspace_preparation",
+              "screen_cell"
             ]
           },
           "type": "string"
@@ -1430,6 +1535,53 @@
         "driver",
         "providerInstanceId",
         "prompt"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One finished `screen_run` cell (Part 3, P3-S): outcome, a fixed action kind, the browser\nengine it used and up to 4 thumbnails by attachment id. No source, typed values, evidence,\nwindow title, URL or free-form summary.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ScreenCellActionKind"
+        },
+        "cellStatus": {
+          "$ref": "#/$defs/ScreenRunStatus",
+          "description": "The cell's outcome. Named apart from the item's own `status`, which shares the object."
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ScreenCellImageRef"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "type": {
+          "const": "screen_cell",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "cellStatus",
+        "action",
+        "durationMs",
+        "images"
       ],
       "type": "object"
     },
