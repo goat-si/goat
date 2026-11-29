@@ -1,8 +1,11 @@
 // Seam for v1 packages/client-runtime/src/state/runtime.ts (goat 916b5ccc1b2): only the atom-command surface the lifted
-// provider screens use. Bodies are copied from v1 (runtime.ts:136-156, 199-207, 352-383, 469-496). v1's RPC runtime,
+// provider screens and terminal link validation use. Bodies are copied from v1 (runtime.ts:136-156, 199-207,
+// 352-443, 469-496). v1's RPC runtime,
 // connection registry and schedulers are not carried: GOAT 2 commands run through seam/goat2/providerPort.ts.
 import * as Cause from "effect/Cause";
-import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import type * as Exit from "effect/Exit";
+import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 
 export type SettledAsyncResult<A, E> = AsyncResult.Success<A, E> | AsyncResult.Failure<A, E>;
 
@@ -99,4 +102,63 @@ export async function settlePromise<A>(
   } catch (defect) {
     return AsyncResult.failure(Cause.die(defect));
   }
+}
+
+export async function settleAsyncResult<A, E>(
+  execute: () => Promise<Exit.Exit<A, E>>,
+): Promise<SettledAsyncResult<A, E>> {
+  try {
+    return AsyncResult.fromExit(await execute());
+  } catch (defect) {
+    return AsyncResult.failure(Cause.die(defect));
+  }
+}
+
+export async function executeAtomCommand<A, E>(
+  execute: () => Promise<Exit.Exit<A, E>>,
+  options: AtomCommandOptions = {},
+  reporter: AtomCommandReporter = console,
+): Promise<AtomCommandResult<A, E>> {
+  const result = await settleAsyncResult(execute);
+  reportAtomCommandResult(result, options, reporter);
+  return result;
+}
+
+export interface AtomQueryOptions extends AtomCommandOptions {
+  /**
+   * Force a fresh execution instead of accepting a value the atom already
+   * holds (e.g. an SWR-cached result within its stale window). Used by
+   * verification flows where a cached failure must not satisfy a retry.
+   */
+  readonly refresh?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export async function executeAtomQuery<A, E>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+  options: AtomQueryOptions = {},
+  reporter: AtomCommandReporter = console,
+): Promise<AtomCommandResult<A, E>> {
+  const query = Effect.scoped(
+    Effect.gen(function* () {
+      yield* AtomRegistry.mount(registry, atom);
+      if (options.refresh) {
+        yield* Effect.sync(() => {
+          const current = registry.get(atom);
+          if (current._tag !== "Initial" && !current.waiting) {
+            registry.refresh(atom);
+          }
+        });
+      }
+      return yield* AtomRegistry.getResult(registry, atom, {
+        suspendOnWaiting: true,
+      });
+    }),
+  );
+  return executeAtomCommand(
+    () => Effect.runPromiseExit(query, { signal: options.signal }),
+    options,
+    reporter,
+  );
 }
