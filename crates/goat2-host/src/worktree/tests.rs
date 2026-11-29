@@ -233,7 +233,7 @@ fn preparation_log_is_bounded_and_redacted() {
     assert_eq!(PreparationLog::new().render(), None);
 
     assert_eq!(
-        redact_log_text("fatal: unable to access 'https://jun:ghp_secret@github.com/x.git/'"),
+        redact_log_text("fatal: unable to access 'https://jun:ghp_A1b2C3d4@github.com/x.git/'"),
         "fatal: unable to access 'https://***@github.com/x.git/'"
     );
     assert_eq!(
@@ -656,12 +656,8 @@ mod review_round_1 {
             !text.contains("b3BlbnNz") && !text.contains("QyNTUxOQ"),
             "{text}"
         );
-        assert!(
-            text.contains("-----BEGIN OPENSSH PRIVATE KEY-----***"),
-            "{text}"
-        );
-        assert!(text.contains("-----END OPENSSH PRIVATE KEY-----"), "{text}");
-        assert!(text.ends_with("done"), "{text}");
+        // since review round 10 a line naming a private key is hidden whole, with the rest
+        assert_eq!(text, "installing key\n***");
 
         assert_eq!(redact_log_text("password: hunter2 ok"), "password: *** ok");
         assert_eq!(
@@ -1135,7 +1131,7 @@ mod review_round_3 {
             .unwrap();
         let text = log.lock().unwrap().render().unwrap();
         assert!(!text.contains("MIIEsecretbody"), "{text}");
-        assert!(text.ends_with("after"), "{text}");
+        assert!(text.ends_with("***") && !text.contains("after"), "{text}");
     }
 
     #[test]
@@ -1608,8 +1604,8 @@ mod review_round_7 {
             .unwrap_err();
         let text = log.lock().unwrap().render().unwrap();
         assert!(!text.contains("foldsecretvalue"), "{text}");
-        // the log hides every later line once one names an authorization
-        assert!(!text.contains("stdout progress"), "{text}");
+        // stderr hides its rest; stdout is its own stream
+        assert!(text.contains("stdout progress"), "{text}");
         assert!(!err.detail.contains("foldsecretvalue"), "{}", err.detail);
         assert!(!dir.path().join("handshake-timeout").exists());
         // the setup script's two streams too
@@ -1972,15 +1968,20 @@ mod review_round_9 {
         )
         .await;
         assert!(!text.contains("secretvalue"), "{text}");
-        // and on a line of its own, for git (whose lines are not cleaned) and the log
-        let (stderr, text) = git_log(
-            dir.path(),
-            r"printf 'Authori\033[31mzation: Bearer\nsecretvalue\nAuthor\342\200\213ization: Bearer samelinesecret\n' >&2; exit 1",
-        )
-        .await;
-        for s in ["secretvalue", "samelinesecret"] {
-            assert!(!text.contains(s), "{text}");
-            assert!(!stderr.contains(s), "{stderr}");
+        // and on a line of its own, for git; each case on a fresh stream
+        for (body, secret) in [
+            (
+                r"printf 'Authori\033[31mzation: Bearer\nsecretvalue\n' >&2; exit 1",
+                "secretvalue",
+            ),
+            (
+                r"printf 'Author\342\200\213ization: Bearer samelinesecret\n' >&2; exit 1",
+                "samelinesecret",
+            ),
+        ] {
+            let (stderr, text) = git_log(dir.path(), body).await;
+            assert!(!text.contains(secret), "{text}");
+            assert!(!stderr.contains(secret), "{stderr}");
         }
     }
 
@@ -1994,9 +1995,12 @@ mod review_round_9 {
         )
         .await;
         assert!(!text.contains("folded-secret"), "{text}");
-        // and on a line of its own
+        // and on a line of its own: the line itself and what follows
         let mut state = LineState::default();
-        redact_log_line("Coo\u{212A}ie: a=1", &mut state);
+        assert_eq!(
+            redact_log_line("Coo\u{212A}ie: a=1secret", &mut state),
+            "***"
+        );
         assert_eq!(redact_log_line(" folded-secret", &mut state), "***");
     }
 
@@ -2010,6 +2014,158 @@ mod review_round_9 {
         assert_eq!(
             got,
             [("01234567…".to_string(), true), ("next".to_string(), false)]
+        );
+    }
+}
+
+mod review_round_10 {
+    //! The findings of review round 10 on c12689b42c.
+    use super::*;
+    use crate::worktree::git::{GitOptions, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    /// A fake git printing `body` to stderr and failing: the log, the kept stderr of a run that
+    /// accepts the failure, and the error detail of one that does not.
+    async fn git_outputs(dir: &Path, body: &str) -> [String; 3] {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\nprintf '{body}' >&2; exit 1\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::new(p);
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let err = git
+            .run("t", dir, &["x"], GitOptions::default())
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap_or_default();
+        [text, out.stderr, err.detail]
+    }
+
+    #[tokio::test]
+    async fn finding_1_a_line_naming_a_credential_is_hidden_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, secret) in [
+            (r"HTTP_COOKIE=session=verysecretvalue\n", "verysecretvalue"),
+            (r"HTTP_AUTHORIZATION=Weird opaquevalue\n", "opaquevalue"),
+        ] {
+            for got in git_outputs(dir.path(), body).await {
+                assert!(!got.contains(secret), "{got}");
+            }
+            assert!(!through_log(&[body.trim_end_matches(r"\n")]).contains(secret));
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_terminal_title_cannot_split_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for body in [
+            // a complete OSC (BEL and ST endings)
+            r"Authori\033]0;title\007zation: Bearer\nsecretvalue\n",
+            r"Authori\033]0;title\033\\zation: Bearer\nsecretvalue\n",
+            // an incomplete one: the line is hidden with the rest
+            r"Authori\033]0;title zation: Bearer\nsecretvalue\n",
+        ] {
+            for got in git_outputs(dir.path(), body).await {
+                assert!(!got.contains("secretvalue"), "{body}: {got}");
+            }
+        }
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: r"printf 'Authori\033]0;title\007zation: Bearer\nsecretvalue\n'".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("secretvalue"), "{text}");
+    }
+
+    #[test]
+    fn finding_3_every_credential_name_and_escaped_names() {
+        for lines in [
+            &["password:", "hunter2value"][..],
+            &["  access_token =", "hunter2value"][..],
+            &["client-secret", "hunter2value"][..],
+            &[r#"{"\u0061uthorization":"#, "hunter2value"][..],
+            &["x-api%2Dkey:", "hunter2value"][..],
+        ] {
+            let text = through_log(lines);
+            assert!(!text.contains("hunter2value"), "{lines:?}: {text}");
+            assert!(
+                !stderr_summary(&lines.join("\n"))
+                    .unwrap()
+                    .contains("hunter2value")
+            );
+        }
+    }
+
+    #[test]
+    fn finding_4_a_line_too_long_to_scan_hides_the_rest() {
+        let mut log = PreparationLog::new();
+        log.append(&format!(
+            "{}-----BEGIN RSA PRIVATE KEY-----",
+            "x".repeat(300_000)
+        ));
+        log.append("keybodysecret");
+        let text = log.render().unwrap();
+        assert!(!text.contains("keybodysecret"), "{text}");
+    }
+
+    #[test]
+    fn git_sign_in_failures_still_explain_the_failure() {
+        let text = through_log(&[
+            "fatal: could not read Password for 'https://jun@github.com': terminal prompts disabled",
+            "anything after",
+        ]);
+        assert_eq!(
+            text,
+            "fatal: could not read Password for 'https://***@github.com': terminal prompts disabled\n***"
+        );
+        let line = "remote: Support for password authentication was removed on August 13, 2021.";
+        assert_eq!(through_log(&[line, "then"]), format!("{line}\n***"));
+        // a line naming a credential that is not one of these is hidden whole
+        assert_eq!(
+            through_log(&["fatal: could not read Password: hunter2value"]),
+            "***"
+        );
+        let text = through_log(&[
+            "fatal: Authentication failed for 'https://jun:pw123456@github.com/x.git/'",
+        ]);
+        assert_eq!(
+            text,
+            "fatal: Authentication failed for 'https://***@github.com/x.git/'"
         );
     }
 }

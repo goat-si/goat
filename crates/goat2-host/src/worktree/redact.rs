@@ -598,8 +598,9 @@ fn floor_boundary(text: &str, mut i: usize) -> usize {
 }
 
 /// v1 `redactLogText` (`:424-443`): credentials replaced, then the text cut to a bound.
+/// One text on its own; logs use [`redact_log_line`], which also hides what may go on over lines.
 pub fn redact_log_text(text: &str) -> String {
-    redact_log_line(text, &mut LineState::default())
+    v1_pass(text, &mut Vec::new())
 }
 
 /// What one line's redaction leaves for the next, so a log redacted line by line hides at least
@@ -625,28 +626,101 @@ impl LineState {
 }
 
 /// A line naming an authorization or a cookie (Unicode case folding, as the header patterns).
-static CREDENTIAL_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)authorization|cookie"));
-/// What a terminal or a renderer would not show inside a word: escape sequences, control and
-/// format characters (zero-width joiners and the like).
-static INVISIBLE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-_])?|[\p{Cc}\p{Cf}--\t]"));
+/// Credential names, as the detection form spells them (`CREDENTIAL_KEY` without separators,
+/// plus a bearer scheme and a PEM private key opening).
+const CREDENTIAL_WORDS: [&str; 9] = [
+    "authorization",
+    "cookie",
+    "token",
+    "apikey",
+    "secret",
+    "password",
+    "passwd",
+    "bearer",
+    "privatekey",
+];
+/// Complete CSI and OSC escape sequences (colours, cursor moves, terminal titles).
+static ESCAPE_SEQUENCE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"));
+/// Control and format characters (zero-width joiners and the like), tab and escape aside.
+static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{Cc}\p{Cf}--[\t\x1b]]"));
+/// `\uXXXX`, `\xXX` and `%XX` escapes, decoded before names are looked for.
+static TEXT_ESCAPE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\\u([0-9A-Fa-f]{4})|\\x([0-9A-Fa-f]{2})|%([0-9A-Fa-f]{2})"));
+/// Git's own sign-in failures: they name a password or a token but carry no value (their URL
+/// passes the URL credential pass), and they are what explains the failure, so they stay.
+static GIT_SIGN_IN_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:fatal: (?:could not read (?:Username|Password) for '[^']*': |Authentication failed for '[^']*'$)|remote: (?:Support for password authentication was removed|Invalid username or password\.))",
+    )
+});
+
+/// The line as names are looked for in it: escapes decoded, lowercased (Unicode case folding),
+/// only ASCII letters and digits kept, so separators, quotes and case cannot hide a name.
+fn detection_form(text: &str) -> String {
+    let decoded = TEXT_ESCAPE.replace_all(text, |c: &Captures| {
+        let hex = c
+            .get(1)
+            .or(c.get(2))
+            .or(c.get(3))
+            .map_or("", |m| m.as_str());
+        u32::from_str_radix(hex, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .map_or_else(|| c[0].to_string(), String::from)
+    });
+    decoded
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
 
 /// [`redact_log_text`] for one line of a log, carrying [`LineState`] across lines.
-/// Invisible characters are dropped first, so none can split a name or a value from the patterns.
+///
+/// Complete escape sequences and invisible characters are dropped first, so none can split a name
+/// or a value from the patterns; a line with an escape left over (incomplete or unknown) is
+/// hidden with the rest. A line naming a credential ([`CREDENTIAL_WORDS`] in [`detection_form`]) is
+/// hidden whole, with the rest, except git's own sign-in failures ([`GIT_SIGN_IN_FAILURE`]). A line
+/// too long to scan hides the rest. Scope: output a person or a tool printed by accident; text
+/// shaped on purpose to slip past (look-alike letters, say) is not, since the setup script is the
+/// person's own code and runs with their access.
 pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
-    let visible = INVISIBLE.replace_all(text, "");
+    if state.hidden {
+        return if text.trim().is_empty() {
+            String::new()
+        } else {
+            MASK.to_string()
+        };
+    }
+    let visible = INVISIBLE
+        .replace_all(&ESCAPE_SEQUENCE.replace_all(text, ""), "")
+        .into_owned();
     let text: &str = &visible;
     if text.trim().is_empty() {
         return text.to_string();
     }
-    if state.hidden {
+    if text.contains('\x1b') {
+        state.hidden = true;
         return MASK.to_string();
     }
-    if CREDENTIAL_NAME.is_match(text) {
-        // This line is redacted as v1 does; its value may go on over later lines.
+    let form = detection_form(text);
+    if CREDENTIAL_WORDS.iter().any(|w| form.contains(w)) {
+        // Its value may be on this line in a shape the patterns miss, or go on over later lines.
+        state.hidden = true;
+        if !GIT_SIGN_IN_FAILURE.is_match(text) {
+            return MASK.to_string();
+        }
+    }
+    if text.len() > MAX_SCANNED {
+        // The unscanned rest may open a key or a value that goes on over later lines.
         state.hidden = true;
     }
-    let open_keys = &mut state.open_keys;
+    v1_pass(text, &mut state.open_keys)
+}
+
+/// v1's passes over one text, in v1's order; `open_keys` carries PEM blocks across lines.
+fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
     let cut = text.len() > MAX_SCANNED;
     let scanned = if cut {
         mask_unfinished(&text[..floor_boundary(text, MAX_SCANNED)])
