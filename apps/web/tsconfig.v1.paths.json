@@ -47,6 +47,9 @@
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
       ],
+      "@goat/client-runtime/device/stream": [
+        "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
+      ],
       "@goat/client-runtime/diff-file-order": [
         "./src/v1/packages/client-runtime/src/diffFileOrder.ts"
       ],
@@ -68,6 +71,9 @@
       "@goat/client-runtime/markdown-images": [
         "./src/v1/packages/client-runtime/src/markdownImages.ts"
       ],
+      "@goat/client-runtime/media-actions": [
+        "./src/v1/packages/client-runtime/src/mediaActions.ts"
+      ],
       "@goat/client-runtime/media-source": [
         "./src/v1/packages/client-runtime/src/mediaSource.ts"
       ],
@@ -85,6 +91,9 @@
       ],
       "@goat/client-runtime/providerUpdateRequiredModels": [
         "./src/v1/packages/client-runtime/src/providerUpdateRequiredModels.ts"
+      ],
+      "@goat/client-runtime/pull-request-link-input": [
+        "./src/v1/packages/client-runtime/src/pullRequestLinkInput.ts"
       ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"

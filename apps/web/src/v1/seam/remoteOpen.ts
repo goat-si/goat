@@ -30,3 +30,20 @@ export function resolveRemoteOpenState(_input: object): RemoteOpenState {
 export function useRemoteOpenResolution(_environmentId: EnvironmentId | null): RemoteOpenResolution {
   return UNRESOLVED;
 }
+
+// Lane F (new-thread brief, details card): the lifted OpenInPicker's remote reads (v1 remoteOpen.ts:178-226). GOAT 2's host
+// is this machine, so opening is local: no remote-capable editors, no remote link to open, the remote hint never shows.
+import type { EditorId } from "@goat/contracts";
+const NO_EDITORS: ReadonlyArray<EditorId> = [];
+export function useRemoteOpenState(_environmentId: EnvironmentId | null): RemoteOpenState {
+  return LOCAL_EXEC;
+}
+export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {
+  return NO_EDITORS;
+}
+export async function openRemoteEditorUrl(_url: string): Promise<boolean> {
+  return false;
+}
+export function useRemoteOpenHint(): readonly [seen: boolean, markSeen: () => void] {
+  return [true, () => {}] as const;
+}
