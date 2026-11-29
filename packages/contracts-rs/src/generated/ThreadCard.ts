@@ -12,6 +12,7 @@ import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { RunId } from "./RunId.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadFence } from "./ThreadFence.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -61,6 +62,17 @@ projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null,
  */
 sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
 /**
+ * Active run for per-row lifecycle; absent means no active run. A child with status
+ * `needs_you` and an active run is still running. `latestRunOutcome` describes only the
+ * last finished run. For a relayed card (`machine` is set), absence is unknown when the
+ * originating machine's MeshHello version predates this field.
+ *
+ * Persisted in card.json and checkpoints like other derived counts; the store recomputes
+ * it from Fold.activeRunId on every load or refresh (refresh_counts / refresh_status).
+ * Run start and end already change the card, so its stream carries this field.
+ */
+activeRunId?: RunId,
+/**
  * Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
  * `latestAnswerExcerpt`).
  */
@@ -97,7 +109,8 @@ lastActivityAt?: string | null,
  */
 latestRunCompletedAt?: string | null,
 /**
- * Absent on old cached cards or before a run finishes; absent means unknown.
+ * Outcome of the last finished run. Absent on old cached cards or before a run finishes;
+ * absent means unknown.
  */
 latestRunOutcome?: LatestRunOutcome | null,
 /**

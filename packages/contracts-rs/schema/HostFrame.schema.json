@@ -6321,6 +6321,10 @@
     "ThreadCard": {
       "description": "One row per thread. Every text field is bounded.",
       "properties": {
+        "activeRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Active run for per-row lifecycle; absent means no active run. A child with status\n`needs_you` and an active run is still running. `latestRunOutcome` describes only the\nlast finished run. For a relayed card (`machine` is set), absence is unknown when the\noriginating machine's MeshHello version predates this field.\n\nPersisted in card.json and checkpoints like other derived counts; the store recomputes\nit from Fold.activeRunId on every load or refresh (refresh_counts / refresh_status).\nRun start and end already change the card, so its stream carries this field."
+        },
         "appliedSeq": {
           "description": "Last `goat.jsonl` seq folded into this card, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
           "format": "uint64",
@@ -6449,7 +6453,7 @@
               "type": "null"
             }
           ],
-          "description": "Absent on old cached cards or before a run finishes; absent means unknown."
+          "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",

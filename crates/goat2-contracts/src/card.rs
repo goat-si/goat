@@ -428,6 +428,22 @@ pub struct ThreadCard {
     pub engine_ref: Option<EngineRef>,
     pub status: ThreadStatus,
     pub needs_you: Option<NeedsYou>,
+    /// Active run for per-row lifecycle; absent means no active run. A child with status
+    /// `needs_you` and an active run is still running. `latestRunOutcome` describes only the
+    /// last finished run. For a relayed card (`machine` is set), absence is unknown when the
+    /// originating machine's MeshHello version predates this field.
+    ///
+    /// Persisted in card.json and checkpoints like other derived counts; the store recomputes
+    /// it from Fold.activeRunId on every load or refresh (refresh_counts / refresh_status).
+    /// Run start and end already change the card, so its stream carries this field.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RunId")]
+    pub active_run_id: Option<RunId>,
     /// Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
     /// `latestAnswerExcerpt`).
     pub latest_answer_excerpt: String,
@@ -504,7 +520,8 @@ pub struct ThreadCard {
     #[ts(optional = nullable, as = "Option<String>")]
     #[schemars(with = "Option<String>")]
     pub latest_run_completed_at: Option<String>,
-    /// Absent on old cached cards or before a run finishes; absent means unknown.
+    /// Outcome of the last finished run. Absent on old cached cards or before a run finishes;
+    /// absent means unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub latest_run_outcome: Option<LatestRunOutcome>,
