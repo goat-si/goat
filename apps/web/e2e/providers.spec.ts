@@ -269,6 +269,9 @@ test("model list: a red-dot provider offers its sign-in in place of its list, it
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("button", { name: "Claude (needs you)" }).click();
   await expect(picker).toContainText("Claude needs sign-in");
+  // The panel's sentence wraps inside the picker (the chip's one-line rule stops at its trigger, gap G10 review).
+  const body = picker.locator("[data-needs-you] > div").nth(1);
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== "nowrap")).toBe(true);
   await expect(picker.getByRole("button", { name: "Claude Opus 5.5", exact: true })).toBeDisabled();
   await picker.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect.poll(() => sent(page, "provider_auth_start")).toEqual([expect.objectContaining({ instanceId: "claudeAgent" })]);

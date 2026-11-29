@@ -16,6 +16,14 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();
 
+/** The wire allows a null ModelSelection.options (goat2 e7c23c1, "null like absent"); v1's schema only takes it absent. */
+function withoutNullOptions(project: WireProject): WireProject {
+  const selection = project.defaultModelSelection;
+  if (selection?.options !== null || !selection) return project;
+  const { options: _null, ...rest } = selection;
+  return { ...project, defaultModelSelection: rest };
+}
+
 /** The host's projects as v1 EnvironmentProjects; archived and deleted ones left out, ones v1 cannot decode skipped. */
 export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): ReadonlyArray<EnvironmentProject> {
   const hit = projectCache.get(projects);
@@ -23,7 +31,7 @@ export function environmentProjectsOf(projects: ReadonlyArray<WireProject>): Rea
   const out: EnvironmentProject[] = [];
   for (const project of projects) {
     if (project.archivedAt || project.deletedAt) continue;
-    const decoded = decodeProject(project);
+    const decoded = decodeProject(withoutNullOptions(project));
     if (Option.isNone(decoded)) {
       console.error("v1 sidebar: a project v1 cannot decode", { projectId: project.id });
       continue;

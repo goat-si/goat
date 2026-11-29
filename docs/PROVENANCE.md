@@ -250,32 +250,36 @@ per-(thread, process generation) MCP tokens, stall recorder (stall.rs), engine g
 ## apps/web/src/v1: GOAT v1 lift (lanes F and P2-M, 2026-11-29)
 
 Source: goat-si/goat `origin/dev` 916b5ccc1b2. Layout: v1 `apps/web/src/<X>` -> `apps/web/src/v1/<X>`, v1 `packages/<pkg>/src/<Y>` -> `apps/web/src/v1/packages/<pkg>/src/<Y>`.
-Lifted files are **verbatim** (byte-identical, imports included) by default. The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, markdown.txt, contracts.txt, sidebar.txt and composer.txt lane F, terminal.txt P3-T; sidebar.txt also carries the structure/72 thread sidebar closure) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT). Owner-approved in-place adaptations record a SHA-256 in the lane's lift list. An adaptation may import a GOAT 2 seam module that has no v1 file at its mirrored path; it resolves as a bridge with the usual generated re-export. `python3 scripts/v1-lift.py --check` verifies each file against its pinned v1 bytes or its recorded adaptation. Regeneration preserves and checks those adaptations. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
-Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, markdown.txt, contracts.txt, sidebar.txt, composer.txt and inbox.txt lane F, terminal.txt and sidechat.txt P3-T; sidebar.txt also carries the structure/72 thread sidebar closure) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
+Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt`: base.txt, providers.txt and settings-nav.txt (P2-M); timeline.txt, markdown.txt, contracts.txt, sidebar.txt, composer.txt, inbox.txt, face.txt and drafthero.txt (lane F; sidebar.txt also carries the structure/72 thread sidebar closure); terminal.txt and sidechat.txt (P3-T); rightpanel.txt (P3-W); browser.txt (P3-B); notifications.txt (P5-N). `scripts/v1-lift.py` also lifts the pure modules those files reach (AUTO_LIFT), and `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. The script can also pin an owner-approved in-place adaptation by its SHA-256 in a lift list (an adaptation may then import a GOAT 2 seam module through a generated bridge); no lift list records one today. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
 
-Lanes F and P2-M lift 929 files (the table below) after the provider sign-in terminal moved to a seam. P3-T's renderer and drawer bring the combined inventory to 987 files; some terminal dependencies were already in lane F's lift. P3-T's side chat (wp5b) brings it to 989, and the composer's /side presentation to 1003 (composerSideChatPresentation.ts, its test and the 12 pure @goat/shared usage-limit modules it reaches through usageLimits.ts). P3-W's right panel tab frame (rightpanel.txt) brings it to 1029. Later lifts (lane F face engine, sidebar top and draft hero; other lanes) bring it to 1053 (scripts/v1-lift.py --check, 2026-11-29); the counts below are recounted from disk.
+Lanes F and P2-M lift 929 files (the table below) after the provider sign-in terminal moved to a seam. P3-T's renderer and drawer bring the combined inventory to 987 files; some terminal dependencies were already in lane F's lift. P3-T's side chat (wp5b) brings it to 989, and the composer's /side presentation to 1003 (composerSideChatPresentation.ts, its test and the 12 pure @goat/shared usage-limit modules it reaches through usageLimits.ts). P3-W's right panel tab frame (rightpanel.txt) brings it to 1029. Later lifts (lane F face engine, sidebar top and draft hero; other lanes) bring it to 1053, and P3-B's browser panel (browser.txt) to 1083 (scripts/v1-lift.py --check, 2026-11-29). The table below is generated from the lift set itself (scripts/v1-lift.py `expand(lift_set())`, grouped by GOAT 2 folder), so its rows add up to that total.
 
 | GOAT 2 path (under apps/web/src/v1/) | v1 path @916b5ccc | files | How |
 |---|---|---|---|
-| *.ts (top level) | apps/web/src/* | 46 | verbatim |
+| (top level) | apps/web/src/* | 55 | verbatim |
 | appearance/ | apps/web/src/appearance/ | 1 | verbatim |
+| assets/ | apps/web/src/assets/ | 2 | verbatim |
 | assets/fonts/ | apps/web/src/assets/fonts/ | 1 | verbatim |
-| browser/ | apps/web/src/browser/ | 1 | verbatim |
+| browser/ | apps/web/src/browser/ | 19 | verbatim |
 | cloud/ | apps/web/src/cloud/ | 1 | verbatim |
 | components/ | apps/web/src/components/ | 42 | verbatim |
 | components/chat/ | apps/web/src/components/chat/ | 142 | verbatim |
 | components/decisions/ | apps/web/src/components/decisions/ | 5 | verbatim |
 | components/goatBot/ | apps/web/src/components/goatBot/ | 1 | verbatim |
 | components/media/ | apps/web/src/components/media/ | 1 | verbatim |
+| components/preview/ | apps/web/src/components/preview/ | 12 | verbatim |
 | components/pullRequest/ | apps/web/src/components/pullRequest/ | 2 | verbatim |
 | components/settings/ | apps/web/src/components/settings/ | 44 | verbatim |
 | components/sideChat/ | apps/web/src/components/sideChat/ | 3 | verbatim |
 | components/sidebar/ | apps/web/src/components/sidebar/ | 17 | verbatim |
 | components/solar/ | apps/web/src/components/solar/ | 4 | verbatim |
-| components/ui/ | apps/web/src/components/ui/ | 41 | verbatim |
+| components/terminal/ | apps/web/src/components/terminal/ | 6 | verbatim |
+| components/ui/ | apps/web/src/components/ui/ | 42 | verbatim |
 | desktop/ | apps/web/src/desktop/ | 1 | verbatim |
-| hooks/ | apps/web/src/hooks/ | 15 | verbatim |
+| hooks/ | apps/web/src/hooks/ | 16 | verbatim |
 | lib/ | apps/web/src/lib/ | 37 | verbatim |
+| native/libghostty-vt/ | apps/web/src/native/libghostty-vt/ | 2 | verbatim |
+| native/libghostty-vt/include/ghostty/vt/key/ | apps/web/src/native/libghostty-vt/include/ghostty/vt/key/ | 1 | verbatim |
 | notes/ | apps/web/src/notes/ | 1 | verbatim |
 | packages/client-runtime/src/ | packages/client-runtime/src/ | 21 | verbatim |
 | packages/client-runtime/src/connection/ | packages/client-runtime/src/connection/ | 3 | verbatim |
@@ -297,7 +301,7 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 | packages/provider-muse/src/ | packages/provider-muse/src/ | 2 | verbatim |
 | packages/provider-opencode/src/ | packages/provider-opencode/src/ | 2 | verbatim |
 | packages/provider-pi/src/ | packages/provider-pi/src/ | 4 | verbatim |
-| packages/shared/src/ | packages/shared/src/ | 102 | verbatim |
+| packages/shared/src/ | packages/shared/src/ | 104 | verbatim |
 | packages/source-control-azure-devops/src/shared/ | packages/source-control-azure-devops/src/shared/ | 2 | verbatim |
 | packages/source-control-bitbucket/src/shared/ | packages/source-control-bitbucket/src/shared/ | 2 | verbatim |
 | packages/source-control-core/src/shared/ | packages/source-control-core/src/shared/ | 2 | verbatim |
@@ -307,7 +311,11 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 | packages/source-control-gitcafe/src/shared/ | packages/source-control-gitcafe/src/shared/ | 2 | verbatim |
 | packages/source-control-github/src/shared/ | packages/source-control-github/src/shared/ | 4 | verbatim |
 | packages/source-control-gitlab/src/shared/ | packages/source-control-gitlab/src/shared/ | 3 | verbatim |
+| rpc/ | apps/web/src/rpc/ | 1 | verbatim |
 | state/ | apps/web/src/state/ | 5 | verbatim |
+| terminal/ghostty/ | apps/web/src/terminal/ghostty/ | 20 | verbatim |
+| terminal/ghostty/fonts/ | apps/web/src/terminal/ghostty/fonts/ | 2 | verbatim |
+| terminal/ghostty/vendor/ | apps/web/src/terminal/ghostty/vendor/ | 2 | verbatim |
 
 ### Bridges (seam modules, apps/web/src/v1/seam/)
 
