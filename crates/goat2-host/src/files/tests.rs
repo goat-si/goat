@@ -1008,3 +1008,475 @@ fn parity_with_a_symlinked_git_folder() {
         "generated.log is ignored through the linked .git"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Workspace file reads and writes (lane P3-F slice 3; v1 WorkspaceFileSystem.ts parity).
+
+mod file_io_tests {
+    use super::super::file_io::{self, FileFailure};
+    use goat2_contracts::limits;
+    use goat2_contracts::workspace_files::{
+        WorkspaceFileRange, WorkspaceLineEnding, WorkspaceTextEncoding, WorkspaceTextFormat,
+    };
+    use std::path::Path;
+
+    /// The read budget of a short request id.
+    const B: usize = 8 * 1024 * 1024 - 80 * 1024;
+
+    fn ws() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        (dir, cwd)
+    }
+    fn put(cwd: &str, rel: &str, bytes: &[u8]) {
+        let path = Path::new(cwd).join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    fn read(
+        cwd: &str,
+        rel: &str,
+    ) -> Result<goat2_contracts::workspace_files::WorkspaceFile, FileFailure> {
+        file_io::read(cwd, rel, false, None, None, B)
+    }
+
+    #[test]
+    fn a_text_file_reads_with_its_format_and_version() {
+        let (_d, cwd) = ws();
+        put(&cwd, "src/a.rs", b"\xef\xbb\xbffn a() {}\r\nfn b() {}\r\n");
+        let file = read(&cwd, "src/a.rs").unwrap();
+        assert_eq!(file.relative_path, "src/a.rs");
+        assert_eq!(
+            file.contents, "fn a() {}\r\nfn b() {}\r\n",
+            "the BOM is not text (v1 TextDecoder)"
+        );
+        assert_eq!(file.byte_length, 25);
+        assert!(!file.truncated);
+        let format = file.text_format.unwrap();
+        assert!(format.bom);
+        assert_eq!(format.encoding, WorkspaceTextEncoding::Utf8);
+        assert_eq!(format.line_ending, WorkspaceLineEnding::Crlf);
+        assert_eq!(
+            file.version.unwrap(),
+            file_io::version_of(b"\xef\xbb\xbffn a() {}\r\nfn b() {}\r\n")
+        );
+        assert_eq!(file.exists, Some(true));
+        for (bytes, ending) in [
+            (&b"a\nb\n"[..], WorkspaceLineEnding::Lf),
+            (b"a\rb\r", WorkspaceLineEnding::Cr),
+            (b"a\r\nb\n", WorkspaceLineEnding::Mixed),
+            (b"", WorkspaceLineEnding::Lf),
+        ] {
+            put(&cwd, "e.txt", bytes);
+            assert_eq!(
+                read(&cwd, "e.txt")
+                    .unwrap()
+                    .text_format
+                    .unwrap()
+                    .line_ending,
+                ending
+            );
+        }
+    }
+
+    #[test]
+    fn binary_invalid_utf8_missing_and_folders_follow_v1() {
+        let (_d, cwd) = ws();
+        put(&cwd, "bin.dat", b"ab\0cd");
+        assert_eq!(read(&cwd, "bin.dat").unwrap_err(), FileFailure::BinaryFile);
+        put(&cwd, "latin1.txt", b"caf\xe9\n");
+        let file = read(&cwd, "latin1.txt").unwrap();
+        assert_eq!(
+            file.text_format.unwrap().encoding,
+            WorkspaceTextEncoding::Unsupported
+        );
+        assert!(file.contents.starts_with("caf"));
+        assert_eq!(
+            read(&cwd, "nope.txt").unwrap_err(),
+            FileFailure::OperationFailed
+        );
+        let missing = file_io::read(&cwd, "nope/deeper.txt", true, None, None, B).unwrap();
+        assert_eq!(
+            (
+                missing.exists,
+                missing.contents.as_str(),
+                missing.byte_length
+            ),
+            (Some(false), "", 0)
+        );
+        std::fs::create_dir_all(Path::new(&cwd).join("dir")).unwrap();
+        assert_eq!(read(&cwd, "dir").unwrap_err(), FileFailure::PathNotFile);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_outside_the_workspace_are_refused_and_absolute_paths_read_in_place() {
+        let (_d, cwd) = ws();
+        let (_o, outside) = ws();
+        put(&outside, "secret.txt", b"s");
+        assert_eq!(
+            read(&cwd, "../x.txt").unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        std::os::unix::fs::symlink(
+            Path::new(&outside).join("secret.txt"),
+            Path::new(&cwd).join("link.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&cwd, "link.txt").unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        // v1: an absolute host path reads in place (an agent's report elsewhere).
+        let absolute = Path::new(&outside).join("secret.txt");
+        let file = read(&cwd, absolute.to_str().unwrap()).unwrap();
+        assert_eq!(file.contents, "s");
+        // ...but never the host's own data folder.
+        assert_eq!(
+            file_io::read(
+                &cwd,
+                absolute.to_str().unwrap(),
+                false,
+                None,
+                Some(Path::new(&outside)),
+                B
+            )
+            .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+    }
+
+    #[test]
+    fn a_large_file_is_capped_and_paged_on_character_boundaries() {
+        let (_d, cwd) = ws();
+        let cap = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES;
+        // "é" is two bytes: the cap falls inside one at an odd offset.
+        let mut big = vec![b'a'];
+        while big.len() < cap + 10 {
+            big.extend_from_slice("é".as_bytes());
+        }
+        put(&cwd, "big.txt", &big);
+        let whole = read(&cwd, "big.txt").unwrap();
+        assert!(whole.truncated && whole.version.is_none());
+        assert_eq!(whole.byte_length, big.len() as u64);
+        assert!(whole.contents.len() <= cap);
+        assert_eq!(
+            whole.text_format.unwrap().encoding,
+            WorkspaceTextEncoding::Utf8,
+            "a cut character is dropped"
+        );
+        let page = |offset: u64, length: u32| {
+            file_io::read(
+                &cwd,
+                "big.txt",
+                false,
+                Some(WorkspaceFileRange { offset, length }),
+                None,
+                B,
+            )
+        };
+        let first = page(0, 16 * 1024).unwrap();
+        assert_eq!(first.offset, Some(0));
+        let next = first.next_offset.unwrap();
+        assert!(next <= 16 * 1024 && first.truncated && first.version.is_none());
+        assert_eq!(first.contents.len() as u64, next);
+        let second = page(next, 16 * 1024).unwrap();
+        assert_eq!(second.offset, Some(next));
+        assert_eq!(
+            page(next + 1, 10).unwrap_err(),
+            FileFailure::OperationFailed,
+            "inside a character"
+        );
+        assert_eq!(
+            page(big.len() as u64 + 1, 10).unwrap_err(),
+            FileFailure::OperationFailed
+        );
+        assert_eq!(
+            page(1, 1).unwrap_err(),
+            FileFailure::OperationFailed,
+            "smaller than the next character"
+        );
+        put(&cwd, "small.txt", b"hello");
+        let all = file_io::read(
+            &cwd,
+            "small.txt",
+            false,
+            Some(WorkspaceFileRange {
+                offset: 0,
+                length: 100,
+            }),
+            None,
+            B,
+        )
+        .unwrap();
+        assert!(!all.truncated && all.next_offset == Some(5) && all.version.is_some());
+    }
+
+    #[test]
+    fn the_largest_read_of_control_characters_fits_a_frame() {
+        let (_d, cwd) = ws();
+        put(
+            &cwd,
+            "ctl.txt",
+            &vec![1u8; limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES + 100],
+        );
+        let file = read(&cwd, "ctl.txt").unwrap();
+        let frame = goat2_contracts::HostFrame::command_ok(
+            "r".to_owned(),
+            goat2_contracts::CommandValue {
+                workspace_file: Some(file),
+                ..Default::default()
+            },
+        );
+        assert!(
+            serde_json::to_string(&frame).unwrap().len() <= limits::WS_MAX_CLIENT_MESSAGE_BYTES
+        );
+    }
+
+    /// Lane C review on 2c8a37e: the whole answer fits a frame whatever the request id and the file
+    /// hold; a request id that leaves no room is refused; lossy decoding never grows past the cap.
+    #[test]
+    fn a_read_answer_fits_a_frame_for_any_request_id_and_any_bytes() {
+        let (_d, cwd) = ws();
+        let cap = limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES;
+        put(&cwd, "ctl.txt", &vec![1u8; cap]);
+        let req_id = "r".repeat(3 * 1024 * 1024);
+        let budget = file_io::read_budget(&req_id).unwrap();
+        let file = file_io::read(&cwd, "ctl.txt", false, None, None, budget).unwrap();
+        assert!(file.truncated && file.version.is_none());
+        assert_eq!(file.offset, Some(0));
+        assert_eq!(
+            file.next_offset,
+            Some(file.contents.len() as u64),
+            "next unread source byte"
+        );
+        let frame = goat2_contracts::HostFrame::command_ok(
+            req_id.clone(),
+            goat2_contracts::CommandValue {
+                workspace_file: Some(file),
+                ..Default::default()
+            },
+        );
+        assert!(
+            serde_json::to_string(&frame).unwrap().len() <= limits::WS_MAX_CLIENT_MESSAGE_BYTES
+        );
+        assert!(file_io::read_budget(&"r".repeat(limits::WS_MAX_CLIENT_MESSAGE_BYTES)).is_none());
+        // 1 MiB of invalid UTF-8: each byte is one U+FFFD (3 bytes), so the text stops at the cap and
+        // says where the next unread byte is.
+        put(&cwd, "bad.txt", &vec![0xffu8; cap]);
+        let bad = file_io::read(&cwd, "bad.txt", false, None, None, B).unwrap();
+        assert!(bad.contents.len() <= cap);
+        assert_eq!(
+            bad.text_format.clone().unwrap().encoding,
+            WorkspaceTextEncoding::Unsupported
+        );
+        assert!(bad.truncated);
+        assert_eq!(bad.next_offset, Some((bad.contents.len() / 3) as u64));
+        let frame = goat2_contracts::HostFrame::command_ok(
+            "r".to_owned(),
+            goat2_contracts::CommandValue {
+                workspace_file: Some(bad),
+                ..Default::default()
+            },
+        );
+        assert!(
+            serde_json::to_string(&frame).unwrap().len() <= limits::WS_MAX_CLIENT_MESSAGE_BYTES
+        );
+        // v1 encoding rule for pages too: lossy text marked unsupported, not a refusal.
+        put(&cwd, "latin.txt", b"caf\xe9 au lait");
+        let page = file_io::read(
+            &cwd,
+            "latin.txt",
+            false,
+            Some(WorkspaceFileRange {
+                offset: 0,
+                length: 64,
+            }),
+            None,
+            B,
+        )
+        .unwrap();
+        assert_eq!(
+            page.text_format.unwrap().encoding,
+            WorkspaceTextEncoding::Unsupported
+        );
+        assert_eq!(page.contents, "caf\u{fffd} au lait");
+        assert_eq!(page.next_offset, Some(12));
+    }
+
+    /// Lane C review on be147f7: a stray continuation byte at the page offset is invalid text, not a
+    /// split character: the page decodes it lossily and paging moves on.
+    #[test]
+    fn paging_moves_past_a_stray_continuation_byte() {
+        let (_d, cwd) = ws();
+        put(&cwd, "stray.txt", b"ab\x80cd\xc3\xa9");
+        let page = |offset: u64| {
+            file_io::read(
+                &cwd,
+                "stray.txt",
+                false,
+                Some(WorkspaceFileRange { offset, length: 64 }),
+                None,
+                B,
+            )
+        };
+        let from_stray = page(2).unwrap();
+        assert_eq!(from_stray.contents, "\u{fffd}cd\u{e9}");
+        assert_eq!(
+            from_stray.text_format.unwrap().encoding,
+            WorkspaceTextEncoding::Unsupported
+        );
+        assert_eq!(from_stray.next_offset, Some(7));
+        assert_eq!(
+            page(6).unwrap_err(),
+            FileFailure::OperationFailed,
+            "inside the é"
+        );
+    }
+
+    #[test]
+    fn a_save_keeps_the_format_and_guards_the_version() {
+        let (_d, cwd) = ws();
+        put(&cwd, "a.txt", b"one\r\n");
+        let read_back = read(&cwd, "a.txt").unwrap();
+        let format = read_back.text_format.clone().unwrap();
+        let version = read_back.version.clone().unwrap();
+        let saved =
+            file_io::write(&cwd, "a.txt", "one\ntwo\n", Some(&version), Some(&format)).unwrap();
+        assert_eq!(
+            std::fs::read(Path::new(&cwd).join("a.txt")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        assert_eq!(
+            saved.version.clone().unwrap(),
+            file_io::version_of(b"one\r\ntwo\r\n")
+        );
+        // The old version no longer matches: nothing is written.
+        assert_eq!(
+            file_io::write(&cwd, "a.txt", "x", Some(&version), None).unwrap_err(),
+            FileFailure::ChangedOnDisk
+        );
+        assert_eq!(
+            std::fs::read(Path::new(&cwd).join("a.txt")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        std::fs::remove_file(Path::new(&cwd).join("a.txt")).unwrap();
+        assert_eq!(
+            file_io::write(&cwd, "a.txt", "x", saved.version.as_deref(), None).unwrap_err(),
+            FileFailure::DeletedOnDisk
+        );
+        // A new file in new folders; a BOM written back.
+        let bom = WorkspaceTextFormat {
+            encoding: WorkspaceTextEncoding::Utf8,
+            bom: true,
+            line_ending: WorkspaceLineEnding::Lf,
+        };
+        file_io::write(&cwd, "n/e/w.md", "# t\r\n", None, Some(&bom)).unwrap();
+        assert_eq!(
+            std::fs::read(Path::new(&cwd).join("n/e/w.md")).unwrap(),
+            b"\xef\xbb\xbf# t\n"
+        );
+        let mixed = WorkspaceTextFormat {
+            line_ending: WorkspaceLineEnding::Mixed,
+            ..bom
+        };
+        assert_eq!(
+            file_io::write(&cwd, "m.txt", "x", None, Some(&mixed)).unwrap_err(),
+            FileFailure::UnsupportedTextFormat
+        );
+        // No staging file is left behind.
+        let left: Vec<_> = std::fs::read_dir(&cwd)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".goat."))
+            .collect();
+        assert!(left.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_stay_inside_the_workspace_and_out_of_git() {
+        let (_d, cwd) = ws();
+        let (_o, outside) = ws();
+        assert_eq!(
+            file_io::write(&cwd, "../x", "x", None, None).unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        let absolute = Path::new(&outside).join("x");
+        assert_eq!(
+            file_io::write(&cwd, absolute.to_str().unwrap(), "x", None, None).unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        std::os::unix::fs::symlink(&outside, Path::new(&cwd).join("out")).unwrap();
+        assert_eq!(
+            file_io::write(&cwd, "out/x", "x", None, None).unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        assert!(!Path::new(&outside).join("x").exists());
+        std::fs::create_dir_all(Path::new(&cwd).join(".git")).unwrap();
+        assert_eq!(
+            file_io::write(&cwd, ".git/config", "x", None, None).unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        assert_eq!(
+            file_io::write(&cwd, ".GIT./hooks/x", "x", None, None).unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        // A renamed bare repository: HEAD with objects and refs.
+        for name in ["bare/HEAD", "bare/objects/x", "bare/refs/x"] {
+            put(&cwd, name, b"x");
+        }
+        assert_eq!(
+            file_io::write(&cwd, "bare/config", "x", None, None).unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        // A dangling link is not a missing file.
+        std::os::unix::fs::symlink(
+            Path::new(&outside).join("gone"),
+            Path::new(&cwd).join("dangling"),
+        )
+        .unwrap();
+        assert!(file_io::write(&cwd, "dangling", "x", None, None).is_err());
+        assert!(!Path::new(&outside).join("gone").exists());
+    }
+
+    #[test]
+    fn writes_only_go_to_known_workspaces() {
+        let (_d, cwd) = ws();
+        let (_o, other) = ws();
+        assert!(file_io::known_workspace(
+            &cwd,
+            &[Path::new(&cwd).to_path_buf()]
+        ));
+        assert!(file_io::known_workspace(
+            &format!("{cwd}/"),
+            &[Path::new(&cwd).to_path_buf()]
+        ));
+        assert!(!file_io::known_workspace(
+            &cwd,
+            &[Path::new(&other).to_path_buf()]
+        ));
+        assert!(!file_io::known_workspace(&cwd, &[]));
+        assert!(
+            !file_io::known_workspace(&cwd, &[Path::new("/").to_path_buf()]),
+            "a filesystem root grants nothing"
+        );
+    }
+
+    #[test]
+    fn refusals_never_name_the_path_or_contents() {
+        let (_d, cwd) = ws();
+        let sentinel = "SENTINEL_P3F_8812";
+        put(&cwd, &format!("{sentinel}.bin"), b"\0");
+        for failure in [
+            read(&cwd, &format!("{sentinel}.bin")).unwrap_err(),
+            read(&cwd, &format!("../{sentinel}")).unwrap_err(),
+            read(&cwd, &format!("{sentinel}.missing")).unwrap_err(),
+            file_io::write(&cwd, &format!("../{sentinel}"), sentinel, None, None).unwrap_err(),
+        ] {
+            let error = failure.to_command_error();
+            assert!(!error.message.contains(sentinel) && !error.reason.contains(sentinel));
+        }
+    }
+}

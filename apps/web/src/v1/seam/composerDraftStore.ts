@@ -23,6 +23,7 @@ import {
   type RuntimeMode,
   type ThreadContextRecord,
   type ThreadId,
+  type ProjectId,
 } from "@goat/contracts";
 import type { TerminalContextDraft } from "../lib/terminalContext";
 import type { ReviewCommentContext } from "../reviewCommentContext";
@@ -30,7 +31,10 @@ import * as Schema from "effect/Schema";
 import type { ScopedProjectRef, ScopedThreadRef } from "@goat/contracts";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { create } from "zustand";
-import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, targetNewThread } from "./goat2/newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, setNewThreadWorkspace, targetNewThread } from "./goat2/newThreadDraft";
+import type { DraftSshDestination } from "../lib/draftSshDestination";
+// Lane F (new-thread brief, BranchToolbar): v1 re-exports these from lib/draftSshDestination (composerDraftStore.ts:109).
+export { draftSshDestinationsEqual, type DraftSshDestination } from "../lib/draftSshDestination";
 
 export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
 export type DraftId = typeof DraftId.Type;
@@ -41,9 +45,16 @@ export type DraftThreadEnvMode = typeof DraftThreadEnvModeSchema.Type;
 interface Goat2DraftSession {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly projectId?: string;
+  readonly projectId: ProjectId;
   readonly logicalProjectKey?: string;
   readonly promotedTo?: null;
+  // Lane F (BranchToolbar): the new thread's workspace (v1 DraftSessionState branch / worktreePath / envMode / ssh).
+  readonly branch?: string | null;
+  readonly worktreePath?: string | null;
+  readonly envMode?: DraftThreadEnvMode;
+  readonly sshDestination?: DraftSshDestination | null;
+  readonly startFromOrigin?: boolean;
+  readonly environmentSelection?: "auto" | "manual";
 }
 
 interface Goat2DraftStoreState {
@@ -64,6 +75,13 @@ interface Goat2DraftStoreState {
   readonly draftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>;
   readonly addReviewComment: (target: ComposerThreadTarget, comment: ReviewCommentContext) => void;
   readonly removeReviewComment: (target: ComposerThreadTarget, commentId: string) => void;
+  /** Lane F (BranchToolbar): GOAT 2 keeps no drafts for started threads (v1 getDraftThreadByRef, :420). */
+  readonly getDraftThreadByRef: (threadRef: unknown) => Goat2DraftSession | null;
+  /** Lane F (BranchToolbar): v1 setDraftThreadContext (:463-480) for the new thread's workspace. */
+  readonly setDraftThreadContext: (
+    target: unknown,
+    options: { readonly branch?: string | null; readonly worktreePath?: string | null; readonly envMode?: DraftThreadEnvMode; readonly startFromOrigin?: boolean; readonly [key: string]: unknown },
+  ) => void;
 }
 
 /** v1 ComposerThreadTarget (composerDraftStore.ts): a thread or a draft. */
@@ -107,6 +125,16 @@ const store = create<Goat2DraftStoreState>()((set, get) => ({
   },
   applyStickyState: () => {},
   setModelSelection: () => {},
+  getDraftThreadByRef: () => null,
+  setDraftThreadContext: (target, options) => {
+    if (target !== GOAT2_NEW_THREAD_DRAFT_ID) return;
+    setNewThreadWorkspace({
+      ...(options.envMode !== undefined ? { envMode: options.envMode } : {}),
+      ...(options.branch !== undefined ? { branch: options.branch } : {}),
+      ...(options.worktreePath !== undefined ? { worktreePath: options.worktreePath } : {}),
+      ...(options.startFromOrigin !== undefined ? { startFromOrigin: options.startFromOrigin } : {}),
+    });
+  },
   reviewCommentsByThreadKey: {},
   draftsByThreadKey: {},
   addReviewComment: (target, comment) =>

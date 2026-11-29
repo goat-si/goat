@@ -3,6 +3,7 @@
 mod dialog;
 mod events;
 mod extension;
+mod failure;
 mod probe;
 mod session;
 

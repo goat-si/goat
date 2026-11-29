@@ -41,7 +41,7 @@ pub fn machine_ref(device_id: &str, label: &str) -> Option<MachineRef> {
 
 /// ECMAScript `\s` as lane C trims text (goat2-contracts serde_util::is_ecmascript_whitespace, crate
 /// private there): includes U+FEFF, excludes U+0085, unlike `char::is_whitespace`.
-fn is_ecmascript_whitespace(c: char) -> bool {
+pub(crate) fn is_ecmascript_whitespace(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'

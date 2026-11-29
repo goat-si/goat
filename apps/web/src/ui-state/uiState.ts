@@ -3,7 +3,9 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 export interface UiState {
-  mode: "bots" | "threads" | "settings" | "inbox";
+  mode: "bots" | "threads" | "settings" | "inbox" | "fleet";
+  /** Fleet's tab (Paper M7 Table, M7a Analysis); Table by default. */
+  fleetTab?: "table" | "analysis";
   botId: string;
   sidebarOpen: boolean;
   panelOpen: boolean;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { RequestOutcome, RuntimeMode } from "@goat2/contracts-rs";
 import type { PermissionRequest, PermissionRule, PermissionReplyInput } from "@opencode/client";
 import { HelperError } from "../../protocol.ts";
+import { knownRuntimeMode } from "../../runtimeMode.ts";
 
 // Adapted from v2/sessionRules.ts and v2/mcpNames.ts at 916b5ccc1b.
 export type Rule = PermissionRule;
@@ -23,8 +24,9 @@ export const goatMcpServerName = (threadId: string): string => {
 export const cuaMcpServerName = (threadId: string): string => `cua-driver-${digest(threadId)}`;
 
 export function sessionRules(policy: RulesPolicy, paths: ReadonlyArray<Rule>, grants: ReadonlyArray<Rule>, names: McpServerNames | null, subagentsOff: boolean): Rule[] {
+  const mode = knownRuntimeMode(policy.runtimeMode);
   return [
-    ...(policy.runtimeMode === "full-access" ? [rule("*", "allow")] : [rule("shell", "ask"), rule("edit", policy.runtimeMode === "auto-accept-edits" ? "allow" : "ask"), rule("external_directory", "ask")]),
+    ...(mode === "full-access" ? [rule("*", "allow")] : [rule("shell", "ask"), rule("edit", mode === "auto-accept-edits" ? "allow" : "ask"), rule("external_directory", "ask")]),
     ...grants,
     ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
     ...paths,

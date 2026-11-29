@@ -1,0 +1,1 @@
+{"type": "command_result", "reqId": "r", "ok": true, "value": {"workspaceFile": {"relativePath": "a.txt", "contents": "x", "byteLength": 1, "truncated": false, "offset": null}}}

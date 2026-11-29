@@ -96,7 +96,7 @@ export function connectedDesk(n: number, opts: { wake?: "frame" | "watch"; inter
   const transport = new ScriptTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const shown: Array<{ title: string; body?: string }> = [];
-  /** Card-watcher wakes (coordinator and badge), the ms spent in them, and the coordinator's passes over every card
+  /** Card-watcher wakes (coordinator and badge), the ms spent in them, and the passes over every card by either
    * (Object.values on the cards map, seen through a proxy when countPasses is set). */
   const watch = { wakes: 0, ms: 0, fullPasses: 0 };
   const timed = (cb: (c: CardChanges) => void) => (c: CardChanges) => {
@@ -132,7 +132,8 @@ export function connectedDesk(n: number, opts: { wake?: "frame" | "watch"; inter
     open() {},
     announce() {},
   });
-  if (opts.badge) watchNeedsYouCount({ getSnapshot: client.getSnapshot, watchCards: (cb) => client.watchCards(timed(cb), { intervalMs: opts.intervalMs }) }, opts.badge);
+  // The badge reads through the same pass counter, so a badge that recounts every card shows up too (review P3 on e7053fc).
+  if (opts.badge) watchNeedsYouCount({ getSnapshot, watchCards: (cb) => client.watchCards(timed(cb), { intervalMs: opts.intervalMs }) }, opts.badge);
   let lastCursor: CardCursor | undefined;
   /** Connects and answers the client's subscribe_cards as goat2-host does. Returns what the client asked for, whether
    * the host reset, and the milliseconds the cards_caught_up frame took (store fold + the coordinator's re-check). */

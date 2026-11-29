@@ -17,6 +17,8 @@ import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
+import type { WorkspaceFile } from "./WorkspaceFile.ts";
+import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
 import type { WorkspaceListing } from "./WorkspaceListing.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 
@@ -63,4 +65,12 @@ mcpReadResource?: McpAppReadResourceResult,
 /**
  * `workspace_list_entries`: the folder's children.
  */
-workspaceListing?: WorkspaceListing, };
+workspaceListing?: WorkspaceListing,
+/**
+ * `workspace_read_file`: the file's text (or one page of it).
+ */
+workspaceFile?: WorkspaceFile,
+/**
+ * `workspace_write_file`: the file was saved.
+ */
+workspaceFileWritten?: WorkspaceFileWritten, };

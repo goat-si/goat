@@ -1,0 +1,73 @@
+// R-E: Fleet (Paper M7) against the fake host: the rail's Machines button opens Fleet, the graph and the Machines table
+// show this device's sample, and the shot sits beside the board for the side-by-side check (docs/PAPER.md).
+import { expect, test } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+const out = join(import.meta.dirname, "out");
+mkdirSync(out, { recursive: true });
+
+test("Fleet Table tab shows this device from the host's fleet feed", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  const screen = page.locator("[data-fleet-screen]");
+  await expect(screen.getByRole("heading", { name: "Fleet" })).toBeVisible();
+  await expect(screen.getByRole("status").first()).toHaveText("1 online · 2 running");
+  const table = screen.getByRole("table");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  const row = table.getByRole("row").nth(1);
+  await expect(row).toContainText("This device");
+  await expect(row.locator("[data-fleet-running]")).toHaveText("2");
+  await expect(row).toContainText("31%"); // load 0.31 per core
+  await expect(row).toContainText("56%"); // 9 of 16 GiB
+  await expect(row).toContainText("59%"); // 582 of 994 GiB used
+  await expect(page.locator("[data-fleet-sidebar]")).toContainText("This Mac · 2 running");
+  await page.screenshot({ path: join(out, "fleet-m7.png") });
+});
+
+test("Fleet Analysis tab shows this device's telemetry (Paper M7a-W)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  await page.getByRole("tab", { name: "Analysis" }).click();
+  const analysis = page.locator("[data-fleet-analysis]");
+  await expect(analysis.getByRole("heading", { name: "Fleet" })).toBeVisible();
+  await expect(analysis.getByRole("status")).toHaveText("2 running");
+  await expect(analysis).toContainText("HOTTEST");
+  await expect(analysis).toContainText("HOSTS 1/1");
+  const host = analysis.locator("[data-fleet-host]");
+  await expect(host).toHaveCount(1);
+  await expect(host).toContainText("This device");
+  await expect(host).toContainText("23%"); // CPU
+  await expect(host).toContainText("56%"); // memory
+  await expect(host).toContainText("0.3"); // load per core
+  await page.screenshot({ path: join(out, "fleet-m7a.png") });
+  // The tab is remembered: leaving Fleet and coming back opens Analysis again.
+  await page.getByTitle("Threads", { exact: true }).first().click();
+  await page.getByTitle("Fleet").click();
+  await expect(page.locator("[data-fleet-analysis]")).toBeVisible();
+  // Table brings the table back.
+  await page.getByRole("tab", { name: "Table" }).click();
+  await expect(page.locator("[data-fleet-screen]").getByRole("table")).toBeVisible();
+});
+
+test("a refusal after a snapshot shows its reason and the machine as last known", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  const screen = page.locator("[data-fleet-screen]");
+  await expect(screen.getByRole("status").first()).toHaveText("1 online · 2 running");
+  // The fake host turns the feed off as goat2-host does when the device id becomes unusable.
+  await page.evaluate(() => {
+    const host = (window as unknown as { __goat2FakeHost?: { refuseFleet(reason: string): void } }).__goat2FakeHost;
+    if (!host) throw new Error("fake host handle missing");
+    host.refuseFleet("this machine's device id cannot be read");
+  });
+  await expect(screen.getByRole("status").first()).toHaveText("Last known · this machine's device id cannot be read");
+  // The connection is open: the machines say last known, not reconnecting.
+  await expect(page.locator("[data-fleet-sidebar]")).toContainText("This Mac · Last known");
+  await expect(page.locator("[data-fleet-screen]")).not.toContainText("Reconnecting");
+  // The last-known running count is dimmed like the bars (slice D1).
+  await expect(page.locator("[data-fleet-running]")).toHaveCSS("opacity", "0.55");
+});

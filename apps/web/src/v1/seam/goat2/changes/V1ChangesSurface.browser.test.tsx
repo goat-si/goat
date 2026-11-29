@@ -2,7 +2,7 @@
 // first and carries no patch; each file's patch is its own vcs_patch read for that file (PRD part3/diff.md section 5);
 // the scope menu holds This turn, Thread and Uncommitted (section 3).
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
@@ -11,6 +11,10 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, DiffList, HostFrame } from "../../../../host/wire.ts";
 import { V1Boundary } from "../../V1Boundary";
 import { V1ChangesSurface } from "./V1ChangesSurface";
+
+// Load-tolerant waits (a full parallel suite on a loaded Mac took over 5 s for the lazy panel chunk; lane C report):
+// every poll may wait 30 s and a test 90 s, so a slow machine only waits longer.
+vi.setConfig({ testTimeout: 90_000, expect: { poll: { timeout: 30_000 } } });
 
 const FROM = "1".repeat(40);
 const TO = "2".repeat(40);
@@ -99,7 +103,7 @@ const patches = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFram
 it("shows This turn's file list first and reads each file's patch on its own", async () => {
   const { host, row } = mount();
   // The panel is a lazy import: its first read waits for the chunk (review r2 P2).
-  await expect.poll(() => diffs(host).length, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect.poll(() => diffs(host).length).toBeGreaterThan(0);
   expect(diffs(host)[0]).toMatchObject({ scope: "turn", threadId: "t-changes", ignoreWhitespace: true });
   expect(diffs(host)[0]!.runId).toBeUndefined();
   await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
@@ -150,7 +154,7 @@ it("reads loaded patches again when a refreshed list names another commit range"
   await userEvent.click(refresh!);
   await expect.poll(() => diffs(host).length).toBeGreaterThan(1);
   // Every file's patch is read again for the new range (v1's refresh on a new preview revision).
-  await expect.poll(() => new Set(patches(host).filter((f) => f.to === NEXT).map((f) => f.paths[0])), { timeout: 5000 })
+  await expect.poll(() => new Set(patches(host).filter((f) => f.to === NEXT).map((f) => f.paths[0])))
     .toEqual(new Set(FILES.map((f) => f.path)));
   for (const frame of patches(host).filter((f) => f.to === NEXT)) expect(frame.from).toBe(TO);
 });
@@ -161,14 +165,14 @@ it("reads the list once the connection opens, without a click", async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(diffs(host)).toHaveLength(0);
   host.setState("open");
-  await expect.poll(() => diffs(host).length, { timeout: 5000 }).toBeGreaterThan(0);
-  await expect.poll(() => patches(host).length, { timeout: 5000 }).toBe(3);
+  await expect.poll(() => diffs(host).length).toBeGreaterThan(0);
+  await expect.poll(() => patches(host).length).toBe(3);
   expect(row.textContent).not.toContain("Not connected to the host.");
 });
 
 it("Branch vs base reads the branch scope, names its base, and reads again with a picked base", async () => {
   const { host, row } = mount("t-changes-branch");
-  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]'), { timeout: 5000 }).not.toBeNull()
+  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
     .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
   await userEvent.click(trigger);
   const item = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base"))
@@ -177,14 +181,14 @@ it("Branch vs base reads the branch scope, names its base, and reads again with 
   await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && f.baseRef === undefined)).toBe(true);
   await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Branch vs base");
   // The header names the comparison as v1 does: the branch against its base.
-  await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null, { timeout: 5000 }).toBe(true);
+  await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null).toBe(true);
   // The base picker lists the folder's branches (list_refs) and a pick reads the list again with that base.
   const picker = row.querySelector<HTMLElement>('[aria-label^="Change comparison target."]');
   expect(picker).not.toBeNull();
   await userEvent.click(picker!);
-  const release = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release")), { timeout: 5000 })
+  const release = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release")))
     .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release"))!);
   await userEvent.click(release);
-  await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && typeof f.baseRef === "string" && f.baseRef.includes("release")), { timeout: 5000 }).toBe(true);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && typeof f.baseRef === "string" && f.baseRef.includes("release"))).toBe(true);
   expect(host.sent.some((f) => f.type === "list_refs")).toBe(true);
 });

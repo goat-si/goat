@@ -13,6 +13,12 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
  * settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
  * landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+ *
+ * `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
+ * `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
+ * newer host may add tags): `workspace_path_outside_root`, `resolved_path_outside_root`,
+ * `path_not_file`, `binary_file`, `changed_on_disk`, `deleted_on_disk`,
+ * `unsupported_text_format`, `operation_failed`. Messages never include the path or contents.
  */
 export type CommandError = { code: AgentSurfaceErrorCode,
 /**

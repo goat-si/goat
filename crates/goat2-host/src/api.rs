@@ -156,6 +156,24 @@ pub trait WsHost: Send + Sync + 'static {
     fn files(&self) -> Arc<crate::files::FilesService> {
         crate::files::FilesService::shared()
     }
+    /// The host's own data folder, which a workspace file read never returns (v1
+    /// `isServerInternalPath`: tokens and keys live there). None for a host without one.
+    fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// Reserves `client_request_id` for a read served outside the command path (lane P3-F file
+    /// reads and asset URLs): a key already used with other arguments, or by another command, is an
+    /// `idempotency_conflict`; an identical repeat is allowed and runs again.
+    // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+    // core/commands.rs).
+    #[allow(clippy::result_large_err)]
+    async fn reserve_read(
+        &self,
+        _client_request_id: &str,
+        _args: serde_json::Value,
+    ) -> Result<(), crate::api::CommandError> {
+        Ok(())
+    }
     /// A cards subscription's first frames (every card, then `cards_caught_up`) went out. Work
     /// that must not touch the start-up budget starts here (the search backfill, P5-S).
     fn cards_caught_up(&self) {}

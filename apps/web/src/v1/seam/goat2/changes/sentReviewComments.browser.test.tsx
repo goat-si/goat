@@ -2,12 +2,16 @@
 // message (the lifted TimelineUserMessageRow upgrades the legacy <review_comment> blocks; the seam chip draws them).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { line } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import type { ReviewCommentContext } from "../../../reviewCommentContext";
 import { V1Boundary, V1ThreadTimeline } from "../surfaces";
 import { messageWithReviewComments } from "./threadReviewComments";
+
+// Load-tolerant waits (a full parallel suite on a loaded Mac took over 5 s for the lazy panel chunk; lane C report):
+// every poll may wait 30 s and a test 90 s, so a slow machine only waits longer.
+vi.setConfig({ testTimeout: 90_000, expect: { poll: { timeout: 30_000 } } });
 
 const comment = (id: string, rangeLabel: string, text: string): ReviewCommentContext => ({
   id, sectionId: "turn:run-1", sectionTitle: "Turn 1", filePath: "src/a.ts", startIndex: 4, endIndex: 4,
@@ -38,7 +42,7 @@ it("shows the comments a message was sent with as chips beside its text", async 
     </V1Boundary>,
   ));
   const chips = () => [...row.querySelectorAll<HTMLElement>("[data-review-comment-reference]")].map((n) => n.getAttribute("aria-label"));
-  await expect.poll(chips, { timeout: 5000 }).toEqual(["Review comment, a.ts L4", "Review comment, a.ts L2 (before)", "Review comment, a.ts L7"]);
+  await expect.poll(chips).toEqual(["Review comment, a.ts L4", "Review comment, a.ts L2 (before)", "Review comment, a.ts L7"]);
   expect(row.textContent).toContain("Please fix these");
   expect(row.textContent).not.toContain("<review_comment");
   expect(row.textContent).not.toContain("Rename this");

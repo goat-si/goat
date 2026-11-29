@@ -343,6 +343,9 @@ pub fn render_limits() -> String {
         ENGINE_GROUP_MEMORY_LIMIT_BYTES,
         ENGINE_MEMORY_SAMPLE_SECS,
         ENGINE_MEMORY_WARN_PERCENT,
+        WORKSPACE_FILE_PATH_MAX_UTF16,
+        WORKSPACE_FILE_CONTENTS_MAX_BYTES,
+        WORKSPACE_FILE_VERSION_MAX_BYTES,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()

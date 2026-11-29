@@ -21,8 +21,9 @@
 // - P3-T side chat tabs (PRD part3/side-chat.md): a "side-chat:<threadId>" surface draws sideChat(threadId), and
 //   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
 //   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
-//   onOpenSideChatThread (open a side chat as a full thread) is wired, but nothing calls it yet: the tab menu item
-//   "Open as a full thread" that will is P3-W's and not added.
+//   P3-W's tab row (seam components/RightPanelTabs.tsx) shows a side chat tab as its "Side N" title with the tooltip
+//   "Side N · <parent title>", its tab menu's "Open as a full thread" calls onOpenSideChatThread, and the "+" menu's
+//   "New side chat" calls onNewSideChat (P3-T's newSideChat).
 // - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
 //   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
 //   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
@@ -122,6 +123,11 @@ export interface V1ThreadRightPanelProps {
   readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
   /** P3-T: opens a side chat as a full thread. Not called yet: P3-W's tab menu item "Open as a full thread" is not added. */
   readonly onOpenSideChatThread?: (threadId: string) => void;
+  /** P3-T's newSideChat (focus its composer): the "+" menu's "New side chat"; absent when the thread offers no side chat. */
+  readonly onNewSideChat?: (() => void) | undefined;
+  readonly newSideChatShortcut?: string | undefined;
+  /** The parent thread's title, for a side chat tab's tooltip. */
+  readonly sideChatParentTitle?: string | null | undefined;
   /** Ask in a Browser tab: puts the page into this thread's composer. Absent when there is no composer (Ask hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
 }
@@ -338,6 +344,10 @@ function PresentRightPanel(
       onAddPullRequest={() => {}}
       onAddPullRequests={() => store().open(ref, "pull-requests")}
       onAddDevice={() => store().open(ref, "device")}
+      onAddSideChat={props.onNewSideChat}
+      addSideChatShortcut={props.newSideChatShortcut}
+      onOpenSideChatThread={props.onOpenSideChatThread}
+      sideChatParentTitle={props.sideChatParentTitle}
       browserAvailable
       terminalAvailable={hasWorkspace && terminals !== null}
       diffAvailable={hasWorkspace}

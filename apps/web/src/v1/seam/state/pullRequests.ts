@@ -35,7 +35,7 @@ export function newestPullRequestSummary(
 
 // P3-W: v1's pull request query atoms (pullRequests.ts:408). GOAT 2 has no pull request queries until P3-G, so a pull
 // request tab asks for no detail (the tab reads it only when the environment reports the pullRequests capability,
-// which GOAT 2's empty server configs never do: seam state/entities.ts useServerConfigs).
+// which GOAT 2's server config never does: seam state/entities.ts useServerConfigs reports no capabilities).
 export const pullRequestEnvironment = {
   detail(_input: { readonly environmentId: EnvironmentId; readonly input: unknown }): Atom.Atom<AsyncResult.AsyncResult<PullRequestDetail, never>> | null {
     return null;

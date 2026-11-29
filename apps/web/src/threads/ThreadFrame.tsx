@@ -13,10 +13,12 @@ import type { El } from "../paper/parts.tsx";
 // P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
 // header, the main pane and the window's top-right controls live in the chat column, so an open inline panel takes the
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, sideChat, rightPanel, panelInline, chatAway, rowRef }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
   /** P3-T wp5b: the side chat toggle, before the menu in the PRD's fixed order (part3/sidebar.md: notes, side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
+  /** Lane F (new thread): v1's thread panel control (details card) in the place of the planned menu button. */
+  threadPanel?: ReactNode;
   /** P3-W: v1's right panel (seam goat2/rightPanel), the row's last column. */
   rightPanel?: ReactNode;
   /** The inline panel is open: its tab row carries collapse, so the window's panel toggle is not drawn twice. */
@@ -45,6 +47,7 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
               <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
                 {stamp}
                 {sideChat}
+                {threadPanel ?? (
                 <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
                     <path d="M20 7L4 7" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
@@ -52,6 +55,7 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
                     <path d="M20 17L4 17" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
                   </svg>
                 </div>
+              )}
                 <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
                     <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />

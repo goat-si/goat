@@ -3,7 +3,7 @@
 // agent pointer on navigation, (2) keeps a hidden guest painting while the desktop captures it, (3) applies the state to
 // previewStateStore and records the favicon, (4) reports navigation to v1's preview server (previewEnvironment.
 // reportStatus). GOAT 2 keeps (2) and (3) with v1's code: createCaptureActivity, projectDesktopState and
-// projectDesktopNavStatus are verbatim (usePreviewBridge.ts:19-41, 119-158), applying into the local tab registry
+// projectDesktopNavStatus are verbatim (usePreviewBridge.ts:19-42, 124-158), applying into the local tab registry
 // (seam/previewStateStore.ts, which also holds the favicon v1 kept in browserFaviconStore). There is no preview server
 // to report to and no agent pointer stream in slice 1 (plan D2: agent pointer = P3-S/P3-K wiring), so (1) and (4) are
 // not carried. docs/PROVENANCE.md bridge table.

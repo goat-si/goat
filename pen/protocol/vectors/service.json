@@ -1,0 +1,218 @@
+{
+  "note": "go test ./internal/daemon -run TestServiceVectors -update-service. Bytes are base64url without padding; lines are exact wire bytes. Each reject line must be refused by the reader of that line.",
+  "key": "ERERERERERERERERERERERERERERERERERERERERERE",
+  "name": "goat",
+  "nd": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+  "ng": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+  "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+  "self": "ssssssssssssssssssssssssss",
+  "caller": {
+    "nodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "signPub": "REREREREREREREREREREREREREREREREREREREREREQ",
+    "noisePub": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU",
+    "name": "caller-1"
+  },
+  "line1": "PENSVC/1 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\n",
+  "answer": "LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4",
+  "line2": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4\n",
+  "identity": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"}",
+  "proof": "HfeVc0eAFq2-NSHzqlGD768P2le6qBPuy_uOLI8rLck",
+  "line3": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} HfeVc0eAFq2-NSHzqlGD768P2le6qBPuy_uOLI8rLck\n",
+  "rejectLine1": [
+    {
+      "line": "PENSVC/2 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\n",
+      "why": "wrong prefix"
+    },
+    {
+      "line": "PENSVC/1 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\r\n",
+      "why": "CR"
+    },
+    {
+      "line": "PENSVC/1 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi\n",
+      "why": "short nonce"
+    },
+    {
+      "line": "PENSVC/1 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiJ\n",
+      "why": "non-canonical base64url"
+    },
+    {
+      "line": "PENSVC/1 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+      "why": "no LF"
+    }
+  ],
+  "rejectLine2": [
+    {
+      "line": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4\r\n",
+      "why": "CR"
+    },
+    {
+      "line": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM  LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4\n",
+      "why": "two spaces"
+    },
+    {
+      "line": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4=\n",
+      "why": "padding"
+    },
+    {
+      "line": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzN LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4\n",
+      "why": "non-canonical base64url"
+    },
+    {
+      "line": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo\n",
+      "why": "short MAC"
+    },
+    {
+      "line": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM LclFFECUSQBUMPBjfJUotQudqA35YqEDj8NiZU6LZo4 \n",
+      "why": "trailing space"
+    }
+  ],
+  "rejectLine3": [
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} HfeVc0eAFq2-NSHzqlGD768P2le6qBPuy_uOLI8rLcA\n",
+      "why": "wrong MAC"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} HfeVc0eAFq2-NSHzqlGD768P2le6qBPuy_uOLI8rLck\r\n",
+      "why": "CR"
+    },
+    {
+      "line": "{\"v\":1, \"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} PaDao2HYkGNR9Zudbx-8wOsASEMVjzNxMcgHNvpYcpQ\n",
+      "why": "whitespace in J"
+    },
+    {
+      "line": "{\"v\":\"1\",\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} 1UNdLXYnUe4XU2GZUrjTbO6Ui-l6wdARdn4I_FZWyYg\n",
+      "why": "v is not a number"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\",\"extra\":\"x\"} FqxX2wVIuuFzRDRMj9ddoEsOLEcwVXCpE0cWnhQpohY\n",
+      "why": "unknown member"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\",\"stream\":\"goat\"} TQGXYA21wfXv2eW7ezJ9yMpqqkXBWsocrQYByS08LBg\n",
+      "why": "duplicate member"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"}} bVoGxHOxlmer_0RE43WaG9g1aJ6i-Qt1mXENxVVvO3Y\n",
+      "why": "missing member"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\",\"x\":1},\"stream\":\"goat\"} 6J8wIMy7l7Mdjf8igVKFtVnLRW1Ja7c4MVY2O6ff9FQ\n",
+      "why": "unknown caller member"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"nnnnnnnnnnnnnnnnnnnnnnnnnn\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} G29fYWiKPL6OMISTOFQ6LK4hpQm2XrHkrkhcI_a63So\n",
+      "why": "mesh is not the pinned mesh"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"tttttttttttttttttttttttttt\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat\"} HdNgJpwWZJKfUtdW0vNE7y76N2DAS0RDZBzAghDrSJU\n",
+      "why": "self is not the pinned node"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"other\"} 9J-EAF9HfnNedyY7smRZ4hic2Ojz2TrN7HPz3f6L1xQ\n",
+      "why": "stream is not this service"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"stream\":\"goat\"} gOwFZkJZRIaAVYghqqVzdbf3jDTYN1RdXgxlKeEtgMY\n",
+      "why": "over 2,200 bytes"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} woSzx_JhwfDqDoBvlFTcKtBA9Oahai7sbVC4BWwGd-0\n",
+      "why": "a client line, which a member-only (v1.2) reader refuses"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} FiKCWcchz2x4qOo1Dl_8NrlXXkuwzQLt9ofFyqwRzvY\n",
+      "why": "a pairing line, which a member-only (v1.2) reader refuses"
+    }
+  ],
+  "client": {
+    "id": "dddddddddddddddddddddddddd",
+    "noisePub": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY"
+  },
+  "clientIdentity": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"}",
+  "clientProof": "woSzx_JhwfDqDoBvlFTcKtBA9Oahai7sbVC4BWwGd-0",
+  "clientLine3": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} woSzx_JhwfDqDoBvlFTcKtBA9Oahai7sbVC4BWwGd-0\n",
+  "pairing": {
+    "invite": "0Fh_z1uKAGoODu_-",
+    "noisePub": "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg",
+    "sas": "LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU"
+  },
+  "pairingIdentity": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"}",
+  "pairingProof": "FiKCWcchz2x4qOo1Dl_8NrlXXkuwzQLt9ofFyqwRzvY",
+  "pairingLine3": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} FiKCWcchz2x4qOo1Dl_8NrlXXkuwzQLt9ofFyqwRzvY\n",
+  "rejectClientLine3": [
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} woSzx_JhwfDqDoBvlFTcKtBA9Oahai7sbVC4BWwGd-A\n",
+      "why": "wrong MAC"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} ZwLyuEeELNwMJ8gPnPzrEAGBlJ7YgtENeq2CRZ1Bjfc\n",
+      "why": "both caller and client"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} PTEuvgEcFF-6Uk16kziUhLKZITI2gLHPPElhAqCRBko\n",
+      "why": "both client and pairing"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} 8WS9RIlQ57vLgLliGMj7tFQZkVM1kf5K9NuOaaSkcJ8\n",
+      "why": "client without id"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\",\"x\":\"y\"},\"stream\":\"goat\"} jTP5GwL76zPXB4qKAtuSE79zAdalzfokXcF845UdI58\n",
+      "why": "unknown client member"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"DDDDDDDDDDDDDDDDDDDDDDDDDD\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} NvzWXvvihgm6S_6LIuP9oWuxDZy_URHOUgGFgp25Ar8\n",
+      "why": "id is not lowercase base32"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZ\"},\"stream\":\"goat\"} QZyhElhmpoP3wavUsvJlcIX5_WQd9JPBFus5BLQWTI4\n",
+      "why": "non-canonical client key"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\",\"id\":\"dddddddddddddddddddddddddd\"},\"stream\":\"goat\"} 2R82Ge9bQ6RKwjkO_xvm3rAlrHcxKlkWpTIW2SRKGME\n",
+      "why": "client members out of order"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"other\"} QuS3g8cq8b4Jtv_wBZ84Yf4pCKgpfK3nX9YHLpovSHI\n",
+      "why": "stream is not this service"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"nnnnnnnnnnnnnnnnnnnnnnnnnn\",\"self\":\"ssssssssssssssssssssssssss\",\"client\":{\"id\":\"dddddddddddddddddddddddddd\",\"noisePub\":\"ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY\"},\"stream\":\"goat\"} 6fpoYRjP0EXuMtcUoh6V-Ny1mXSM8UdJJlqaCL1rHcI\n",
+      "why": "mesh is not the pinned mesh"
+    }
+  ],
+  "rejectPairingLine3": [
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} FiKCWcchz2x4qOo1Dl_8NrlXXkuwzQLt9ofFyqwRzvA\n",
+      "why": "wrong MAC"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} TqL0pWUDLjE58nO7TVlHcSQZr5JvTJHaqGTQDATIGc4\n",
+      "why": "both caller and pairing"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZD\"},\"stream\":\"goat\"} j6WVNbPepPpKgEKyOav3E6ZojR6RQRipJetsOCy0a10\n",
+      "why": "sas is 42 characters"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} cSJVIgFLVBS-y1RzhPXomy3oQtMopPUIkGKkcBsqaN0\n",
+      "why": "invite is 15 characters"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"x\":\"y\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} Aq-FYuS3EjZ3v0XIVqVW0wrV2aWepLXYQuQs_xBA6cY\n",
+      "why": "unknown pairing member"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\"},\"stream\":\"goat\"} lC06HGx0BtzBQDGJdHhHV949k1JEBkrjn1ryWxMgzGo\n",
+      "why": "pairing without sas"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIh\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} cUkEx_uBIymrBsaRZxy1ZlU2gqNC7K7qPCatPtjFvUs\n",
+      "why": "non-canonical pairing key"
+    },
+    {
+      "line": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"tttttttttttttttttttttttttt\",\"pairing\":{\"invite\":\"0Fh_z1uKAGoODu_-\",\"noisePub\":\"iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg\",\"sas\":\"LLNugAvy9jKgjW-8ckMsz2gAQJUBXb9TUe72H-_PZDU\"},\"stream\":\"goat\"} BROgqcqY9Ukzs0P8e2j_ZEGdn64oqNUguMfSvwAmAUw\n",
+      "why": "self is not the pinned node"
+    }
+  ]
+}

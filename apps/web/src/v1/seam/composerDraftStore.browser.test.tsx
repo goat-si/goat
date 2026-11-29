@@ -4,11 +4,15 @@
 import { useRef } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { useComposerDraftStore } from "./composerDraftStore";
 import type { ReviewCommentContext } from "../reviewCommentContext";
+
+// Load-tolerant waits (a full parallel suite on a loaded Mac took over 5 s for the lazy panel chunk; lane C report):
+// every poll may wait 30 s and a test 90 s, so a slow machine only waits longer.
+vi.setConfig({ testTimeout: 90_000, expect: { poll: { timeout: 30_000 } } });
 
 const EMPTY: ReadonlyArray<ReviewCommentContext> = [];
 const target = scopeThreadRef("env-1" as EnvironmentId, "t-comment" as ThreadId);

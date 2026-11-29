@@ -38,6 +38,24 @@ pub(crate) fn handle(
     conn: &mut Conn,
     spawn_sub: &mut dyn FnMut(String, JoinHandle<()>),
 ) -> Option<ClientFrame> {
+    // A file read or asset URL reserves its clientRequestId with its arguments (lane C, as
+    // handoff_take_over) before it runs: the same key with other arguments, or another command's,
+    // is a conflict; an identical repeat reads afresh.
+    let reservation = match &frame {
+        ClientFrame::WorkspaceReadFile {
+            client_request_id, ..
+        }
+        | ClientFrame::WorkspaceAssetUrl {
+            client_request_id, ..
+        } => {
+            let mut args = serde_json::to_value(&frame).unwrap_or(Value::Null);
+            if let Some(obj) = args.as_object_mut() {
+                obj.remove("reqId");
+            }
+            Some((client_request_id.clone(), args))
+        }
+        _ => None,
+    };
     match frame {
         ClientFrame::WorkspaceListEntries {
             req_id,
@@ -65,6 +83,94 @@ pub(crate) fn handle(
                             command_error(Reason::Internal, e.to_string()),
                         ),
                     },
+                );
+            });
+            None
+        }
+        // A read (lane P3-F): served here, outside the command path, so nothing is cached or
+        // replayed for a reused clientRequestId and every frame reads the file afresh.
+        ClientFrame::WorkspaceReadFile {
+            req_id,
+            cwd,
+            relative_path,
+            allow_missing,
+            range,
+            ..
+        } => {
+            let (internal, tx, host) = (host.files_internal_dir(), tx.clone(), host.clone());
+            tokio::spawn(async move {
+                if let Some((key, args)) = reservation
+                    && let Err(e) = host.reserve_read(&key, args).await
+                {
+                    send(&tx, HostFrame::command_err(req_id, e));
+                    return;
+                }
+                let Some(budget) = super::file_io::read_budget(&req_id) else {
+                    send(
+                        &tx,
+                        HostFrame::command_err(
+                            req_id,
+                            command_error(
+                                Reason::PayloadTooLarge,
+                                "the request id leaves no room for the file",
+                            ),
+                        ),
+                    );
+                    return;
+                };
+                let read = tokio::task::spawn_blocking(move || {
+                    super::file_io::read(
+                        cwd.as_str(),
+                        &relative_path,
+                        allow_missing.unwrap_or(false),
+                        range,
+                        internal.as_deref(),
+                        budget,
+                    )
+                })
+                .await;
+                send(
+                    &tx,
+                    match read {
+                        Ok(Ok(file)) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                workspace_file: Some(file),
+                                ..Default::default()
+                            },
+                        ),
+                        Ok(Err(failure)) => {
+                            HostFrame::command_err(req_id, failure.to_command_error())
+                        }
+                        Err(_) => HostFrame::command_err(
+                            req_id,
+                            command_error(Reason::Internal, "the file read did not finish"),
+                        ),
+                    },
+                );
+            });
+            None
+        }
+        // The host asset service lands with the viewer slice; until then this read is refused here,
+        // before any cache could keep it.
+        ClientFrame::WorkspaceAssetUrl { req_id, .. } => {
+            let (tx, host) = (tx.clone(), host.clone());
+            tokio::spawn(async move {
+                if let Some((key, args)) = reservation
+                    && let Err(e) = host.reserve_read(&key, args).await
+                {
+                    send(&tx, HostFrame::command_err(req_id, e));
+                    return;
+                }
+                send(
+                    &tx,
+                    HostFrame::command_err(
+                        req_id,
+                        command_error(
+                            Reason::NotAvailable,
+                            "workspace asset URLs are not available yet",
+                        ),
+                    ),
                 );
             });
             None

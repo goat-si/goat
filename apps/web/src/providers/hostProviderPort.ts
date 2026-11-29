@@ -22,7 +22,9 @@ export function toCommand(method: ProviderPortMethod, payload: unknown): Provide
   const instanceId = str(p, "instanceId") ?? "";
   switch (method) {
     case "server.refreshProviders":
-      return { type: "refresh_providers", ...(str(p, "instanceId") ? { instanceId } : {}), ...(p.refreshModels === true || p.modelCatalogOnly === true ? { refreshModels: true } : {}) };
+      // modelCatalogOnly (the model picker) is a plain refresh: in v1 it never reaches a driver's refreshModels
+      // (apps/server/src/ws.ts:2164-2170 at 916b5ccc1b2); only Settings' explicit refreshModels reloads catalogs.
+      return { type: "refresh_providers", ...(str(p, "instanceId") ? { instanceId } : {}), ...(p.refreshModels === true ? { refreshModels: true } : {}) };
     case "server.searchAcpRegistry":
       return { type: "search_acp_registry", query: str(p, "query") ?? "", ...(typeof p.limit === "number" ? { limit: p.limit } : {}) };
     case "server.prepareAcpRegistryAgent":

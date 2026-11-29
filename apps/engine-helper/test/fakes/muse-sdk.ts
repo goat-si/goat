@@ -3,7 +3,13 @@ export const calls: Array<{ method: string; params: any; options?: any }> = [];
 export const launches: any[] = [];
 export let closes = 0;
 export let sendNotification: (method: string, params: any) => void = () => {};
-export function reset() { calls.length = 0; launches.length = 0; closes = 0; }
+export let decideFails = false;
+/** approval/decide then resolves the approval and throws (Muse settled it but the reply failed). */
+export function failDecide(value: boolean) { decideFails = value; }
+/** Replaces approval/decide: may emit notifications, resolve later, or throw. */
+export let decideHook: ((params: any, emit: (method: string, params: any) => void) => Promise<void>) | undefined;
+export function onDecide(hook: typeof decideHook) { decideHook = hook; }
+export function reset() { calls.length = 0; launches.length = 0; closes = 0; decideFails = false; decideHook = undefined; }
 export function spawnMspConnection(options: any) {
   launches.push(options);
   calls.push(options);
@@ -55,19 +61,28 @@ export function spawnMspConnection(options: any) {
         if (params.displayText === "hold") return { turnId };
         if (params.displayText === "approval") setImmediate(() => emit("approval/requested", { sessionId: params.sessionId, turnId, approvalId: "a1", currentRequirementId: { approvalId: "a1", sourceIndex: 0 }, subject: { kind: "shell", command: "list files" }, availableChoices: [{ choiceId: "yes", label: "Allow", decision: "approved", scope: "once" }, { choiceId: "no", label: "Deny", decision: "denied", scope: "once" }] }));
         else if (params.displayText === "question") setImmediate(() => emit("userInput/requested", { sessionId: params.sessionId, turnId, userInputId: "q1", questions: [{ id: "q", header: "Choice", question: "Choose", options: [{ label: "blue" }], selection: { mode: "single" } }] }));
+        else if (params.displayText === "child-update") setImmediate(() => {
+          const child = (method: string, sourceIndex: number, command: string) => emit(method, { sessionId: params.sessionId, turnId: "child", subagentOrigin: { subagentId: "child" }, approvalId: "c-up", currentRequirementId: { approvalId: "c-up", sourceIndex }, subject: { kind: "shell", command }, availableChoices: [{ choiceId: "yes", decision: "approved", scope: "once" }, { choiceId: "no", decision: "denied", scope: "once" }] });
+          child("approval/requested", 0, "ls");
+          child("approval/updated", 1, "rm -rf build");
+        });
         else if (params.displayText === "turn-fail") setImmediate(() => emit("turn/completed", { sessionId: params.sessionId, turnId, terminal: "failed", error: { message: "auth required" } }));
+        else if (String(params.displayText).startsWith("turn-fail:")) setImmediate(() => emit("turn/completed", { sessionId: params.sessionId, turnId, terminal: "failed", error: { message: String(params.displayText).slice("turn-fail:".length) } }));
         else {
           complete(); // deliberately before the command response
           if (params.displayText === "background") setImmediate(() => setImmediate(() => {
             emit("approval/requested", { sessionId: params.sessionId, turnId: "child", subagentOrigin: { subagentId: "child" }, approvalId: "background-approval", subject: { kind: "shell", command: "ls" }, availableChoices: [{ choiceId: "yes", decision: "approved", scope: "once" }] });
             emit("turn/started", { sessionId: params.sessionId, turnId: "background-wake" });
+            emit("item/completed", { sessionId: params.sessionId, turnId: "background-wake", item: { itemId: "wake-message", turnId: "background-wake", kind: "agentMessage", revision: 1, status: "completed", text: "wake reply" } });
+            emit("turn/completed", { sessionId: params.sessionId, turnId: "background-wake", terminal: "completed" });
           }));
         }
         return { turnId };
       }
       if (method === "turn/steer") return { turnId: params.expectedTurnId };
       if (method === "turn/interrupt") { emit("turn/completed", { sessionId: params.sessionId, turnId: params.turnId, terminal: "cancelled" }); active = undefined; return {}; }
-      if (method === "approval/decide") { emit("approval/resolved", { sessionId: params.sessionId, turnId: active?.turnId, approvalId: params.approvalId }); setImmediate(complete); return {}; }
+      if (method === "approval/decide" && decideHook) { await decideHook(params, emit); return {}; }
+      if (method === "approval/decide") { emit("approval/resolved", { sessionId: params.sessionId, turnId: active?.turnId, approvalId: params.approvalId }); if (decideFails) throw new Error("decide reply lost"); setImmediate(complete); return {}; }
       if (method === "userInput/answer") { emit("userInput/settled", { sessionId: params.sessionId, turnId: active?.turnId, userInputId: params.userInputId }); setImmediate(complete); return {}; }
       throw new Error("unexpected command");
     },
@@ -76,6 +91,7 @@ export function spawnMspConnection(options: any) {
     async initialize(params: any) {
       calls.push(params);
       if (process.env.GOAT2_MUSE_FAKE_FAIL === "1") throw new Error("fixture failure");
+      if (process.env.GOAT2_MUSE_FAKE_FAIL === "auth") throw new Error("auth required: token sk-SECRET123 expired");
       return { initializeResult: { schema: { version: 1 }, grantedCapabilities: ["sessionMcp"] }, connection, exited };
     },
     async close() { closes++; resolveClosed(); },

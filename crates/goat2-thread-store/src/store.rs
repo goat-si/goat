@@ -402,6 +402,9 @@ impl Drop for StoreLock {
     }
 }
 
+const REPLACED_OUTSIDE: &str =
+    "goat.jsonl is shorter than the store wrote: replaced or truncated outside the store";
+
 /// A read of the hot file that runs past its end: the store wrote more than the file now holds,
 /// so goat.jsonl was replaced or truncated outside the store (its append handle still points at
 /// the old file). Reported as CorruptLog, not a bare I/O error that looks retryable.
@@ -410,11 +413,27 @@ fn replaced_outside(id: &ThreadId, e: StoreError) -> StoreError {
         StoreError::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
             StoreError::CorruptLog {
                 thread: id.to_string(),
-                detail: "goat.jsonl is shorter than the store wrote: replaced or truncated outside the store".into(),
+                detail: REPLACED_OUTSIDE.into(),
             }
         }
         other => other,
     }
+}
+
+/// After a read found the log replaced outside the store, stop appending to the thread: its
+/// append handle points at the removed file, so anything written there would be lost at the next
+/// start. The thread stays corrupt until the store is reopened and checks the file as it is.
+fn quarantine(slot: &mut Slot, e: StoreError) -> StoreError {
+    if let StoreError::CorruptLog { detail, .. } = &e
+        && detail == REPLACED_OUTSIDE
+        && matches!(slot.health, Health::Ready | Health::Unsupported { .. })
+    {
+        slot.health = Health::Corrupt(REPLACED_OUTSIDE.into());
+        slot.writer = None;
+        // Live readers disconnect; a resubscribe gets the CorruptLog.
+        slot.subs.clear();
+    }
+    e
 }
 
 fn ms(since: Instant) -> f64 {
@@ -2484,7 +2503,7 @@ impl Store {
         }
         self.ensure_ready(&mut slot)?;
         self.read_locked(&mut slot, after)
-            .map_err(|e| replaced_outside(id, e))
+            .map_err(|e| quarantine(&mut slot, replaced_outside(id, e)))
     }
 
     /// `read` plus a live channel registered under the thread lock, so no line falls between the
@@ -2502,7 +2521,7 @@ impl Store {
         self.ensure_ready(&mut slot)?;
         let read = self
             .read_locked(&mut slot, after)
-            .map_err(|e| replaced_outside(id, e))?;
+            .map_err(|e| quarantine(&mut slot, replaced_outside(id, e)))?;
         let (tx, rx) = sync_channel(SUB_CAPACITY);
         slot.subs.push(tx);
         Ok((read, rx))
@@ -2661,18 +2680,19 @@ impl Store {
 
     /// Up to `limit` lines with seq < `before`, oldest first.
     pub fn read_page(&self, id: &ThreadId, before: u64, limit: u32) -> Result<Page> {
-        self.read_page_inner(id, before, limit)
-            .map_err(|e| replaced_outside(id, e))
-    }
-
-    fn read_page_inner(&self, id: &ThreadId, before: u64, limit: u32) -> Result<Page> {
         if limit == 0 || limit > PAGE_MAX {
             return Err(StoreError::InvalidLimit(limit));
         }
         let slot = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let mut slot = lock(&slot);
+        // Quarantine the slot this read used, never a thread recreated under the same id since.
+        self.read_page_inner(&slot, before, limit)
+            .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
+    }
+
+    fn read_page_inner(&self, slot: &Arc<Mutex<Slot>>, before: u64, limit: u32) -> Result<Page> {
+        let mut slot = lock(slot);
         self.ensure_ready(&mut slot)?;
         let head = slot.card.applied_seq;
         if before > head + 1 {
@@ -2821,18 +2841,24 @@ impl Store {
     /// Raw JSON lines with seq > `after`, up to `limit`, oldest first. Works for threads this build
     /// cannot fold.
     pub fn read_raw(&self, id: &ThreadId, after: u64, limit: u32) -> Result<Vec<String>> {
-        self.read_raw_inner(id, after, limit)
-            .map_err(|e| replaced_outside(id, e))
-    }
-
-    fn read_raw_inner(&self, id: &ThreadId, after: u64, limit: u32) -> Result<Vec<String>> {
         if limit == 0 || limit > PAGE_MAX {
             return Err(StoreError::InvalidLimit(limit));
         }
         let slot = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let slot = lock(&slot);
+        self.read_raw_inner(id, &slot, after, limit)
+            .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
+    }
+
+    fn read_raw_inner(
+        &self,
+        id: &ThreadId,
+        slot: &Arc<Mutex<Slot>>,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        let slot = lock(slot);
         if slot.is_deleted() {
             return Err(StoreError::ThreadMissing(id.to_string()));
         }
@@ -2848,7 +2874,11 @@ impl Store {
         let len = file.metadata()?.len();
         // A verified thread knows how much it wrote; a shorter file was replaced or truncated
         // outside the store, and reading it would quietly drop lines.
-        if matches!(slot.health, Health::Ready) && len < slot.len {
+        let replaced =
+            matches!(&slot.health, Health::Corrupt(detail) if detail.as_str() == REPLACED_OUTSIDE);
+        if replaced
+            || (matches!(slot.health, Health::Ready | Health::Unsupported { .. }) && len < slot.len)
+        {
             return Err(StoreError::Io(std::io::ErrorKind::UnexpectedEof.into()));
         }
         let (_, header_end) = log::read_header(&file, len).map_err(|e| StoreError::CorruptLog {

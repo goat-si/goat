@@ -127,6 +127,13 @@ export class FakeHost implements Transport {
     this.world = world;
     this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
     if (this.opts.connect === "open") setTimeout(() => this.setState("open"), 0);
+    if (typeof window !== "undefined") (window as unknown as { __goat2FakeHost?: FakeHost }).__goat2FakeHost = this; // e2e reaches the demo host
+  }
+
+  /** Turn the fleet feed off as goat2-host does when this machine's device id becomes unusable (e2e/fleet.spec.ts). */
+  refuseFleet(reason: string) {
+    for (const subId of this.fleetSubs) this.emit({ type: "error", subId, code: "not_available", message: reason });
+    this.fleetSubs.clear();
   }
 
   // ------------------------------------------------------------ Transport
@@ -219,8 +226,14 @@ export class FakeHost implements Transport {
       }
       case "subscribe_fleet": {
         this.fleetSubs.add(frame.subId);
+        // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
+        const since = this.opts.now();
         this.emit({ type: "fleet", subId: frame.subId, snapshot: { machines: [
-          { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" } },
+          { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online", version: "0.0.0+demo" },
+            sample: { cpuPercent: 23, memoryUsedBytes: 9 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, loadPerCore: 0.31,
+              disk: { level: "ok", since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
+              pressure: { level: "ok", since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
+              admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } },
         ] } });
         return;
       }
@@ -295,6 +308,12 @@ export class FakeHost implements Transport {
         ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
         reqId: frame.reqId,
       } as CommandResult);
+      return;
+    }
+    // File reads and saves (P3-F slice 3): the demo host has no file contents yet; refused before
+    // the dedupe cache so it never keeps a path or a file's contents.
+    if (frame.type === "workspace_read_file" || frame.type === "workspace_write_file" || frame.type === "workspace_asset_url") {
+      this.emit({ ...this.fail("not_available", "Files cannot be opened in the demo host yet."), reqId: frame.reqId });
       return;
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
@@ -397,7 +416,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
       case "open_machine":

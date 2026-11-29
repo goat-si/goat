@@ -95,6 +95,19 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
+- **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
+  1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
+     (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
+     for a broken script only, and then you squash by hand (`git merge --squash`).
+  2. **Gate = affected scope.** The script now tests only the crates your squash touches plus every workspace
+     crate that depends on them (`cargo clippy/test -p ...`); root `Cargo.toml`/`Cargo.lock`/toolchain changes
+     run the whole workspace; TS-only changes skip cargo and run `pnpm -r typecheck`; docs-only runs nothing but the
+     marker check. The full workspace still runs in lane G's Dev build gate after merges, so a miss shows within the
+     hour; `GOAT2_MERGE_FULL=1` forces the full gate.
+  3. **Small slices, merge often.** One reviewable change per slice (aim: under ~400 changed lines); merge it the
+     moment its review passes instead of stacking slices on one branch.
+  4. **At most two full review rounds per slice.** After round 2, P2/P3 findings are fixed forward in the next slice;
+     only a P0/P1 blocks, and then you split off and merge the part that passed.
 - **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
   worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
   `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
@@ -161,6 +174,24 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   tests on a Mac too (`ssh mac-studio`, scratch worktree of its branch under GOAT's managed worktrees), and a lane on a
   Mac that touches OS-facing code (file watching, sockets, processes, paths) runs them on lidge. P3-F's file watcher
   passed on Linux and turned goat2 red on every Mac (FSEvents), blocking all Mac gates and the Dev build.
+- **Token-free lane machines (owner 2026-11-30):** `pen-linux` (32 cores, Linux), `pen-cc-01`..`05` (4 cores each,
+  Linux), `macmini` and `macbookair` have no GitHub token. Their `~/Developer/goat2` and `~/Developer/goat2-design`
+  `origin` is the git relay on lidge (`goat2-relay:goat2-relay/goat.git`, reached through Pen); the relay's
+  pre-receive hook pushes every update to GitHub first and accepts it only if GitHub did (goat2 plain, other refs
+  with a lease), so fetch, push and `lane-merge.sh` work unchanged. Only `goat2*` branches and the merge lock go
+  through it. v1 is a blobless clone at `~/Developer/goat`; `~/Developer/codex` is not there (ask the owner).
+  `macbookair` cannot link Rust (Command Line Tools older than its SDK): TS-only lanes there. These machines reach
+  `juns-macbook-pro-origin`, `mac-studio`, `macbookpro2` and `lidge` by those ssh names (Pen).
+- **Model mix (owner 2026-11-30):** lanes on the token-free machines run on Kimi K3.1 Pro at effort `max`
+  (`kimi/k3.1-pro`) and send implementation, research and review subagents to `gpt-6.1-terra`.
+- **Stacked start (owner 2026-11-30):** a lane whose gate lane has not merged may start from the gate's branch
+  head (worktree baseRef = the gate branch). Build on it; when `squash of <gate branch>` lands on origin/goat2,
+  rebase onto origin/goat2 (dropping the gate's commits) and continue. Never merge before the gate merges; if the
+  gate branch moves, rebase onto its new head. Lanes on token-free machines: keep planning, integration, review
+  decisions and merges on the lead model, send implementation/research/tests/reviews to `gpt-6.1-terra` subagents
+  with disjoint file sets; talk to other lanes with goat `thread.send` (hosts `juns-macbook-pro-origin`,
+  `mac-studio`, `macbookpro2`, `lidge`); owner questions and structure/ rows go to lane G (host
+  `juns-macbook-pro-origin`, `mcp:c355676a-7fca-48ea-80ed-c6263699fd34`) to relay.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
   `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own

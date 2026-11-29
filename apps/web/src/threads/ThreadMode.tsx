@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { NewThreadHero, ProjectAvatar, reviewComments as lineComments, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
+import { reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, ProjectAvatar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -21,7 +21,7 @@ import { needsYouCount } from "../requests/needsYouCount.ts";
 import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { followUpModeOf } from "../host/followUpMode.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -147,7 +147,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       if (key === null) return;
       const chats = sideChatsRef.current;
       if (key === "focus-main") {
-        // ChatGPT's "Focus main chat": from anywhere in a side chat tab back to the main composer.
+        // PRD part3/side-chat.md section 6 (shift+Esc): from anywhere in a side chat tab back to the main composer.
         const at = document.activeElement;
         const main = document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]');
         if (!(at instanceof Element) || !at.closest("[data-side-chat-surface]") || !main) return;
@@ -235,7 +235,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
             <V1SideChatSurface key={id} parent={selected} threadId={id} cards={snap.cards}
               renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} onStarted={open} sideChatOf={selected} empty={empty} />} />
           ) : null}
-          onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open} />
+          onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
+          onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
+          newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParentTitle={selected?.title ?? null} />
         <V1SideChatCloseConfirm />
       </V1Boundary>}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
@@ -250,6 +252,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       })}
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
+      threadPanel={selected === null && !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
       main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
@@ -258,7 +261,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "#8F8F8F", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
-          : <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open}
+          : selected === null
+          ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} /></NewThreadCanvas>
+          : <ThreadColumn key={selected.id} card={selected} onStarted={open}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -306,6 +311,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   card: ThreadCard | null; onStarted: (id: string) => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
 }) {
+  const providerEntries = useProviderEntries();
   const client = useClient();
   const { now } = useHostContext();
   const thread = useThread(card?.id ?? null);
@@ -424,8 +430,10 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
       }
       return;
     }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}) });
+    // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
+    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: selectionToSend(newSelection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // The person may have opened another thread while this one was being created.
+    if (r.ok && r.value?.threadId) resetNewThreadWorkspace();
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
   const queued = card ? thread.queued : [];
@@ -570,6 +578,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} /></>}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
+          {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />
         {!card && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}
       </>

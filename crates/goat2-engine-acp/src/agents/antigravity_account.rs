@@ -30,7 +30,9 @@ use crate::probe::models::{acp_provider_option_descriptors, flatten_select_choic
 use crate::probe::support::{create_model_capabilities, empty_capabilities};
 use crate::wire::{ModelState, SessionSetup};
 
-/// Profiles kept at most (one per Antigravity instance; the bound only guards memory).
+/// Profiles kept at most (one per Antigravity instance; the bound only guards memory). A new
+/// profile past it evicts one whose check is not running; with every check running it is not
+/// kept (its claims refuse, its observations are dropped).
 const MAX_PROFILES: usize = 64;
 /// A failed model catalog check is tried again on a probe this long after it ended (v1 retries
 /// on the next provider refresh; GOAT 2's first probe runs it unasked, so it is spaced out).
@@ -56,6 +58,12 @@ pub enum CatalogCheck {
     Done,
 }
 
+/// Who holds a profile's running catalog check: [AntigravityAccounts::end_catalog] acts only for
+/// the current holder, so a check whose claim was taken over (by a sign-in) ends without effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "only the claim's holder can end the check"]
+pub struct CatalogClaim(u64);
+
 #[derive(Debug, Default)]
 struct Profile {
     account: Option<ObservedAccount>,
@@ -63,6 +71,10 @@ struct Profile {
     default_model: Option<String>,
     thinking: ThinkingLevels,
     catalog: CatalogCheck,
+    /// The holder of a running check (meaningless otherwise).
+    owner: u64,
+    /// A refresh asked for a new catalog check while one ran: one more runs when it ends.
+    rerun: bool,
 }
 
 /// Called with the instance id whose row changed outside a probe (a catalog check ended).
@@ -77,6 +89,9 @@ pub struct AntigravityAccounts {
     sign_ins: Arc<crate::sign_in::SignInFlows>,
     /// Woken whenever a session of any profile asks for sign-in (a catalog check ends then).
     signed_out: Arc<tokio::sync::Notify>,
+    /// Hands out [CatalogClaim]s, unique across profiles for the factory's life (an evicted and
+    /// recreated profile never reissues an old claim).
+    claims: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for AntigravityAccounts {
@@ -96,12 +111,28 @@ impl AntigravityAccounts {
         Arc::clone(&self.signed_out)
     }
 
-    fn with<T>(&self, profile: &Path, f: impl FnOnce(&mut Profile) -> T) -> T {
+    /// `f` on the profile, or None when it is new and every kept profile runs a check.
+    fn with<T>(&self, profile: &Path, f: impl FnOnce(&mut Profile) -> T) -> Option<T> {
         let mut profiles = self.profiles.lock().expect("antigravity accounts");
         if !profiles.contains_key(profile) && profiles.len() >= MAX_PROFILES {
-            profiles.clear();
+            let idle = profiles
+                .iter()
+                .find(|(_, p)| p.catalog != CatalogCheck::Running)
+                .map(|(path, _)| path.clone())?;
+            profiles.remove(&idle);
         }
-        f(profiles.entry(profile.to_path_buf()).or_default())
+        Some(f(profiles.entry(profile.to_path_buf()).or_default()))
+    }
+
+    /// Mark the profile's check running, held by a new claim.
+    fn claim(&self, p: &mut Profile) -> CatalogClaim {
+        let claim = self
+            .claims
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        p.catalog = CatalogCheck::Running;
+        p.owner = claim;
+        CatalogClaim(claim)
     }
 
     /// Who hears that a row changed outside a probe (the host refreshes that instance).
@@ -116,9 +147,9 @@ impl AntigravityAccounts {
         }
     }
 
-    /// Claim the profile's catalog check: true when it never ran, or failed at least
+    /// Claim the profile's catalog check: Some when it never ran, or failed at least
     /// [CATALOG_RETRY] ago and nothing is known about the account; it is then running.
-    pub fn begin_catalog(&self, profile: &Path) -> bool {
+    pub fn begin_catalog(&self, profile: &Path) -> Option<CatalogClaim> {
         self.with(profile, |p| {
             let due = match &p.catalog {
                 CatalogCheck::Idle => true,
@@ -127,15 +158,46 @@ impl AntigravityAccounts {
                 }
                 CatalogCheck::Running | CatalogCheck::Done => false,
             };
-            if due {
-                p.catalog = CatalogCheck::Running;
-            }
-            due
+            due.then(|| self.claim(p))
         })
+        .flatten()
     }
 
-    pub fn end_catalog(&self, profile: &Path, outcome: Result<(), String>) {
+    /// A refresh's claim (v1 `refreshModels` on each `refresh_providers {refreshModels: true}`,
+    /// ws.ts:2191-2216): Some when the check starts now, whatever an earlier one found and
+    /// without the [CATALOG_RETRY] wait; a "Sign in" an earlier session showed is forgotten so
+    /// the new check asks the runtime again. None when a check is running: exactly one more is
+    /// queued to start when it ends ([Self::end_catalog]), and further refreshes add nothing.
+    pub fn request_catalog(&self, profile: &Path) -> Option<CatalogClaim> {
         self.with(profile, |p| {
+            if p.catalog == CatalogCheck::Running {
+                p.rerun = true;
+                return None;
+            }
+            forget_signed_out(p);
+            Some(self.claim(p))
+        })
+        .flatten()
+    }
+
+    /// Record how the check `claim` holds ended. True: a refresh queued another run while it
+    /// ran; the check stays running, still held by `claim`, and the caller starts that run.
+    /// A claim no longer held (a sign-in took the check over) changes nothing and returns false.
+    #[must_use = "a queued refresh runs only if the caller starts it"]
+    pub fn end_catalog(
+        &self,
+        profile: &Path,
+        claim: CatalogClaim,
+        outcome: Result<(), String>,
+    ) -> bool {
+        self.with(profile, |p| {
+            if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
+                return false;
+            }
+            if std::mem::take(&mut p.rerun) {
+                forget_signed_out(p);
+                return true;
+            }
             p.catalog = match outcome {
                 Ok(()) => CatalogCheck::Done,
                 Err(message) => CatalogCheck::Failed {
@@ -143,19 +205,25 @@ impl AntigravityAccounts {
                     at: std::time::Instant::now(),
                 },
             };
-        });
+            false
+        })
+        .unwrap_or(false)
     }
 
     /// Forget the profile's account (a sign-in changed it) and claim its catalog check for the
     /// caller, who runs it and ends it with [Self::end_catalog]: a probe in between shows
-    /// "Checking" and starts no second session on the profile.
-    pub fn recheck(&self, profile: &Path) {
+    /// "Checking" and starts no second session on the profile. A check already running loses
+    /// its claim (its end changes nothing); a refresh queued behind it stays queued and runs
+    /// when the caller's check ends. None: the profile could not be kept ([MAX_PROFILES]).
+    pub fn recheck(&self, profile: &Path) -> Option<CatalogClaim> {
         self.with(profile, |p| {
+            let rerun = p.rerun;
             *p = Profile {
-                catalog: CatalogCheck::Running,
+                rerun,
                 ..Profile::default()
             };
-        });
+            self.claim(p)
+        })
     }
 
     pub fn catalog(&self, profile: &Path) -> CatalogCheck {
@@ -228,6 +296,8 @@ impl AntigravityAccounts {
             *p = Profile {
                 account: Some(ObservedAccount::SignedOut),
                 catalog: std::mem::take(&mut p.catalog),
+                owner: p.owner,
+                rerun: p.rerun,
                 ..Profile::default()
             };
         });
@@ -241,6 +311,14 @@ impl AntigravityAccounts {
             .expect("antigravity accounts")
             .get(profile)
             .and_then(|p| p.account.clone())
+    }
+}
+
+/// A signed-out observation ends a catalog check as soon as it starts (the check treats it as
+/// the session's sign-in request), so a refresh drops it first.
+fn forget_signed_out(p: &mut Profile) {
+    if p.account == Some(ObservedAccount::SignedOut) {
+        p.account = None;
     }
 }
 
@@ -514,14 +592,15 @@ mod tests {
         let accounts = AntigravityAccounts::default();
         let profile = Path::new("/p");
         accounts.sign_in_required(profile);
-        accounts.end_catalog(profile, Ok(()));
-        accounts.recheck(profile);
+        let first = accounts.begin_catalog(profile).expect("idle check is due");
+        assert!(!accounts.end_catalog(profile, first, Ok(())));
+        let claim = accounts.recheck(profile).expect("kept");
         assert_eq!(accounts.observed(profile), None);
         assert_eq!(accounts.catalog(profile), CatalogCheck::Running);
-        assert!(!accounts.begin_catalog(profile));
-        accounts.end_catalog(profile, Ok(()));
+        assert_eq!(accounts.begin_catalog(profile), None);
+        assert!(!accounts.end_catalog(profile, claim, Ok(())));
         assert_eq!(accounts.catalog(profile), CatalogCheck::Done);
-        assert!(!accounts.begin_catalog(profile));
+        assert_eq!(accounts.begin_catalog(profile), None);
     }
 
     /// A sign-in request wakes whoever waits for one (the catalog check).
@@ -534,5 +613,58 @@ mod tests {
         woken.as_mut().enable();
         accounts.sign_in_required(Path::new("/p"));
         woken.await;
+    }
+
+    /// Review of b4bc3af362 (LOW 2): a sign-in's check takes over the running claim; the older
+    /// check's end neither marks it done nor takes the refresh queued meanwhile.
+    #[test]
+    fn a_stale_check_end_leaves_the_sign_in_check_alone() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let sign_in = accounts.recheck(p).expect("kept"); // the sign-in's check takes over
+        assert!(!accounts.end_catalog(p, background, Ok(()))); // stale: no effect
+        assert_eq!(accounts.catalog(p), CatalogCheck::Running);
+        assert!(accounts.end_catalog(p, sign_in, Ok(()))); // the sign-in's end runs the queued refresh
+        assert!(!accounts.end_catalog(p, background, Ok(()))); // still stale for the rerun
+        assert_eq!(accounts.catalog(p), CatalogCheck::Running);
+        assert!(!accounts.end_catalog(p, sign_in, Ok(())));
+        assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// Review of b4bc3af362 (LOW 3): a new profile past the bound evicts an idle profile, never a
+    /// running check.
+    #[test]
+    fn the_profile_bound_keeps_running_checks() {
+        let accounts = AntigravityAccounts::default();
+        let running: Vec<PathBuf> = (0..MAX_PROFILES - 1)
+            .map(|i| PathBuf::from(format!("/r{i}")))
+            .collect();
+        for p in &running {
+            assert!(accounts.request_catalog(p).is_some());
+        }
+        accounts.sign_in_required(Path::new("/idle"));
+        accounts.sign_in_required(Path::new("/new"));
+        for p in &running {
+            assert_eq!(
+                accounts.catalog(p),
+                CatalogCheck::Running,
+                "{}",
+                p.display()
+            );
+        }
+        assert_eq!(accounts.observed(Path::new("/idle")), None);
+        assert_eq!(
+            accounts.observed(Path::new("/new")),
+            Some(ObservedAccount::SignedOut)
+        );
+        assert_eq!(accounts.profiles.lock().unwrap().len(), MAX_PROFILES);
+        // Every kept profile now runs a check: a further new profile is refused, not kept.
+        assert!(accounts.request_catalog(Path::new("/new")).is_some());
+        assert_eq!(accounts.request_catalog(Path::new("/more")), None);
+        assert_eq!(accounts.recheck(Path::new("/more")), None);
+        assert_eq!(accounts.profiles.lock().unwrap().len(), MAX_PROFILES);
+        assert_eq!(accounts.catalog(Path::new("/r0")), CatalogCheck::Running);
     }
 }

@@ -364,6 +364,9 @@ pnpm --filter @goat2/web build
 echo "==> apps/desktop (tsc)"
 rm -rf apps/desktop/dist
 pnpm --filter @goat2/desktop build
+# Lane P3-B slice 2a: dist carries @goat2/secret-redaction compiled from packages/secret-redaction; the shipped
+# rules.json must equal the package's and dist code must resolve that copy.
+(cd apps/desktop && node --test src/preview/secretRedactionDist.test.ts)
 # Lane P2-S: the SDK engine helper (Cursor, OpenCode, Muse) ships as package.json + dist/ +
 # production node_modules with the SDKs unbundled (the Cursor SDK loads Webpack chunks and native
 # modules from disk). pnpm deploy --prod gives that tree without the workspace dev dependencies.

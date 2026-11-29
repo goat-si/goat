@@ -49,7 +49,7 @@ export default defineConfig({
         plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
         test: {
           name: "browser",
-          include: [`${ghostty}/*.browser.test.ts`, "src/v1/seam/**/*.browser.test.tsx"],
+          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx"],
           browser: { enabled: true, headless: true, provider: playwright(), instances: [{ browser: "chromium" }] },
         },
       },

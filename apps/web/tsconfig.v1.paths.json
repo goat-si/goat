@@ -47,6 +47,9 @@
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
       ],
+      "@goat/client-runtime/device/stream": [
+        "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
+      ],
       "@goat/client-runtime/diff-file-order": [
         "./src/v1/packages/client-runtime/src/diffFileOrder.ts"
       ],
@@ -65,8 +68,14 @@
       "@goat/client-runtime/handoff": [
         "./src/v1/packages/client-runtime/src/handoff.ts"
       ],
+      "@goat/client-runtime/hub-devices": [
+        "./src/v1/packages/client-runtime/src/hubDevices.ts"
+      ],
       "@goat/client-runtime/markdown-images": [
         "./src/v1/packages/client-runtime/src/markdownImages.ts"
+      ],
+      "@goat/client-runtime/media-actions": [
+        "./src/v1/packages/client-runtime/src/mediaActions.ts"
       ],
       "@goat/client-runtime/media-source": [
         "./src/v1/packages/client-runtime/src/mediaSource.ts"
@@ -85,6 +94,9 @@
       ],
       "@goat/client-runtime/providerUpdateRequiredModels": [
         "./src/v1/packages/client-runtime/src/providerUpdateRequiredModels.ts"
+      ],
+      "@goat/client-runtime/pull-request-link-input": [
+        "./src/v1/packages/client-runtime/src/pullRequestLinkInput.ts"
       ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"
@@ -106,6 +118,27 @@
       ],
       "@goat/client-runtime/state/environment-hue": [
         "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
+      ],
+      "@goat/client-runtime/state/fleet": [
+        "./src/v1/packages/client-runtime/src/state/fleet.ts"
+      ],
+      "@goat/client-runtime/state/fleet-connection": [
+        "./src/v1/packages/client-runtime/src/state/fleetConnection.ts"
+      ],
+      "@goat/client-runtime/state/fleet-heat": [
+        "./src/v1/packages/client-runtime/src/state/fleetHeat.ts"
+      ],
+      "@goat/client-runtime/state/fleet-host-health": [
+        "./src/v1/packages/client-runtime/src/state/fleetHostHealth.ts"
+      ],
+      "@goat/client-runtime/state/fleet-layout": [
+        "./src/v1/packages/client-runtime/src/state/fleetLayout.ts"
+      ],
+      "@goat/client-runtime/state/fleet-machine-description": [
+        "./src/v1/packages/client-runtime/src/state/fleetMachineDescription.ts"
+      ],
+      "@goat/client-runtime/state/host-metrics": [
+        "./src/v1/packages/client-runtime/src/state/host-metrics.ts"
       ],
       "@goat/client-runtime/state/launch-fold": [
         "./src/v1/packages/client-runtime/src/state/launchFold.ts"
@@ -398,6 +431,9 @@
       "@goat/shared/model": [
         "./src/v1/packages/shared/src/model.ts"
       ],
+      "@goat/shared/opencodexCompat": [
+        "./src/v1/packages/shared/src/opencodexCompat.ts"
+      ],
       "@goat/shared/orchestrationTiming": [
         "./src/v1/packages/shared/src/orchestrationTiming.ts"
       ],
@@ -436,6 +472,9 @@
       ],
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"
+      ],
+      "@goat/shared/quotaVerdict": [
+        "./src/v1/packages/shared/src/quotaVerdict.ts"
       ],
       "@goat/shared/relayAuth": [
         "./src/v1/packages/shared/src/relayAuth.ts"

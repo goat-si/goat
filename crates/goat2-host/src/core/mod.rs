@@ -90,6 +90,9 @@ pub struct HostOptions {
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
+    /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
+    /// still busy in its current message by then counts as not stopped and skips the ask.
+    pub restart_stale_deadline: Duration,
 }
 
 impl HostOptions {
@@ -125,6 +128,7 @@ impl HostOptions {
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
+            restart_stale_deadline: Duration::from_secs(5),
         }
     }
 }
@@ -775,6 +779,20 @@ impl Host {
             .lock()
             .expect("tasks")
             .push(task.abort_handle());
+    }
+
+    /// How many tasks were tracked so far (tests: mark before a step that spawns some).
+    #[cfg(test)]
+    pub(crate) fn tracked_tasks(&self) -> usize {
+        self.inner.tasks.lock().expect("tasks").len()
+    }
+
+    /// Whether every task tracked after the first `from` has finished.
+    #[cfg(test)]
+    pub(crate) fn tracked_finished_since(&self, from: usize) -> bool {
+        self.inner.tasks.lock().expect("tasks")[from..]
+            .iter()
+            .all(|task| task.is_finished())
     }
 
     /// The actor mailbox for a thread, spawning the actor if needed. `None` if the thread is
@@ -1489,6 +1507,62 @@ impl Host {
         self.inner.sched.watch()
     }
 
+    /// PRD providers P9 (`restart_provider_sessions`): stop every live engine session of
+    /// `instance_id` whose thread is idle (no run, no start in flight) and whose program changed
+    /// since it started ([crate::engine::EngineSession::program_status] Stale), under the idle
+    /// stop's conditions (no open runless request or session sign-in, no running engine
+    /// subagent, no queued engine continuation). Each thread's actor decides on its own state; a
+    /// busy thread is skipped and restarts before its next turn instead. Each actor has
+    /// [HostOptions::restart_stale_deadline] to answer, so one actor stuck in its current
+    /// message cannot hold the answer for every thread: a late answer counts as not stopped,
+    /// and an actor that reads the ask after the deadline leaves its session alone. The next
+    /// turn of a stopped thread starts a new process that resumes the engine thread. Returns how
+    /// many sessions were stopped.
+    pub async fn restart_stale_sessions(&self, instance_id: &str) -> usize {
+        let live: Vec<ThreadId> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .keys()
+            .cloned()
+            .collect();
+        // A thread's provider instance is fixed once it has an input, so the card names the
+        // instance its session runs on.
+        let threads = live.into_iter().filter(|id| {
+            self.inner
+                .store
+                .card(id)
+                .is_some_and(|c| c.engine.provider_instance_id.as_str() == instance_id)
+        });
+        let deadline = tokio::time::Instant::now() + self.inner.opts.restart_stale_deadline;
+        let mut asks = tokio::task::JoinSet::new();
+        for id in threads {
+            let (tx, rx) = oneshot::channel();
+            if self.send_if_live(&id, Msg::RestartIfStale(tx)) {
+                // At the deadline the receiver drops, which tells the actor nobody waits.
+                asks.spawn(tokio::time::timeout_at(deadline, rx));
+            }
+        }
+        let (mut stopped, mut timed_out) = (0, 0);
+        while let Some(answer) = asks.join_next().await {
+            match answer {
+                Ok(Ok(Ok(Ok(true)))) => stopped += 1,
+                Ok(Err(_elapsed)) => timed_out += 1,
+                _ => {}
+            }
+        }
+        if timed_out > 0 {
+            tracing::warn!(
+                instance = instance_id,
+                timed_out,
+                stopped,
+                "restarting stale engine sessions: some threads were busy past the deadline and were not stopped"
+            );
+        }
+        stopped
+    }
+
     /// Sample every live engine group once (idle-stopped processes have no session).
     pub fn sample_memory(&self) {
         let limit = self.inner.opts.memory_limit_bytes;
@@ -1592,5 +1666,69 @@ mod shutdown_tests {
             1,
             "an aborted task still holds the host"
         );
+    }
+
+    /// Lane C review on be147f7 (P1): a file read's key reservation and a command's admission are
+    /// one atomic step. A command holding the command lock (admitted, still running) makes the read
+    /// wait and then see its key; reads and saves racing on one key never both get in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_reservation_and_a_command_never_both_take_one_key() {
+        use crate::api::WsHost;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let read = |key: &str| serde_json::json!({"type":"workspace_read_file","clientRequestId":key,"cwd":"/w","relativePath":"a.txt"});
+        // Order 1: a command is admitted and running under the lock; the read waits for it.
+        let held = host.inner.command_lock.lock().await;
+        let waiting = {
+            let host = host.clone();
+            tokio::spawn(async move { host.reserve_read("k1", read("k1")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !waiting.is_finished(),
+            "the read waits for the running command"
+        );
+        host.inner.dedupe.lock().unwrap().insert(
+            "k1".into(),
+            commands::DedupeEntry {
+                args: Some(serde_json::json!("other")),
+                reply: Ok(Default::default()),
+                rerun: false,
+            },
+        );
+        drop(held);
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().reason,
+            "idempotency_conflict"
+        );
+        // Both orders at once: a read and a save racing on one key, many times.
+        for i in 0..50 {
+            let key = format!("race-{i}");
+            let save: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
+                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w",
+                "relativePath":"a.txt","contents":"x"}))
+            .unwrap();
+            let (h1, h2) = (host.clone(), host.clone());
+            let k = key.clone();
+            let reading = tokio::spawn(async move { h1.reserve_read(&k, read(&k)).await });
+            let saving = tokio::spawn(async move { h2.command(save).await });
+            let read_in = reading.await.unwrap().is_ok();
+            let save_conflict = saving
+                .await
+                .unwrap()
+                .is_err_and(|e| e.reason == "idempotency_conflict");
+            assert!(
+                read_in == save_conflict,
+                "{key}: exactly one of the two got the key"
+            );
+        }
+        host.shutdown().await;
     }
 }

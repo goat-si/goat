@@ -23,6 +23,7 @@ import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
+import { FleetMode } from "./fleet/FleetMode.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -182,7 +183,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         <P.RailPulls button={plannedProps("pull-requests")} />
         <P.RailMemory button={plannedProps("library-memory")} />
         <P.RailRoutines button={plannedProps("routines")} />
-        <P.RailMachines button={plannedProps("machines")} />
+        <P.RailMachines button={btn("Fleet", () => setUi({ mode: "fleet" }), { "data-active": ui.mode === "fleet", title: "Fleet", ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}) })} />
       </>}
       bottom={<><P.RailSearch button={plannedProps("search")} /><P.RailSettings button={btn("Settings", () => setUi({ mode: "settings" }), { "data-active": ui.mode === "settings", title: "Settings" })} /></>}
     />
@@ -196,6 +197,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     return (
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         <ThreadMode ui={ui} setUi={setUi} rail={rail} lights={desktop ? null : <P.ThreadTrafficLights />} stamp={stamp} toggleSidebar={toggleSidebar} />
+      </div>
+    );
+  }
+  if (ui.mode === "fleet") {
+    return (
+      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
+        <FleetMode ui={ui} setUi={setUi} rail={rail}
+          top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
       </div>
     );
   }

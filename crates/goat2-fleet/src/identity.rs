@@ -13,7 +13,8 @@ pub const DEVICE_ID_FILE: &str = "environment-id";
 fn read_persisted(path: &Path) -> std::io::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(raw) => {
-            let raw = raw.trim();
+            // JavaScript's trim, as v1 reads the file: a byte-order mark (an editor's) is whitespace too.
+            let raw = raw.trim_matches(crate::is_ecmascript_whitespace);
             Ok((!raw.is_empty()).then(|| raw.to_owned()))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -108,6 +109,13 @@ mod tests {
             device_id(dir.path(), || "mine".into()).unwrap(),
             "other-winner"
         );
+    }
+
+    #[test]
+    fn an_id_saved_with_a_byte_order_mark_reads_as_v1_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(DEVICE_ID_FILE), "\u{feff}abc-123\r\n").unwrap();
+        assert_eq!(device_id(dir.path(), || "x".into()).unwrap(), "abc-123");
     }
 
     #[test]

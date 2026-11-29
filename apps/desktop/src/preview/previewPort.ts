@@ -11,3 +11,19 @@ export interface PreviewPort {
   /** desktop.log (v1 Effect.logWarning / logDebug). */
   readonly log: (line: string) => void;
 }
+
+/**
+ * Where screenshots go and the Electron calls around them (lane P3-B plan 2a): v1 environment.browserArtifactsDir
+ * (DesktopEnvironment.ts:244, <state dir>/browser-artifacts; GOAT 2: <userData>/browser-artifacts), v1's
+ * FileSystem, SecureRandom, shell.showItemInFolder, nativeImage.createFromPath and clipboard.write.
+ */
+export interface PreviewArtifactPort {
+  readonly directory: string;
+  readonly makeDirectory: (directory: string) => Promise<void>;
+  /** flag "wx" (recordings, v1 Manager.ts:3157): never replace an existing file. */
+  readonly writeFile: (filePath: string, data: Uint8Array, options?: { readonly flag?: "wx" }) => Promise<void>;
+  readonly randomUUID: () => string;
+  readonly showItemInFolder: (filePath: string) => void;
+  readonly loadImage: (filePath: string) => { isEmpty(): boolean; toPNG(): Uint8Array };
+  readonly writeClipboardPng: (png: Uint8Array) => Promise<void>;
+}

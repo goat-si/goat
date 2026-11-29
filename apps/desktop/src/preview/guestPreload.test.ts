@@ -14,6 +14,8 @@ it("uses the GuestProtocol.ts channel names", () => {
     "HUMAN_INPUT_CHANNEL",
     "PAGE_UNHANDLED_SHORTCUT_CHANNEL",
     "POINTER_DOWN_HOST_CHANNEL",
+    "RECORDING_CURSOR_CHANNEL",
+    "RECORDING_INPUT_CHANNEL",
     "THUMB_PRESS_CHANNEL",
   ]);
   for (const [name, value] of Object.entries(inlined)) {

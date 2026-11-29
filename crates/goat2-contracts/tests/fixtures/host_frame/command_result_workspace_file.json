@@ -1,0 +1,1 @@
+{"type": "command_result", "reqId": "r", "ok": true, "value": {"workspaceFile": {"relativePath": "src/main.rs", "contents": "fn main() {}\n", "byteLength": 13, "truncated": false, "version": "v1:abc", "textFormat": {"encoding": "utf-8", "bom": false, "lineEnding": "lf"}, "exists": true}}}

@@ -2894,6 +2894,17 @@ impl EngineFactory for AcpEngineFactory {
         crate::probe::probe_instance(self, target).await
     }
 
+    /// [Self::probe_instance] with the probe's options: a refresh with
+    /// `refresh_models` makes Antigravity check its model catalog again (see
+    /// [crate::probe::probe_instance_with]).
+    async fn probe_instance_with(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        options: &goat2_engine_api::ProbeOptions,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        crate::probe::probe_instance_with(self, target, options).await
+    }
+
     /// Antigravity signs in from provider settings (v1 `makeAntigravityAuth`, see
     /// [crate::agents::antigravity_sign_in]); other flavors keep the trait's refusal.
     fn setup(&self) -> goat2_contracts::ProviderSetup {

@@ -1,5 +1,5 @@
 // P3-T: one side chat tab, adapted from v1 apps/web/src/components/sideChat/SideChatSurface.tsx @ 916b5ccc1b2 and redone
-// ChatGPT-style (PRD part3/side-chat.md sections 3, 5 and 7, goat2-design 56928eb). Kept from v1: the parent status
+// as the PRD specifies (part3/side-chat.md sections 3, 5 and 7, goat2-design 56928eb). Kept from v1: the parent status
 // (sideChat.logic.ts sideChatParentStatus, its tones). The "/side" question v1 asks from here once the side chat exists
 // (:129-149) is asked by sideChatPort.ts useSideChats instead, keyed by the side thread (v1 sideChatStore
 // pendingPrompts), since only the active tab of the shown thread is mounted. GOAT 2 differences: no header row (v1
@@ -8,8 +8,8 @@
 // v1's side-chat note and the parent's context to every side input, so v1's fork of the parent's last turn, :78-91, and
 // its inherited rows never exist); before the first message the timeline area holds one line, "Ask on the side. The
 // main thread keeps going.", and the parent status under it; the embedded thread is GOAT 2's thread column, passed in as
-// renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is ChatGPT's "Close side chat?" with
-// "Don't ask again", in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
+// renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is the PRD's (part3/side-chat.md
+// section 1: ask before closing a side chat with a conversation, with "Don't ask again"), in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -97,7 +97,7 @@ export function V1SideChatSurface({
   );
 }
 
-/** ChatGPT's close confirm for side chats with a conversation ("Close side chat?" + "Don't ask again"), in v1's dialog. */
+/** The PRD's close confirm for side chats with a conversation (part3/side-chat.md section 1, with "Don't ask again"), in v1's dialog. */
 export function V1SideChatCloseConfirm() {
   const client = useClient();
   const pending = useStore(useSideChatClose, (state) => state.confirm);

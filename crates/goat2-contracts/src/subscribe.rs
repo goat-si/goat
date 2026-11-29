@@ -535,6 +535,83 @@ pub enum ClientFrame {
         cwd: String,
         directory_path: String,
     },
+    /// Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`
+    /// project.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host
+    /// path as v1 allows for reads (only workspace-relative paths are writable); non-empty, at most
+    /// [crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative: the JSON
+    /// Schema's `maxLength` counts code points, an accepted residual). `range` (new) reads one page.
+    /// Answer: `command_result` with `workspaceFile`; a refusal's `error.reason` is a v1
+    /// `ProjectFileFailure` tag (see [CommandError]). As v1: a binary file (a NUL byte) is refused
+    /// with `binary_file`; text that is not UTF-8 is answered, decoded lossily, with
+    /// `textFormat.encoding` `unsupported`. The answer always fits one frame: the host ends
+    /// `contents` early (`truncated`, `nextOffset` = the next unread byte) rather than exceed it, and
+    /// refuses with `payload_too_large` when the request id leaves no room for any text. The
+    /// `clientRequestId` is reserved with these arguments (another command or other arguments on it
+    /// are an `idempotency_conflict`), but each identical frame reads the file afresh: never replayed.
+    #[serde(deserialize_with = "closed_workspace_read_file")]
+    #[schemars(extend("additionalProperties" = false))]
+    WorkspaceReadFile {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
+        relative_path: String,
+        /// An absent file answers `exists: false` with empty contents instead of a refusal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        allow_missing: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::workspace_files::WorkspaceFileRange")]
+        range: Option<crate::workspace_files::WorkspaceFileRange>,
+    },
+    /// Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`
+    /// project.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at
+    /// most [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`
+    /// the host saves only if the file still has that version, else refuses with
+    /// `changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and
+    /// line endings the file was read with; a `textFormat` the host cannot write back (encoding
+    /// `unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.
+    /// `expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes
+    /// (serde is authoritative; the schema counts code points). Answer: `command_result` with
+    /// `workspaceFileWritten`.
+    /// Residual, as v1 (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked,
+    /// then published by name with one rename, so a folder swapped for a link in between can move
+    /// the save elsewhere. It needs write access inside the workspace and only redirects the
+    /// person's own save; descriptor-relative writes (`openat`/`renameat`) are a follow-up.
+    #[serde(deserialize_with = "closed_workspace_write_file")]
+    #[schemars(extend("additionalProperties" = false))]
+    WorkspaceWriteFile {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
+        relative_path: String,
+        contents: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 128))]
+        expected_version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
+        text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
+    },
+    /// Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one
+    /// with `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`
+    /// with `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,
+    /// never replayed. The host refuses it with `not_available` until its asset service lands
+    /// (lane P3-F, shared with P3-R's `create_asset_url`).
+    #[serde(deserialize_with = "closed_workspace_asset_url")]
+    #[schemars(extend("additionalProperties" = false))]
+    WorkspaceAssetUrl {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
+        relative_path: String,
+    },
     /// Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same
     /// `subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most
     /// [crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once
@@ -1057,6 +1134,15 @@ impl ClientFrame {
             | Self::WorkspaceListEntries {
                 client_request_id, ..
             }
+            | Self::WorkspaceReadFile {
+                client_request_id, ..
+            }
+            | Self::WorkspaceWriteFile {
+                client_request_id, ..
+            }
+            | Self::WorkspaceAssetUrl {
+                client_request_id, ..
+            }
             | Self::RefreshProviders {
                 client_request_id, ..
             }
@@ -1187,6 +1273,24 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace_listing: Option<crate::workspace_files::WorkspaceListing>,
+    /// `workspace_read_file`: the file's text (or one page of it).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::workspace_files::WorkspaceFile")]
+    pub workspace_file: Option<crate::workspace_files::WorkspaceFile>,
+    /// `workspace_write_file`: the file was saved.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
+    pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -1219,6 +1323,12 @@ pub enum AgentSurfaceErrorCode {
 /// `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
 /// settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
 /// landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+///
+/// `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
+/// `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
+/// newer host may add tags): `workspace_path_outside_root`, `resolved_path_outside_root`,
+/// `path_not_file`, `binary_file`, `changed_on_disk`, `deleted_on_disk`,
+/// `unsupported_text_format`, `operation_failed`. Messages never include the path or contents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -1693,6 +1803,125 @@ fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFi
         r.refresh,
         r.limit,
     ))
+}
+
+/// A workspace file path as v1 checks it: non-empty and at most
+/// [crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16] UTF-16 units (no NUL, which no host path holds).
+fn valid_workspace_file_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\0')
+        && path.encode_utf16().count() <= crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16
+}
+
+type WorkspaceReadFileFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    Option<bool>,
+    Option<crate::workspace_files::WorkspaceFileRange>,
+);
+/// `workspace_read_file` is closed; the path and range are bounded (no value is echoed on refusal).
+fn closed_workspace_read_file<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<WorkspaceReadFileFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        relative_path: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        allow_missing: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        range: Option<crate::workspace_files::WorkspaceFileRange>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let range_ok = r.range.is_none_or(|range| {
+        range.length >= 1
+            && range.length as usize <= crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES
+    });
+    if !valid_workspace_file_path(&r.relative_path) || !range_ok {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.relative_path,
+        r.allow_missing,
+        r.range,
+    ))
+}
+
+type WorkspaceWriteFileFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    String,
+    Option<String>,
+    Option<crate::workspace_files::WorkspaceTextFormat>,
+);
+/// `workspace_write_file` is closed; path, contents and version are bounded.
+fn closed_workspace_write_file<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<WorkspaceWriteFileFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        relative_path: String,
+        contents: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        expected_version: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let version_ok = r.expected_version.as_ref().is_none_or(|v| {
+        !v.is_empty() && v.len() <= crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES
+    });
+    if !valid_workspace_file_path(&r.relative_path)
+        || r.contents.len() > crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES
+        || !version_ok
+    {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.relative_path,
+        r.contents,
+        r.expected_version,
+        r.text_format,
+    ))
+}
+
+/// `workspace_asset_url` is closed; the path is bounded.
+fn closed_workspace_asset_url<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, crate::ProjectText, String), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        relative_path: String,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    if !valid_workspace_file_path(&r.relative_path) {
+        return Err(invalid());
+    }
+    Ok((r.req_id, r.client_request_id, r.cwd, r.relative_path))
 }
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {

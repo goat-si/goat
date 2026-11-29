@@ -249,7 +249,7 @@ test("composer: model control picks the model, effort control sets reasoning and
   await effort.getByRole("button", { name: "Fast", exact: true }).click();
   await expect.poll(async () => (await sent(page, "change_thread")).at(-1)).toEqual(expect.objectContaining({
     modelSelection: { instanceId: "codex", model: "gpt-6.1-terra", options: [{ id: "reasoningEffort", value: "medium" }, { id: "serviceTier", value: "fast" }] } }));
-  await expect(page.getByRole("button", { name: /^Reviewer reasoning:/ })).toHaveText("Medium · Fast");
+  await expect(page.getByRole("button", { name: /^Reviewer reasoning:/ })).toHaveText("Medium Fast");
   // "model ›" closes the effort popover and opens the model list (v1 onOpenModelPicker).
   await effort.getByRole("button", { name: /^Change model, current GPT-6.1 Terra/ }).click();
   await expect(effort).toHaveCount(0);
@@ -475,4 +475,48 @@ test("catalog: a refusal that arrives after the catalog was reopened still shows
   await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
   await expect(main(page).getByText("acpRegistry_kiro_cli already runs agent other; it cannot become kiro")).toBeVisible();
   await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeEnabled();
+});
+
+test("composer: a model with v1's Fast switch shows Normal, the switch sits last, and Fast goes out with the thread", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  // A new thread picks across providers (a started one keeps its provider, gap G9).
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
+  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
+  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
+  // Cursor reports Fast on as its default; v1 shows it off until chosen (withImplicitFastModeDefault).
+  const control = page.getByRole("button", { name: /^New thread reasoning:/ });
+  await expect(control).toHaveText("Normal");
+  await control.click();
+  const effort = page.getByRole("dialog", { name: "Reasoning" });
+  await expect(effort).toContainText("Normal");
+  await expect(effort.getByRole("slider")).toHaveCount(0);
+  const fast = effort.getByRole("switch", { name: "Fast Mode" });
+  await expect(fast).not.toBeChecked();
+  await fast.click();
+  await expect(control).toHaveText("Fast");
+  await fast.click();
+  await expect(control).toHaveText("Normal");
+  await fast.click();
+  await expect(control).toHaveText("Fast");
+  await page.keyboard.press("Escape");
+  await page.getByRole("textbox", { name: "Message" }).fill("hello");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({
+    modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: true }] } })]);
+});
+
+test("composer: Fast shown off goes out as off, also when the switch was never touched", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
+  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
+  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^New thread reasoning:/ })).toHaveText("Normal");
+  await page.getByRole("textbox", { name: "Message" }).fill("hello");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({
+    modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: false }] } })]);
 });

@@ -16,6 +16,9 @@
 //   sync, browser profiles (one partition): none exists in GOAT 2 slice 1 (plan D2/D9).
 // - Gate: v1 renders nothing unless isElectron (window.desktopBridge); GOAT 2 never sets desktopBridge, so the gate is
 //   GOAT 2's preview bridge (window.goat2Desktop.preview, seam previewBridge.ts).
+// - v1's app root provides appAtomRegistry (rpc/atomRegistry.ts) to every atom hook; GOAT 2's root does not, so the host
+//   provides it here (as V1ThreadTerminal does): HostedBrowserWebview reads the recording index browserRecording.ts
+//   publishes there (keeps a recording tab painting while hidden).
 import { parseScopedThreadKey } from "@goat/client-runtime/environment";
 import { type DesktopPreviewOpenLinkEvent, FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
 import { useEffect } from "react";
@@ -27,6 +30,7 @@ import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
 import { previewBridge } from "../../../components/preview/previewBridge";
 import { randomUUID } from "../../../lib/utils";
+import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import {
   type Goat2ThreadBrowserState,
   openGoat2BrowserTab,
@@ -167,20 +171,22 @@ export function Goat2BrowserHost() {
   if (!previewBridge) return null;
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
   return (
-    <div className="contents" data-electron-browser-host data-goat2-browser-host>
-      {tabs.map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor }) => (
-        <HostedBrowserWebview
-          key={runtimeTabId}
-          threadRef={threadRef}
-          tabId={tab.tabId}
-          runtimeTabId={runtimeTabId}
-          initialUrl={tab.url}
-          viewport={viewport}
-          pictureInPicture={false}
-          profileId={profileId}
-          zoomFactor={zoomFactor}
-        />
-      ))}
-    </div>
+    <AppAtomRegistryProvider>
+      <div className="contents" data-electron-browser-host data-goat2-browser-host>
+        {tabs.map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor }) => (
+          <HostedBrowserWebview
+            key={runtimeTabId}
+            threadRef={threadRef}
+            tabId={tab.tabId}
+            runtimeTabId={runtimeTabId}
+            initialUrl={tab.url}
+            viewport={viewport}
+            pictureInPicture={false}
+            profileId={profileId}
+            zoomFactor={zoomFactor}
+          />
+        ))}
+      </div>
+    </AppAtomRegistryProvider>
   );
 }

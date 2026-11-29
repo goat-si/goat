@@ -3,7 +3,7 @@ import { apply, botRows, dropToolOutput, emptyState, emptyThread, isToolOutputFr
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 
@@ -39,6 +39,8 @@ export interface CardChanges {
 /** At most one card-watcher wake per this many ms (owner 2026-11-30: background wakes are coalesced, so a thread
  * streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_WATCH_INTERVAL_MS = 250;
+/** Card frames are published together at most this often while no animation frame runs (a hidden window). */
+export const CARD_PUBLISH_MS = 16;
 interface CardWatcher {
   readonly cb: (changes: CardChanges) => void;
   readonly intervalMs: number;
@@ -164,7 +166,53 @@ export class HostClient {
     if (transport.state === "open") this.onState("open");
   }
 
-  getSnapshot = () => this.snapshot;
+  // Cards (owner 2026-11-30, perf.md #14 / P5-N): card_changed / card_removed go into a private draft map, copied once on
+  // its first write and then changed in place, and the snapshot is rebuilt at most once per animation frame (or
+  // CARD_PUBLISH_MS while no frame runs), and at once before any other frame or read. A 10,000-card reset is one copy
+  // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
+  // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
+  // its own lock), so following the newest card could skip an older one for good across a reconnect.
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string> } | null = null;
+  private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private cardPublishFrame: number | null = null;
+  private writeCard(id: string, card: ThreadCard | null) {
+    const d = (this.cardDraft ??= { cards: { ...this.snapshot.state.cards }, ids: new Set() });
+    if (card) d.cards[id] = card;
+    else delete d.cards[id];
+    d.ids.add(id);
+    // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
+    // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
+    for (const w of this.cardWatchers) {
+      if (!w.all) w.ids.add(id);
+      this.wakeCardWatcher(w);
+    }
+    if (this.cardPublishTimer !== null) return;
+    this.cardPublishTimer = setTimeout(() => this.publishCards(), CARD_PUBLISH_MS);
+    // In an animation frame the listeners hear the cards in that same frame (not one frame later).
+    if (typeof requestAnimationFrame === "function") this.cardPublishFrame = requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
+  }
+  private publishCards() {
+    if (this.cardPublishTimer !== null) { clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishFrame !== null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.cardPublishFrame);
+      this.cardPublishFrame = null;
+    }
+    const d = this.cardDraft;
+    if (!d) return;
+    this.cardDraft = null;
+    const s = this.snapshot.state;
+    this.cardChangeIds = d.ids;
+    try {
+      this.setState({ ...s, cards: d.cards });
+    } finally {
+      this.cardChangeIds = undefined;
+    }
+  }
+
+  getSnapshot = () => {
+    if (this.cardDraft) this.publishCards();
+    return this.snapshot;
+  };
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
   /** Watches the cards, woken from the host frames themselves (a microtask), never from an animation frame: Chromium
    * runs no animation frames for a hidden or covered window, and the readers that must act while the app is in the
@@ -182,8 +230,8 @@ export class HostClient {
     };
   };
   private cardWatchers = new Set<CardWatcher>();
-  /** The card the frame being applied changes or removes, so a card watcher hears its id (undefined: no single card). */
-  private cardFrameId: string | undefined;
+  /** Set while a card draft is published: its cards already woke the card watchers (writeCard). */
+  private cardChangeIds: Set<string> | undefined;
   private wakeCardWatcher(w: CardWatcher) {
     if (w.scheduled) return;
     w.scheduled = true;
@@ -197,7 +245,9 @@ export class HostClient {
       w.ids = new Set();
       w.cb(changes);
     };
-    const wait = w.last + w.intervalMs - Date.now();
+    // Never longer than one interval: a wall clock stepped back after the last wake must not hold the wake (review P3 on
+    // e7053fc).
+    const wait = Math.min(w.intervalMs, w.last + w.intervalMs - Date.now());
     if (wait <= 0) queueMicrotask(run);
     else w.timer = setTimeout(run, wait);
   }
@@ -214,11 +264,9 @@ export class HostClient {
       const other =
         a.bots !== b.bots || a.cardsCaughtUp !== b.cardsCaughtUp || a.cardsSubId !== b.cardsSubId || a.cardsResets !== b.cardsResets ||
         before.connection !== this.snapshot.connection || before.fromCache !== this.snapshot.fromCache;
-      if (cards || other) {
-        const one = cards && !other ? this.cardFrameId : undefined;
+      if ((cards || other) && !(cards && !other && this.cardChangeIds !== undefined)) {
         for (const w of this.cardWatchers) {
-          if (one === undefined) w.all = true;
-          else if (!w.all) w.ids.add(one);
+          w.all = true;
           this.wakeCardWatcher(w);
         }
       }
@@ -229,7 +277,13 @@ export class HostClient {
     if (typeof requestAnimationFrame !== "function") { this.notify(); return; }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    requestAnimationFrame(() => { this.notifyScheduled = false; this.notify(); });
+    requestAnimationFrame(() => this.notifyNow());
+  }
+  /** Run a scheduled notify now (an animation frame that just published cards); the scheduled one then does nothing. */
+  private notifyNow() {
+    if (!this.notifyScheduled) return;
+    this.notifyScheduled = false;
+    this.notify();
   }
   private notify() {
     // Listeners now see every tool-output delta received so far: a pending batch has nothing left to deliver.
@@ -250,6 +304,7 @@ export class HostClient {
   private send(frame: ClientFrame) { this.transport.send(frame); }
 
   private onState(s: ConnectionState) {
+    if (this.cardDraft) this.publishCards();
     this.set({ connection: s });
     if (s === "open") {
       const cardsSubId = `cards-${++this.subCounter}`;
@@ -290,12 +345,19 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
-    this.cardFrameId = frame.type === "card_changed" ? frame.card.id : frame.type === "card_removed" ? frame.threadId : undefined;
-    try {
-      this.applyFrame(frame);
-    } finally {
-      this.cardFrameId = undefined;
+    if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
+      const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
+      if (frame.type === "card_removed") { this.writeCard(frame.threadId, null); return; }
+      const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[frame.card.id];
+      if (full) full.cards.add(frame.card.id);
+      // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
+      else if (prev && prev.cardSeq > frame.card.cardSeq) return;
+      this.writeCard(frame.card.id, frame.card);
+      return;
     }
+    // Every other frame sees the cards before it.
+    if (this.cardDraft) this.publishCards();
+    this.applyFrame(frame);
   }
 
   private applyFrame(frame: HostFrame) {
@@ -419,10 +481,7 @@ export class HostClient {
     if (!full || !("subId" in frame) || frame.subId !== full.subId) return false;
     const s = this.snapshot.state;
     switch (frame.type) {
-      case "card_changed":
-        full.cards.add(frame.card.id);
-        this.setState({ ...s, cards: { ...s.cards, [frame.card.id]: frame.card } });
-        return true;
+      // card_changed is applied (and recorded in full.cards) by onFrame's card draft.
       case "bot_changed":
         full.bots.add(frame.bot.botId);
         return false;
@@ -452,6 +511,7 @@ export class HostClient {
   }
 
   resolveTarget = (t: OutboxTarget): string | null => {
+    if (this.cardDraft) this.publishCards();
     if (t.threadId) return t.threadId;
     if (t.botId) {
       const bot = this.snapshot.state.bots[t.botId];

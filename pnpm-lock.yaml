@@ -232,6 +232,10 @@ importers:
         version: 5.9.3
 
   apps/desktop:
+    dependencies:
+      '@goat2/secret-redaction':
+        specifier: workspace:*
+        version: link:../../packages/secret-redaction
     devDependencies:
       '@electron/osx-sign':
         specifier: 'catalog:'
@@ -291,6 +295,9 @@ importers:
       '@effect/atom-react':
         specifier: 4.1.2
         version: 4.1.2(effect@4.1.3)(react@19.3.0)(scheduler@0.28.0)
+      '@goat2/agent-cursor':
+        specifier: workspace:*
+        version: link:../../packages/agent-cursor
       '@goat2/bot-face':
         specifier: workspace:*
         version: link:../../packages/bot-face
@@ -572,6 +579,18 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
+
+  packages/secret-redaction:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.12.4
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0))
 
 packages:
 

@@ -744,6 +744,45 @@
       ],
       "type": "string"
     },
+    "WorkspaceFileRange": {
+      "additionalProperties": false,
+      "description": "A byte range of a file to read (new in GOAT 2). `offset` is a byte offset that must fall on a\nUTF-8 character boundary (the host refuses one inside a character); `length` is the most bytes\nto return, 1..=[crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES]. The host may return fewer\nbytes so the page ends on a character boundary.",
+      "properties": {
+        "length": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "length"
+      ],
+      "type": "object"
+    },
+    "WorkspaceLineEnding": {
+      "anyOf": [
+        {
+          "enum": [
+            "lf",
+            "crlf",
+            "cr",
+            "mixed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "WorkspaceStrategy": {
       "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
       "oneOf": [
@@ -813,6 +852,42 @@
           "type": "object"
         }
       ]
+    },
+    "WorkspaceTextEncoding": {
+      "anyOf": [
+        {
+          "enum": [
+            "utf-8",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceTextFormat": {
+      "additionalProperties": false,
+      "description": "v1 `ProjectTextFormat`: how a text file is stored, so a save writes it back the same way.",
+      "properties": {
+        "bom": {
+          "description": "The file starts with a UTF-8 byte order mark.",
+          "type": "boolean"
+        },
+        "encoding": {
+          "$ref": "#/$defs/WorkspaceTextEncoding"
+        },
+        "lineEnding": {
+          "$ref": "#/$defs/WorkspaceLineEnding"
+        }
+      },
+      "required": [
+        "encoding",
+        "bom",
+        "lineEnding"
+      ],
+      "type": "object"
     },
     "WorktreeSubmodulesKnown": {
       "enum": [
@@ -2219,6 +2294,130 @@
         "clientRequestId",
         "cwd",
         "directoryPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`\nproject.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host\npath as v1 allows for reads (only workspace-relative paths are writable); non-empty, at most\n[crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative: the JSON\nSchema's `maxLength` counts code points, an accepted residual). `range` (new) reads one page.\nAnswer: `command_result` with `workspaceFile`; a refusal's `error.reason` is a v1\n`ProjectFileFailure` tag (see [CommandError]). As v1: a binary file (a NUL byte) is refused\nwith `binary_file`; text that is not UTF-8 is answered, decoded lossily, with\n`textFormat.encoding` `unsupported`. The answer always fits one frame: the host ends\n`contents` early (`truncated`, `nextOffset` = the next unread byte) rather than exceed it, and\nrefuses with `payload_too_large` when the request id leaves no room for any text. The\n`clientRequestId` is reserved with these arguments (another command or other arguments on it\nare an `idempotency_conflict`), but each identical frame reads the file afresh: never replayed.",
+      "properties": {
+        "allowMissing": {
+          "description": "An absent file answers `exists: false` with empty contents instead of a refusal.",
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/WorkspaceFileRange"
+        },
+        "relativePath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_read_file",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relativePath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`\nproject.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at\nmost [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`\nthe host saves only if the file still has that version, else refuses with\n`changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and\nline endings the file was read with; a `textFormat` the host cannot write back (encoding\n`unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.\n`expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes\n(serde is authoritative; the schema counts code points). Answer: `command_result` with\n`workspaceFileWritten`.\nResidual, as v1 (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked,\nthen published by name with one rename, so a folder swapped for a link in between can move\nthe save elsewhere. It needs write access inside the workspace and only redirects the\nperson's own save; descriptor-relative writes (`openat`/`renameat`) are a follow-up.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "contents": {
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "expectedVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "relativePath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "textFormat": {
+          "$ref": "#/$defs/WorkspaceTextFormat"
+        },
+        "type": {
+          "const": "workspace_write_file",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relativePath",
+        "contents"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,\nnever replayed. The host refuses it with `not_available` until its asset service lands\n(lane P3-F, shared with P3-R's `create_asset_url`).",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "relativePath": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_asset_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relativePath"
       ],
       "type": "object"
     },

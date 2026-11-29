@@ -17,7 +17,7 @@ use goat2_contracts::{
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadStartArgs, UserSendArgs, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
-use goat2_host::engine::{SteerResult, TurnStartResult};
+use goat2_host::engine::{ProgramStatus, SteerResult, TurnStartResult};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 
@@ -7464,4 +7464,323 @@ async fn an_engine_approval_with_a_waiting_card_opens_a_request_and_the_run_fini
     })
     .await;
     assert_eq!(count(&t, &id, "run.finished"), 1);
+}
+
+/// The process starts of one thread, in order: (resume, process_generation).
+fn starts_of(t: &T, id: &ThreadId) -> Vec<(Option<String>, u64)> {
+    t.fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                resume,
+                process_generation,
+                ..
+            } if &thread_id == id => Some((resume, process_generation)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn shutdowns_of(t: &T, id: &ThreadId) -> usize {
+    t.fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == id))
+        .count()
+}
+
+/// Finish the running turn and wait until the thread is idle again.
+async fn finish_and_idle(t: &T, id: &ThreadId) {
+    assert!(t.fake.finish_turn(id, "done"));
+    eventually("idle", || {
+        !running(t, id) && t.host.store().fold(id).unwrap().active_run_id.is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stale_program_restarts_an_idle_session_with_resume_before_the_next_turn() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "stale").await;
+    let first = starts_of(&t, &id);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let native = t.host.store().card(&id).unwrap().engine_ref.unwrap().id;
+    t.fake.set_program_status(&id, ProgramStatus::Stale);
+    send(&t, &id, "stale-2", "again", InputMode::Steer).await;
+    eventually("second turn running", || {
+        turns(&t, &id).len() == 2 && running(&t, &id)
+    })
+    .await;
+    let starts = starts_of(&t, &id);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(
+        starts[1].0.as_deref(),
+        Some(native.as_str()),
+        "resumes the engine thread"
+    );
+    assert!(
+        starts[1].1 > first[0].1,
+        "a new process generation: {starts:?}"
+    );
+    // The old process stopped before the new one started, and the turn went to the new one.
+    let calls = t.fake.calls();
+    let at = |pred: &dyn Fn(&FakeCall) -> bool| calls.iter().position(pred).unwrap();
+    let stopped = at(&|c| matches!(c, FakeCall::Shutdown { thread_id } if *thread_id == id));
+    let restarted = at(&|c| {
+        matches!(c, FakeCall::Start { thread_id, process_generation, .. }
+            if *thread_id == id && *process_generation == starts[1].1)
+    });
+    let second_turn = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, FakeCall::Turn { thread_id, .. } if *thread_id == id))
+        .nth(1)
+        .unwrap()
+        .0;
+    assert!(stopped < restarted && restarted < second_turn, "{calls:?}");
+    finish_and_idle(&t, &id).await;
+    assert_eq!(count(&t, &id, "run.finished"), 2);
+    // The new process runs the current program: the next turn reuses it.
+    send(&t, &id, "stale-3", "third", InputMode::Steer).await;
+    eventually("third turn running", || turns(&t, &id).len() == 3).await;
+    assert_eq!(starts_of(&t, &id).len(), 2);
+}
+
+#[tokio::test]
+async fn a_current_or_unknown_program_keeps_the_idle_session() {
+    let t = setup(manual()).await;
+    let current = idle_with_session(&t, "current").await;
+    let unknown = idle_with_session(&t, "unknown").await;
+    t.fake.set_program_status(&current, ProgramStatus::Current);
+    for (id, key) in [(&current, "current-2"), (&unknown, "unknown-2")] {
+        send(&t, id, key, "again", InputMode::Steer).await;
+        eventually("second turn running", || {
+            turns(&t, id).len() == 2 && running(&t, id)
+        })
+        .await;
+        assert_eq!(starts_of(&t, id).len(), 1, "{key}: session reused");
+        assert_eq!(shutdowns_of(&t, id), 0, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_stale_program_keeps_a_session_with_an_open_runless_request() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "stale-req").await;
+    t.fake
+        .emit(&id, session_request("k1", "Allow the background edit?"));
+    eventually("filed with no run", || open_requests(&t, &id).len() == 1).await;
+    t.fake.set_program_status(&id, ProgramStatus::Stale);
+    send(&t, &id, "stale-req-2", "again", InputMode::Steer).await;
+    eventually("second turn running", || {
+        turns(&t, &id).len() == 2 && running(&t, &id)
+    })
+    .await;
+    assert_eq!(starts_of(&t, &id).len(), 1, "session reused");
+    assert_eq!(shutdowns_of(&t, &id), 0);
+    assert_eq!(
+        open_requests(&t, &id).len(),
+        1,
+        "the request stays answerable"
+    );
+}
+
+#[tokio::test]
+async fn restart_stale_sessions_stops_only_idle_stale_sessions_of_that_instance() {
+    let t = setup(manual()).await;
+    t.host
+        .command(set_instance("stale-i2", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    // Idle and stale on codex: stopped.
+    let idle = idle_with_session(&t, "rs-idle").await;
+    t.fake.set_program_status(&idle, ProgramStatus::Stale);
+    // Idle and current on codex: kept.
+    let current = idle_with_session(&t, "rs-current").await;
+    t.fake.set_program_status(&current, ProgramStatus::Current);
+    // Running and stale on codex: kept (it restarts before its next turn instead).
+    let busy = start_user_thread(&t, "rs-busy", Some("hi")).await;
+    eventually("busy running", || running(&t, &busy)).await;
+    t.fake.set_program_status(&busy, ProgramStatus::Stale);
+    // Idle and stale on another instance: kept.
+    let other = start_thread_on(&t, "rs-other", "codex-2").await;
+    eventually("other running", || running(&t, &other)).await;
+    finish_and_idle(&t, &other).await;
+    t.fake.set_program_status(&other, ProgramStatus::Stale);
+
+    assert_eq!(t.host.restart_stale_sessions("codex").await, 1);
+    eventually("idle session stopped", || shutdowns_of(&t, &idle) == 1).await;
+    for id in [&current, &busy, &other] {
+        assert_eq!(shutdowns_of(&t, id), 0, "{id}");
+    }
+    assert!(running(&t, &busy), "a running turn is never touched");
+    // Nothing left to stop on codex; the other instance has its own.
+    assert_eq!(t.host.restart_stale_sessions("codex").await, 0);
+    assert_eq!(t.host.restart_stale_sessions("codex-2").await, 1);
+    // The stopped thread's next turn starts a new process that resumes its engine thread.
+    let native = t.host.store().card(&idle).unwrap().engine_ref.unwrap().id;
+    send(&t, &idle, "rs-idle-2", "again", InputMode::Steer).await;
+    eventually("restarted turn running", || turns(&t, &idle).len() == 2).await;
+    let starts = starts_of(&t, &idle);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[1].0.as_deref(), Some(native.as_str()));
+}
+
+#[tokio::test]
+async fn a_stale_program_keeps_a_session_with_a_queued_continuation() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "stale-cont").await;
+    t.fake.set_program_status(&id, ProgramStatus::Stale);
+    // The engine offers a continuation to the idle, stale session: only that session can run
+    // it, so its start must not restart the process (which would drop the continuation).
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "c-stale".into(),
+            text: "background work finished".into(),
+        },
+    );
+    eventually("continuation started", || {
+        !continuation_starts(&t).is_empty()
+    })
+    .await;
+    let starts = continuation_starts(&t);
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(starts[0].0, "c-stale");
+    assert_eq!(starts_of(&t, &id).len(), 1, "session reused");
+    assert_eq!(shutdowns_of(&t, &id), 0);
+    assert_eq!(turns(&t, &id).len(), 1, "never sent as a prompt");
+}
+
+/// An idle thread whose live session reports a running engine subagent with no terminal item.
+async fn idle_with_running_subagent(t: &T, key: &str) -> ThreadId {
+    let id = idle_with_session(t, key).await;
+    t.fake.emit(
+        &id,
+        subagent_update(
+            None,
+            &format!("{key}-sub"),
+            goat2_contracts::TurnItemStatus::Running,
+        ),
+    );
+    eventually("subagent live", || t.host.busy_threads() == 1).await;
+    t.fake.set_program_status(&id, ProgramStatus::Stale);
+    id
+}
+
+#[tokio::test]
+async fn a_stale_program_keeps_a_session_with_a_running_subagent_before_the_next_turn() {
+    let t = setup(manual()).await;
+    let id = idle_with_running_subagent(&t, "stale-sub-turn").await;
+    send(&t, &id, "stale-sub-turn-2", "again", InputMode::Steer).await;
+    eventually("second turn running", || {
+        turns(&t, &id).len() == 2 && running(&t, &id)
+    })
+    .await;
+    assert_eq!(starts_of(&t, &id).len(), 1, "session reused");
+    assert_eq!(shutdowns_of(&t, &id), 0);
+}
+
+#[tokio::test]
+async fn restart_stale_sessions_keeps_a_session_with_a_running_subagent() {
+    let t = setup(manual()).await;
+    let id = idle_with_running_subagent(&t, "stale-sub-rs").await;
+    assert_eq!(t.host.restart_stale_sessions("codex").await, 0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(shutdowns_of(&t, &id), 0);
+    assert_eq!(t.host.busy_threads(), 1, "the subagent is still tracked");
+}
+
+#[tokio::test]
+async fn a_stale_program_keeps_a_session_with_an_open_session_signin() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "stale-signin").await;
+    // A session-level sign-in (no turn): the person may still be finishing the login.
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: Some("KEY-STALE-8801".into()),
+            turn_id: None,
+            url: Some("https://example.com/login".into()),
+            message: "signin".into(),
+        },
+    );
+    eventually("sign-in open", || {
+        open_requests(&t, &id)
+            .iter()
+            .any(|r| r.kind == RequestKind::Signin && r.run_id.is_none())
+    })
+    .await;
+    t.fake.set_program_status(&id, ProgramStatus::Stale);
+    let declined = |t: &T| {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Answer { key, .. } if key == "KEY-STALE-8801"))
+    };
+    // Neither the restart request nor the next turn stops the session.
+    assert_eq!(t.host.restart_stale_sessions("codex").await, 0);
+    send(&t, &id, "stale-signin-2", "again", InputMode::Steer).await;
+    eventually("second turn running", || {
+        turns(&t, &id).len() == 2 && running(&t, &id)
+    })
+    .await;
+    assert_eq!(starts_of(&t, &id).len(), 1, "session reused");
+    assert_eq!(shutdowns_of(&t, &id), 0);
+    assert!(!declined(&t), "the sign-in was never declined");
+    assert!(
+        open_requests(&t, &id)
+            .iter()
+            .any(|r| r.kind == RequestKind::Signin),
+        "the sign-in stays open"
+    );
+}
+
+#[tokio::test]
+async fn restart_stale_sessions_does_not_wait_past_its_deadline_for_a_busy_actor() {
+    let t = setup_with(manual(), |o| {
+        o.restart_stale_deadline = Duration::from_millis(300)
+    })
+    .await;
+    let idle = idle_with_session(&t, "dl-idle").await;
+    t.fake.set_program_status(&idle, ProgramStatus::Stale);
+    let busy = idle_with_session(&t, "dl-busy").await;
+    t.fake.set_program_status(&busy, ProgramStatus::Stale);
+    // The busy thread's actor is stuck in start_continuation for 1.5 s; the engine then declines
+    // it, so the thread is idle and stale again afterwards.
+    t.fake.set_continuation_delay(Duration::from_millis(1500));
+    t.fake.decline_continuations(true);
+    t.fake.emit(
+        &busy,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "dl-c".into(),
+            text: "background work finished".into(),
+        },
+    );
+    eventually("continuation run started", || {
+        t.host.store().fold(&busy).unwrap().active_run_id.is_some()
+    })
+    .await;
+    let asked = Instant::now();
+    assert_eq!(t.host.restart_stale_sessions("codex").await, 1);
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_millis(1000),
+        "answered at the deadline, not after the busy actor: {took:?}"
+    );
+    eventually("idle session stopped", || shutdowns_of(&t, &idle) == 1).await;
+    // The busy actor reads the ask after the deadline: the asker counted it as not stopped,
+    // so it leaves its session alone.
+    eventually("continuation declined", || {
+        !continuation_starts(&t).is_empty()
+            && t.host.store().fold(&busy).unwrap().active_run_id.is_none()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(shutdowns_of(&t, &busy), 0, "a late ask stops nothing");
+    // Asked again in time, the now idle stale session stops.
+    assert_eq!(t.host.restart_stale_sessions("codex").await, 1);
+    eventually("busy session stopped", || shutdowns_of(&t, &busy) == 1).await;
 }
