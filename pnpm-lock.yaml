@@ -395,6 +395,22 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.12.4)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0))
 
+  packages/agent-cursor:
+    dependencies:
+      '@goat2/contracts-rs':
+        specifier: workspace:*
+        version: link:../contracts-rs
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.12.4
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.12.4)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0))
+
   packages/bot-face:
     dependencies:
       '@goat2/contracts-rs':
