@@ -141,6 +141,8 @@ const attachFamily = Atom.family((key: string) => {
               type: "output", threadId, terminalId, data: frame.data,
             });
             if (buffer.status !== "running") buffer = { ...buffer, status: "running", error: null };
+            // New output clears a shown write refusal, so the same refusal later is shown again.
+            else if (buffer.error !== null) buffer = { ...buffer, error: null };
           }
           break;
         }
@@ -157,7 +159,11 @@ const attachFamily = Atom.family((key: string) => {
           }
           break;
         case "error":
-          buffer = { ...buffer, status: "error", error: frame.message, version: buffer.version + 1 };
+          // A refusal of one write or resize (no subId) is shown but leaves a live terminal live, as v1
+          // prints a failed write: the drawer only types into a running terminal. Subscription errors end it.
+          buffer = frame.subId === undefined
+            ? { ...buffer, error: frame.message, version: buffer.version + 1 }
+            : { ...buffer, status: "error", error: frame.message, version: buffer.version + 1 };
           break;
       }
       publish();
