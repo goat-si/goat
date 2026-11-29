@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    EngineConfig, EngineDriver, EngineRef, InputId, ModelSelection, ProviderInstanceId,
-    RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody, TurnItemStatus,
+    ContentStreamKind, EngineConfig, EngineDriver, EngineRef, InputId, ModelSelection,
+    ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody,
+    TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
@@ -721,6 +722,9 @@ async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
     // Codex repeats item/started for the same item: the row keeps its place.
     entries.push(started(json!({"type": "mcpToolCall", "id": "mcp-1", "server": "clock", "tool": "curr_time", "arguments": {}, "status": "inProgress"}), &turn));
     entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": {"type": "mcpToolCall", "id": "mcp-1", "server": "clock", "tool": "curr_time", "arguments": {}, "status": "completed"}}})));
+    // The file change started first and completes last, without a start time of its own: it
+    // keeps its start position and start time (v1 resolveItemPosition).
+    entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_002_000_i64, "item": {"type": "fileChange", "id": "fc-1", "changes": [{"path": "a.txt", "kind": {"type": "add"}}], "status": "completed"}}})));
     entries.push(turn_completed(&thread, &turn, "completed"));
     let t = synthetic("item-started", entries);
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
@@ -761,6 +765,87 @@ async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
         .expect("the tool completes");
     assert_eq!(done.ordinal, started[0].1.ordinal);
     assert_eq!(done.status, TurnItemStatus::Completed);
+    let file = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "fc-1" => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .expect("the file change completes");
+    assert!(file.ordinal < done.ordinal, "{file:#?} {done:#?}");
+    assert_eq!(
+        file.started_at.as_deref(),
+        Some("2026-11-29T11:50:00.000Z"),
+        "the start time from item/started"
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_running_command_streams_its_output_under_its_item_id() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let command = json!({"type": "commandExecution", "id": "exec-1", "command": "/bin/zsh -lc 'echo a; echo b'", "cwd": "/tmp", "status": "inProgress", "commandActions": []});
+    entries.push(emit(json!({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "startedAtMs": 1_795_953_000_000_i64, "item": command}})));
+    let delta = |turn: &str, text: &str| {
+        emit(
+            json!({"method": "item/commandExecution/outputDelta", "params": {"threadId": thread, "turnId": turn, "itemId": "exec-1", "delta": text}}),
+        )
+    };
+    entries.push(delta(&turn, "a\n"));
+    entries.push(delta("someone-elses-turn", "not ours\n"));
+    entries.push(delta(&turn, "b\n"));
+    // The session's GOAT MCP token (spec().mcp.bearer_token), split across deltas, then a tail
+    // that could still start it when the command completes.
+    entries.push(delta(&turn, "GOAT=test-tok"));
+    entries.push(delta(&turn, "en-0123456789abcdef\nend te"));
+    let mut done = command.clone();
+    done["status"] = json!("completed");
+    done["exitCode"] = json!(0);
+    entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": done}})));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("command-output", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let mut shown = String::new();
+    for e in &events {
+        if let EngineEvent::ContentDelta {
+            turn_id,
+            item_id,
+            stream_kind,
+            text,
+        } = e
+        {
+            assert_eq!(
+                (turn_id, item_id.as_str(), *stream_kind),
+                (&turn, "exec-1", ContentStreamKind::CommandOutput)
+            );
+            shown.push_str(text);
+        }
+    }
+    // The other turn's chunk is dropped; the token never shows, whole or in part; the held "te"
+    // comes out when the command completes.
+    assert_eq!(shown, "a\nb\nGOAT=[redacted]\nend te");
+    // The stream comes after the running row it belongs to, and before the finished item.
+    let at = |pred: &dyn Fn(&EngineEvent) -> bool| events.iter().position(pred).unwrap();
+    let started = at(&|e| matches!(e, EngineEvent::ItemStarted { .. }));
+    let first = at(&|e| matches!(e, EngineEvent::ContentDelta { .. }));
+    let completed = at(
+        &|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "exec-1"),
+    );
+    assert!(started < first && first < completed, "{events:#?}");
     finish(h).await;
 }
 

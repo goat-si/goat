@@ -672,6 +672,10 @@ async fn start_launched(
         rejected,
         instance,
         redact: redact.clone(),
+        output_redaction: crate::output::OutputRedaction::new(
+            &spec.mcp.bearer_token,
+            redact.needles(),
+        ),
         options,
         spec_thread: spec.thread_id.clone(),
         cwd: spec.engine.cwd.clone(),
@@ -1052,9 +1056,12 @@ struct Owned {
     run_id: Option<goat2_contracts::RunId>,
     /// TurnStarted was sent (once per turn).
     announced: std::cell::Cell<bool>,
-    /// Positions taken when an item started (v1 resolveItemPosition on item/started), kept for
-    /// its item/completed so the running row and the finished one sit in the same place.
-    positions: HashMap<String, u32>,
+    /// Position and start time taken when an item started (v1 resolveItemPosition on
+    /// item/started), kept for its item/completed: the finished item sits where it started (also
+    /// where its running row was), and keeps its start time if the completion omits it.
+    positions: HashMap<String, (u32, Option<i64>)>,
+    /// Live output of this turn's commands, by item id (src/output.rs).
+    outputs: HashMap<String, crate::output::CommandOutput>,
 }
 
 enum DispatchPhase {
@@ -1113,6 +1120,8 @@ struct Actor {
     instance: String,
     /// The instance's private home never leaves in an event reason.
     redact: Redactor,
+    /// What a command's live output must not show (GOAT MCP token, private home), chunk-aware.
+    output_redaction: crate::output::OutputRedaction,
     options: CodexEngineOptions,
     spec_thread: ThreadId,
     cwd: String,
@@ -1853,6 +1862,16 @@ impl Actor {
             Notification::TurnCompleted(n) => {
                 let turn = n.turn.id.clone();
                 if self.owned.as_ref().is_some_and(|o| o.turn_id == turn) {
+                    // Output still held back for a command of this turn goes out before the end.
+                    let mut held: Vec<String> = self
+                        .owned
+                        .as_ref()
+                        .map(|o| o.outputs.keys().cloned().collect())
+                        .unwrap_or_default();
+                    held.sort();
+                    for item in held {
+                        self.finish_output(&turn, &item);
+                    }
                     let owned = self.owned.take().expect("owned turn");
                     let outcome = match n.turn.status {
                         Some(TurnStatusWire::Completed) if owned.interrupting => {
@@ -1939,19 +1958,26 @@ impl Actor {
                 self.on_item_started(n);
             }
             Notification::ItemCompleted(n) => {
-                let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
+                if self.owned.as_ref().is_none_or(|o| o.turn_id != n.turn_id) {
                     return;
-                };
+                }
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
                 }
+                // What the command printed last streams before its completed item.
+                if let Some(id) = n.item.id().map(str::to_string) {
+                    self.finish_output(&n.turn_id, &id);
+                }
+                let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
+                    return;
+                };
                 let reserved = n.item.id().and_then(|id| owned.positions.remove(id));
                 let ctx = ItemContext {
                     thread_id: &self.spec_thread,
                     codex_thread_id: &self.codex_thread,
                     turn_id: &n.turn_id,
-                    ordinal: reserved.unwrap_or(owned.ordinal),
-                    started_at_ms: n.started_at_ms,
+                    ordinal: reserved.map_or(owned.ordinal, |(ordinal, _)| ordinal),
+                    started_at_ms: n.started_at_ms.or(reserved.and_then(|(_, at)| at)),
                     completed_at_ms: n.completed_at_ms.unwrap_or_else(now_ms),
                 };
                 if let Some(item) = items::completed_item(&n.item, &ctx) {
@@ -1978,6 +2004,22 @@ impl Actor {
                     text: d.delta,
                 });
             }
+            // v1 CodexAdapterV2.ts item/commandExecution/outputDelta (916b5ccc1b2): a running
+            // command's output streams live under its item id (never stored; the completed item
+            // keeps no output). v1 has no file-change output stream (Codex no longer sends one).
+            Notification::CommandOutputDelta(d)
+                if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
+            {
+                let owned = self.owned.as_mut().expect("owned turn");
+                let ready = owned
+                    .outputs
+                    .entry(d.item_id.clone())
+                    .or_default()
+                    .push(&self.output_redaction, &d.delta);
+                if let Some(text) = ready {
+                    self.emit_output(d.turn_id, d.item_id, text);
+                }
+            }
             Notification::ServerRequestResolved { request_id, .. } => {
                 let key = self
                     .pending
@@ -2000,6 +2042,14 @@ impl Actor {
     /// its change kinds at start and emits nothing).
     fn on_item_started(&mut self, n: crate::protocol::server::ItemNotification) {
         use crate::protocol::server::ThreadItem;
+        // v1 takes a position at start for every item but reasoning; the user's own message is
+        // the host's input, never a driver item.
+        if matches!(
+            n.item,
+            ThreadItem::Reasoning { .. } | ThreadItem::UserMessage { .. }
+        ) {
+            return;
+        }
         let running = matches!(
             n.item,
             ThreadItem::CommandExecution { .. }
@@ -2009,9 +2059,6 @@ impl Actor {
                 | ThreadItem::ImageGeneration { .. }
                 | ThreadItem::ContextCompaction { .. }
         );
-        if !running {
-            return;
-        }
         let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
             return;
         };
@@ -2019,14 +2066,19 @@ impl Actor {
             return;
         };
         let ordinal = match owned.positions.get(id) {
-            Some(ordinal) => *ordinal,
+            Some((ordinal, _)) => *ordinal,
             None => {
                 let ordinal = owned.ordinal;
                 owned.ordinal += 1;
-                owned.positions.insert(id.to_string(), ordinal);
+                owned
+                    .positions
+                    .insert(id.to_string(), (ordinal, n.started_at_ms));
                 ordinal
             }
         };
+        if !running {
+            return;
+        }
         let ctx = ItemContext {
             thread_id: &self.spec_thread,
             codex_thread_id: &self.codex_thread,
@@ -2041,6 +2093,28 @@ impl Actor {
                 item: Box::new(item),
             });
         }
+    }
+
+    /// A command's held-back output, when it completes or its turn ends.
+    fn finish_output(&mut self, turn_id: &str, item_id: &str) {
+        let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == turn_id) else {
+            return;
+        };
+        let Some(mut output) = owned.outputs.remove(item_id) else {
+            return;
+        };
+        if let Some(text) = output.finish(&self.output_redaction) {
+            self.emit_output(turn_id.to_string(), item_id.to_string(), text);
+        }
+    }
+
+    fn emit_output(&self, turn_id: String, item_id: String, text: String) {
+        self.emit(EngineEvent::ContentDelta {
+            turn_id,
+            item_id: ItemId::new(item_id),
+            stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
+            text,
+        });
     }
 
     /// Called when a turn ends or the thread goes idle: a start waiting for a stopped turn may go.
@@ -2453,6 +2527,7 @@ impl Actor {
                         run_id,
                         announced: std::cell::Cell::new(false),
                         positions: HashMap::new(),
+                        outputs: HashMap::new(),
                     });
                     if started {
                         self.announce();
