@@ -1,3 +1,6 @@
+import * as NodeBuffer from "node:buffer";
+import * as NodeSqliteClient from "@goat/shared/nodeSqliteClient";
+import * as Semaphore from "effect/Semaphore";
 import {
   isSideChatThread,
   ThreadId,
@@ -32,7 +35,7 @@ export interface McpThreadPage {
 }
 export type PageOperation<E> = (input: McpThreadPageInput) => Effect.Effect<McpThreadPage, E>;
 
-export const selectPage = Effect.fn("ProjectionMcpThreadPage.selectPage")(function* <E>(
+const selectPageSnapshot = Effect.fn("ProjectionMcpThreadPage.selectPage")(function* <E>(
   sql: SqlClient.SqlClient,
   readShells: (
     options: ShellSnapshotOptions,
@@ -86,60 +89,41 @@ export const selectPage = Effect.fn("ProjectionMcpThreadPage.selectPage")(functi
         let total = count;
         let seen = 0;
         let cursor: { updatedAt: string; id: string } | undefined;
-        // SQLite binary ordering differs from localeCompare, so keep a whole timestamp group.
-        let group: ThreadId[] = [];
-        let groupTimestamp: string | undefined;
         let done = false;
-        const consume = Effect.fnUntraced(function* () {
-          group.sort((a, b) => b.localeCompare(a));
-          for (let i = 0; i < group.length; i += 500) {
-            const batch = group.slice(i, i + 500);
-            if (input.matchesShell === undefined) {
-              for (const id of batch) {
-                if (seen >= input.offset && ids.length < input.limit) ids.push(id);
-                seen++;
-              }
-            } else {
-              const decode = yield* readShells({ location: "active", threadIds: batch });
-              const snapshot = yield* decode;
-              const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
-              for (const id of batch) {
-                const shell = byId.get(id);
-                if (shell === undefined || !input.matchesShell(shell)) continue;
-                if (total >= input.offset && filtered.length < input.limit) filtered.push(shell);
-                total++;
-              }
-            }
-          }
-          group = [];
-        });
+        // SQLite binary order bounds ties; mixed-case ids can differ from localeCompare.
         while (!done && (input.matchesShell !== undefined || seen < input.offset + input.limit)) {
           const continuation =
             cursor === undefined
               ? sql``
               : sql`AND (updated_at < ${cursor.updatedAt} OR (updated_at = ${cursor.updatedAt} AND thread_id < ${cursor.id}))`;
+          const batchSize =
+            input.matchesShell === undefined
+              ? Math.min(500, input.offset + input.limit - seen + 1)
+              : 500;
           const rows = yield* sql<{ readonly thread_id: string; readonly updated_at: string }>`
             SELECT thread_id, updated_at FROM orchestration_v2_projection_threads
-            WHERE ${where} ${continuation} ORDER BY updated_at DESC, thread_id DESC LIMIT 500
+            WHERE ${where} ${continuation} ORDER BY updated_at DESC, thread_id DESC LIMIT ${batchSize}
           `;
-          for (const row of rows) {
-            if (groupTimestamp !== undefined && row.updated_at !== groupTimestamp) {
-              yield* consume();
-              if (input.matchesShell === undefined && seen >= input.offset + input.limit) {
-                done = true;
-                break;
-              }
+          const batch = rows.map((row) => ThreadId.make(row.thread_id));
+          if (input.matchesShell === undefined) {
+            for (const id of batch) {
+              if (seen >= input.offset && ids.length < input.limit) ids.push(id);
+              seen++;
             }
-            groupTimestamp = row.updated_at;
-            group.push(ThreadId.make(row.thread_id));
+          } else if (batch.length > 0) {
+            const decode = yield* readShells({ location: "active", threadIds: batch });
+            const snapshot = yield* decode;
+            const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+            for (const id of batch) {
+              const shell = byId.get(id);
+              if (shell === undefined || !input.matchesShell(shell)) continue;
+              if (total >= input.offset && filtered.length < input.limit) filtered.push(shell);
+              total++;
+            }
           }
-          if (rows.length < 500) {
-            if (!done && group.length > 0) yield* consume();
-            done = true;
-          } else {
-            const last = rows[rows.length - 1];
-            if (last !== undefined) cursor = { updatedAt: last.updated_at, id: last.thread_id };
-          }
+          const last = rows[rows.length - 1];
+          if (last === undefined || rows.length < batchSize) done = true;
+          else cursor = { updatedAt: last.updated_at, id: last.thread_id };
         }
         const decode =
           ids.length === 0 ? null : yield* readShells({ location: "active", threadIds: ids });
@@ -189,10 +173,28 @@ export const memoryPage = (
     .toSorted(
       (left, right) =>
         DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
-        right.id.localeCompare(left.id),
+        NodeBuffer.Buffer.compare(
+          NodeBuffer.Buffer.from(right.id),
+          NodeBuffer.Buffer.from(left.id),
+        ),
     );
   return {
     total: threads.length,
     threads: threads.slice(input.offset, input.offset + input.limit),
   };
+};
+
+const filteredScans = Semaphore.makeUnsafe(2);
+
+export const selectPage = <E>(
+  sql: SqlClient.SqlClient,
+  readShells: (
+    options: ShellSnapshotOptions,
+  ) => Effect.Effect<Effect.Effect<ShellSnapshotRead, E>, E>,
+  input: McpThreadPageInput,
+) => {
+  const read = selectPageSnapshot(sql, readShells, input);
+  return input.matchesShell === undefined
+    ? read
+    : read.pipe(NodeSqliteClient.backgroundReads, filteredScans.withPermits(1));
 };

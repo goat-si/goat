@@ -5,11 +5,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { ThreadId } from "@goat/contracts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
-import { memoryPage, selectPage } from "./ProjectionMcpThreadPage.ts";
+import { memoryPage, selectPage, type McpThreadPageInput } from "./ProjectionMcpThreadPage.ts";
+import { readOnReader } from "./readerOverloadFallback.ts";
 import { assert, it } from "@effect/vitest";
 import { EventId, MessageId, NodeId, ProjectId, RunId } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as ThreadManagementService from "./ThreadManagementService.ts";
 import { listThreadPage } from "../mcp/threadListPage.ts";
@@ -154,7 +157,64 @@ it.live("filtered batches share a reader snapshot while a writer changes a title
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("a small page does not materialize all candidate ids", () =>
+it.live("interactive reads proceed while filtered scans hold reader transactions", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "goat-page-concurrency-" });
+    const filename = path.join(directory, "state.sqlite");
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT, archived_at TEXT
+      )`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('thread:scan', '2026-10-13T00:00:00.000Z', NULL, NULL)`;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let active = 0;
+      let maxActive = 0;
+      const readShells = () =>
+        Effect.gen(function* () {
+          yield* sql`SELECT thread_id FROM orchestration_v2_projection_threads`;
+          active++;
+          maxActive = Math.max(maxActive, active);
+          if (active === 2) yield* Deferred.succeed(entered, undefined);
+          yield* Deferred.await(release);
+          active--;
+          return Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 0,
+            threads: [liveThreadShell(ThreadId.make("thread:scan"))],
+            archivedThreads: [],
+          } as unknown as ProjectionStore.ShellSnapshotRead);
+        });
+      const readPage = readOnReader((input: McpThreadPageInput) =>
+        selectPage(sql, readShells, input),
+      );
+      const scans = yield* Effect.forEach(Array.from({ length: 4 }), () =>
+        readPage({ includeSubagents: true, offset: 0, limit: 1, matchesShell: () => true }).pipe(
+          (effect) => Effect.forkChild(effect, { startImmediately: true }),
+        ),
+      );
+      yield* Deferred.await(entered);
+      const interactive = yield* sql<{
+        count: number;
+      }>`SELECT COUNT(*) AS count FROM orchestration_v2_projection_threads`.pipe(
+        NodeSqliteClient.readOnly,
+      );
+      assert.equal(interactive[0]?.count, 1);
+      assert.equal(active, 2);
+      yield* Deferred.succeed(release, undefined);
+      yield* Effect.forEach(scans, Fiber.join);
+      assert.equal(maxActive, 2);
+    }).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename, readerWorker: true, readerPoolSize: 4 })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a small page reads bounded rows from a large equal-timestamp group", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const sql = yield* SqlClient.SqlClient;
@@ -166,10 +226,9 @@ it.effect("a small page does not materialize all candidate ids", () =>
       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
       SELECT 'thread:bounded-' || printf('%04d', i), project_id, title, default_provider,
         provider_instance_id, runtime_mode, interaction_mode, created_at,
-        printf('2026-10-13T00:%02d:%02d.000Z', i / 60, i % 60),
+        updated_at,
         json_set(payload_json, '$.id', 'thread:bounded-' || printf('%04d', i),
-          '$.lineage.rootThreadId', 'thread:bounded-' || printf('%04d', i),
-          '$.updatedAt', printf('2026-10-13T00:%02d:%02d.000Z', i / 60, i % 60))
+          '$.lineage.rootThreadId', 'thread:bounded-' || printf('%04d', i))
       FROM orchestration_v2_projection_threads, n WHERE thread_id = ${original}
     `;
     const pageSizes: number[] = [];
@@ -201,7 +260,7 @@ it.effect("a small page does not materialize all candidate ids", () =>
     });
     assert.equal(page.total, 1001);
     assert.equal(page.threads.length, 10);
-    assert.deepEqual(pageSizes, [500]);
+    assert.deepEqual(pageSizes, [11]);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -312,12 +371,12 @@ it.effect.each([
 it.effect.each([
   ["SQL", layerTest],
   ["memory", ProjectionStore.layerMemory],
-] as const)("%s breaks equal-timestamp ties with the existing locale comparator", ([, layer]) =>
+] as const)("%s breaks equal-timestamp ties using binary id ordering", ([, layer]) =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
     for (const suffix of ["case-A", "case-a", "case-B", "case-b"]) yield* createD10Thread(suffix);
     const ids = ["thread:case-A", "thread:case-a", "thread:case-B", "thread:case-b"].toSorted(
-      (left, right) => right.localeCompare(left),
+      (left, right) => (right < left ? -1 : right > left ? 1 : 0),
     );
     const first = yield* store.listMcpThreadPage({ includeSubagents: true, offset: 0, limit: 2 });
     const second = yield* store.listMcpThreadPage({ includeSubagents: true, offset: 2, limit: 2 });
