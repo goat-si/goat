@@ -237,7 +237,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           ) : null}
           onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
           onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
-          newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParentTitle={selected?.title ?? null} />
+          newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: snap.cards } : null} />
         <V1SideChatCloseConfirm />
       </V1Boundary>}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>

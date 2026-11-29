@@ -8,6 +8,11 @@ import { page, userEvent } from "vitest/browser";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { V1Boundary } from "../../V1Boundary";
 import { rightPanelThreadRef, V1ThreadRightPanel } from "./V1ThreadRightPanel";
+import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import type { ThreadCard } from "@goat2/contracts-rs";
+
+// A side chat's parent: the contract fixture card (an idle thread, so v1's sideChatParentStatus says "Idle").
+const PARENT = thread_card__example as unknown as ThreadCard;
 
 const THREAD = "p3w-tab-frame";
 const ref = rightPanelThreadRef(THREAD);
@@ -187,12 +192,12 @@ it("shows side chat tabs as Side N with the parent in the tooltip, opens one as 
   root.render(
     <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
       <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
-        sideChatParentTitle="Fix flaky auth" onOpenSideChatThread={(id) => opened.push(id)} onNewSideChat={() => { added += 1; }} />
+        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT } }} onOpenSideChatThread={(id) => opened.push(id)} onNewSideChat={() => { added += 1; }} />
     </V1Boundary>,
   );
   await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1", "Side 2"]);
   await userEvent.hover(tabs(row)[0]!.querySelector("span.truncate")!);
-  await expect.poll(() => document.body.textContent?.includes("Side 1 · Fix flaky auth")).toBe(true);
+  await expect.poll(() => document.body.textContent?.includes("Side 1 · " + PARENT.title + " · Idle")).toBe(true);
   await userEvent.click(tabs(row)[1]!, { button: "right" });
   const item = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Open as a full thread");
   await expect.poll(item).toBeTruthy();

@@ -251,8 +251,11 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** P3-W: the "+" menu's "New side chat" (P3-T's newSideChat); absent when the thread offers no side chat. */
   readonly onNewSideChat?: (() => void) | undefined;
   readonly newSideChatShortcut?: string | undefined;
-  /** P3-W: the parent thread's title, for a side chat tab's tooltip "Side N · <parent>". */
-  readonly sideChatParentTitle?: string | null | undefined;
+  /** P3-W: the parent thread's card and the cards its shell reads, for a side chat tab's tooltip "Side N · <title> · <status>". */
+  readonly sideChatParent?: {
+    readonly card: import("@goat2/contracts-rs").ThreadCard;
+    readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  } | null | undefined;
   /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
   readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
 }>;

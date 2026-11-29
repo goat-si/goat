@@ -138,7 +138,7 @@ export interface RightPanelTabsProps {
   addSideChatShortcut?: string | undefined;
   /** GOAT 2: a side chat tab's menu item "Open as a full thread". */
   onOpenSideChatThread?: ((threadId: string) => void) | undefined;
-  /** GOAT 2: the parent thread's title, for a side chat tab's tooltip "Side N · <parent>". */
+  /** GOAT 2: the parent thread's title and status ("<title> · <status>"), for a side chat tab's tooltip "Side N · <parent>". */
   sideChatParentTitle?: string | null | undefined;
 }
 
