@@ -10,6 +10,7 @@ pub mod commands;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
+mod side_chat;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

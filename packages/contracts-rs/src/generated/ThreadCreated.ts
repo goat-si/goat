@@ -4,9 +4,10 @@ import type { EngineConfig } from "./EngineConfig.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
 
 /**
  * `thread.created`: kind, title, parent, engine settings.
  */
-export type ThreadCreated = { kind: ThreadKind, title: string, projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null, engine: EngineConfig, followUpMode: FollowUpMode, };
+export type ThreadCreated = { kind: ThreadKind, title: string, projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null, sideChatOf?: ThreadId, engine: EngineConfig, followUpMode: FollowUpMode, };

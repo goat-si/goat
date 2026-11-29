@@ -169,6 +169,9 @@ pub struct ThreadCreated {
     pub project_id: Option<ProjectId>,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
     pub follow_up_mode: FollowUpMode,
 }
