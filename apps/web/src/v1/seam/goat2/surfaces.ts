@@ -21,7 +21,7 @@ import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.
 import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
 import { InboxScreen, InboxSidebarRow, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
-import { V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
+import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 
@@ -43,6 +43,7 @@ export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSourc
 export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installInboxPort;
 export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
 export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
+export const V1SideChatCloseConfirm: typeof Api.V1SideChatCloseConfirm = SideChatCloseConfirm;
 export const sideChat: typeof Api.sideChat = SideChat;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
