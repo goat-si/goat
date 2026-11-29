@@ -583,3 +583,34 @@ fn page_height_rounds_like_math_round() {
     assert_eq!(clamp(-1.5), 80.0);
     assert_eq!(clamp(1e300), 2_000.0);
 }
+
+/// GOAT 2: every shape the reader writes converts to the contract's typed field
+/// (`TurnItemBody::DynamicTool.output_meta`, P3-C slice 12) and back unchanged, so
+/// compact_tool_output never loses metadata between the two.
+#[test]
+fn every_compact_shape_converts_to_the_typed_field_and_back() {
+    let app = json!({
+        "attachmentId": "a", "server": "s", "tool": "t", "resourceUri": "ui://s/t",
+        "csp": {"connectDomains": ["https://ok.test"], "resourceDomains": ["wss://*.x.y:1"],
+                "frameDomains": ["https://f.test"], "baseUriDomains": ["https://b.test"]},
+        "permissions": {"camera": {}, "microphone": {}, "geolocation": {}, "clipboardWrite": {}},
+        "prefersBorder": false
+    });
+    let inputs = [
+        json!({"isError": true, "structuredContent": {"threadId": "t", "messageId": "m", "taskId": "k", "scheduledTaskId": "s"}}),
+        json!({"threadId": "reverted", "status": "rolled_back", "linkedCount": 2, "unlinkedCount": 0}),
+        json!({"thread": {"threadId": "n"}, "threads": [{"threadId": "a"}, {"threadId": "b", "status": "rolled_back"}, {"status": "rolled_back"}]}),
+        json!({"htmlRender": {"attachmentId": "p", "title": "T", "height": 2500.4, "heights": [[640, 10], [320, 99.5]]}}),
+        json!({"goatMcpApp": app}),
+        json!({"content": [{"type": "text", "text": SUMMARY}]}),
+        json!(json!({"status": "ok", "value": {"htmlRender": {"attachmentId": "p", "title": "", "height": 1}, "t3McpApp": app}}).to_string()),
+    ];
+    for input in inputs {
+        let value = c(input.clone()).expect("metadata");
+        let typed = goat2_contracts::tool_output::compact_tool_output(Some(&input))
+            .unwrap_or_else(|| panic!("typed conversion lost {value}"));
+        assert_eq!(serde_json::to_value(&*typed).unwrap(), value, "{input}");
+        assert!(typed.extra.is_empty(), "{value}");
+    }
+    assert!(goat2_contracts::tool_output::compact_tool_output(Some(&json!("plain"))).is_none());
+}

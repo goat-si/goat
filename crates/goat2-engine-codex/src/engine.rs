@@ -1063,17 +1063,36 @@ impl EngineSession for CodexSession {
                 .and_then(Value::as_i64)
                 .unwrap_or_else(now_ms),
         };
-        let item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
+        let mut item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
             .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
+        // The metadata as the logged item has it (pen-cc-03 round 2), scrubbed on its own first:
+        // a replacement can make it longer than the contract's bound, and it is then dropped
+        // instead of failing the whole read (pen-cc-02).
+        let mut meta = match &mut item.body {
+            goat2_contracts::TurnItemBody::DynamicTool { output_meta, .. } => output_meta.take(),
+            _ => None,
+        };
+        crate::output::scrub_output_meta(&mut meta, &self.output_redaction);
         // The live stream's rule (crate::output) for the full record: no GOAT MCP token, no
         // private home, anywhere in the item.
         let mut json = serde_json::to_value(&item).map_err(|e| {
             EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
         })?;
         self.output_redaction.value_in_place(&mut json);
-        serde_json::from_value(json).map_err(|e| {
+        let mut item: TurnItem = serde_json::from_value(json).map_err(|e| {
             EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
-        })
+        })?;
+        // A tool call's arguments also pass the credential ruleset (lane E): the log keeps only a
+        // goat_call's target, so this expanded view is the one place they show. The output keeps
+        // the live stream's rule, so an expanded output reads as it did live.
+        if let goat2_contracts::TurnItemBody::DynamicTool {
+            input, output_meta, ..
+        } = &mut item.body
+        {
+            crate::output::redact_credentials(input);
+            *output_meta = meta;
+        }
+        Ok(item)
     }
 
     /// Codex reports its turn's start (turn/start answer or turn/started) before the agent's
@@ -1358,7 +1377,12 @@ impl Actor {
     /// Every event reaching the host has the instance's private home replaced (never shown or
     /// logged): reasons and Codex's text, request summaries and the waiting and completed
     /// items with their commands, file paths and prompts.
-    fn emit(&self, event: EngineEvent) {
+    fn emit(&self, mut event: EngineEvent) {
+        if let EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } =
+            &mut event
+        {
+            crate::output::scrub_tool_call(item, &self.output_redaction);
+        }
         // TurnStarted comes before anything of the turn GOAT started (engine API promise).
         if let Some(turn) = turn_scoped(&event)
             && self.owned.as_ref().is_some_and(|o| o.turn_id == turn)

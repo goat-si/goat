@@ -32,9 +32,11 @@ use std::sync::LazyLock;
 use serde_json::{Map, Value, json};
 
 use crate::serde_util::is_ecmascript_whitespace;
+use crate::tool_output_meta::CompactToolOutput;
 
-/// v1 MAX_METADATA_BYTES (toolOutput.ts:21): the most compact metadata a tool item keeps.
-pub const MAX_METADATA_BYTES: usize = 8_192;
+/// v1 MAX_METADATA_BYTES (toolOutput.ts:21): the most compact metadata a tool item keeps (the
+/// contract's one constant).
+pub use crate::tool_output_meta::COMPACT_TOOL_OUTPUT_MAX_BYTES as MAX_METADATA_BYTES;
 /// v1 GOAT_MCP_APP_OUTPUT_KEY (packages/contracts/src/legacyT3Names.ts:182).
 pub const MCP_APP_OUTPUT_KEY: &str = "goatMcpApp";
 /// v1 LEGACY_MCP_APP_OUTPUT_KEY (legacyT3Names.ts:181), read but never written.
@@ -366,6 +368,16 @@ pub fn compact_dynamic_tool_output(value: Option<&Value>) -> Option<Value> {
         return None;
     }
     (!output.is_empty()).then_some(Value::Object(output))
+}
+
+/// [compact_dynamic_tool_output] as `TurnItemBody::DynamicTool.output_meta`, or None when the output has
+/// no metadata. The reader writes only keys and shapes [CompactToolOutput] reads
+/// (tests/tool_output.rs converts every ported case and checks the round trip), so a failed
+/// conversion is a bug between the two, never input; it keeps no metadata rather than a guess.
+pub fn compact_tool_output(value: Option<&Value>) -> Option<Box<CompactToolOutput>> {
+    serde_json::from_value(compact_dynamic_tool_output(value)?)
+        .ok()
+        .map(Box::new)
 }
 
 /// v1 settleRecord (toolOutput.ts:69-87).
