@@ -120,3 +120,5 @@ Dev Claude turn left).
 | macbookpro2 | 15c/48GB | 4 |
 | lidge (Linux x86_64, 16c/32GB, 967 GB free) | Rust host/contracts/engines, web typecheck/vitest/playwright; no macOS-only Electron/computer use; `~/Developer/goat2` is a single-branch clone | 4 |
 | macmini (macmini-ts, 10c/32GB, ~74 GB free, no node/pnpm) | light lanes only (docs, research, parity specs), no merge gates | 1 |
+
+| E2 host fixes (Linux + gate flakes) | `goat2_host_fixes` (GOAT-managed) | lidge | now | `mcp:ef52683b-cca5-4b69-b010-3d96ff0efd5f` |

@@ -1,0 +1,99 @@
+// GOAT 2 tests for preview/ipc.ts: v1's sender rule (DesktopIpc.ts:98-126 @ 916b5ccc1b2) plus GOAT 2's app-origin
+// check, v1's payload checks, and event forwarding.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { installPreviewEventForwarding, installPreviewIpc, type PreviewIpcEvent } from "./ipc.ts";
+import { calls, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
+
+const setup = () => {
+  const { manager, setFromId } = makeTestManager();
+  const mainFrame = { parent: null, url: "goat2-dev://app/" };
+  const appContents = { isDestroyed: () => false, mainFrame };
+  const window = { isDestroyed: () => false, webContents: appContents, once: () => undefined };
+  manager.setMainWindow(window as never);
+  const handlers = new Map<string, (event: PreviewIpcEvent, payload: unknown) => unknown>();
+  const ipcMain = {
+    handle: (channel: string, listener: (event: PreviewIpcEvent, payload: unknown) => unknown) => {
+      handlers.set(channel, listener);
+    },
+    removeHandler: (channel: string) => {
+      handlers.delete(channel);
+    },
+  };
+  const uninstall = installPreviewIpc({
+    ipcMain,
+    manager,
+    isTrustedAppFrame: (event) => event.senderFrame?.url.startsWith("goat2-dev://app") === true,
+  });
+  const invoke = (channel: string, payload: unknown, event: PreviewIpcEvent = { sender: appContents, senderFrame: mainFrame } as never) =>
+    Promise.resolve().then(() => handlers.get(channel)!(event, payload));
+  return { manager, setFromId, handlers, invoke, appContents, mainFrame, uninstall };
+};
+
+describe("preview ipc", () => {
+  it("answers only the manager window's top frame on the app origin", async () => {
+    const { invoke, appContents, mainFrame } = setup();
+    await invoke("desktop:preview-create-tab", { tabId: "tab_ok" });
+    const refused = { _tag: "DesktopIpcSenderRefusedError" };
+    const guest = { isDestroyed: () => false, mainFrame: {} };
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t" }, { sender: guest, senderFrame: guest.mainFrame } as never), {
+      ...refused,
+      reason: "untrusted-window",
+    });
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t" }, { sender: appContents, senderFrame: { parent: mainFrame, url: "goat2-dev://app/" } } as never), {
+      ...refused,
+      reason: "not-top-frame",
+    });
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t" }, { sender: appContents, senderFrame: null } as never), {
+      ...refused,
+      reason: "frame-detached",
+    });
+    Object.assign(mainFrame, { url: "https://evil.test/" });
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t" }), { ...refused, reason: "not-app-origin" });
+  });
+
+  it("checks payloads as v1's schemas did and returns the one browser partition", async () => {
+    const { invoke, setFromId, appContents } = setup();
+    const payloadError = { _tag: "PreviewIpcPayloadError" };
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: " padded " }), payloadError);
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t", zoomFactor: 0 }), payloadError);
+    await assert.rejects(invoke("desktop:preview-create-tab", { tabId: "t", colorScheme: "sepia" }), payloadError);
+    await assert.rejects(invoke("desktop:preview-register-webview", { tabId: "t", webContentsId: 1.5 }), payloadError);
+    await assert.rejects(invoke("desktop:preview-set-audio-muted", { tabId: "t", audioMuted: "yes" }), payloadError);
+    await assert.rejects(invoke("desktop:preview-set-forwarded-shortcuts", [{ command: "x", shortcut: { key: "a" } }]), payloadError);
+    await assert.rejects(invoke("desktop:preview-get-config", {}), payloadError);
+    assert.deepEqual(await invoke("desktop:preview-get-config", { environmentId: "local" }), {
+      partition: "persist:goat2-browser",
+      webPreferences: "contextIsolation=true,sandbox=true,nodeIntegration=false",
+    });
+    await invoke("desktop:preview-set-forwarded-shortcuts", [
+      { command: "view.reopenClosed", shortcut: { key: "t", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: true } },
+    ]);
+    const guest = makeTestPreviewWebContents(42, appContents);
+    const foreign = makeTestPreviewWebContents(43);
+    setFromId((id) => (id === 42 ? guest : id === 43 ? foreign : null));
+    await invoke("desktop:preview-create-tab", { tabId: "tab_1", zoomFactor: 1.3, colorScheme: undefined });
+    // A guest that another page hosts is not this window's tab (v1 registerWebview :1635-1642).
+    await assert.rejects(invoke("desktop:preview-register-webview", { tabId: "tab_1", webContentsId: 43 }), {
+      _tag: "PreviewWebContentsNotFoundError",
+    });
+    await invoke("desktop:preview-register-webview", { tabId: "tab_1", webContentsId: 42, reportCaptureDraw: true });
+    assert.deepEqual(calls(guest.setZoomFactor)[0], [1.25]);
+    await invoke("desktop:preview-zoom-in", { tabId: "tab_1" });
+    assert.deepEqual(calls(guest.setZoomFactor).at(-1), [1.5]);
+    await assert.rejects(invoke("desktop:preview-go-back", { tabId: "missing" }), { _tag: "PreviewTabNotFoundError" });
+  });
+
+  it("forwards state changes and open-link requests", async () => {
+    const { manager, uninstall, handlers } = setup();
+    const sent: unknown[][] = [];
+    const stop = installPreviewEventForwarding(manager, (...args) => sent.push(args));
+    const state = await manager.createTab("tab_events");
+    assert.deepEqual(sent, [["desktop:preview-state-change", "tab_events", state]]);
+    stop();
+    await manager.closeTab("tab_events");
+    assert.equal(sent.length, 1);
+    uninstall();
+    assert.equal(handlers.size, 0);
+  });
+});

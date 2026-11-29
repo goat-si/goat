@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::trace::{ExpectedEvent, TraceKind};
+use crate::trace::{ExpectedEvent, RequestEnd, TraceKind};
 
 /// GOAT paths whose call puts a message into a thread; the input is aliased by the call id.
 pub const INPUT_CREATING_PATHS: &[&str] = &["task.create", "thread.send"];
@@ -63,12 +63,19 @@ pub enum Engine {
     Codex,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ThreadDecl {
     pub kind: ThreadKind,
-    pub stream: String,
+    /// The recording that answers this thread's engine turns. Absent for a thread that never
+    /// runs one (a side chat that is only created and archived, a start the host refuses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The alias names no thread: the runner hands the host an id it never created (a side
+    /// chat of a missing main thread). No step may target it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub absent: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +83,15 @@ pub enum ThreadKind {
     User,
     Bot,
     Worker,
+}
+/// A thread's runtime mode, with GOAT 2's literals (v1 runtime modes carry the same names).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeMode {
+    ApprovalRequired,
+    AutoAcceptEdits,
+    Auto,
+    FullAccess,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +177,42 @@ pub enum Step {
         id: String,
         label: String,
     },
+    /// Start a declared thread: `kind` repeats its declared kind, `sideChatOf` names its main
+    /// thread, `text` (with its `input` alias) is its first message. `model` and `runtimeMode`
+    /// default to the recording's model and full access, or for a side chat to the main thread's.
+    Start {
+        id: String,
+        thread: String,
+        kind: ThreadKind,
+        #[serde(rename = "sideChatOf", skip_serializing_if = "Option::is_none")]
+        side_chat_of: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(rename = "runtimeMode", skip_serializing_if = "Option::is_none")]
+        runtime_mode: Option<RuntimeMode>,
+    },
+    /// Archive (`archived: true`) or unarchive a thread.
+    Archive {
+        id: String,
+        thread: String,
+        archived: bool,
+    },
+    /// Resolve the thread's open request `request` (`q1`, `q2`, ... in open order), waiting
+    /// for it to open first.
+    Resolve {
+        id: String,
+        thread: String,
+        request: String,
+        outcome: RequestEnd,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<serde_json::Map<String, Value>>,
+    },
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -230,6 +282,31 @@ enum StepRaw {
         id: String,
         label: String,
     },
+    Start {
+        id: String,
+        thread: String,
+        kind: ThreadKind,
+        #[serde(rename = "sideChatOf")]
+        side_chat_of: Option<String>,
+        input: Option<String>,
+        text: Option<String>,
+        model: Option<String>,
+        #[serde(rename = "runtimeMode")]
+        runtime_mode: Option<RuntimeMode>,
+    },
+    Archive {
+        id: String,
+        thread: String,
+        archived: bool,
+    },
+    Resolve {
+        id: String,
+        thread: String,
+        request: String,
+        outcome: RequestEnd,
+        text: Option<String>,
+        answers: Option<serde_json::Map<String, Value>>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -249,6 +326,16 @@ pub struct TargetSupport {
     pub expect: Option<Expect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// Steps this target cannot express, by step id, each with the reason. Only the v1 thread
+    /// driver reads it (scenarios without streams), and only worker and bot starts may be listed.
+    /// The runner skips them, so its expectation holds nothing they would cause, and the run
+    /// result line names them.
+    #[serde(
+        default,
+        rename = "unsupportedSteps",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub unsupported_steps: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -326,8 +413,15 @@ impl LoadedScenario {
             outbound_counts.insert(name.clone(), transcript::outbound_count(&records));
         }
         for (name, thread) in &scenario.threads {
-            if !scenario.streams.contains_key(&thread.stream) {
+            if thread
+                .stream
+                .as_ref()
+                .is_some_and(|s| !scenario.streams.contains_key(s))
+            {
                 return Err(format!("unknown stream for {name}"));
+            }
+            if thread.absent && (thread.stream.is_some() || thread.parent.is_some()) {
+                return Err(format!("absent thread {name} has no stream or parent"));
             }
             if thread
                 .parent
@@ -341,6 +435,7 @@ impl LoadedScenario {
         let mut calls = BTreeSet::new();
         let mut all_calls = BTreeSet::new();
         let mut inputs = BTreeSet::new();
+        let mut started = BTreeSet::new();
         for step in &scenario.steps {
             let (id, thread) = match step {
                 Step::Send {
@@ -348,6 +443,63 @@ impl LoadedScenario {
                 } => {
                     if !inputs.insert(input) {
                         return Err(format!("duplicate input {input}"));
+                    }
+                    if scenario
+                        .threads
+                        .get(thread)
+                        .is_some_and(|t| t.stream.is_none())
+                    {
+                        return Err(format!("send {id}: thread {thread} has no stream"));
+                    }
+                    (id, Some(thread))
+                }
+                Step::Start {
+                    id,
+                    thread,
+                    kind,
+                    side_chat_of,
+                    input,
+                    text,
+                    ..
+                } => {
+                    let decl = scenario
+                        .threads
+                        .get(thread)
+                        .ok_or_else(|| format!("unknown thread for step {id}"))?;
+                    if !started.insert(thread) {
+                        return Err(format!("thread {thread} is started twice"));
+                    }
+                    if &decl.kind != kind {
+                        return Err(format!("start {id}: kind differs from thread {thread}"));
+                    }
+                    if side_chat_of
+                        .as_ref()
+                        .is_some_and(|s| !scenario.threads.contains_key(s))
+                    {
+                        return Err(format!("start {id}: unknown sideChatOf"));
+                    }
+                    if input.is_some() != text.is_some() {
+                        return Err(format!("start {id}: input and text go together"));
+                    }
+                    if let Some(input) = input
+                        && !inputs.insert(input)
+                    {
+                        return Err(format!("duplicate input {input}"));
+                    }
+                    if text.is_some() && decl.stream.is_none() {
+                        return Err(format!("start {id}: thread {thread} has no stream"));
+                    }
+                    (id, Some(thread))
+                }
+                Step::Archive { id, thread, .. } => (id, Some(thread)),
+                Step::Resolve {
+                    id,
+                    thread,
+                    request,
+                    ..
+                } => {
+                    if !request_alias(request) {
+                        return Err(format!("resolve {id}: request must be q1, q2, ..."));
                     }
                     (id, Some(thread))
                 }
@@ -406,6 +558,9 @@ impl LoadedScenario {
             if thread.is_some_and(|t| !scenario.threads.contains_key(t)) {
                 return Err(format!("unknown thread for step {id}"));
             }
+            if thread.is_some_and(|t| scenario.threads[t].absent) {
+                return Err(format!("step {id} targets an absent thread"));
+            }
         }
         for (name, target) in &scenario.targets {
             if target.status != SupportStatus::Supported
@@ -421,8 +576,46 @@ impl LoadedScenario {
             {
                 return Err(format!("{name} override needs decision"));
             }
+            if !target.unsupported_steps.is_empty() && name != "v1" {
+                return Err(format!(
+                    "{name}: unsupportedSteps is read only by the v1 runner"
+                ));
+            }
+            // Only the v1 thread driver reads unsupportedSteps; the replay and MCP drivers
+            // (scenarios with streams) would run every step anyway.
+            if !target.unsupported_steps.is_empty() && !scenario.streams.is_empty() {
+                return Err(format!(
+                    "{name}: unsupportedSteps needs a scenario without streams (only the thread driver reads it)"
+                ));
+            }
+            for (step, reason) in &target.unsupported_steps {
+                if !ids.contains(step) {
+                    return Err(format!("{name}: unknown unsupported step {step}"));
+                }
+                if reason.trim().is_empty() {
+                    return Err(format!("{name}: unsupported step {step} needs a reason"));
+                }
+                // v1 has no command for a worker or bot start; every other step is one v1 can
+                // drive (or refuse), so skipping it would hide v1's behaviour.
+                let skippable = scenario.steps.iter().any(|s| {
+                    matches!(s, Step::Start { id, kind: ThreadKind::Worker | ThreadKind::Bot, .. } if id == step)
+                });
+                if !skippable {
+                    return Err(format!(
+                        "{name}: unsupported step {step} is not a worker or bot start"
+                    ));
+                }
+                let expect = target.expect.as_ref().unwrap_or(&scenario.expect);
+                if expect.threads.values().flatten().any(|e| {
+                    matches!(&e.event, crate::trace::TraceEvent::CommandRefused { command, .. } if command == step)
+                }) {
+                    return Err(format!(
+                        "{name}: expectation names unsupported step {step}"
+                    ));
+                }
+            }
         }
-        validate_expectations(&scenario, &inputs, &all_calls)?;
+        validate_expectations(&scenario, &inputs, &all_calls, &ids)?;
         Ok(Self {
             dir: root,
             scenario,
@@ -431,17 +624,24 @@ impl LoadedScenario {
     }
 }
 
+/// `q1`, `q2`, ...: a request alias in open order.
+fn request_alias(s: &str) -> bool {
+    s.strip_prefix('q')
+        .is_some_and(|n| !n.starts_with('0') && n.parse::<u32>().is_ok_and(|n| n > 0))
+}
+
 fn validate_expectations(
     s: &Scenario,
     inputs: &BTreeSet<&String>,
     calls: &BTreeSet<&String>,
+    steps: &BTreeSet<&String>,
 ) -> Result<(), String> {
     for expect in
         std::iter::once(&s.expect).chain(s.targets.values().filter_map(|t| t.expect.as_ref()))
     {
         let mut ids = BTreeSet::new();
         for (thread, events) in &expect.threads {
-            if !s.threads.contains_key(thread) {
+            if s.threads.get(thread).is_none_or(|t| t.absent) {
                 return Err(format!("unknown expected thread {thread}"));
             }
             for e in events {
@@ -481,6 +681,33 @@ fn validate_expectations(
                     }
                     ToolResult { call, .. } if !calls.contains(call) => {
                         return Err(format!("unknown call {call}"));
+                    }
+                    ThreadCreated {
+                        side_chat_of,
+                        parent,
+                        ..
+                    } if side_chat_of
+                        .iter()
+                        .chain(parent)
+                        .any(|t| !s.threads.contains_key(t)) =>
+                    {
+                        return Err(format!("unknown thread in {}", e.id));
+                    }
+                    CommandRefused { command, .. } if !steps.contains(command) => {
+                        return Err(format!("unknown command step {command}"));
+                    }
+                    RequestOpened { request, .. } | RequestResolved { request, .. }
+                        if !request_alias(request) =>
+                    {
+                        return Err(format!("invalid request alias {request}"));
+                    }
+                    ThreadArchived {
+                        archived, stamp, ..
+                    } if *archived != stamp.is_some() => {
+                        return Err(format!(
+                            "{}: an archive has a stamp, an unarchive none",
+                            e.id
+                        ));
                     }
                     QueueChanged {
                         op: crate::trace::QueueOp::Reordered,
@@ -557,6 +784,18 @@ impl<'de> Deserialize<'de> for Step {
             "restart_host" => &["id"],
             "advance_clock" => &["id", "ms"],
             "release_gate" => &["id", "label"],
+            "start" => &[
+                "id",
+                "thread",
+                "kind",
+                "sideChatOf",
+                "input",
+                "text",
+                "model",
+                "runtimeMode",
+            ],
+            "archive" => &["id", "thread", "archived"],
+            "resolve" => &["id", "thread", "request", "outcome", "text", "answers"],
             _ => return Err(D::Error::custom("unknown step")),
         };
         for key in object.keys() {
@@ -624,6 +863,49 @@ impl<'de> Deserialize<'de> for Step {
             StepRaw::RestartHost { id } => Step::RestartHost { id },
             StepRaw::AdvanceClock { id, ms } => Step::AdvanceClock { id, ms },
             StepRaw::ReleaseGate { id, label } => Step::ReleaseGate { id, label },
+            StepRaw::Start {
+                id,
+                thread,
+                kind,
+                side_chat_of,
+                input,
+                text,
+                model,
+                runtime_mode,
+            } => Step::Start {
+                id,
+                thread,
+                kind,
+                side_chat_of,
+                input,
+                text,
+                model,
+                runtime_mode,
+            },
+            StepRaw::Archive {
+                id,
+                thread,
+                archived,
+            } => Step::Archive {
+                id,
+                thread,
+                archived,
+            },
+            StepRaw::Resolve {
+                id,
+                thread,
+                request,
+                outcome,
+                text,
+                answers,
+            } => Step::Resolve {
+                id,
+                thread,
+                request,
+                outcome,
+                text,
+                answers,
+            },
         })
     }
 }

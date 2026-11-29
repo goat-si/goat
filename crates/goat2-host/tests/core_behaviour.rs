@@ -33,6 +33,9 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         memory_limit_bytes: 1_000,
         memory_sample: Duration::from_secs(3600),
         max_wait: Duration::from_secs(5),
+        // These tests pin the old fixed cap (the GOAT2_MAX_RUNS override); dynamic admission is
+        // tests/admission.rs.
+        max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
         ..HostOptions::new(
             dir.to_path_buf(),
             generation,
@@ -201,6 +204,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: text.map(str::to_owned),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -222,6 +226,7 @@ async fn send(
             text: text.into(),
             mode,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -729,6 +734,7 @@ async fn commands_are_deduped_by_client_request_id() {
             text: "different".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -1153,6 +1159,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             text: "x".into(),
             mode: InputMode::Steer,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -3087,6 +3094,7 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -3406,6 +3414,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -3495,6 +3504,7 @@ async fn a_linked_provider_home_is_never_used() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -4273,6 +4283,12 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }
+    fn latest_run_started(
+        &self,
+        id: &ThreadId,
+    ) -> goat2_host::store::StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
     fn flush(&self) -> goat2_host::store::StoreResult<()> {
         self.inner.flush()
     }
@@ -4326,6 +4342,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         text: key.into(),
         mode,
         attachments: None,
+        workspace_strategy: None,
     }
 }
 
@@ -4494,6 +4511,7 @@ async fn a_failed_log_write_fences_the_thread() {
             text: "more".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -4532,6 +4550,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             text: "hello again".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -6038,6 +6057,7 @@ fn start_frame(
         cwd: Some("/tmp".into()),
         text: None,
         mode: None,
+        workspace_strategy: None,
     }
 }
 
@@ -6771,7 +6791,9 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         thread_id: id.clone(),
     };
     assert_eq!(reason(other("k4")).await, "idempotency_conflict");
-    assert_eq!(reason(other("k5")).await, "not_available");
+    // unsettle_thread runs since P5-T wired the C5-2c frames to Host::organize (it was
+    // not_available when this test was written); either way it records k5 with its own arguments.
+    assert!(t.host.command(other("k5")).await.is_ok());
     assert_eq!(
         reason(take(id.clone(), "handoff:1", "k5")).await,
         "idempotency_conflict"
@@ -6813,4 +6835,87 @@ async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
         Some(true),
         "the pin's cached reply survived the repeat"
     );
+}
+
+/// Lane D parity P1: an engine approval carries its card with status Waiting; the host logs the
+/// card before request.opened, so the store must take it (lane A dfef1d9) or the thread is
+/// fenced and the turn can never finish.
+#[tokio::test]
+async fn an_engine_approval_with_a_waiting_card_opens_a_request_and_the_run_finishes() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "approval", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let card = goat2_contracts::TurnItem {
+        id: goat2_contracts::ItemId::new("approval:codex:1:0"),
+        thread_id: id.clone(),
+        run_id: None,
+        provider_thread_id: None,
+        provider_turn_id: Some(turn_id.clone()),
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 0,
+        status: goat2_contracts::TurnItemStatus::Waiting,
+        title: Some("Run a command".into()),
+        started_at: None,
+        completed_at: None,
+        updated_at: "2026-11-29T00:00:00.000Z".into(),
+        body: goat2_contracts::TurnItemBody::ApprovalRequest {
+            request_id: goat2_contracts::RequestId::new("approval-1"),
+            request_kind: goat2_contracts::ProviderRequestKind::Command,
+            prompt: Some("ls".into()),
+            reason: None,
+            options: None,
+        },
+    };
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: turn_id.clone(),
+            key: "approval-key".into(),
+            item_id: Some(card.id.clone()),
+            kind: RequestKind::Approval,
+            summary: "Run ls?".into(),
+            item: Some(Box::new(card)),
+        },
+    ));
+    eventually("request open", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Approval)
+    })
+    .await;
+    assert!(running(&t, &id), "the thread was not fenced");
+    let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "approve".into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("the engine got the answer", || {
+        t.fake.calls().iter().any(|c| {
+            matches!(c, FakeCall::Answer { thread_id, key, .. } if thread_id == &id && key == "approval-key")
+        })
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("the run finished", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    assert_eq!(count(&t, &id, "run.finished"), 1);
 }

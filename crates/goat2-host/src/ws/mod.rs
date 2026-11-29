@@ -102,6 +102,11 @@ async fn upgrade(
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
 /// drops its frames once the queue is over the cap and remembers it, so the subscription can
 /// start over when the client has caught up.
+/// Not a frame: put on a connection's queue after the first cards frames, it tells the socket
+/// writer to call [WsHost::cards_caught_up] once every frame before it was written (a failed
+/// write ends the connection first, so it never fires for frames that did not go out). Frames
+/// are JSON objects, so this text never collides with one.
+const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
 #[derive(Clone)]
 struct Tx {
     inner: mpsc::UnboundedSender<String>,
@@ -166,6 +171,12 @@ impl Tx {
     fn has_burst_room(&self) -> bool {
         self.queued.load(Ordering::SeqCst) <= self.cap / 2
     }
+    /// Treat this subscription as behind: it resets once the client has caught up.
+    fn mark_behind(&self) {
+        if let Some(dropped) = &self.dropped {
+            dropped.store(true, Ordering::SeqCst);
+        }
+    }
     /// A frame of this subscription was dropped over the cap.
     fn behind(&self) -> bool {
         self.dropped
@@ -191,6 +202,26 @@ fn send(tx: &Tx, frame: impl serde::Serialize) {
         tracing::error!("a frame failed to serialize and was not sent");
         return;
     };
+    send_text(tx, text);
+}
+
+/// A live frame larger than one flush piece (a big log line) goes out whole, like a large
+/// text flush, while the queue is under half the cap; otherwise through the capped sender. So a
+/// client that keeps up is not reset by one large line (perf review r5 P3).
+fn send_whole_if_large(tx: &Tx, full: &Tx, frame: impl serde::Serialize) {
+    let Ok(text) = serde_json::to_string(&frame) else {
+        tracing::error!("a frame failed to serialize and was not sent");
+        return;
+    };
+    if text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room() {
+        send_text(full, text);
+        tx.burst_done();
+    } else {
+        send_text(tx, text);
+    }
+}
+
+fn send_text(tx: &Tx, text: String) {
     if let Some(dropped) = &tx.dropped
         && (dropped.load(Ordering::SeqCst)
             || tx.queued.load(Ordering::SeqCst) + text.len()
@@ -299,7 +330,9 @@ async fn connection(socket: WebSocket, app: App) {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || store.read_page(&id,before,limit as usize)).await;
-                                    match result { Ok(Ok((lines,has_more))) => send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}), Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    // A page the client asked for is a burst: its unread rest does not
+                                    // count against the subscriptions' live frames.
+                                    match result { Ok(Ok((lines,has_more))) => { send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); tx.burst_done(); } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
@@ -313,9 +346,18 @@ async fn connection(socket: WebSocket, app: App) {
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
                             | ClientFrame::SubscribeProjects { sub_id }
-                            | ClientFrame::SubscribeHostStatus { sub_id }
                             | ClientFrame::SubscribeSettings { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
+                            ClientFrame::SubscribeHostStatus { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_host_status() {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { host_status(host,rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
@@ -324,7 +366,12 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            text = rx.recv() => { let Some(text)=text else { break }; let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; } }
+            text = rx.recv() => {
+                let Some(text)=text else { break };
+                // Not a frame (never counted in the queue): every frame before it is written.
+                if text == AFTER_CARDS_SENT { app.host.cards_caught_up(); continue; }
+                let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+            }
             Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             _ = timer.tick() => {
@@ -399,6 +446,37 @@ impl CardsSeen {
     }
 }
 
+/// The whole host status at subscribe and after every change (lane C's host_status; never
+/// stored). Changes coalesce: a burst of admission changes sends the latest value once.
+async fn host_status(
+    host: Arc<dyn WsHost>,
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let mut last = None;
+    loop {
+        rx.borrow_and_update();
+        if let Some(value) = host.host_status()
+            && last.as_ref() != Some(&value)
+        {
+            send(
+                &tx,
+                HostFrame::HostStatus {
+                    sub_id: sub_id.clone(),
+                    pressure: value.pressure.clone(),
+                    disk: value.disk.clone(),
+                    admission: value.admission.clone(),
+                },
+            );
+            last = Some(value);
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<CardCursor>) {
     let full = tx.unbounded();
     let mut rx = host.watch_cards();
@@ -451,11 +529,16 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             },
         },
     );
+    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
+    let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
     tx.burst_done();
     loop {
         if tx.behind() {
             // Dropped over the cap: every card again once the client caught up.
             tx.wait_drained().await;
+            // A fresh receiver: the old one may have overflowed again while the queue drained,
+            // which would send a second full list right after this one.
+            rx = host.watch_cards();
             seen = cards_reset(&host, &tx.unbounded(), &sub_id);
             tx.burst_done();
             continue;
@@ -500,6 +583,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 tx.wait_drained().await;
+                rx = host.watch_cards();
                 seen = cards_reset(&host, &tx.unbounded(), &sub_id);
                 tx.burst_done();
             }
@@ -748,23 +832,29 @@ async fn thread(
                     if let Some(item_id) = requested
                         && let Some(stream) = streams.texts.get(&item_id)
                     {
-                        // The whole item, asked for by the client: a burst like a snapshot.
-                        send(&full, HostFrame::TextAppend {
-                            sub_id: sub.clone(),
-                            thread_id: id.clone(),
-                            item_id,
-                            offset: 0,
-                            stream_kind: wire_kind(stream.kind),
-                            text: stream.text.clone(),
-                        });
-                        tx.burst_done();
+                        // The whole item, asked for by the client: a burst like a snapshot while
+                        // the queue has room; otherwise the subscription resets (a client that
+                        // repeats resync_item without reading cannot grow the queue).
+                        if tx.has_burst_room() && !tx.behind() {
+                            send(&full, HostFrame::TextAppend {
+                                sub_id: sub.clone(),
+                                thread_id: id.clone(),
+                                item_id,
+                                offset: 0,
+                                stream_kind: wire_kind(stream.kind),
+                                text: stream.text.clone(),
+                            });
+                            tx.burst_done();
+                        } else {
+                            tx.mark_behind();
+                        }
                     }
                 }
                 update = rx.recv() => match update {
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
                         streams.flush(&tx, &full, &sub, &id);
                         last = line.seq;
-                        send(&tx, HostFrame::ThreadEvent {
+                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent {
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             line: Box::new((*line).clone()),
@@ -1045,9 +1135,17 @@ mod tests {
         stalled_ms: std::sync::atomic::AtomicU64,
         terminals: Option<Arc<crate::terminal::TerminalService>>,
         cursor: Arc<crate::cursor::CursorHub>,
+        /// Calls of [WsHost::cards_caught_up].
+        caught_up: std::sync::atomic::AtomicUsize,
+        caught_up_signal: tokio::sync::Notify,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn cards_caught_up(&self) {
+            self.caught_up
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.caught_up_signal.notify_one();
+        }
         fn watch_cursor(
             &self,
             thread_id: &ThreadId,
@@ -1150,6 +1248,8 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
             cursor: crate::cursor::CursorHub::new(),
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1306,6 +1406,24 @@ mod tests {
         assert_eq!(reset["type"], "cards_reset");
         // The store's reason for a cursor older than a deletion (lane A DESIGN.md cursor table).
         assert_eq!(reset["reason"], "thread_missing");
+    }
+
+    /// P5-S: background work held back from start-up (the search backfill) starts only once the
+    /// socket writer has written a cards subscription's first frames (every card, then
+    /// `cards_caught_up`); queueing them is not enough.
+    #[tokio::test]
+    async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        assert_eq!(host.caught_up.load(SeqCst), 0);
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        assert_eq!(read(&mut ws).await["type"], "card_changed");
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        tokio::time::timeout(Duration::from_secs(2), host.caught_up_signal.notified())
+            .await
+            .expect("signalled once the frames were written");
+        assert_eq!(host.caught_up.load(SeqCst), 1);
     }
 
     /// Lane D, Part 1 demo criterion 2: cards are published after the store append, outside any
@@ -1565,6 +1683,104 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut ws).await["line"]["seq"], 2);
     }
+    /// Perf review r5 P3: a live log line larger than the room left always went through the
+    /// capped sender, dropped, and forced a reset and a replay on a client that keeps up.
+    #[tokio::test]
+    async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 16 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let result = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    input_id: goat2_contracts::InputId::new("in_large"),
+                    from: goat2_contracts::InputSource::User,
+                    mode: goat2_contracts::InputMode::Followup,
+                    text: "w".repeat(40 * 1024),
+                    attachments: Vec::new(),
+                    client_request_id: "large".into(),
+                })],
+            )
+            .unwrap();
+        let seq = result.lines[0].seq;
+        assert!(serde_json::to_string(&result.lines[0]).unwrap().len() > 32 * 1024);
+        host.lines
+            .send(ThreadLive::Line(Arc::new(result.lines[0].clone())))
+            .unwrap();
+        loop {
+            let v = read(&mut ws).await;
+            assert_ne!(v["type"], "thread_reset", "no reset for one large line");
+            if v["type"] == "thread_event" && v["line"]["seq"] == seq {
+                break;
+            }
+        }
+    }
+
+    /// Perf review r5 P3: each resync answer queued the whole item outside the cap, so a client
+    /// that kept asking without reading grew the queue without bound.
+    #[tokio::test]
+    async fn repeated_resync_requests_without_reading_reset_instead_of_queueing() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let big = "r".repeat(20 * 1024);
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("item"),
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                offset: 5,
+                text: big.clone(),
+            })
+            .unwrap();
+        let mut got = 0;
+        while got < big.len() {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                got += v["text"].as_str().unwrap().len();
+            }
+        }
+        // The client stops reading and asks for the item 300 times (about 6 MB of answers).
+        for _ in 0..300 {
+            write(
+                &mut ws,
+                json!({"type":"resync_item","subId":"s","itemId":"item"}),
+            )
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (mut bytes, mut reset) = (0usize, false);
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let raw = msg.to_text().unwrap();
+            bytes += raw.len();
+            let v: Value = serde_json::from_str(raw).unwrap();
+            if v["type"] == "thread_reset" {
+                reset = true;
+            }
+            if reset && v["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            bytes < 2 * 1024 * 1024,
+            "{bytes} bytes for 300 resync answers"
+        );
+    }
+
     #[test]
     fn utf16_snapshot_deduplication() {
         assert!(text_matches_at("A😀B", 1, "😀"));
@@ -1639,6 +1855,7 @@ mod tests {
             .append(
                 &id,
                 vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    stopped_by: None,
                     run_id: run,
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
@@ -2065,6 +2282,8 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals: None,
             cursor: crate::cursor::CursorHub::new(),
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2437,5 +2656,86 @@ mod tests {
         }
         assert_eq!(got, big);
         assert!(frames > 1, "sent in pieces");
+    }
+
+    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails.
+    #[tokio::test]
+    async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(exited["reason"], "killed");
+        for frame in [
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+            json!({"type":"terminal_resize","terminalId":id,"cols":100,"rows":30}),
+            // One queue serves the connection in order: this refusal comes after the two above.
+            json!({"type":"terminal_input","terminalId":"t999","data":"x"}),
+        ] {
+            write(&mut ws, frame).await;
+        }
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(err["code"], "terminal_error");
+        assert_eq!(err["message"], "t999: terminal t999 is not attached");
+        assert!(
+            !core
+                .log()
+                .iter()
+                .any(|l| l.starts_with(&format!("input {id} ls"))),
+            "{:?}",
+            core.log()
+        );
+    }
+
+    // v1 Manager.ts:1401-1413 (assertValidCwd, run first by every open, :2162) and its messages
+    // (contracts terminal.ts:415-417, 426-428).
+    #[tokio::test]
+    async fn terminal_open_refuses_a_missing_folder_or_a_file_with_v1s_message() {
+        let (core, dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let missing = dir.path().join("gone").display().to_string();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        let file = file.display().to_string();
+        for (req, cwd, message) in [
+            (
+                "o1",
+                &missing,
+                format!(
+                    "Terminal folder does not exist: {missing}. Restore the folder at this path before retrying."
+                ),
+            ),
+            (
+                "o2",
+                &file,
+                format!("Terminal cwd is not a directory: {file}"),
+            ),
+        ] {
+            write(&mut ws, json!({"type":"terminal_open","reqId":req,"clientRequestId":req,"threadId":"t","cwd":cwd,"cols":80,"rows":24})).await;
+            let reply = read_until(&mut ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == req
+            })
+            .await;
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(reply["error"]["reason"], "invalid_request", "{reply}");
+            assert_eq!(reply["error"]["message"], message, "{reply}");
+        }
+        assert!(
+            !core.log().iter().any(|l| l.starts_with("run")),
+            "{:?}",
+            core.log()
+        );
+        let folder = dir.path().display().to_string();
+        write(&mut ws, json!({"type":"terminal_open","reqId":"o3","clientRequestId":"o3","threadId":"t","cwd":folder,"cols":80,"rows":24})).await;
+        let opened = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "o3"
+        })
+        .await;
+        assert_eq!(opened["value"]["terminal"]["cwd"], folder, "{opened}");
     }
 }

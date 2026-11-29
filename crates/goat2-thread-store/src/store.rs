@@ -178,6 +178,10 @@ pub struct ThreadRead {
 pub struct Page {
     pub lines: Vec<LogLine>,
     pub has_more: bool,
+    /// Seq of the oldest line this page scanned, including lines this build skips (unknown
+    /// event types are not in `lines`). Page on with `before = first_seq`: a page of only skipped
+    /// lines has no `lines` but still moves the cursor. `None` when nothing was scanned.
+    pub first_seq: Option<u64>,
 }
 
 /// Result of `cards_after`.
@@ -398,6 +402,15 @@ fn item_is_finished(item: &TurnItem) -> bool {
         | TurnItemBody::ProposedPlan { streaming, .. } => *streaming,
         _ => false,
     };
+    // An approval or question card is final content while it waits for a person: its open or
+    // answered state lives in request.opened / request.resolved, not in the item's status.
+    let request_card = matches!(
+        item.body,
+        TurnItemBody::ApprovalRequest { .. } | TurnItemBody::UserInputRequest { .. }
+    );
+    if request_card && item.status == TurnItemStatus::Waiting {
+        return true;
+    }
     !streaming
         && !matches!(
             item.status,
@@ -641,6 +654,7 @@ impl Store {
                 })
                 .collect();
             events.push(LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 run_id: run_id.clone(),
                 outcome: outcome.clone(),
                 reason: Some("The host restarted before the run finished.".into()),
@@ -1929,6 +1943,11 @@ impl Store {
                     e.input_id
                 ));
             }
+            LogEvent::RunFinished(e)
+                if e.stopped_by.is_some() && e.outcome != RunOutcome::Interrupted =>
+            {
+                return invalid("stoppedBy requires interrupted outcome".into());
+            }
             LogEvent::RunFinished(e) if fold.active_run_id.as_ref() != Some(&e.run_id) => {
                 return invalid(format!("run {} is not the active run", e.run_id));
             }
@@ -2664,6 +2683,7 @@ impl Store {
         Ok(Page {
             has_more: first_seq.is_some_and(|s| s > 1),
             lines: out,
+            first_seq,
         })
     }
 

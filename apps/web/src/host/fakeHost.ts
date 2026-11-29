@@ -3,6 +3,7 @@
 // (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -292,8 +293,8 @@ export class FakeHost implements Transport {
   }
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
-  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed" | "stale_run", message: string): Omit<CommandResult, "reqId"> {
-    const code = reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
+  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed" | "stale_run" | "not_available", message: string): Omit<CommandResult, "reqId"> {
+    const code = reason === "not_available" ? "unavailable" as const : reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
@@ -308,10 +309,11 @@ export class FakeHost implements Transport {
         return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
           : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
       case "send_input": {
+        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const inputId = `in-${frame.clientRequestId}`;
-        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments } : {}) });
+        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
         if (!this.activeRun(t)) this.startDemoRun(t, [inputId]);
         else this.touch(t, {});
         return this.ok({ threadId: t.card.id, inputId });
@@ -322,7 +324,7 @@ export class FakeHost implements Transport {
         const open = this.openRequestIds(t);
         if (!open.has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
         // Check the answer against the waiting item's choices, as the engine would.
-        const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
+        const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && isKnownTurnItem(l.item) && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
         if (waiting?.type === "approval_request") {
           const offered = waiting.options?.map((o) => o.decision) ?? ["accept", "decline"];
           if (!offered.includes(frame.outcome as never)) return this.fail("invalid_request", "That choice was not offered.");
@@ -469,6 +471,7 @@ export class FakeHost implements Transport {
         return this.ok({ threadId: t.card.id });
       }
       case "start_thread": {
+        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
         if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
@@ -551,6 +554,11 @@ export class FakeHost implements Transport {
       case "answer_secret_request":
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+      case "retry_thread":
+        return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
+      case "change_thread_workspace":
+      case "handoff_worktree":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "handoff_take_over":
       {
         // Checked like the real host (thread, open request, kind), then not available until a screen

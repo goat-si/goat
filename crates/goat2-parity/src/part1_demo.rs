@@ -513,6 +513,7 @@ fn start_thread(
         text: text.map(str::to_owned),
         mode: None,
         side_chat_of: None,
+        workspace_strategy: None,
     };
     let v = host.command(req, &frame)?;
     v["threadId"]
@@ -537,6 +538,7 @@ fn send_input(
             text: text.into(),
             mode,
             attachments: None,
+            workspace_strategy: None,
         },
     )
 }
@@ -804,6 +806,7 @@ fn user_start(i: &str, title: String, model: &str, ws: &Path, text: Option<Strin
         text,
         mode: None,
         side_chat_of: None,
+        workspace_strategy: None,
     }
 }
 

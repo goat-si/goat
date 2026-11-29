@@ -3,15 +3,17 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    BlobRef, DeliveryOutcome, Fold, InputId, InputSource, LogEvent, PlanStepStatus, QueuedInput,
-    RequestKind, RunOutcome, ThreadCard, ThreadId, ThreadStatus, TurnItemBody, text::utf16_len,
+    BlobRef, ContentStreamKind, DeliveryOutcome, Fold, InputId, InputSource, ItemId, LogEvent,
+    PlanStepStatus, QueuedInput, RequestKind, RunOutcome, ThreadCard, ThreadId, ThreadStatus,
+    TurnItemBody, text::utf16_len,
 };
 
+use super::Host;
 use crate::engine::EngineInput;
 use crate::store::{StoreError, StoreResult, ThreadStore};
 
@@ -30,6 +32,8 @@ const PAGE_SIZE: usize = 64;
 // The actor awaits this read. Sparse histories must not page back to the start of the log.
 const MAX_PARENT_PAGES: usize = 4;
 const TRUNCATED: &str = "… [truncated]";
+/// v1 SideChatParentContext.ts:95: the label suffix of a message the parent is still writing.
+const STILL_WRITING: &str = " (still writing)";
 
 fn js_whitespace(c: char) -> bool {
     c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
@@ -42,34 +46,73 @@ fn needs_note(input: &QueuedInput) -> bool {
         .starts_with('/')
 }
 
+/// An assistant answer the parent is still writing: never in its log, only in the host's live
+/// state ([Host::stream_text]).
+#[derive(Debug, Clone)]
+pub(super) struct LiveAnswer {
+    pub item_id: ItemId,
+    /// The parent's log head when the answer began: it sorts after that line.
+    pub after_seq: u64,
+    pub at: String,
+    /// Already clipped to [MAX_MESSAGE_CHARS], so the copy taken under the live lock is bounded.
+    pub text: String,
+}
+
+/// The parent's unfinished assistant answers, newest last (at most [MAX_MESSAGES]).
+pub(super) fn live_answers(host: &Host, parent: &ThreadId) -> Vec<LiveAnswer> {
+    let live = host.inner.live.lock().expect("live");
+    let Some(entry) = live.get(parent) else {
+        return Vec::new();
+    };
+    let answers: Vec<_> = entry
+        .streaming
+        .iter()
+        .filter(|s| s.kind == ContentStreamKind::AssistantText)
+        .collect();
+    answers[answers.len().saturating_sub(MAX_MESSAGES)..]
+        .iter()
+        .map(|s| LiveAnswer {
+            item_id: s.item_id.clone(),
+            after_seq: s.after_seq,
+            at: s.at.clone(),
+            text: clip(&s.text, MAX_MESSAGE_CHARS),
+        })
+        .collect()
+}
+
 /// Build the payload after the input is persisted. Prefix the first non-command input per
-/// dispatch. A declined steer reads again when it is delivered as a follow-up.
+/// dispatch. A declined steer reads again when it is delivered as a follow-up. `live` gives the
+/// parent's unfinished answers; it is called before the log is read, so an answer that completes
+/// in between is found in the log and shown once.
 pub(super) async fn engine_inputs(
     store: &Arc<dyn ThreadStore>,
     parent: Option<&ThreadId>,
     inputs: &[QueuedInput],
+    live: impl FnOnce(&ThreadId) -> Vec<LiveAnswer> + Send,
 ) -> Vec<EngineInput> {
     let prefix = if let Some(parent) = parent
         && let Some(index) = inputs.iter().position(needs_note)
     {
+        let answers = live(parent);
         let store = Arc::clone(store);
         let parent = parent.clone();
-        let context =
-            match tokio::task::spawn_blocking(move || match read_parent(&*store, &parent) {
+        let context = match tokio::task::spawn_blocking(move || {
+            match read_parent(&*store, &parent, answers) {
                 Ok(context) => context,
                 Err(error) => {
                     tracing::warn!(%parent, %error, "could not read the side chat's parent thread");
                     UNREADABLE_PARENT.to_owned()
                 }
-            })
-            .await
-            {
-                Ok(context) => context,
-                Err(error) => {
-                    tracing::warn!(%error, "side chat parent read task failed");
-                    UNREADABLE_PARENT.to_owned()
-                }
-            };
+            }
+        })
+        .await
+        {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::warn!(%error, "side chat parent read task failed");
+                UNREADABLE_PARENT.to_owned()
+            }
+        };
         Some((index, format!("{SIDE_CHAT_NOTE}\n\n{context}")))
     } else {
         None
@@ -94,9 +137,15 @@ struct Message {
     role: &'static str,
     at: String,
     text: String,
+    /// The parent is still writing it (v1 `streaming`).
+    streaming: bool,
 }
 
-fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String> {
+fn read_parent(
+    store: &dyn ThreadStore,
+    parent: &ThreadId,
+    live: Vec<LiveAnswer>,
+) -> StoreResult<String> {
     let missing = || StoreError::ThreadMissing(parent.to_string());
     let card = store.card(parent).ok_or_else(missing)?;
     let fold = store.fold(parent).ok_or_else(missing)?;
@@ -109,6 +158,8 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
     let mut failure = None;
     let mut need_failure = fold.last_run_outcome == Some(RunOutcome::Failed);
     let mut history_limited = false;
+    // Items the scanned log holds as completed: a live answer among them finished meanwhile.
+    let mut completed = HashSet::new();
     for page in 1..=MAX_PARENT_PAGES {
         let (lines, more) = store.read_page(parent, before, PAGE_SIZE)?;
         let Some(first) = lines.first() else { break };
@@ -143,10 +194,14 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
                             role: "user",
                             at: line.at,
                             text: edit.unwrap_or(input.text),
+                            streaming: false,
                         });
                     }
                 }
                 LogEvent::ItemCompleted(item) => {
+                    if !live.is_empty() {
+                        completed.insert(item.item.id.clone());
+                    }
                     let is_plan_run = plan_run == Some(&item.run_id);
                     let role = if matches!(item.item.body, TurnItemBody::AssistantMessage { .. }) {
                         "assistant"
@@ -168,6 +223,7 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
                                 role,
                                 at: line.at,
                                 text,
+                                streaming: false,
                             });
                         }
                         TurnItemBody::ProposedPlan {
@@ -219,7 +275,23 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
         }
         history_limited = page == MAX_PARENT_PAGES;
     }
-    messages.sort_unstable_by_key(|message| message.seq);
+    // Streaming text belongs to the active run; an answer left over from a run that ended after
+    // the live read never completes.
+    if fold.active_run_id.is_some() {
+        messages.extend(
+            live.into_iter()
+                .filter(|answer| !completed.contains(&answer.item_id))
+                .map(|answer| Message {
+                    seq: answer.after_seq,
+                    role: "assistant",
+                    at: answer.at,
+                    text: answer.text,
+                    streaming: true,
+                }),
+        );
+    }
+    // An answer sorts after the line its item began behind, before anything appended later.
+    messages.sort_by_key(|message| (message.seq, message.streaming));
     Ok(parent_context(
         &card,
         &fold,
@@ -293,18 +365,15 @@ fn run_status(card: &ThreadCard, fold: &Fold, failure: Option<&str>) -> String {
 
 fn clip(text: &str, max: u64) -> String {
     let text = text.trim_matches(js_whitespace);
-    if utf16_len(text) <= max {
-        return text.to_owned();
-    }
     let mut used = 0;
-    let end = text
-        .char_indices()
-        .find_map(|(pos, c)| {
-            used += c.len_utf16() as u64;
-            (used > max).then_some(pos)
-        })
-        .expect("text exceeds limit");
-    format!("{}{TRUNCATED}", &text[..end])
+    // Scans at most `max` units past the trimmed start: a long live answer is clipped under a lock.
+    match text.char_indices().find_map(|(pos, c)| {
+        used += c.len_utf16() as u64;
+        (used > max).then_some(pos)
+    }) {
+        Some(end) => format!("{}{TRUNCATED}", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 fn parent_context(
@@ -342,7 +411,9 @@ fn parent_context(
         if body.is_empty() {
             continue;
         }
-        let label = format!("[{} {}] ", message.role, message.at);
+        // A clipped live answer ends in TRUNCATED, so clipping it again here keeps v1's cut.
+        let suffix = if message.streaming { STILL_WRITING } else { "" };
+        let label = format!("[{} {}{suffix}] ", message.role, message.at);
         let overhead = utf16_len(&label) + 1; // newline
         let Some(available) = budget.checked_sub(overhead) else {
             break;

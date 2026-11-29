@@ -62,6 +62,31 @@ export function getClientSettings(): ClientSettings {
   return getClientSettingsSnapshot();
 }
 
+// P3-B: v1 hydrates client settings asynchronously (desktop settings file / IndexedDB, useSettings.ts:436-446) and the
+// browser waits for it before a tab is created or a guest attaches. GOAT 2's client settings are read from localStorage
+// on first use, so they are hydrated from the start: the promise resolves at once and the hook is always true.
+export function ensureClientSettingsHydrated(): Promise<void> {
+  getClientSettingsSnapshot();
+  return Promise.resolve();
+}
+
+export function useClientSettingsHydrated(): boolean {
+  return true;
+}
+
+/** v1 __setClientSettingsForTests (useSettings.ts:967-982): replaces the client settings until disposed. */
+export function __setClientSettingsForTests(settings: ClientSettings): Disposable {
+  const previous = clientSettings;
+  clientSettings = settings;
+  for (const listener of clientListeners) listener();
+  return {
+    [Symbol.dispose]() {
+      clientSettings = previous;
+      for (const listener of clientListeners) listener();
+    },
+  };
+}
+
 export function updateClientSettings(patch: ClientSettingsPatch): Promise<boolean> {
   clientSettings = { ...getClientSettingsSnapshot(), ...patch } as ClientSettings;
   try {

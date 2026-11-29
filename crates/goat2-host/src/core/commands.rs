@@ -19,6 +19,7 @@ use crate::api::{
     command_error,
 };
 use crate::store::{StoreError, ThreadStore};
+use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (arguments
@@ -425,8 +426,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             text,
             mode,
             attachments,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             send_input(
                 host,
                 &thread_id,
@@ -451,8 +459,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             cwd,
             text,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
@@ -628,6 +643,37 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..thread_value(&thread_id)
             })
         }
+        // P5-T: the settle / snooze frames (lane C C5-2c, v1 orchestrationV2.ts:2955-2993) run as
+        // thread actions in the thread's actor.
+        Command::SettleThread {
+            thread_id,
+            expected_latest_run_id,
+            ..
+        } => {
+            organize(
+                host,
+                &thread_id,
+                OrganizeOp::Settle {
+                    settled_at: None,
+                    expected_latest_run_id,
+                },
+            )
+            .await
+        }
+        Command::UnsettleThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsettle).await
+        }
+        Command::SnoozeThread {
+            thread_id,
+            snoozed_until,
+            ..
+        } => organize(host, &thread_id, OrganizeOp::Snooze { snoozed_until }).await,
+        Command::UnsnoozeThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsnooze).await
+        }
+        Command::SetAutoSettle {
+            thread_id, enabled, ..
+        } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
         Command::PinThread {
             thread_id,
             order_key,
@@ -944,11 +990,9 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
-        | Command::SettleThread { .. }
-        | Command::UnsettleThread { .. }
-        | Command::SnoozeThread { .. }
-        | Command::UnsnoozeThread { .. }
-        | Command::SetAutoSettle { .. } => Err(command_error(
+        | Command::RetryThread { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
@@ -1041,6 +1085,15 @@ async fn accept_url_auth(
     ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
         .await
         .is_ok()
+}
+
+/// A thread action through the thread's actor; the reply names the thread.
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+async fn organize(host: &Host, thread_id: &ThreadId, op: OrganizeOp) -> CommandReply {
+    host.organize(thread_id, op).await.map_err(refusal)?;
+    Ok(thread_value(thread_id))
 }
 
 /// A `thread.changed` decided on the thread's current card and committed only on that card;
@@ -1332,6 +1385,28 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+        let (pressure, disk) = self.pressure().to_contract();
+        let admission = self.admission();
+        Some(crate::api::HostStatusValue {
+            pressure,
+            disk,
+            admission: goat2_contracts::HostAdmission {
+                running: u32::try_from(admission.running).unwrap_or(u32::MAX),
+                waiting: u32::try_from(admission.waiting).unwrap_or(u32::MAX),
+                // The contract lists at most 1000; waiting stays the true count.
+                waiting_thread_ids: admission.held_by_pressure.into_iter().take(1000).collect(),
+                max_runs: admission
+                    .max_runs
+                    .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
+            },
+        })
+    }
+
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.watch_admission())
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }
@@ -1340,6 +1415,16 @@ impl WsHost for Host {
         Some(self.inner.terminals.clone())
     }
 
+    fn cards_caught_up(&self) {
+        // The search backfill of an incomplete index waits for the first cards frame (owner
+        // 2026-11-29); started once.
+        if let Some(index) = self.search_index() {
+            index.start_backfill(
+                Arc::downgrade(self.store()),
+                Arc::new(crate::search::LoadPressure),
+            );
+        }
+    }
     fn watch_cursor(
         &self,
         thread_id: &ThreadId,

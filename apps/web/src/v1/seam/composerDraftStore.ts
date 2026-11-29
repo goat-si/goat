@@ -4,6 +4,10 @@
 // The lifted TraitsPicker is always given onModelOptionsChange in GOAT 2, so it never writes options into a draft.
 // P3-T wp5b: PersistedComposerImageAttachment (composerDraftStore.ts:143-151), ComposerThreadDraftState (:331-349) and
 // composerDraftHasUserContent (:351-369), verbatim, for the lifted composerSideChatPresentation.ts.
+// Lane F (owner new-thread brief part 1): the lifted DraftHeroHeadline reads the new thread's draft session (its target
+// project, seam goat2/newThreadDraft.ts) and an empty v1 draft for it: GOAT 2's composer holds the typed text, so v1
+// always retargets through useNewThreadHandler (DraftHeroHeadline.tsx:189-201). setLogicalProjectDraftThreadId,
+// applyStickyState and setModelSelection answer that path too (target, nothing sticky, the project's model).
 import type { ChatFileAttachment, ChatImageAttachment } from "~/types";
 import {
   SnapShotSource,
@@ -21,27 +25,52 @@ import {
 import type { TerminalContextDraft } from "../lib/terminalContext";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import * as Schema from "effect/Schema";
+import type { ScopedProjectRef } from "@goat/contracts";
+import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, targetNewThread } from "./goat2/newThreadDraft";
 
 export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
 export type DraftId = typeof DraftId.Type;
+/** v1 composerDraftStore.ts:135-136, verbatim (the lifted chatThreadActions.ts names it). */
+const DraftThreadEnvModeSchema = Schema.Literals(["local", "worktree"]);
+export type DraftThreadEnvMode = typeof DraftThreadEnvModeSchema.Type;
+
+interface Goat2DraftSession {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly projectId?: string;
+  readonly logicalProjectKey?: string;
+  readonly promotedTo?: null;
+}
 
 interface Goat2DraftStoreState {
   readonly draftThreadsByThreadKey: Readonly<Record<string, { environmentId: EnvironmentId; threadId: ThreadId }>>;
   readonly setProviderModelOptions: (...args: ReadonlyArray<unknown>) => void;
-  readonly getDraftSession: (
-    draftId: DraftId,
-  ) => { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
+  readonly getDraftSession: (draftId: DraftId) => Goat2DraftSession | null;
   /** Lane F, gap G6 (questionAttachmentDrafts): GOAT 2 keeps no v1 drafts, so a question has no attachments. */
-  readonly getComposerDraft: (draftId: DraftId) => { readonly images: ReadonlyArray<unknown>; readonly files: ReadonlyArray<unknown> } | null;
+  readonly getComposerDraft: (draftId: DraftId) => ComposerThreadDraftState | null;
+  readonly setLogicalProjectDraftThreadId: (logicalProjectKey: string, projectRef: ScopedProjectRef, draftId: DraftId) => void;
+  readonly applyStickyState: (draftId: DraftId) => void;
+  readonly setModelSelection: (draftId: DraftId, modelSelection: ModelSelection | null, options?: { readonly replaceOptions?: boolean }) => void;
 }
+
+const emptyDraft = (): ComposerThreadDraftState => ({
+  prompt: "", images: [], files: [], nonPersistedImageIds: [], persistedAttachments: [], terminalContexts: [], previewAnnotations: [],
+  reviewComments: [], threadContexts: [], replyTo: null, previewTabs: [], modelSelectionByProvider: {}, activeProvider: null,
+  runtimeMode: null, interactionMode: null,
+});
 
 const state: Goat2DraftStoreState = {
   draftThreadsByThreadKey: {},
   setProviderModelOptions: () => {
     throw new Error("GOAT 2 has no v1 composer drafts; pass onModelOptionsChange to TraitsPicker.");
   },
-  getDraftSession: () => null,
-  getComposerDraft: () => null,
+  getDraftSession: (draftId) => (draftId === GOAT2_NEW_THREAD_DRAFT_ID ? newThreadDraftSession() : null),
+  getComposerDraft: (draftId) => (draftId === GOAT2_NEW_THREAD_DRAFT_ID ? emptyDraft() : null),
+  setLogicalProjectDraftThreadId: (logicalProjectKey, projectRef, draftId) => {
+    if (draftId === GOAT2_NEW_THREAD_DRAFT_ID) targetNewThread(projectRef, logicalProjectKey);
+  },
+  applyStickyState: () => {},
+  setModelSelection: () => {},
 };
 
 export function useComposerDraftStore<T>(selector: (store: Goat2DraftStoreState) => T): T {

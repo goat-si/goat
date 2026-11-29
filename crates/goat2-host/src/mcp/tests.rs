@@ -73,6 +73,13 @@ impl McpHost for Fake {
     async fn request_ask(&self, _: &api::Caller, _: api::RequestAskArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_organize(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ThreadOrganizeInput,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
 }
 async fn serve() -> (String, Arc<Fake>) {
     let host = Arc::new(Fake::default());

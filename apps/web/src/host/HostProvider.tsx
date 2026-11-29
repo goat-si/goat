@@ -63,6 +63,11 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
+/** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */
+export function useOptionalHostClient(): HostClient | null {
+  return useContext(Ctx)?.client ?? null;
+}
+
 export function useHostContext(): HostContextValue {
   const v = useContext(Ctx);
   if (!v) throw new Error("HostProvider missing");

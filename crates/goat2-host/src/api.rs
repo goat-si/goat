@@ -25,6 +25,14 @@ use crate::store::ThreadStore;
 
 // ---------------------------------------------------------------- live updates
 
+/// One whole host_status value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostStatusValue {
+    pub pressure: goat2_contracts::HostPressure,
+    pub disk: goat2_contracts::HostDiskPressure,
+    pub admission: goat2_contracts::HostAdmission,
+}
+
 /// A card index change, broadcast to every `subscribe_cards`.
 #[derive(Debug, Clone)]
 pub enum CardUpdate {
@@ -90,6 +98,15 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
     }
+    /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
+    /// this host serves no host status.
+    fn host_status(&self) -> Option<HostStatusValue> {
+        None
+    }
+    /// Wakes whenever [WsHost::host_status] may have changed.
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     /// Record how long the host itself was stalled, so silent-connection checks can ignore it.
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         let _ = since;
@@ -111,6 +128,9 @@ pub trait WsHost: Send + Sync + 'static {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None
     }
+    /// A cards subscription's first frames (every card, then `cards_caught_up`) went out. Work
+    /// that must not touch the start-up budget starts here (the search backfill, P5-S).
+    fn cards_caught_up(&self) {}
 }
 
 // ---------------------------------------------------------------- MCP
@@ -272,4 +292,11 @@ pub trait McpHost: Send + Sync + 'static {
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
+    /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
+    /// arm come with P5-M.
+    async fn thread_organize(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ThreadOrganizeInput,
+    ) -> SurfaceResult;
 }

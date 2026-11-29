@@ -82,6 +82,12 @@ impl CursorHub {
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut state = self.lock();
+        // Closed connections and replaced reset receivers would otherwise stay registered until a
+        // frame went to their thread: prune every thread here (subscriptions are rare, frames not).
+        state.subscribers.retain(|_, list| {
+            list.retain(|tx| !tx.is_closed());
+            !list.is_empty()
+        });
         let current = state.relay.current(thread_id);
         state
             .subscribers
@@ -236,5 +242,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(moved.point, Some(AgentCursorPoint { fx: 0.3, fy: 0.5 }));
+    }
+
+    #[test]
+    fn subscribe_prunes_closed_subscribers_of_every_thread() {
+        let hub = CursorHub::new();
+        let quiet = ThreadId::from("quiet");
+        let (_, gone) = hub.subscribe(&quiet);
+        let (_, also_gone) = hub.subscribe(&quiet);
+        drop(gone);
+        drop(also_gone);
+        let (_, _kept) = hub.subscribe(&ThreadId::from("other"));
+        let state = hub.lock();
+        assert!(
+            !state.subscribers.contains_key(&quiet),
+            "a quiet thread keeps no closed sender"
+        );
+        assert_eq!(state.subscribers.len(), 1);
     }
 }

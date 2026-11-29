@@ -2,9 +2,13 @@
 import { apply, botRows, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
-import { TERMINAL_INPUT_OVERFLOW, TERMINAL_INPUT_STOPPED } from "./wire.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
+import type { Project } from "@goat2/contracts-rs";
+
+/** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
+export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -59,11 +63,14 @@ export class HostClient {
   private subCounter = 0;
   private terminalWatches = new Set<TerminalWatch>();
   private terminalSubs = new Map<string, TerminalWatch>();
-  private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number }>();
+  private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number; overflowed?: boolean }>();
   private providerWatchers = new Set<(providers: ServerProviderEntry[]) => void>();
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
   private lastProviders: ServerProviderEntry[] | null = null;
+  private projectWatchers = new Set<(feed: ProjectsFeed) => void>();
+  private projectsSubId: string | null = null;
+  private lastProjects: ProjectsFeed | null = null;
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -157,6 +164,7 @@ export class HostClient {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
       if (this.providerWatchers.size > 0) this.subscribeProviders();
+      if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
     } else if (s === "closed") {
@@ -176,17 +184,17 @@ export class HostClient {
       if (separator <= 0) return;
       const terminalId = frame.message.slice(0, separator);
       const detail = frame.message.slice(separator);
-      // Refusals for writes already in flight may follow the overflow notice.
-      if (detail === TERMINAL_INPUT_STOPPED) return;
       const affected = [...this.terminalSubs.values()].filter((watch) => watch.terminalId === terminalId);
+      for (const watch of affected) watch.receive(frame);
       if (detail === TERMINAL_INPUT_OVERFLOW) {
+        // The notice above is the one message: a paste it cut short ends without a second one.
+        const queued = this.terminalInput.get(terminalId);
+        if (queued) queued.overflowed = true;
         this.terminalInput.delete(terminalId);
         // Recover from the last output cursor and latest size without asking the user to reopen the drawer.
         for (const watch of affected) {
           if (this.terminalWatches.has(watch)) this.subscribeTerminal(watch);
         }
-      } else {
-        for (const watch of affected) watch.receive(frame);
       }
       return;
     }
@@ -220,6 +228,17 @@ export class HostClient {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
       this.lastProviders = frame.providers;
       for (const cb of this.providerWatchers) cb(frame.providers);
+      return;
+    }
+    // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
+    // views then show v1's no-project state with the reason instead of waiting.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.projectsSubId) {
+      this.publishProjects({ projects: [], unavailable: frame.message || frame.code });
+      return;
+    }
+    if (frame.type === "projects") {
+      if (frame.subId !== this.projectsSubId) return; // a stale subscription's list
+      this.publishProjects({ projects: frame.projects, unavailable: null });
       return;
     }
     if (frame.type === "command_result") {
@@ -439,7 +458,10 @@ export class HostClient {
     const sent = queue.tail.then(async () => {
       let chunks = 0;
       for (let start = 0; start < data.length;) {
-        if (this.terminalInput.get(terminalId) !== queue) throw new Error("Terminal input was interrupted.");
+        if (this.terminalInput.get(terminalId) !== queue) {
+          if (queue.overflowed) return;
+          throw new Error("Terminal input was interrupted.");
+        }
         let end = Math.min(start + chunkUnits, data.length);
         // Carry a high surrogate into the next frame so UTF-8 encoding preserves the character.
         if (end < data.length && data.charCodeAt(end - 1) >= 0xd800 && data.charCodeAt(end - 1) <= 0xdbff) end--;
@@ -480,6 +502,27 @@ export class HostClient {
   private subscribeProviders() {
     this.providersSubId = `providers-${++this.subCounter}`;
     this.send({ type: "subscribe_providers", subId: this.providersSubId });
+  }
+
+  /** The host's projects; the latest feed is replayed to a new watcher. */
+  watchProjects(cb: (feed: ProjectsFeed) => void): () => void {
+    this.projectWatchers.add(cb);
+    if (this.projectWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeProjects();
+    else if (this.lastProjects) cb(this.lastProjects);
+    return () => {
+      this.projectWatchers.delete(cb);
+      if (this.projectWatchers.size > 0) return;
+      if (this.projectsSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.projectsSubId });
+      this.projectsSubId = null;
+    };
+  }
+  private subscribeProjects() {
+    this.projectsSubId = `projects-${++this.subCounter}`;
+    this.send({ type: "subscribe_projects", subId: this.projectsSubId });
+  }
+  private publishProjects(feed: ProjectsFeed) {
+    this.lastProjects = feed;
+    for (const cb of this.projectWatchers) cb(feed);
   }
 
   /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host

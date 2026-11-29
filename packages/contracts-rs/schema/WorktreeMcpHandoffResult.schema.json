@@ -5,6 +5,11 @@
       "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
     },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
+    },
     "WorktreeContinuationDelivery": {
       "anyOf": [
         {
@@ -260,7 +265,23 @@
       "$ref": "#/$defs/WorktreeMcpContinuationStatus"
     },
     "note": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkspaceNote"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "outsideManagedRoot": {
+      "type": "boolean"
+    },
+    "repository": {
       "type": "string"
+    },
+    "sameRepository": {
+      "type": "boolean"
     },
     "setupScript": {
       "$ref": "#/$defs/WorktreeMcpSetupScriptStatus"

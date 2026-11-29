@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
-    ThreadCursor, ThreadId,
+    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, RunId, ThreadCard,
+    ThreadCreated, ThreadCursor, ThreadId,
 };
 use goat2_thread_store::{CardFilter, Store, StoreOptions};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
@@ -82,6 +82,11 @@ pub trait ThreadStore: Send + Sync + 'static {
         self.append(id, events).map(Some)
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard>;
+    /// [ThreadStore::card] with a failed first-touch read returned as an error instead of
+    /// `None`, for callers that must tell a deleted thread from an unreadable one (search).
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        Ok(self.card(id))
+    }
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
@@ -104,6 +109,8 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
+    /// Run id of the latest `run.started` line (`None` when the thread never ran).
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>>;
     /// Write batched in-run card updates (called on a timer).
     fn flush(&self) -> StoreResult<()>;
 }
@@ -123,6 +130,30 @@ pub struct LaneAStore {
 const PAGE: u32 = 512;
 
 impl LaneAStore {
+    /// The newest line `pick` maps to a value, read backwards a page at a time. Pages on by the
+    /// oldest seq scanned (`Page.first_seq`), so a page of only skipped lines (event types this
+    /// build does not know) still moves on to older pages.
+    fn latest_line<T>(
+        &self,
+        id: &ThreadId,
+        pick: impl Fn(&LogLine) -> Option<T>,
+    ) -> StoreResult<Option<T>> {
+        let Some(head) = self.last_seq(id) else {
+            return Ok(None);
+        };
+        let mut before = head + 1;
+        loop {
+            let page = self.store.read_page(id, before, PAGE)?;
+            if let Some(found) = page.lines.iter().rev().find_map(&pick) {
+                return Ok(Some(found));
+            }
+            match page.first_seq {
+                Some(first) if page.has_more && first < before => before = first,
+                _ => return Ok(None),
+            }
+        }
+    }
+
     /// Open `<data_dir>`: lane A settles runs left active and reports them.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
         let (store, report) = Store::open(data_dir, StoreOptions::default())?;
@@ -211,6 +242,10 @@ impl ThreadStore for LaneAStore {
         self.store.card(id).ok().flatten()
     }
 
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        self.store.card(id)
+    }
+
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
         self.store.fold(id).ok().flatten()
     }
@@ -252,7 +287,9 @@ impl ThreadStore for LaneAStore {
         let mut before = head + 1;
         while before > after + 1 {
             let page = self.store.read_page(id, before, PAGE)?;
-            let Some(first) = page.lines.first().map(|l| l.seq) else {
+            // The oldest seq scanned, skipped lines included: a page of only lines this build
+            // skips still pages on.
+            let Some(first) = page.first_seq.filter(|f| *f < before) else {
                 break;
             };
             let mut lines: Vec<LogLine> =
@@ -286,25 +323,16 @@ impl ThreadStore for LaneAStore {
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        let Some(head) = self.last_seq(id) else {
-            return Ok(None);
-        };
-        let mut before = head + 1;
-        loop {
-            let page = self.store.read_page(id, before, PAGE)?;
-            if let Some(line) = page
-                .lines
-                .iter()
-                .rev()
-                .find(|l| matches!(l.event, LogEvent::Checkpoint(_)))
-            {
-                return Ok(Some(line.seq));
-            }
-            match page.lines.first() {
-                Some(first) if page.has_more => before = first.seq,
-                _ => return Ok(None),
-            }
-        }
+        self.latest_line(id, |l| {
+            matches!(l.event, LogEvent::Checkpoint(_)).then_some(l.seq)
+        })
+    }
+
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+        self.latest_line(id, |l| match &l.event {
+            LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+            _ => None,
+        })
     }
 
     fn flush(&self) -> StoreResult<()> {

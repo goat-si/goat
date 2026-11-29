@@ -27,6 +27,13 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("renders a future item as a generic work step", () => {
+    const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
+    const s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: future })));
+    expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "work", steps: [expect.objectContaining({ verb: "Item", detail: "Future action" })] })]);
+  });
   const accepted = (seq: number, id: string, text: string) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
   it("shows a user message once its run starts, then the bot answer", () => {
     const s = run(withSub(),

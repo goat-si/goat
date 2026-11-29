@@ -104,8 +104,8 @@ struct State {
     sequence: u64,
     pending: HashMap<CallKey, u64>,
     ended: bool,
-    /// The phase of the last event built for this target, delivered or not (for re-enable and
-    /// the cursor state).
+    /// The phase of the last event built for this target (for the overlay toggle and the cursor
+    /// state).
     last_phase: Option<AgentCursorPhase>,
     /// Where the cursor stands on this target (PRD part3/cursor.md 3-5: the host owns the point).
     /// Every event carries it, so a surface that dropped the cursor (a hide) draws it again where it
@@ -193,11 +193,12 @@ struct PhaseState {
     /// made, never a later start that reuses the same call key (after `end_cell` or `finish_turn`).
     call_tokens: HashMap<(TargetKey, CallKey), u64>,
     next_token: u64,
-    /// Runs whose agent turned the cursor off: their transitions still happen, nothing is delivered.
+    /// Runs whose agent turned the cursor off: only the native overlay stops drawing them (events
+    /// carry overlay_enabled = false); every other surface still gets every event (owner parity).
     disabled_runs: std::collections::HashSet<String>,
     /// The highest generation published for a target whose state was removed (ended). A later
     /// state for the same target starts above it, so surfaces never see a generation they already
-    /// passed (GOAT 2; toggles and A -> B -> A lift the generation above the ref's own).
+    /// passed (GOAT 2; A -> B -> A lifts the generation above the ref's own).
     published_floor: HashMap<TargetKey, u64>,
 }
 
@@ -282,8 +283,8 @@ impl PhaseState {
             return Some(state);
         }
         if state.ref_generation != r.generation {
-            // GOAT 2: keep the published generation rising. Re-enabling (set_enabled) and A -> B -> A
-            // can put the owner above the ref's own generation; a newer ref must not publish below
+            // GOAT 2: keep the published generation rising. A -> B -> A can put the owner above the
+            // ref's own generation; a newer ref must not publish below
             // what surfaces already hold, or they would drop its show and a later hide
             // (CursorStateOrdering.ts:21-38). v1 rebuilt the state at the ref's generation.
             let floor = state.owner.generation + 1;
@@ -399,7 +400,6 @@ impl PhaseState {
         Some(next_event(&mut state, phase, Some(reason)))
     }
 
-    /// Whether an event reaches the surfaces: not while its run has the cursor turned off.
     /// Mark whether the native overlay draws this event's run (every surface gets every event).
     fn stamp(&self, mut event: CursorPhaseEvent) -> CursorPhaseEvent {
         event.overlay_enabled = !self
@@ -491,8 +491,8 @@ impl PhaseState {
         Some(next_event(state, phase, None))
     }
 
-    /// Forget a run that ended: first hide every live target it still shows (reason Ended; nothing
-    /// for a run whose cursor is off, it is hidden already), then drop its cursor-off flag and state.
+    /// Forget a run that ended: first hide every live target it still shows (reason Ended, also when
+    /// its overlay is off: the other surfaces still show it), then drop its cursor-off flag and state.
     /// Returns the hides to deliver.
     fn finish_run(&mut self, run_id: &str) -> Vec<CursorPhaseEvent> {
         let mut hides = Vec::new();

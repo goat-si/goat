@@ -86,6 +86,9 @@ pub enum TerminalError {
     Ended(String),
     #[error("{0:?} is not a terminal address (t7)")]
     BadAddress(String),
+    /// The folder to open a terminal in cannot be used (v1's message).
+    #[error("{0}")]
+    Cwd(String),
     #[error("clientRequestId was already used with different arguments")]
     IdempotencyConflict,
     #[error("could not {0} the session's terminal hand-off")]
@@ -722,7 +725,10 @@ impl TerminalService {
             }
         };
         let result = cell
-            .get_or_init(|| self.open(thread_id, cwd, argv, cols, rows))
+            .get_or_init(|| async {
+                check_cwd(cwd).await?;
+                self.open(thread_id, cwd, argv, cols, rows).await
+            })
             .await
             .clone();
         result.map(|info| (info, repeat))
@@ -1189,6 +1195,23 @@ async fn watch_labels(
                 _ => {}
             }
         }
+    }
+}
+
+/// v1 Manager.ts:1401-1413 (assertValidCwd): the folder must exist and be a directory, with v1's
+/// messages (contracts terminal.ts:415-417, 426-428, 438-440). Symlinks are followed, like stat.
+async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
+    match tokio::fs::metadata(cwd).await {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(TerminalError::Cwd(format!(
+            "Terminal cwd is not a directory: {cwd}"
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(TerminalError::Cwd(format!(
+            "Terminal folder does not exist: {cwd}. Restore the folder at this path before retrying."
+        ))),
+        Err(_) => Err(TerminalError::Cwd(format!(
+            "Failed to access terminal cwd: {cwd}"
+        ))),
     }
 }
 

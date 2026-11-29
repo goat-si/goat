@@ -712,7 +712,23 @@ pub async fn start_with_engine(
         .iter()
         .map(|s| goat2_contracts::ThreadId::new(s.thread_id.clone()))
         .collect();
-    let store = Arc::new(store);
+    // Thread search (lane P5-S): every write indexes its own lines; the start-up catch-up below
+    // reads only threads the index is behind. An index that cannot open leaves search off.
+    let lane_a: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+    let search = match crate::search::SearchIndex::open(&data_dir) {
+        Ok(index) => Some(index),
+        Err(why) => {
+            tracing::warn!(%why, "thread search off");
+            None
+        }
+    };
+    let store: Arc<dyn crate::store::ThreadStore> = match &search {
+        Some(index) => Arc::new(crate::search::SearchingStore::new(
+            lane_a.clone(),
+            index.clone(),
+        )),
+        None => lane_a.clone(),
+    };
     // Bumped only once this host holds the store lock (a refused start changes nothing).
     // The generation outlives host.json (removed on a clean exit): `<dataDir>/generation`.
     let generation_path = data_dir.join("generation");
@@ -730,12 +746,14 @@ pub async fn start_with_engine(
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
-    // GOAT2_MAX_RUNS: the global run cap (PRD runtime.md "줄과 상한": 4, demo 2). Unset = 4.
-    if let Some(cap) = max_runs_from_env()? {
-        opts.max_runs = cap;
-    }
+    // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
+    opts.max_runs = max_runs_from_env()?;
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    if let Some(index) = search {
+        host.set_search(index.clone());
+        crate::search::catch_up_at_start(index, host.store().clone()).await;
+    }
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {
@@ -1247,17 +1265,18 @@ fn built_in_factories(
     factories
 }
 
-/// `GOAT2_MAX_RUNS` parsed: unset or empty = None; otherwise 1..=64.
+/// `GOAT2_MAX_RUNS` parsed: unset or empty = None; otherwise 1..=MAX_CONCURRENT_RUNS.
 fn max_runs_from_env() -> Result<Option<usize>, String> {
     parse_max_runs(std::env::var("GOAT2_MAX_RUNS").ok().as_deref())
 }
 
 fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
+    let max = goat2_contracts::limits::MAX_CONCURRENT_RUNS;
     match value.map(str::trim) {
         None | Some("") => Ok(None),
         Some(v) => match v.parse::<usize>() {
-            Ok(n) if (1..=64).contains(&n) => Ok(Some(n)),
-            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..=64, got {v:?}")),
+            Ok(n) if (1..=max).contains(&n) => Ok(Some(n)),
+            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..={max}, got {v:?}")),
         },
     }
 }
@@ -1265,17 +1284,19 @@ fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::test_support::fake_cfg;
+    use super::*;
+
     #[test]
     fn max_runs_env_is_validated() {
-        assert_eq!(super::parse_max_runs(None), Ok(None));
-        assert_eq!(super::parse_max_runs(Some("")), Ok(None));
-        assert_eq!(super::parse_max_runs(Some("2")), Ok(Some(2)));
-        assert!(super::parse_max_runs(Some("0")).is_err());
-        assert!(super::parse_max_runs(Some("65")).is_err());
-        assert!(super::parse_max_runs(Some("two")).is_err());
+        assert_eq!(parse_max_runs(None), Ok(None));
+        assert_eq!(parse_max_runs(Some("")), Ok(None));
+        assert_eq!(parse_max_runs(Some("2")), Ok(Some(2)));
+        assert_eq!(parse_max_runs(Some("4")), Ok(Some(4)));
+        assert!(parse_max_runs(Some("0")).is_err());
+        assert!(parse_max_runs(Some("5")).is_err());
+        assert!(parse_max_runs(Some("65")).is_err());
+        assert!(parse_max_runs(Some("two")).is_err());
     }
-
-    use super::*;
     use std::os::unix::process::CommandExt;
 
     /// A process group whose leader's command name is `name` (a symlink to sleep).
