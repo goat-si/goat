@@ -88,6 +88,17 @@ impl DialGate {
     /// Waits for a slot. Dropping this future while it waits takes its entry out of the queue; a slot already
     /// handed to it is dropped with it and passes on to the next waiter (establishmentGate.ts:51-59).
     pub async fn admit(&self, rank: DialRank) -> DialSlot {
+        loop {
+            let slot = self.wait_for_slot(rank).await;
+            // A waiter that was not scheduled for a whole hold period can receive a slot its timer already freed
+            // and handed on; it must not dial on it, so it waits again (review of 2ea09e7fdd7, P2 1).
+            if !slot.freed.load(Ordering::Acquire) {
+                return slot;
+            }
+        }
+    }
+
+    async fn wait_for_slot(&self, rank: DialRank) -> DialSlot {
         let (id, rx) = {
             let mut s = self.state.lock().expect("dial gate");
             if s.available > 0 {
@@ -134,9 +145,11 @@ impl DialGate {
         }
         let freed = Arc::new(AtomicBool::new(false));
         // The hold limit: a remote that never answers delays the queue by 5 s at most (establishmentGate.ts:96-103).
-        let (gate, flag, hold) = (self.clone(), freed.clone(), self.hold);
+        // The deadline is fixed now: the timer task may first run later than the grant.
+        let (gate, flag) = (self.clone(), freed.clone());
+        let deadline = tokio::time::Instant::now() + self.hold;
         tokio::spawn(async move {
-            tokio::time::sleep(hold).await;
+            tokio::time::sleep_until(deadline).await;
             if !flag.swap(true, Ordering::AcqRel) {
                 gate.free();
             }

@@ -112,17 +112,22 @@ async fn thirty_remotes_waking_together_dial_jittered_and_never_more_than_four_a
                 tokio::time::sleep(retry_delay(0.0, i as f64 / 29.0, true)).await;
                 let began = start.elapsed();
                 let _slot = gate.admit(DialRank::Relayed).await;
+                let admitted = start.elapsed();
+                assert!(admitted >= began);
                 let n = now.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(n, Ordering::SeqCst);
                 tokio::time::sleep(MS(300)).await; // the dial
                 now.fetch_sub(1, Ordering::SeqCst);
-                began
+                (began, admitted)
             })
         })
         .collect();
     let mut first_attempts = Vec::new();
+    let mut admissions = Vec::new();
     for t in tasks {
-        first_attempts.push(t.await.unwrap());
+        let (began, admitted) = t.await.unwrap();
+        first_attempts.push(began);
+        admissions.push(admitted);
     }
     assert_eq!(peak.load(Ordering::SeqCst), 4);
     assert_eq!(gate.max_in_flight(), 4);
@@ -135,6 +140,9 @@ async fn thirty_remotes_waking_together_dial_jittered_and_never_more_than_four_a
         first_attempts.windows(2).any(|w| w[0] != w[1]),
         "spread, not one instant"
     );
+    // admission is the dial's start: 30 dials of 300 ms through 4 slots take at least 7 rounds after the wake
+    let last = admissions.iter().max().unwrap();
+    assert!(*last >= MS(125) + MS(300) * 7, "admitted at {last:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -230,5 +238,26 @@ async fn a_slot_freed_by_its_hold_timer_is_not_freed_again_when_dropped() {
         "the late drop of the expired slot frees nothing"
     );
     drop(next);
+    assert_eq!(gate.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_that_expired_before_its_waiter_ran_is_not_used() {
+    let gate = DialGate::new(1, DIAL_HOLD);
+    let first = gate.admit(DialRank::Direct).await;
+    let mut late = std::pin::pin!(gate.admit(DialRank::Direct));
+    // queue it, then don't poll it again for a while
+    std::future::poll_fn(|cx| {
+        assert!(late.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(first); // the slot goes into the late waiter's channel...
+    tokio::time::advance(DIAL_HOLD + MS(1)).await; // ...and its hold timer frees it before the waiter runs
+    tokio::task::yield_now().await;
+    assert_eq!(gate.in_flight(), 0);
+    let slot = late.await; // it waits again and gets a live slot from the pool
+    assert_eq!(gate.in_flight(), 1);
+    drop(slot);
     assert_eq!(gate.in_flight(), 0);
 }

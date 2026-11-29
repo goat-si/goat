@@ -193,7 +193,7 @@ fn gone(pid: &str) -> bool {
     let stat = String::from_utf8_lossy(&out.stdout);
     match out.status.code() {
         Some(0) => stat.trim().starts_with('Z'),
-        Some(1) if stat.trim().is_empty() => true,
+        Some(1) if stat.trim().is_empty() && out.stderr.is_empty() => true,
         other => panic!(
             "ps failed for {pid}: {other:?} {}",
             String::from_utf8_lossy(&out.stderr)
