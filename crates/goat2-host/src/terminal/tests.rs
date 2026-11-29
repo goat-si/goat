@@ -1,0 +1,621 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::sync::broadcast;
+
+use super::fake_core::{FakeCore, record};
+use super::service::{Subscription, TerminalCursor};
+use super::*;
+
+const DATA: &str = "/Users/test/.goat2-dev";
+
+fn config(core: &FakeCore) -> TerminalConfig {
+    TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: core.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    }
+}
+
+async fn next_event(events: &mut broadcast::Receiver<TerminalEvent>) -> TerminalEvent {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("event within 5 s")
+        .expect("event")
+}
+
+async fn next_output(events: &mut broadcast::Receiver<TerminalEvent>) -> String {
+    loop {
+        if let TerminalEvent::Output { data, .. } = next_event(events).await {
+            return String::from_utf8_lossy(&data).into_owned();
+        }
+    }
+}
+
+async fn until_exited(events: &mut broadcast::Receiver<TerminalEvent>) -> serde_json::Value {
+    loop {
+        if let TerminalEvent::Exited { reason } = next_event(events).await {
+            return reason;
+        }
+    }
+}
+
+/// Everything shown so far: the replay, then live output until `want` appears.
+async fn shown_until(sub: &mut Subscription, want: &str) -> String {
+    let mut shown = String::from_utf8_lossy(&sub.read.read.data).into_owned();
+    while !shown.contains(want) {
+        shown.push_str(&next_output(&mut sub.events).await);
+    }
+    shown
+}
+
+#[tokio::test]
+async fn opens_streams_writes_resizes_and_closes_a_thread_terminal() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 100, 30)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            info.thread_id.as_str(),
+            info.cwd.as_str(),
+            info.cols,
+            info.rows,
+            info.live
+        ),
+        ("thr_1", "/work", 100, 30, true)
+    );
+    let a = info.address.clone();
+
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 100, 30)
+        .await
+        .unwrap();
+    // The first paint lands in the replay or as the first live event, never both.
+    assert_eq!(shown_until(&mut sub, "\n").await, format!("PAINT {a}\r\n"));
+
+    terminals.write(&a, b"git status\r").await.unwrap();
+    assert_eq!(next_output(&mut sub.events).await, "echo:git status\r");
+    terminals.resize(&a, 120, 40).await.unwrap();
+    terminals.resize(&a, 120, 40).await.unwrap();
+
+    // A second view replays the whole buffer from the start, with no second attach.
+    let again = terminals
+        .subscribe(&a, None, 1 << 20, 100, 30)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(again.read.read.data.clone()).unwrap(),
+        format!("PAINT {a}\r\necho:git status\r")
+    );
+    let cursor = TerminalCursor {
+        epoch: again.read.epoch,
+        position: again.read.read.position,
+    };
+    let from = terminals.read(&a, Some(cursor), 1 << 20).unwrap();
+    assert!(from.read.data.is_empty() && from.read.eof && !from.reset);
+
+    assert_eq!(terminals.list("thr_1").await.unwrap().len(), 1);
+    assert!(terminals.list("thr_2").await.unwrap().is_empty());
+    terminals.close(&a).await.unwrap();
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "killed");
+    assert_eq!(
+        terminals.write(&a, b"x").await,
+        Err(TerminalError::Ended(a.clone()))
+    );
+
+    // The ended terminal's output stays readable, also for a new view.
+    let tail = terminals.read(&a, Some(cursor), 1 << 20).unwrap();
+    assert!(tail.read.eof && !tail.reset);
+    let late = terminals
+        .subscribe(&a, None, 1 << 20, 100, 30)
+        .await
+        .unwrap();
+    assert_eq!(late.exited.unwrap()["reason"], "killed");
+    assert!(
+        String::from_utf8(late.read.read.data)
+            .unwrap()
+            .ends_with("echo:git status\r")
+    );
+
+    let log = core.log();
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("attach")).count(),
+        1,
+        "{log:?}"
+    );
+    assert!(log.contains(&format!("attach {a} 100x30")));
+    assert!(log.contains(&format!("input {a} git status\r")));
+    assert_eq!(
+        log.iter()
+            .filter(|l| *l == &format!("resize {a} 120x40"))
+            .count(),
+        1,
+        "{log:?}"
+    );
+    assert!(log.contains(&format!("kill {a}")));
+}
+
+#[tokio::test]
+async fn never_lists_attaches_writes_or_closes_terminals_without_this_data_dirs_labels() {
+    let core = FakeCore::start(vec![
+        // A person's own hc terminal, a GOAT v1 one, one from another GOAT 2 data dir, one without a thread.
+        record("t1", json!({}), "live"),
+        record("t2", json!({"goat.thread": "thr_1"}), "live"),
+        record(
+            "t3",
+            json!({LABEL_THREAD: "thr_1", LABEL_DATA: "/Users/test/.goat2"}),
+            "live",
+        ),
+        record("t4", json!({LABEL_DATA: DATA}), "live"),
+    ])
+    .await;
+    let terminals = TerminalService::new(config(&core));
+    let mine = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let listed: Vec<String> = terminals
+        .list("thr_1")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.address)
+        .collect();
+    assert_eq!(listed, vec![mine.address.clone()]);
+
+    for foreign in ["t1", "t2", "t3", "t4"] {
+        assert_eq!(
+            terminals.close(foreign).await,
+            Err(TerminalError::NotOwned(foreign.into()))
+        );
+        assert!(matches!(
+            terminals.subscribe(foreign, None, 1024, 80, 24).await,
+            Err(TerminalError::NotOwned(_))
+        ));
+        assert!(matches!(
+            terminals.write(foreign, b"rm -rf /\r").await,
+            Err(TerminalError::NotAttached(_))
+        ));
+        assert!(matches!(
+            terminals.resize(foreign, 1, 1).await,
+            Err(TerminalError::NotAttached(_))
+        ));
+    }
+    // Names are refused: the core lets a later terminal take a name.
+    assert_eq!(
+        terminals.close("jun-own").await,
+        Err(TerminalError::BadAddress("jun-own".into()))
+    );
+    assert!(matches!(
+        terminals.subscribe("box/jun-own", None, 1024, 80, 24).await,
+        Err(TerminalError::BadAddress(_))
+    ));
+    terminals.close_thread("thr_1").await.unwrap();
+    let log = core.log();
+    let touched: Vec<&String> = log
+        .iter()
+        .filter(|l| {
+            ["t1", "t2", "t3", "t4"]
+                .iter()
+                .any(|t| l.split(' ').nth(1) == Some(*t))
+        })
+        .collect();
+    assert!(touched.is_empty(), "foreign terminals touched: {touched:?}");
+    assert!(log.contains(&format!("kill {}", mine.address)));
+}
+
+#[tokio::test]
+async fn a_terminal_that_loses_goats_labels_is_detached_at_once() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let a = info.address.clone();
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    // A person takes the terminal over: `hc label t1 goat2.data=`.
+    core.relabel(&a, json!({LABEL_THREAD: "thr_1"}));
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "not_owned");
+    assert_eq!(
+        terminals.write(&a, b"x").await,
+        Err(TerminalError::NotAttached(a.clone()))
+    );
+    assert_eq!(
+        terminals.resize(&a, 90, 30).await,
+        Err(TerminalError::NotAttached(a.clone()))
+    );
+    assert!(matches!(
+        terminals.read(&a, None, 64),
+        Err(TerminalError::NotAttached(_))
+    ));
+    assert_eq!(
+        terminals.subscribe(&a, None, 64, 80, 24).await.err(),
+        Some(TerminalError::NotOwned(a.clone()))
+    );
+    assert_eq!(
+        terminals.close(&a).await,
+        Err(TerminalError::NotOwned(a.clone()))
+    );
+    let log = core.log();
+    assert!(
+        !log.iter()
+            .any(|l| l.starts_with("input") || l.starts_with("kill")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cursor_from_another_attach_reads_as_a_reset() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut sub = terminals
+        .subscribe(&info.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "PAINT").await;
+    let stale = TerminalCursor {
+        epoch: sub.read.epoch.wrapping_add(7),
+        position: 65_541,
+    };
+    let read = terminals.read(&info.address, Some(stale), 1 << 20).unwrap();
+    assert!(read.reset);
+    assert_eq!(read.epoch, sub.read.epoch);
+    assert_eq!(
+        String::from_utf8(read.read.data).unwrap(),
+        format!("PAINT {}\r\n", info.address)
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_service_closes_the_core_connection() {
+    let core = FakeCore::start(vec![]).await;
+    let ended = core.ended.notified();
+    tokio::pin!(ended);
+    ended.as_mut().enable();
+    {
+        let terminals = TerminalService::new(config(&core));
+        let info = terminals
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let _sub = terminals
+            .subscribe(&info.address, None, 1024, 80, 24)
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .expect("the core sees the connection end");
+}
+
+#[tokio::test]
+async fn a_missing_core_is_an_error_with_no_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = |hc_program| {
+        TerminalService::new(TerminalConfig {
+            data_dir: PathBuf::from(DATA),
+            socket: dir.path().join("none.sock"),
+            hc_program,
+            history_lines: 10,
+            history_bytes: 1024,
+        })
+    };
+    match missing(None).open("thr_1", "/", vec![], 80, 24).await {
+        Err(TerminalError::Core(HcError::Unavailable(m))) => {
+            assert!(m.contains("no hc program"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+    match missing(Some(PathBuf::from("/usr/bin/false")))
+        .list("thr_1")
+        .await
+    {
+        Err(TerminalError::Core(HcError::Unavailable(m))) => {
+            assert!(m.contains("server start failed"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_lagging_view_catches_up_from_the_buffer() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let a = info.address.clone();
+    let mut slow = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    let mut fast = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    let mut expected = String::new();
+    for i in 0..600 {
+        let line = format!("line {i:04} {}\n", "x".repeat(120));
+        core.emit(&a, line.as_bytes());
+        expected.push_str(&line);
+    }
+    // Wait (on live events, falling back to the buffer when it lags too) until all output is buffered.
+    let total = (format!("PAINT {a}\r\n").len() + expected.len()) as u64;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), fast.events.recv())
+            .await
+            .expect("output")
+        {
+            Ok(TerminalEvent::Output { end, .. }) if end >= total => break,
+            Err(broadcast::error::RecvError::Lagged(_))
+                if terminals.read(&a, None, usize::MAX).unwrap().read.position >= total =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    let mut lagged = false;
+    loop {
+        match slow.events.try_recv() {
+            Err(broadcast::error::TryRecvError::Lagged(_)) => lagged = true,
+            Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    assert!(lagged, "256 live events must overflow with 600 writes");
+    let cursor = TerminalCursor {
+        epoch: slow.read.epoch,
+        position: slow.read.read.position,
+    };
+    let rest = terminals.read(&a, Some(cursor), usize::MAX).unwrap();
+    let mut shown = String::from_utf8(slow.read.read.data).unwrap();
+    shown.push_str(&String::from_utf8(rest.read.data).unwrap());
+    assert_eq!(shown, format!("PAINT {a}\r\n{expected}"));
+    assert!(
+        core.log().iter().any(|l| l.starts_with("credit")),
+        "credit returned after 64 KiB? {}",
+        expected.len()
+    );
+}
+
+/// Real herdr-core: `GOAT2_HC_SMOKE_BIN=/path/to/hc cargo test -p goat2-host --lib terminal::tests::real_hc -- --ignored`.
+/// Runs its own isolated core (private state, config and socket), never the machine's default one.
+#[tokio::test]
+#[ignore = "needs a herdr-core binary in GOAT2_HC_SMOKE_BIN"]
+async fn real_hc_keeps_history_across_a_host_restart_and_never_touches_foreign_terminals() {
+    let hc = PathBuf::from(std::env::var("GOAT2_HC_SMOKE_BIN").expect("GOAT2_HC_SMOKE_BIN"));
+    let root = tempfile::Builder::new()
+        .prefix("hcs")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = root.path().join("c.sock");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(&hc)
+            .args(args)
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("HC_SOCKET", &socket)
+            .env("HC_SESSION", "s")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run(&["server", "start"]);
+    let config = TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    };
+    run(&["run", "--bg", "--name", "jun-own", "sh"]);
+
+    let address = {
+        let terminals = TerminalService::new(config.clone());
+        let info = terminals
+            .open("thr_1", "/tmp", vec!["/bin/sh".into()], 80, 24)
+            .await
+            .unwrap();
+        let mut sub = terminals
+            .subscribe(&info.address, None, 1 << 20, 80, 24)
+            .await
+            .unwrap();
+        terminals
+            .write(&info.address, b"echo goat2-$((40+2))-smoke\r")
+            .await
+            .unwrap();
+        shown_until(&mut sub, "goat2-42-smoke").await;
+        let listed = terminals.list("thr_1").await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|t| t.address.as_str())
+                .collect::<Vec<_>>(),
+            vec![info.address.as_str()]
+        );
+        info.address
+    };
+
+    // A new host (the app restarted) finds the terminal and its output in the core.
+    let terminals = TerminalService::new(config);
+    let listed = terminals.list("thr_1").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].live);
+    let mut sub = terminals
+        .subscribe(&address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "goat2-42-smoke").await;
+
+    // A person relabels it: GOAT lets go at once.
+    run(&["label", &address, "goat2.data="]);
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "not_owned");
+    assert_eq!(
+        terminals.write(&address, b"x").await,
+        Err(TerminalError::NotAttached(address.clone()))
+    );
+    run(&["label", &address, &format!("goat2.data={DATA}")]);
+
+    // A kept terminal whose shell dies gets a new shell from the core: GOAT attaches again.
+    run(&["keep", &address]);
+    let mut sub = terminals
+        .subscribe(&address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    let pid_of =
+        |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap()["pid"].as_u64();
+    let old_pid = pid_of(&run(&["get", &address])).expect("pid");
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-9", &old_pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let lost = until_exited(&mut sub.events).await;
+    assert_ne!(lost["reason"], "not_owned", "{lost}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let record: serde_json::Value = serde_json::from_str(&run(&["get", &address])).unwrap();
+        if record["state"] == "live" && record["pid"].as_u64().is_some_and(|p| p != old_pid) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no new shell: {record}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut back = terminals
+        .subscribe(&address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert!(back.exited.is_none(), "{:?}", back.exited);
+    terminals
+        .write(&address, b"echo back-$((1+1))\r")
+        .await
+        .unwrap();
+    shown_until(&mut back, "back-2").await;
+    run(&["keep", &address, "--off"]);
+
+    terminals.close_thread("thr_1").await.unwrap();
+    let after = run(&["ls", "--all"]);
+    assert!(
+        after.contains("jun-own"),
+        "the person's terminal must survive: {after}"
+    );
+    run(&["kill", "jun-own"]);
+    run(&["server", "stop"]);
+}
+
+#[test]
+fn only_core_ids_are_addresses() {
+    for good in [
+        "t1",
+        "t9",
+        "t10",
+        "t9z",
+        "t10b",
+        "t1zz",
+        "box/t3",
+        "can-desktop/t9z",
+    ] {
+        assert!(super::service::check_address(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "t0", "t", "t7a", "t1l", "tt", "jun-own", "T7", "/t7", "box/", "a/b/t1", "Box/t1", "t07",
+    ] {
+        assert!(super::service::check_address(bad).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn label_events_return_credit_so_ownership_keeps_being_followed() {
+    let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut sub = terminals
+        .subscribe(&info.address, None, 1024, 80, 24)
+        .await
+        .unwrap();
+    // 300 KiB of label events about someone else's terminal: more than the core's 256 KiB window.
+    let big = "x".repeat(4096);
+    for _ in 0..75 {
+        core.relabel("t1", json!({"note": big}));
+    }
+    // Revocation still arrives after them.
+    core.relabel(&info.address, json!({}));
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "not_owned");
+    assert!(
+        core.log().iter().any(|l| l == "credit events"),
+        "{:?}",
+        core.log()
+    );
+}
+
+#[tokio::test]
+async fn a_live_terminal_whose_stream_the_core_closed_is_attached_again() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let a = info.address.clone();
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "PAINT").await;
+    let first_epoch = sub.read.epoch;
+    core.close_streams(
+        &a,
+        json!({"reason": "signaled", "exit_code": null, "signal": 9}),
+    );
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "signaled");
+    assert_eq!(
+        terminals.write(&a, b"x").await,
+        Err(TerminalError::Ended(a.clone()))
+    );
+
+    // The core still lists it live: the next view attaches again, with a new epoch.
+    let mut again = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert!(again.exited.is_none());
+    assert_ne!(again.read.epoch, first_epoch);
+    shown_until(&mut again, "PAINT").await;
+    terminals.write(&a, b"pwd\r").await.unwrap();
+    assert_eq!(next_output(&mut again.events).await, "echo:pwd\r");
+    let attaches = core
+        .log()
+        .iter()
+        .filter(|l| l.starts_with("attach"))
+        .count();
+    assert_eq!(attaches, 2);
+}
