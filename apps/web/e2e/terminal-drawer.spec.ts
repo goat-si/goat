@@ -29,14 +29,19 @@ async function openThreadPage(page: Page) {
     };
   });
   await page.goto("/?fake=1NEM-1");
+  // The thread sidebar (lane F, structure/72): finished threads sit in the Threads fold, collapsed by default.
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
 }
+// A thread's row in the v1 thread sidebar.
+const threadRow = (page: Page, threadId: string) =>
+  page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`);
 
 test("thread shortcut opens Ghostty, echoes input, caps splits and drag, and closes the shell", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("dialog", (dialog) => { void dialog.accept(); });
   await openThreadPage(page);
-  await page.locator("[data-thread-row=t-copy]").click();
+  await threadRow(page, "t-copy").click();
   const terminal = page.locator(drawer);
   await expect(terminal).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+j");
@@ -83,7 +88,7 @@ test("switching threads retains three drawers and returns to the original shell"
   await openThreadPage(page);
   const terminal = page.locator(drawer);
   for (const threadId of ["t-copy", "t-cron"]) {
-    await page.locator(`[data-thread-row=${threadId}]`).click();
+    await threadRow(page, threadId).click();
     await page.keyboard.press("ControlOrMeta+j");
     await expect(terminal.locator(input)).toHaveCount(1);
   }
@@ -94,16 +99,16 @@ test("switching threads retains three drawers and returns to the original shell"
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   expect(await painted(page, "hidden-replay")).toBe(false);
-  await page.locator("[data-thread-row=t-copy]").click();
+  await threadRow(page, "t-copy").click();
   await expect.poll(() => painted(page, "hidden-replay")).toBe(true);
   for (const threadId of ["t-billing", "t-csv"]) {
-    await page.locator(`[data-thread-row=${threadId}]`).click();
+    await threadRow(page, threadId).click();
     await page.keyboard.press("ControlOrMeta+j");
     await expect(terminal.locator(input)).toHaveCount(1);
   }
   await expect(page.locator("[data-thread-terminal-drawer]")).toHaveCount(3);
   expect(await countFrames(page, "terminal_open")).toBe(4);
-  await page.locator("[data-thread-row=t-copy]").click();
+  await threadRow(page, "t-copy").click();
   await expect(terminal.locator(input)).toHaveCount(1);
   await expect(page.locator("[data-thread-terminal-drawer]")).toHaveCount(3);
   expect(await countFrames(page, "terminal_open")).toBe(4);
@@ -111,7 +116,7 @@ test("switching threads retains three drawers and returns to the original shell"
 
 test("the drawer follows a replacement shell on its existing subscription until a final exit", async ({ page }) => {
   await openThreadPage(page);
-  await page.locator("[data-thread-row=t-copy]").click();
+  await threadRow(page, "t-copy").click();
   await page.keyboard.press("ControlOrMeta+j");
   const terminal = page.locator(drawer);
   await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
