@@ -97,6 +97,10 @@ process target runs.
 | queue edit / promote / cancel | queue_edit_then_start, queue_promote_to_steer, queue_cancel_while_active (M) | v1 PASS |
 | queue reorder | S | reviewed in wp1 |
 | Claude stream-json subtypes | claude-stream-json.md (S, Part 2) | reviewed in wp1 |
+| side chat start guards and inheritance | side_chat_create_guards (GOAT 2; v1 expectation INFERRED) | GOAT 2 PASS; v1 pending (H4) |
+| side chat archive cascade | side_chat_archive_cascade (GOAT 2; v1 expectation INFERRED) | GOAT 2 PASS; v1 pending (H4) |
+| needs-you approval count | inbox_approval_counted_then_answered (M, v1 recording tool_call_read_only_on_request) | GOAT 2 blocked (host defect, inbox.md); v1 pending (H4) |
+| auto-settle at host start | thread-actions.md auto_settle_at_host_start | GOAT 2 blocked (no quiet-time setting) |
 
 GOAT 2 target (`cargo run -p goat2-parity -- run --target goat2`, real `goat2-host` with lane B's Codex driver
 replaying the same v1 recordings through `goat2-parity-fake-codex`): simple_turn, followup_queued_in_order,
@@ -106,7 +110,7 @@ thread in a new fake process, which replays the recording's next app-server sess
 difference (owner Q3): a crash settles an engine-accepted run interrupted, where v1 records cancelled/server_restart. The four queue scenarios compare against the v1
 expectation without `queue.changed enqueued`, which the GOAT 2 log does not record. steer_refused_at_admission
 is a deliberate difference (owner 2026-11-29: GOAT 2 has no run-targeted steer; after Stop the next message
-starts a new turn). MCP and multi-thread scenarios are not driven by the GOAT 2 runner yet.
+starts a new turn). side_chat_create_guards and side_chat_archive_cascade pass against the GOAT 2 deliberate differences of the side chat PRD (side-chat.md). Scenarios with several threads and one recording are driven; MCP scenarios are not driven by the GOAT 2 runner yet.
 
 ## Topic index
 
@@ -137,4 +141,5 @@ every anchor resolves and that each section carries refs that pass the checker.
 | Claude task_updated / task_progress | [claude-stream-json.md#task_updated-and-task_progress](claude-stream-json.md#task_updated-and-task_progress) |
 | Claude task_notification | [claude-stream-json.md#task_notification](claude-stream-json.md#task_notification) |
 | Claude transcript_mirror | [claude-stream-json.md#transcript_mirror](claude-stream-json.md#transcript_mirror) |
+
 

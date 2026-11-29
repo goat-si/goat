@@ -1,6 +1,6 @@
 # Side chat parity (P3-T wp5b)
 
-This brief covers the side chat: a hidden thread beside a main thread that answers questions about it without adding to the main thread's history. It covers how a side chat starts (v1 client fork or create, GOAT 2 `start_thread {sideChatOf}`), what it inherits, the `/side` command and the mod+/ binding, how many starts a parent can have in flight, the archived-parent refusal and archive cascade, and the parent-context note every side prompt carries. It is a source reading; no scenario below has been executed.
+This brief covers the side chat: a hidden thread beside a main thread that answers questions about it without adding to the main thread's history. It covers how a side chat starts (v1 client fork or create, GOAT 2 `start_thread {sideChatOf}`), what it inherits, the `/side` command and the mod+/ binding, how many starts a parent can have in flight, the archived-parent refusal and archive cascade, and the parent-context note every side prompt carries. It started as a source reading. side_chat_create_guards and side_chat_archive_cascade now run against a real goat2-host through the lane's goat2 target (status lines below); the other scenarios have not been executed.
 
 Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout /Users/jun/Developer/goat_v1_ref). GOAT 2: origin/goat2 at 4a5f0e7269d (descendant of 1241eeef0a8). PRD: goat2-design main e2b1da1 (side chat lines unchanged since 77a8776). Lane rules: `goat2/docs/lanes/PART3.md:85-94`, `goat2/docs/lanes/PART5.md:159-161`.
 
@@ -122,6 +122,8 @@ GOAT 2 starts a side chat with one host command, `start_thread {kind: user, side
 
 ## Parity scenarios
 
+**Update 2026-11-29:** H1 (a `start` step with `sideChatOf`, threads declared `absent`, an `archive` step), H2 (`thread.created`, `thread.archived` with stamp aliases shared across threads, `command.refused`) and H3 (several threads per scenario, threads without a recording) landed in the parity crate (`goat2/crates/goat2-parity/README.md`, "Threads, side chats and requests"); H4 (the v1 runner) is open. The paragraph below describes the harness before that change.
+
 Harness facts that shape every scenario. The GOAT 2 runner drives single-thread, single-stream scenarios without MCP steps (`goat2/crates/goat2-parity/src/goat2_runner.rs:551-568`) and always sends `start_thread` with no `sideChatOf` (`goat2/crates/goat2-parity/src/goat2_runner.rs:81-98`). The scenario format has no step that starts a thread without input, no archive step, and no way to declare a thread as a side chat (`goat2/crates/goat2-parity/src/scenario.rs:97-165`). The trace vocabulary has no thread-creation, archive or command-refusal event (`goat2/docs/parity/README.md:44-58`). The fake Codex already supports one process per thread claiming the next recorded thread, and can check that a host-written request text contains given strings (`goat2/crates/goat2-parity/src/fake_codex.rs:134-200`). The v1 MCP runner creates threads with `thread.create` and could pass `sideChatOf` (`goat2/crates/goat2-parity/v1-runner/ParityMcpScenarios.integration.test.ts:351-356`), and multi-thread scenarios already route there (`goat2/crates/goat2-parity/v1-runner/run-v1.sh:47-50`).
 
 Shared harness work (H) referenced below:
@@ -136,16 +138,16 @@ Shared harness work (H) referenced below:
 - Source: GOAT 2 host tests `goat2/crates/goat2-host/tests/core_behaviour/side_chat.rs:92-113` and `goat2/crates/goat2-host/tests/core_behaviour/side_chat.rs:241-267`; v1 client rule `apps/web/src/components/sideChat/sideChat.logic.test.ts:82-86`; v1 server create path `apps/server/src/orchestration-v2/Orchestrator.ts:2384-2445`.
 - Drives: main thread M; `start_thread {sideChatOf: M}` → S; then `sideChatOf: S`, `sideChatOf: missing`, worker with parent and `sideChatOf`; archive M; `sideChatOf: M`; unarchive M; `sideChatOf: M`. No engine turns.
 - Expect GOAT 2: S created with `sideChatOf: M`; refusals `not_allowed`, `thread_not_found`, `not_allowed`, `not_allowed` with no card created; after unarchive a new side chat starts. Expect v1: every `thread.create` succeeds (R5); the target-specific expectation records the deliberate difference, and the v1 run turns R5's INFERRED server behaviour into an observation.
-- Headless: GOAT 2 yes once H1–H3 land (no Codex needed); v1 yes once H4 lands.
-- Status: **needs-harness-work** (H1, H2, H3, H4).
+- Headless: GOAT 2 yes (no Codex needed); v1 yes once H4 lands.
+- Status: GOAT 2 **runs and passes** (5 of 5 fresh runs, 2026-11-29, goat2 1241eeef0a8). The committed scenario also refuses a bot-kind side chat, checks that no refused start leaves a thread (the runner fails on any card it cannot name), and has the valid side chats inherit the main thread's model and approval-required runtime mode. v1: **needs-harness-work** (H4); its expectation is written INFERRED and incomplete.
 
 ### side_chat_archive_cascade
 
 - Source: `goat2/crates/goat2-host/tests/core_behaviour/side_chat.rs:127-239`, `goat2/apps/web/src/host/fakeHost.sideChat.test.ts:38-55`; v1 `apps/server/src/orchestration-v2/Orchestrator.ts:3050-3062`, `apps/server/src/orchestration-v2/Orchestrator.ts:3607-3642`.
 - Drives: M with side chats S1, S2; archive S2 directly; archive M; unarchive M; reopen S1 after a second archive of M and archive M again.
 - Expect GOAT 2: S1 archived with M's stamp (cascade), S2 keeps its own stamp; unarchive releases S1 only; the repeated archive leaves a manually reopened S1 open and writes no second `thread.changed` on M. Expect v1: archiving M leaves S1 and S2 unchanged; a second archive of M is refused (deliberate difference, `goat2-design/prd-src/part3/side-chat.md:90`).
-- Headless: GOAT 2 yes after H1–H3; v1 yes after H4. The partial-failure retry (`goat2/crates/goat2-host/tests/core_behaviour/side_chat.rs:202-239`) needs a store fault and stays a host test.
-- Status: **needs-harness-work** (H1, H2, H3, H4).
+- Headless: GOAT 2 yes; v1 yes after H4. The partial-failure retry (`goat2/crates/goat2-host/tests/core_behaviour/side_chat.rs:202-239`) needs a store fault and stays a host test.
+- Status: GOAT 2 **runs and passes** (5 of 5 fresh runs, 2026-11-29, goat2 1241eeef0a8): side2 archived alone keeps stamp a1; archiving main stamps side1 and main a2, side1 first (card order); unarchive releases side1 before main and leaves side2; after main is archived again (a3) and side1 is reopened by hand, a repeat archive of main writes nothing. v1: **needs-harness-work** (H4).
 
 ### side_chat_note_on_turn_and_steer
 
@@ -202,3 +204,4 @@ Shared harness work (H) referenced below:
 4. Does archiving a main thread stop a running side-chat turn? GOAT 2's cascade only sets `archivedAt` (`goat2/crates/goat2-host/src/core/commands.rs:1038-1047`); v1 archive cancels only the target's queued and preparing runs and never touches side chats.
 5. Part 4 hosts: a side chat inherits the main thread's engine settings on the same host. If the main thread lives on another machine, must the side chat be created on that host? The PRD does not say.
 6. Should the parity trace vocabulary gain `thread.created`, `thread.archived` and `command.result` (H2), or should side chat scenarios compare card snapshots instead?
+

@@ -196,7 +196,7 @@ Expectations are **INFERRED** from the cited source. `T` is the thread under tes
 - Source: `apps/server/src/orchestration-v2/ThreadSettlementService.ts:977-983` (full sweep when the consumer starts); turn body `apps/server/src/orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson:1-32`. GOAT 2 twin `goat2/crates/goat2-host/tests/thread_actions.rs:561`.
 - Drives: one turn to done; `restart_host` with a quiet time shorter than the gap.
 - Expect: after the restart `thread.state {settled: true, override: settled}` with `settledAt` before the restart; a second pass changes nothing.
-- GOAT 2 runner: needs-harness-work (the H4 knob passed by `start_host`, `goat2/crates/goat2-parity/src/goat2_runner.rs:414-446`; H3). It needs no thread-action frame, so it does not wait for H1. v1 runner: needs-harness-work (H4 seeded times, H3; restart is already supported).
+- GOAT 2 runner: **blocked** (checked 2026-11-29 on goat2 1241eeef0a8): the goat2-host binary has no outside setting for the quiet time; `auto_settle_after` comes only from `HostOptions`, default 7 days (`goat2/crates/goat2-host/src/core/mod.rs:100-103`), and the host's config reads no such variable. Host change needed (P5-T or lane E): an environment or command-line setting read into `HostOptions::auto_settle_after`. No scenario is committed until then; restart and several threads per scenario are already driven, and it also needs H3's `thread.state` kind. It needs no thread-action frame, so it does not wait for H1. v1 runner: needs-harness-work (H4 seeded times, H3; restart is already supported).
 
 ### `own_thread_settle_when_turn_ends`
 
@@ -221,3 +221,4 @@ Expectations are **INFERRED** from the cited source. `T` is the thread under tes
 5. Hourly card-only sweep: is up to an hour of delay after the deadline acceptable (v1 settles within a minute and right after a run ends)? Where will the quiet time live (host settings are `not_available`), and can a project still turn it off?
 6. `settle_thread.expectedLatestRunId` is in the contract but ignored by the host; does the stale-run refusal arrive with the frame wiring?
 7. Should the parity trace compare the stored snooze or the derived effective-snooze view? v1 computes the view on each client; GOAT 2 plans a host timer.
+

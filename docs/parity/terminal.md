@@ -134,7 +134,7 @@ Traces are **INFERRED** projections. The trace vocabulary in `goat2/crates/goat2
 Harness work shared by every scenario below:
 
 - H1. Runner steps and trace mapping for the terminal frames (`goat2/crates/goat2-parity/src/goat2_runner.rs:41-130` maps thread commands only).
-- H2. Core isolation. `start_host` sets no `HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME` or `GOAT2_HC_BIN` (`goat2/crates/goat2-parity/src/goat2_runner.rs:438-446`), so a terminal frame would reach the machine's default core (`goat2/crates/goat2-host/src/terminal/paths.rs:4-7`, `goat2/crates/goat2-host/src/terminal/service.rs:56-71`). Parity runs must point all four at the scenario's scratch folder first, as the real-core test does (`goat2/crates/goat2-host/src/terminal/tests.rs:397-420`).
+- H2. Core isolation. `start_host` sets no `HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME` or `GOAT2_HC_BIN` (`goat2/crates/goat2-parity/src/goat2_runner.rs:438-446`), so a terminal frame would reach the machine's default core (`goat2/crates/goat2-host/src/terminal/paths.rs:4-7`, `goat2/crates/goat2-host/src/terminal/service.rs:56-71`). Parity runs must point all four at the scenario's scratch folder first, as the real-core test does (`goat2/crates/goat2-host/src/terminal/tests.rs:397-420`). **Done 2026-11-29:** every host the goat2 runner starts gets all four in the run's folder, with `GOAT2_HC_BIN` naming a file that does not exist (`goat2/crates/goat2-parity/src/goat2_runner.rs:654`).
 - H3. A fake core binary: move `fake_core.rs` out of `cfg(test)` into a binary beside `goat2-parity-fake-codex`, with a control channel for emit, finish, relabel and close-streams. The alternative is a pinned `hc` 0.1.22 running `/bin/sh` through the open's `shell` argument.
 - H4. A thread first: `terminal_open` needs a card (`goat2/crates/goat2-host/src/terminal/ws.rs:341-344`), so each scenario starts a thread on the `simple_turn` recording.
 - H5. A v1 terminal mode in the v1 runner. The runner drives only the orchestrator through Codex replay (`goat2/crates/goat2-parity/v1-runner/ParityScenarios.integration.test.ts:1-60`); it needs a test that builds `TerminalManager` with `FakePtyAdapter` (`apps/server/src/terminal/Manager.testkit.ts:180-248`) and projects attach events.
@@ -232,3 +232,4 @@ Harness work shared by every scenario below:
 7. Should deleting a thread call `close_thread`, as v1's close-all does on thread deletion?
 
 NOT RUN: tests, the parity runner (either target), `goat2-host`, herdr-core, v1 servers, builds, installs and model calls. All statements are source and test readings.
+

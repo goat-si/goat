@@ -78,7 +78,7 @@ GOAT 2 has one count with no v1 counterpart: `openResends`, a run settled `unkno
 
 ## Parity scenarios
 
-The traces are **INFERRED** projections, not executed replays. They need three trace kinds the vocabulary (`goat2/docs/parity/README.md:50-60`) does not have yet:
+**Update 2026-11-29:** H1, H2 (a `resolve` step that waits for its request, and a per-thread runtime mode through the `start` step) and H3 (the three kinds below, with a card subscription) landed in the parity crate; inbox_approval_counted_then_answered then ran against a real goat2-host and hit a host defect (its status line). H4 is open. Otherwise the traces are **INFERRED** projections, not executed replays. They need three trace kinds the vocabulary (`goat2/docs/parity/README.md:50-60`) does not have yet:
 
 | Kind | Fields | v1 evidence | GOAT 2 evidence |
 |---|---|---|---|
@@ -97,7 +97,7 @@ Harness work shared by several scenarios:
 - Source: v1 recording `apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/codex_transcript.ndjson:49-51` with `apps/server/src/orchestration-v2/testkit/fixtures/tool_call_read_only_on_request/input.ts:3-10`; GOAT 2's own engine test on a Codex 0.167.0 recording `goat2/crates/goat2-engine-codex/tests/engine.rs:373-435`.
 - Drives: a user turn asks Codex to write a file; Codex asks a command approval; the person accepts; the turn completes.
 - Expectation: `run.started {thread:T, run:r1}` → `request.opened {thread:T, request:q1, kind:approval}` → `needs.count {thread:T, asks:1, resends:0}` → `request.resolved {thread:T, request:q1, outcome:accept}` → `needs.count {thread:T, asks:0, resends:0}` → `run.finished {thread:T, run:r1, status:done}`. v1 also: the feed item is routed to the person and human-only (R2, R6).
-- GOAT 2 headless: **needs-harness-work** (H1, H2 with an approval-required runtime mode, H3).
+- GOAT 2 headless: **blocked on a goat2-host defect** (observed 2026-11-29 on goat2 1241eeef0a8, every fresh run): when Codex asks the approval, the host appends the engine's waiting approval item as `item.completed` before `request.opened` (`goat2/crates/goat2-host/src/core/actor.rs:1580-1594`), the Codex engine builds that item with status `waiting` (`goat2/crates/goat2-engine-codex/src/approvals.rs:599`), and the store refuses an unfinished item in `item.completed` (`goat2/crates/goat2-thread-store/src/store.rs:394-409`, `goat2/crates/goat2-thread-store/src/store.rs:2020`). The append fails, the host fences the thread and stops the engine, and no `request.opened` is written. The same path builds a question's waiting item, so engine questions are expected to fail the same way (INFERRED). The scenario is committed with targets.goat2 pending and that reason.
 - v1: **needs-harness-work** (H4); the fixture already runs in v1's orchestrator suite.
 
 ### inbox_question_counted_then_answered
@@ -167,4 +167,5 @@ Harness work shared by several scenarios:
 5. **Plan mode** for the question scenario: is a plan interaction mode planned for `start_thread`, or should the question scenario use `goat_ask`?
 6. **Count sources.** Until a host feed exists, the bell (cards) and the rail (client feed) can disagree past 200 waiting threads or while disconnected. Accept as interim?
 7. `docs/parity/README.md` does not list this file yet; the brief allowed one file, so that index entry is left for the lane.
+
 
