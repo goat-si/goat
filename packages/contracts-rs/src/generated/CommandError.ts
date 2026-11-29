@@ -20,19 +20,23 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * - `unavailable` / `not_available` (the command's host module has not landed yet);
  * - `internal` / `internal`.
  *
- * `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
+ * `workspace_read_file` and `workspace_write_file` refuse with a v1
  * `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
  * newer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:
  * `permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;
  * `failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;
  * `conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.
  * Messages never include the path or contents.
+ * `workspace_asset_url` is answered `unavailable` / `not_available` (after its `clientRequestId` is
+ * reserved) until the host asset service for workspace files lands; it will then refuse with the same
+ * tags as `workspace_read_file`.
  *
  * `workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):
  * `invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;
  * `failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;
  * `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
- * `directory_list_failed` (it could not be read).
+ * `directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder
+ * that could not be read).
  */
 export type CommandError = { code: AgentSurfaceErrorCode,
 /**
