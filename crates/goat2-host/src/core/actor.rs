@@ -575,7 +575,9 @@ impl Actor {
             return;
         }
         self.tui_wait_armed = true;
-        let tx = self.tx.clone();
+        // A weak sender: the waiter must not keep the actor (and through it the host and its
+        // store lock) alive for up to [TUI_RECHECK] after the host shuts down.
+        let tx = self.tx.downgrade();
         tokio::spawn(async move {
             let finished = async {
                 if released.changed().await.is_err() {
@@ -583,7 +585,9 @@ impl Actor {
                 }
             };
             let _ = tokio::time::timeout(TUI_RECHECK, finished).await;
-            let _ = tx.send(Msg::TuiReleased);
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Msg::TuiReleased);
+            }
         });
     }
 
