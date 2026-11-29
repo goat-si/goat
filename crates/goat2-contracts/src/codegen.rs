@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 71] = [
+pub const ROOTS: [&str; 76] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -62,6 +62,11 @@ pub const ROOTS: [&str; 71] = [
     "ProjectReadInput",
     "ProjectReadResult",
     "ProjectUpdateInput",
+    "ProjectSearchEntriesInput",
+    "ProjectSearchEntriesResult",
+    "ProjectSearchContentsInput",
+    "ProjectSearchContentsResult",
+    "ProjectEntriesFailure",
     "ProjectsFile",
     "ProviderCapabilities",
     "ProviderProbeResult",
@@ -178,6 +183,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<Fold>(&cfg)?;
         export::<GoatProjectFile>(&cfg)?;
         export::<HostSettingsFile>(&cfg)?;
+        export::<ProjectSearchEntriesInput>(&cfg)?;
+        export::<ProjectSearchEntriesResult>(&cfg)?;
+        export::<ProjectSearchContentsInput>(&cfg)?;
+        export::<ProjectSearchContentsResult>(&cfg)?;
+        export::<ProjectEntriesFailure>(&cfg)?;
         export::<ProjectsFile>(&cfg)?;
         export::<Project>(&cfg)?;
         export::<ProjectCloneInput>(&cfg)?;
@@ -391,6 +401,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<Fold>(&mut files, "Fold");
     schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
     schema_file::<HostSettingsFile>(&mut files, "HostSettingsFile");
+    schema_file::<ProjectSearchEntriesInput>(&mut files, "ProjectSearchEntriesInput");
+    schema_file::<ProjectSearchEntriesResult>(&mut files, "ProjectSearchEntriesResult");
+    schema_file::<ProjectSearchContentsInput>(&mut files, "ProjectSearchContentsInput");
+    schema_file::<ProjectSearchContentsResult>(&mut files, "ProjectSearchContentsResult");
+    schema_file::<ProjectEntriesFailure>(&mut files, "ProjectEntriesFailure");
     schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
     schema_file::<Project>(&mut files, "Project");
     schema_file::<ProjectCloneInput>(&mut files, "ProjectCloneInput");
@@ -510,6 +525,11 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "project_list_result",
         "project_read_input",
         "project_read_result",
+        "project_search_entries_input",
+        "project_search_entries_result",
+        "project_search_contents_input",
+        "project_search_contents_result",
+        "project_entries_failure",
         "project_update_input",
         "host_settings_file",
         "agent_cursor_snapshot",

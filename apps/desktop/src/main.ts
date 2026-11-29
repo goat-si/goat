@@ -13,7 +13,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeImage,
+  nativeTheme,
+  screen,
+  session,
+  shell,
+  systemPreferences,
+  webContents,
+} from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
@@ -43,6 +55,11 @@ import {
   resolveInitialMainWindowBounds,
 } from "./window/mainWindowPlacement.ts";
 import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
+import { denyUntilDockAsks, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
+import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
+import { createPreviewManager } from "./preview/Manager.ts";
+import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
+import { installGuestContextMenu } from "./window/guestContextMenu.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -136,6 +153,25 @@ mkdirSync(logsDir, { recursive: true });
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 7 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
+
+// Lane P3-B: the built-in browser (structure/10_processes.md proposal: main also runs the browser manager, and
+// each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
+// one persistent session GOAT2_BROWSER_PARTITION (will-attach-webview refuses every other partition).
+const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
+const previewManager = createPreviewManager({
+  fromId: (id) => webContents.fromId(id),
+  platform: process.platform,
+  now: () => Date.now(),
+  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log,
+});
+/**
+ * The app's own windows. Guest pages can open native popup windows (sign-in flows, preview/PopupLifecycle.ts),
+ * which are BrowserWindows too but must never load the app, get its title or count as its main window.
+ */
+const appWindows = new Set<BrowserWindow>();
+const liveAppWindows = (): BrowserWindow[] => [...appWindows].filter((win) => !win.isDestroyed());
 
 // The host's environment: what the app inherited (launchd's minimal one when opened from Finder) plus
 // the person's login-shell PATH and friends (v1 DesktopShellEnvironment), so the host and the agent
@@ -294,7 +330,7 @@ function windowTitle(state: HostState): string {
 }
 
 function updateTitles(state: HostState): void {
-  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setTitle(windowTitle(state));
+  for (const win of liveAppWindows()) win.setTitle(windowTitle(state));
 }
 
 const isAppUrl = (url: string | undefined) =>
@@ -319,8 +355,8 @@ const loadedWith = new WeakMap<BrowserWindow, string | null>();
 /** A link to the app's own origin (open-url, second instance) waiting for the window to load. */
 let pendingAppUrl: string | null = null;
 function loadWindows(): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed() || loadedWith.has(win)) continue;
+  for (const win of liveAppWindows()) {
+    if (loadedWith.has(win)) continue;
     loadedWith.set(win, hostReady(supervisor.state) ? hostKey(supervisor.state) : null);
     const target = pendingAppUrl ?? applicationUrl;
     pendingAppUrl = null;
@@ -330,16 +366,15 @@ function loadWindows(): void {
 }
 
 function reloadStaleWindows(key: string | null): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed() || !loadedWith.has(win) || loadedWith.get(win) === key) continue;
+  for (const win of liveAppWindows()) {
+    if (!loadedWith.has(win) || loadedWith.get(win) === key) continue;
     log(`reload window: host ${loadedWith.get(win)?.split(" ")[0] ?? "none"} -> ${key?.split(" ")[0] ?? "none"} (new server start)`);
     loadedWith.set(win, key);
     win.webContents.reload();
   }
 }
 
-const mainWindow = (): BrowserWindow | undefined =>
-  BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
+const mainWindow = (): BrowserWindow | undefined => liveAppWindows()[0];
 
 function reveal(win: BrowserWindow): void {
   if (win.isMinimized()) win.restore();
@@ -402,7 +437,34 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // v1 DesktopWindow.ts:339-341: the built-in browser's tabs are <webview> guests.
+      webviewTag: true,
+      // Guest fullscreen propagates to the embedder; both must opt out to keep it inside the webview.
+      disableHtmlFullscreenWindowResize: true,
     },
+  });
+  appWindows.add(win);
+  win.once("closed", () => appWindows.delete(win));
+  // v1 DesktopWindow.ts:465-490: only our browser partition may attach, and the guest always runs the app's own
+  // preload, whatever the element asked for.
+  previewManager.setMainWindow(win);
+  win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    if (typeof params.partition !== "string" || params.partition !== GOAT2_BROWSER_PARTITION) {
+      log(`refused <webview> with partition ${String(params.partition)}`);
+      event.preventDefault();
+      return;
+    }
+    webPreferences.preload = GUEST_PRELOAD;
+    webPreferences.sandbox = true;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.disableHtmlFullscreenWindowResize = true;
+  });
+  // v1 DesktopWindow.ts:585-588.
+  win.webContents.on("did-attach-webview", (_event, contents) => {
+    installGuestContextMenu(win, contents, log);
+    void previewManager.prepareWebview(contents);
   });
   win.once("ready-to-show", () => {
     if (saved.mainWindowMaximized) win.maximize();
@@ -579,10 +641,18 @@ ipcMain.on("goat2:host-info", (event) => {
 });
 
 // P5-N notifications. Only the app's own top frame may call these (as goat2:host-info).
-const trustedInvoke = (event: Electron.IpcMainInvokeEvent): boolean => {
+const trustedInvoke = (event: { readonly senderFrame: Electron.WebFrameMain | null }): boolean => {
   const frame = event.senderFrame;
   return frame !== null && frame.parent === null && isAppUrl(frame.url);
 };
+// Lane P3-B: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
+// origin (preview/ipc.ts); its state and open-link events go to the app's own pages.
+installPreviewIpc({ ipcMain, manager: previewManager, isTrustedAppFrame: trustedInvoke, log });
+installPreviewEventForwarding(previewManager, (channel, ...args) => {
+  for (const win of liveAppWindows()) {
+    if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
+  }
+});
 // A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
 // 916b5ccc1b2: only the asking window).
 ipcMain.handle("goat2:reveal-window", (event) => {
@@ -602,8 +672,8 @@ ipcMain.handle("goat2:set-notification-badge", (event, badge: unknown) => {
   try {
     if (process.platform === "win32") {
       const overlay = count > 0 && png ? nativeImage.createFromDataURL(png) : null;
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
+      for (const win of liveAppWindows()) {
+        win.setOverlayIcon(overlay?.isEmpty() ? null : overlay, count > 0 ? `${count} waiting on you` : "");
       }
     } else {
       app.setBadgeCount(count);
@@ -659,6 +729,19 @@ if (!app.requestSingleInstanceLock()) {
       version: versionLabel,
     });
     registerDesktopProtocol(scheme, webRoot);
+    // v1 BrowserSession.ts:792-847 on the one guest session, before any guest can attach. Asks deny until the
+    // needs-you dock exists (docs/parity/goat2-browser-differences.md).
+    installBrowserPermissions(session.fromPartition(GOAT2_BROWSER_PARTITION), {
+      platform: process.platform,
+      promptPermission: denyUntilDockAsks,
+      getMediaAccessStatus: (device) => systemPreferences.getMediaAccessStatus(device),
+      askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
+      showMediaBlocked: async (requester, message, detail) => {
+        const owner = BrowserWindow.fromWebContents(requester.hostWebContents ?? requester);
+        const options = { type: "info" as const, buttons: ["OK"], message, detail };
+        await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+      },
+    });
     // The last login-shell answer starts the host at once; the probe refreshes it for later starts.
     // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
     // Host included: started from Finder the host would otherwise not find codex & co, and a running
@@ -711,12 +794,16 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (liveAppWindows().length === 0) createWindow();
   });
 }
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
+});
+// v1 PreviewManager finalizer (Manager.ts:3307): close every browser tab, which detaches its debugger.
+app.on("will-quit", () => {
+  void previewManager.destroy().catch((error: unknown) => log(`browser close on quit failed: ${String(error)}`));
 });
 
 // Quitting ends this machine's work when the app started the host: hold the quit until the host and

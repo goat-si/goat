@@ -24,7 +24,7 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { followUpModeOf } from "../host/followUpMode.ts";
-import { publishMainComposer, useMainComposer } from "./mainComposer.ts";
+import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
 
 // A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
 // (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
@@ -142,6 +142,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const hostProjects = useHostProjects();
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
+  // P3-B: a Browser tab's Ask puts its page into the open thread's composer (published by ThreadColumn); no composer, no Ask.
+  const threadComposer = useMainComposer(ui.threadId ?? NEW_THREAD_COMPOSER);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
   // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
@@ -188,6 +190,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow}
+          onAsk={threadComposer ? (page) => threadComposer.insert(askText(page)) : undefined}
           // The side chat tab's page (P3-T wp5b; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (
             <V1SideChatSurface key={selected.id} parent={selected} cards={snap.cards} onOpenThread={open}
@@ -245,6 +248,7 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
   const thread = useThread(card?.id ?? null);
   const view = useThreadView(card?.id ?? null);
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [queueOpen, setQueueOpen] = useState(true);
@@ -363,12 +367,28 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
   followUpRef.current = followUp;
   const cardRef = useRef(card);
   cardRef.current = card;
-  const publishes = card !== null && !card.sideChatOf && sideChatOf === undefined;
+  // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
+  const typeRef = useRef({ draft, onInput: dock.onInput });
+  typeRef.current = { draft, onInput: dock.onInput };
+  // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
+  // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
+  const publishes = card === null ? sideChatOf === undefined : !card.sideChatOf && sideChatOf === undefined;
   useEffect(() => {
-    if (!publishes || !card) return;
-    return publishMainComposer(card.id, {
-      blocked: followUpBlocked,
+    if (!publishes) return;
+    return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
+      blocked: card ? followUpBlocked : "Start the thread first.",
       send: (text) => (cardRef.current ? followUpRef.current(cardRef.current, text) : Promise.resolve(false)),
+      // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
+      insert: (text) => {
+        const typed = typeRef.current;
+        typed.onInput(draftWithInsert(typed.draft, text));
+        requestAnimationFrame(() => {
+          const input = inputRef.current;
+          if (!input) return;
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        });
+      },
     });
   }, [publishes, card?.id, followUpBlocked]);
   // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
@@ -435,7 +455,7 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
         <V1ThreadComposer banner={banner} drawer={dock.drawer}
-          input={<textarea className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
+          input={<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}

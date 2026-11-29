@@ -313,7 +313,7 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const inputId = `in-${frame.clientRequestId}`;
-        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments } : {}) });
+        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
         if (!this.activeRun(t)) this.startDemoRun(t, [inputId]);
         else this.touch(t, {});
         return this.ok({ threadId: t.card.id, inputId });

@@ -5,6 +5,9 @@
       "~/*": [
         "./src/v1/*"
       ],
+      "@base-ui/react/autocomplete": [
+        "./src/v1/seam/base-ui/autocomplete.ts"
+      ],
       "@base-ui/react/combobox": [
         "./src/v1/seam/base-ui/combobox.ts"
       ],
@@ -397,6 +400,12 @@
       ],
       "@goat/shared/path": [
         "./src/v1/packages/shared/src/path.ts"
+      ],
+      "@goat/shared/preview": [
+        "./src/v1/packages/shared/src/preview.ts"
+      ],
+      "@goat/shared/previewViewport": [
+        "./src/v1/packages/shared/src/previewViewport.ts"
       ],
       "@goat/shared/projectFavicon": [
         "./src/v1/packages/shared/src/projectFavicon.ts"
