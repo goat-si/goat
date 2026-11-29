@@ -84,32 +84,6 @@ pub fn default_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
-/// v1 `stripTerminalControl` (`ProjectSetupScriptRunner.ts:154-160`). The line is not cut here: the
-/// preparation log redacts it whole (so a PEM opening anywhere in it is seen) and then cuts it
-/// for display.
-fn clean_line(raw: &str) -> String {
-    let mut out = String::new();
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for n in chars.by_ref() {
-                    if ('@'..='~').contains(&n) {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        if c.is_control() && c != '\t' {
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// v1 `PARTIAL_LINE_MAX_LENGTH` (`ProjectSetupScriptRunner.ts:143`): an unterminated line is cut
 /// here, so a script printing without newlines cannot grow memory.
 const PARTIAL_LINE_MAX: usize = 4_096;
@@ -177,7 +151,10 @@ async fn read_lines(
     // This stream's own redaction state: the other stream's lines never break its folds.
     let mut state = super::redact::LineState::default();
     let mut sink = |raw: &str, cut: bool| {
-        let line = super::redact::redact_log_line(&clean_line(raw), &mut state);
+        // v1 `stripTerminalControl` (`ProjectSetupScriptRunner.ts:154-160`) happens in the redactor, before
+        // it looks for credentials: complete CSI/OSC sequences and control characters are dropped,
+        // a leftover escape hides the rest. The line is redacted whole, then cut for display.
+        let line = super::redact::redact_log_line(raw, &mut state);
         if cut {
             // The dropped rest of the line is unseen: hide what may continue it.
             state.hide_rest();
