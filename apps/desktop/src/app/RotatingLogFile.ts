@@ -2,26 +2,25 @@
 // plain node:fs instead of Effect, and a Writable so the host's stdout/stderr can be piped into it).
 // The live file rotates to <file>.1 .. <file>.<maxFiles> once it passes maxBytes, so one log never
 // holds more than maxBytes * (maxFiles + 1). Startup prunes rotation suffixes above maxFiles (only
-// canonical integer suffixes, as v1). GOAT 2 additions (reviews perf-1/2, perf2-1, logcap-1/2,
-// logcap2-1, logcap3-1, logcap4-1..3):
-// - startup and every rotation trim a live or rotated file already over maxBytes (logs written
-//   before the cap existed, or a trim that failed earlier) to its newest bytes, in place in that same
-//   file: no temp file is ever created, so there is nothing else to own, sweep or count;
-// - a file over the cap that cannot be trimmed is removed; one that can be neither stops the
-//   rotation, and further lines are dropped at the cap until the filesystem lets a rotation through;
+// canonical integer suffixes, as v1). GOAT 2 additions (perf and logcap review rounds):
+// - a managed name (the live file or a backup) that is over the cap (a log from before the cap) or
+//   is a symlink or a hard link shared with another file is unlinked at startup and before each
+//   rotation. Only the name in the logs folder goes; the file a link points to is never opened,
+//   truncated or written. Nothing is trimmed and no temp file is ever made;
+// - a name that cannot be unlinked stops the rotation, and lines are dropped at the cap until a
+//   later rotation works;
+// - appends open the live file with O_NOFOLLOW (never through a symlink), owner-only when created;
 // - a write larger than maxBytes keeps only its newest bytes.
-// Nothing here throws into the app: a failed write, rotation, trim or prune is skipped.
+// Nothing here throws into the app: a failed write, rotation or prune is skipped.
 import {
-  appendFileSync,
   closeSync,
-  ftruncateSync,
+  constants,
+  lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   readdirSync,
   renameSync,
   rmSync,
-  statSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -29,62 +28,55 @@ import { Writable } from "node:stream";
 
 export const LOG_FILE_MAX_BYTES = 10 * 1024 * 1024;
 
+/** Size of the name itself (a symlink is not followed); 0 when it is missing. */
 const fileSize = (path: string): number => {
   try {
-    return statSync(path).size;
+    return lstatSync(path).size;
   } catch {
     return 0;
   }
 };
 
-/** Writes all of data to fd from offset 0 (the default trim write; tests replace it to fail mid-write). */
-function writeAll(fd: number, data: Uint8Array): void {
-  let written = 0;
-  while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written, written);
+const exists = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Appends to a regular file, never through a symlink; creates it owner-only. */
+function appendNoFollow(path: string, data: Uint8Array): void {
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    let written = 0;
+    while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
- * Keeps only the newest maxBytes of a regular file larger than that, in place: the tail is read,
- * the same file is truncated to zero and the tail written back from offset 0. A failure after the
- * truncate leaves a shorter file, never a longer one. False when the file is still over the cap.
+ * A managed log name over the cap, or a symlink or shared hard link, is unlinked (only the name; a
+ * link's target is untouched). A folder is left alone. False when the name is still over the cap or
+ * still a link.
  */
-export function trimToNewest(
-  path: string,
-  maxBytes: number,
-  write: (fd: number, data: Uint8Array) => void = writeAll,
-): boolean {
-  try {
-    const stat = statSync(path);
-    if (!stat.isFile() || stat.size <= maxBytes) return true;
-    const tail = Buffer.alloc(maxBytes);
-    const fd = openSync(path, "r+");
-    try {
-      let read = 0;
-      while (read < maxBytes) {
-        const n = readSync(fd, tail, read, maxBytes - read, stat.size - maxBytes + read);
-        if (n === 0) break;
-        read += n;
-      }
-      ftruncateSync(fd, 0);
-      write(fd, tail.subarray(0, read));
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Checked below.
-  }
-  return fileSize(path) <= maxBytes;
-}
-
-/** A managed log over the cap: trimmed to its newest bytes, or removed. False when it is still over. */
 export function enforceCap(path: string, maxBytes: number): boolean {
-  if (trimToNewest(path, maxBytes)) return true;
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return true;
+  }
+  if (stat.isDirectory()) return true;
+  if (!stat.isSymbolicLink() && stat.nlink <= 1 && stat.size <= maxBytes) return true;
   try {
     rmSync(path, { force: true });
   } catch {
-    // Cannot remove either.
+    // Checked below.
   }
-  return fileSize(path) <= maxBytes;
+  return !exists(path);
 }
 
 export class RotatingLogFile extends Writable {
@@ -120,7 +112,7 @@ export class RotatingLogFile extends Writable {
       if (this.#size > 0 && this.#size + bytes.byteLength > this.#maxBytes) this.#rotate();
       // Rotation failed: the live file is full, so the line is dropped rather than passing the cap.
       if (this.#size + bytes.byteLength > this.#maxBytes) return;
-      appendFileSync(this.#path, bytes);
+      appendNoFollow(this.#path, bytes);
       this.#size += bytes.byteLength;
       if (this.#size > this.#maxBytes) this.#rotate();
     } catch {
@@ -139,9 +131,8 @@ export class RotatingLogFile extends Writable {
 
   #rotate(): void {
     try {
-      // Files a failed startup trim left over the cap are trimmed (or removed) before they are kept;
-      // one that can be neither stops this rotation, and writes stop at the cap (writeBytes) until
-      // the filesystem lets a later rotation through.
+      // A managed name that is over the cap or a link is unlinked before it is kept; one that cannot
+      // be stops this rotation, and writes stop at the cap (writeBytes) until a later rotation works.
       let withinCap = enforceCap(this.#path, this.#maxBytes);
       for (let index = 1; index < this.#maxFiles; index += 1) {
         withinCap = enforceCap(this.#suffixed(index), this.#maxBytes) && withinCap;

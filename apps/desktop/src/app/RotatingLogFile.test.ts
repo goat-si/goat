@@ -3,18 +3,21 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { enforceCap, RotatingLogFile, trimToNewest } from "./RotatingLogFile.ts";
+import { enforceCap, RotatingLogFile } from "./RotatingLogFile.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "goat2-rotating-log-"));
 
@@ -51,16 +54,16 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     assert.match(readFileSync(filePath, "utf8"), /line 499 /);
   });
 
-+  it("an existing log over the cap, live or rotated, is trimmed to its newest bytes at startup", () => {
+  it("an existing log over the cap, live or rotated (left from before the cap), is removed at startup", () => {
     const directory = tempDir();
     const filePath = join(directory, "host.log");
-    writeFileSync(filePath, "o".repeat(4000) + "NEWEST-LIVE");
-    writeFileSync(`${filePath}.1`, "o".repeat(3000) + "NEWEST-BACKUP");
+    writeFileSync(filePath, "o".repeat(4000));
+    writeFileSync(`${filePath}.1`, "o".repeat(3000));
+    writeFileSync(`${filePath}.2`, "small");
     new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 2 });
-    assert.ok(statSync(filePath).size <= 1000);
-    assert.ok(statSync(`${filePath}.1`).size <= 1000);
-    assert.match(readFileSync(filePath, "utf8"), /NEWEST-LIVE$/);
-    assert.match(readFileSync(`${filePath}.1`, "utf8"), /NEWEST-BACKUP$/);
+    assert.equal(existsSync(filePath), false);
+    assert.equal(existsSync(`${filePath}.1`), false);
+    assert.equal(readFileSync(`${filePath}.2`, "utf8"), "small");
   });
 
   it("a single write larger than the cap keeps only its newest bytes", () => {
@@ -98,34 +101,21 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     assert.equal(readFileSync(filePath, "utf8"), "still logging\n");
   });
 
-+  it("when an oversized log cannot be trimmed it is removed, so the cap still holds and no temp file is left", () => {
+  it("a symlink or hard link in a managed name never changes the file it points to", () => {
     const directory = tempDir();
+    const outside = join(directory, "outside");
+    mkdirSync(outside);
+    const target = join(outside, "precious.txt");
+    writeFileSync(target, "p".repeat(5000));
     const filePath = join(directory, "host.log");
-    writeFileSync(filePath, "o".repeat(5000));
-    writeFileSync(`${filePath}.1`, "p".repeat(5000));
-    // Unreadable files: their newest bytes cannot be read, so trimming fails (removal still works).
-    for (const path of [filePath, `${filePath}.1`]) chmodSync(path, 0o000);
-    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
-    // One line: its write rotates the untrimmed live file once.
-    log.writeBytes(Buffer.from(`line 99 ${"y".repeat(40)}\n`));
-    const managed = [filePath, `${filePath}.1`].filter((path) => existsSync(path));
-    const total = managed.reduce((sum, path) => sum + statSync(path).size, 0);
-    assert.ok(total <= 2000, `managed logs hold ${total} bytes`);
-    assert.match(readFileSync(filePath, "utf8"), /line 99 /);
-    assert.deepEqual(readdirSync(directory).filter((entry) => entry.includes("trim")), [], "a temp file was left");
+    symlinkSync(target, `${filePath}.1`);
+    linkSync(target, `${filePath}.2`);
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 2 });
+    for (let i = 0; i < 100; i++) log.writeBytes(Buffer.from(`line ${i} ${"y".repeat(40)}\n`));
+    assert.equal(readFileSync(target, "utf8"), "p".repeat(5000), "a file outside the logs was changed");
   });
 
-+  it("cleanup after a failed trim never deletes a file it did not create", () => {
-    const directory = tempDir();
-    const filePath = join(directory, "host.log");
-    // Someone else's file at the old temp name, and an oversized log whose trim fails (folder in the way
-    // of nothing: the log itself is missing, so stat fails).
-    writeFileSync(`${filePath}.trim`, "not ours");
-    new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
-    assert.equal(readFileSync(`${filePath}.trim`, "utf8"), "not ours");
-  });
-
-  it("an oversized file that can be neither trimmed nor removed is reported, so rotation does not keep it", { skip: process.platform !== "darwin" }, () => {
+  it("an oversized file that cannot be removed is reported, so rotation does not keep it", { skip: process.platform !== "darwin" }, () => {
     const directory = tempDir();
     const filePath = join(directory, "host.log");
     writeFileSync(filePath, "o".repeat(5000));
@@ -140,30 +130,30 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     }
   });
 
-+  it("a trim that fails part way through its write leaves a shorter file and no other file", () => {
+  it("a look-alike file next to the log is never removed", () => {
     const directory = tempDir();
     const filePath = join(directory, "host.log");
-    writeFileSync(filePath, "o".repeat(5000));
-    const failingWrite = (fd: number, data: Uint8Array) => {
-      writeSync(fd, data, 0, 100, 0); // part of the tail is on disk when the error comes
-      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
-    };
-    assert.equal(trimToNewest(filePath, 1000, failingWrite), true);
-    assert.deepEqual(readdirSync(directory), ["host.log"], "a trim created another file");
-    assert.equal(statSync(filePath).size, 100);
+    for (const name of ["host.log.trim", "host.log.trim-1-0123456789ab", "host.log.bak", "host.logs"]) writeFileSync(join(directory, name), "not ours");
+    const log = new RotatingLogFile(filePath, { maxBytes: 100, maxFiles: 1 });
+    for (let i = 0; i < 20; i++) log.writeBytes(Buffer.from(`line ${i} ${"y".repeat(20)}\n`));
+    for (const name of ["host.log.trim", "host.log.trim-1-0123456789ab", "host.log.bak", "host.logs"]) {
+      assert.equal(readFileSync(join(directory, name), "utf8"), "not ours", `${name} was touched`);
+    }
   });
 
-  it("trimming happens in place: the same file keeps its newest bytes and nothing else is created", () => {
+  it("a symlink at the live log name is replaced by a real log; its target is never written", () => {
     const directory = tempDir();
-    const filePath = join(directory, "host.log");
-    writeFileSync(filePath, "o".repeat(4000) + "NEWEST");
-    const inode = statSync(filePath).ino;
-    assert.equal(trimToNewest(filePath, 1000), true);
-    assert.equal(statSync(filePath).ino, inode, "the log was replaced rather than trimmed in place");
-    assert.equal(statSync(filePath).size, 1000);
-    assert.match(readFileSync(filePath, "utf8"), /NEWEST$/);
-    assert.deepEqual(readdirSync(directory), ["host.log"]);
+    const target = join(directory, "elsewhere.txt");
+    writeFileSync(target, "keep");
+    const filePath = join(directory, "desktop.log");
+    symlinkSync(target, filePath);
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    log.writeBytes(Buffer.from("hello\n"));
+    assert.equal(readFileSync(target, "utf8"), "keep");
+    assert.equal(lstatSync(filePath).isSymbolicLink(), false);
+    assert.equal(readFileSync(filePath, "utf8"), "hello\n");
   });
+
 
   it("never throws when the log cannot be written", () => {
     const directory = tempDir();
