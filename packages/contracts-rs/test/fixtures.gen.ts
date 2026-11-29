@@ -917,6 +917,26 @@ export const client_frame__start_thread_side_chat = {
   "type": "start_thread"
 } satisfies ClientFrame;
 
+export const client_frame__stop_agents = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "targets": [
+    {
+      "expectedRunId": "example-run",
+      "kind": "thread",
+      "threadId": "example-child"
+    },
+    {
+      "driver": "claudeAgent",
+      "expectedRunId": "example-parent-run",
+      "kind": "native",
+      "subagentId": "example-subagent"
+    }
+  ],
+  "threadId": "example",
+  "type": "stop_agents"
+} satisfies ClientFrame;
+
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -1977,6 +1997,69 @@ export const host_frame__command_result_provider_notes = {
     "registrySearch": {
       "agents": []
     }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_stop_agents = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "stopAgents": [
+      {
+        "runId": "example-run",
+        "status": "stopped",
+        "target": {
+          "expectedRunId": "example-run",
+          "kind": "thread",
+          "threadId": "example-child"
+        }
+      },
+      {
+        "runId": "example-parent-run",
+        "status": "stopping",
+        "target": {
+          "driver": "claudeAgent",
+          "expectedRunId": "example-parent-run",
+          "kind": "native",
+          "subagentId": "example-subagent"
+        }
+      },
+      {
+        "status": "not_running",
+        "target": {
+          "expectedRunId": "example-run",
+          "kind": "thread",
+          "threadId": "example-idle-child"
+        }
+      },
+      {
+        "status": "unsupported",
+        "target": {
+          "driver": "codex",
+          "expectedRunId": "example-parent-run",
+          "kind": "native",
+          "subagentId": "example-subagent"
+        }
+      },
+      {
+        "status": "failed",
+        "target": {
+          "expectedRunId": "example-run",
+          "kind": "thread",
+          "threadId": "example-other-thread"
+        }
+      },
+      {
+        "status": "a_status_from_a_newer_host",
+        "target": {
+          "driver": "claudeAgent",
+          "expectedRunId": "example-parent-run",
+          "kind": "native",
+          "subagentId": "example-future"
+        }
+      }
+    ]
   }
 } satisfies HostFrame;
 

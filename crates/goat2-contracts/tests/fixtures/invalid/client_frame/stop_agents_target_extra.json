@@ -1,0 +1,1 @@
+{"type":"stop_agents","reqId":"example","clientRequestId":"example","threadId":"example","targets":[{"kind":"native","driver":"claudeAgent","subagentId":"example-subagent","expectedRunId":"example-parent-run","extra":"sentinel"}]}
