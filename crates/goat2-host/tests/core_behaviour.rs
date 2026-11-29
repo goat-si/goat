@@ -6777,7 +6777,9 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         thread_id: id.clone(),
     };
     assert_eq!(reason(other("k4")).await, "idempotency_conflict");
-    assert_eq!(reason(other("k5")).await, "not_available");
+    // unsettle_thread runs since P5-T wired the C5-2c frames to Host::organize (it was
+    // not_available when this test was written); either way it records k5 with its own arguments.
+    assert!(t.host.command(other("k5")).await.is_ok());
     assert_eq!(
         reason(take(id.clone(), "handoff:1", "k5")).await,
         "idempotency_conflict"

@@ -1169,6 +1169,7 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
                             origin: None,
                             expires_at: None,
                             secret: None,
+                            handoff: None,
                         })],
                     )
                     .unwrap();
