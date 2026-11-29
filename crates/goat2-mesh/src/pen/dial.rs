@@ -135,6 +135,29 @@ pub(crate) async fn open_with(
     service: &str,
     deadline: Duration,
 ) -> Result<ServiceStream, OpenError> {
+    open_with_gate(
+        node,
+        binary,
+        target,
+        service,
+        deadline,
+        std::future::ready(()),
+    )
+    .await
+}
+
+/// As [open_with], with the deadline counted from `armed` instead of from the spawn. The ready line is read from
+/// the start either way. Production passes a gate that is already open; a test opens it once its stand-in has
+/// proved it runs, so the timeout is always tested against a running child (AGENTS.md, owner 2026-11-30; review
+/// of e5dd8e52021, cc-01 P1).
+pub(crate) async fn open_with_gate(
+    node: &PenNode,
+    binary: &Path,
+    target: &ServiceTarget,
+    service: &str,
+    deadline: Duration,
+    armed: impl std::future::Future<Output = ()>,
+) -> Result<ServiceStream, OpenError> {
     if !valid_service_name(service) {
         return Err(OpenError::Invalid("service name"));
     }
@@ -174,8 +197,14 @@ pub(crate) async fn open_with(
         child.stderr.take().expect("piped"),
     );
     let want = format!("pen-ready v1 {} {}\n", target.node_id, target.noise_pub);
-    let ready =
-        tokio::time::timeout(deadline, read_ready(child, &mut stdout, &mut stderr, &want)).await;
+    let expiry = async {
+        armed.await;
+        tokio::time::sleep(deadline).await;
+    };
+    let ready = tokio::select! {
+        r = read_ready(child, &mut stdout, &mut stderr, &want) => Ok(r),
+        () = expiry => Err(()),
+    };
     let rest = match ready {
         Ok(Ok(rest)) => rest,
         Ok(Err(e)) => return Err(kill(guard, e).await),
