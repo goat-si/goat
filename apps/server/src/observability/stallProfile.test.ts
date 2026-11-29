@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - the test verifies the Node inspector and profile files.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeInspector from "node:inspector";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as StallProfile from "./stallProfile.ts";
 
 it.live("writes a V8 profile and retains the newest three", () =>
@@ -73,5 +75,62 @@ it.live("prunes old profiles before exceeding the directory byte limit", () =>
     const names = yield* Effect.promise(() => NodeFSP.readdir(directory));
     assert.notInclude(names, "2020-01-01T00-00-00.000Z.cpuprofile");
     assert.include(names, "2023-01-01T00-00-00.000Z.cpuprofile");
+  }).pipe(Effect.scoped),
+);
+
+it.live("capture skips an oversized inspector result before serialization", () =>
+  Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(
+      Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "goat-stall-inspector-")),
+      ),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    const unencodable = () => {
+      throw new Error("oversized profile was encoded");
+    };
+    const profiles = [
+      {
+        nodes: [],
+        samples: Array<number>(2_600_000).fill(1_000_000_000_000),
+        startTime: 0,
+        endTime: 1,
+        toJSON: unencodable,
+      },
+      {
+        nodes: [
+          {
+            id: 1,
+            callFrame: {
+              functionName: "x".repeat(32 * 1024 * 1024 + 1),
+              scriptId: "1",
+              url: "",
+              lineNumber: 0,
+              columnNumber: 0,
+            },
+          },
+        ],
+        startTime: 0,
+        endTime: 1,
+        toJSON: unencodable,
+      },
+    ];
+    let profile = profiles[0];
+    const original = NodeInspector.Session.prototype.post;
+    using _post = vi.spyOn(NodeInspector.Session.prototype, "post").mockImplementation(function (
+      this: NodeInspector.Session,
+      ...args
+    ) {
+      if (String(args[0]) === "Profiler.stop" && typeof args[1] === "function") {
+        Reflect.apply(args[1], undefined, [null, { profile }]);
+        return;
+      }
+      Reflect.apply(original, this, args);
+    });
+    for (const input of profiles) {
+      profile = input;
+      yield* StallProfile.capture(directory, Date.UTC(2023, 0, 1), 0);
+      assert.deepEqual(yield* Effect.promise(() => NodeFSP.readdir(directory)), []);
+    }
   }).pipe(Effect.scoped),
 );
