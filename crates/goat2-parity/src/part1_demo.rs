@@ -1908,6 +1908,8 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
         scenarios: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios"),
         v1_root: value("--v1-root").map(PathBuf::from),
     };
+    // Read before any output is written, so a clean checkout is not reported dirty by our own files.
+    let tree = head_commit();
     let started = Instant::now();
     let only: Option<u8> = match value("--only") {
         None => None,
@@ -2037,7 +2039,7 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
     let mut md = String::new();
     md.push_str("# Part 1 demo result\n\n");
     md.push_str(&format!("**{}**: {} of 7 done criteria (PRD part1/index.md \"완료 조건\") pass against a real goat2-host.\n\n", if all { "PASS" } else { "FAIL" }, results.iter().filter(|c| c.pass).count()));
-    md.push_str(&format!("Run: `scripts/part1-demo.sh --v1-root <v1 export>` (builds `goat2-host` and the parity binaries, then runs this demo) at `{}`, {:.0} s. The host is the real `goat2-host` binary with lane B's Codex driver; the Codex app-server is `goat2-parity-fake-codex` replaying GOAT v1 recordings (no model calls). Evidence per criterion: `docs/part1-demo/evidence/c<N>.json`.\n\n", head_commit(), started.elapsed().as_secs_f64()));
+    md.push_str(&format!("Run: `scripts/part1-demo.sh --v1-root <v1 export>` (builds `goat2-host` and the parity binaries, then runs this demo) at `{}`, {:.0} s. The host is the real `goat2-host` binary with lane B's Codex driver; the Codex app-server is `goat2-parity-fake-codex` replaying GOAT v1 recordings (no model calls). Evidence per criterion: `docs/part1-demo/evidence/c<N>.json`.\n\n", tree, started.elapsed().as_secs_f64()));
     md.push_str("| # | Criterion | Result | Numbers | Evidence |\n|---|---|---|---|---|\n");
     for c in &results {
         md.push_str(&format!(
