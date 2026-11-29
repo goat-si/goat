@@ -31,6 +31,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "decision_request_input" => roundtrip::<DecisionRequestInput>(value),
         "provider_probe_result" => roundtrip::<ProviderProbeResult>(value),
         "server_provider_entry" => roundtrip::<ServerProviderEntry>(value),
+        "goat_project_file" => roundtrip::<GoatProjectFile>(value),
+        "projects_file" => roundtrip::<ProjectsFile>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -61,6 +63,8 @@ fn schema(root: &str) -> Value {
         "decision_request_input" => s!(DecisionRequestInput),
         "provider_probe_result" => s!(ProviderProbeResult),
         "server_provider_entry" => s!(ServerProviderEntry),
+        "goat_project_file" => s!(GoatProjectFile),
+        "projects_file" => s!(ProjectsFile),
         _ => panic!("unknown root {root}"),
     }
 }

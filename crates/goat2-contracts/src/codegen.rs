@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 19] = [
+pub const ROOTS: [&str; 21] = [
     "BotProfile",
     "CardFile",
     "ChannelAttentionEvent",
@@ -38,10 +38,12 @@ pub const ROOTS: [&str; 19] = [
     "DecisionItem",
     "DecisionRequestInput",
     "Fold",
+    "GoatProjectFile",
     "HostFrame",
     "LogEvent",
     "LogHeader",
     "LogLine",
+    "ProjectsFile",
     "ProviderCapabilities",
     "ProviderProbeResult",
     "ServerProviderEntry",
@@ -124,6 +126,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ServerProviderEntry>(&cfg)?;
         export::<ClientFrame>(&cfg)?;
         export::<Fold>(&cfg)?;
+        export::<GoatProjectFile>(&cfg)?;
+        export::<ProjectsFile>(&cfg)?;
         export::<HostFrame>(&cfg)?;
         export::<LogEvent>(&cfg)?;
         export::<LogHeader>(&cfg)?;
@@ -265,6 +269,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ServerProviderEntry>(&mut files, "ServerProviderEntry");
     schema_file::<ClientFrame>(&mut files, "ClientFrame");
     schema_file::<Fold>(&mut files, "Fold");
+    schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
+    schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<LogEvent>(&mut files, "LogEvent");
     schema_file::<LogHeader>(&mut files, "LogHeader");
@@ -315,6 +321,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "decision_request_input",
         "provider_probe_result",
         "server_provider_entry",
+        "goat_project_file",
+        "projects_file",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }
