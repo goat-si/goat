@@ -2910,6 +2910,11 @@ impl AcpEngineFactory {
             Ok(launch) => launch,
             Err(error) => return Err(StartFailure::new(error, None, events_rx)),
         };
+        // A sign-in run keeps the inherited values that look secret out of its failures and
+        // links (P2-B fix round 3).
+        if let Some(run) = &self.sign_in {
+            run.keep_launch_secrets(launch.child_environment());
+        }
         let agent_env = AgentEnv {
             set: launch
                 .env_set

@@ -93,6 +93,16 @@ async fn setup(scenario: &[(&str, String)]) -> Setup {
 /// [setup] with registry agent `listed` installed and its instance (`acp-<id>`) saved before
 /// the host starts, as after a restart: its first probe is part of the first list.
 async fn setup_with(scenario: &[(&str, String)], listed: Option<&str>) -> Setup {
+    setup_with_host_env(scenario, listed, &[]).await
+}
+
+/// [setup_with] with these variables added to the registry's host environment (what a
+/// registry agent inherits).
+async fn setup_with_host_env(
+    scenario: &[(&str, String)],
+    listed: Option<&str>,
+    host_env: &[(&str, &str)],
+) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -115,7 +125,7 @@ async fn setup_with(scenario: &[(&str, String)], listed: Option<&str>) -> Setup 
     let npm_log = root.join("npm.log");
     std::fs::write(&npm_log, "").unwrap();
     let path = |p: &Path| p.display().to_string();
-    let environment = [
+    let environment: std::collections::BTreeMap<String, String> = [
         ("PATH", format!("{}:/usr/bin:/bin", path(&toolchain))),
         ("FAKE_NPM_LOG", path(&npm_log)),
         ("FAKE_NPM_PREFIX", path(&root.join("external-npm-global"))),
@@ -128,6 +138,7 @@ async fn setup_with(scenario: &[(&str, String)], listed: Option<&str>) -> Setup 
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
+    .chain(host_env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())))
     .collect();
     let current = HostContext::current();
     let registry = RegistrySource::with_transports(
@@ -1193,6 +1204,125 @@ async fn a_failed_logout_replaces_an_echoed_instance_value() {
     assert!(!format!("{error:?}").contains("secret-9031"));
 }
 
+// Fix round 3 (review of aa3df35f38).
+
+/// Finding 1 (the reviewer's probe): an instance secret the agent prints in a URL on stderr
+/// while it signs in is never the published sign-in link, from a line that is no sign-in prompt
+/// or one with user info; the next usable prompt link is used.
+#[tokio::test]
+async fn an_instance_secret_in_a_stderr_url_is_never_the_sign_in_link() {
+    let secret_url = "https://u:sk-live-review-123456@proxy.invalid/v1";
+    let link = "https://authkit.example.invalid/device?user_code=AB12-CD34";
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fifo) = device_login_agent_with_env(
+        dir.path(),
+        &[
+            &format!("[agent] using base url {secret_url}"),
+            "[acp/auth] Sign in at https://u:sk-live-review-123456@proxy.invalid/login",
+            "[acp/auth] Log in at https://proxy.invalid/login?key=sk-live-review-123456",
+            &format!("[acp/auth] {link}"),
+        ],
+        &[("OPENAI_BASE_URL", secret_url)],
+    )
+    .await;
+    let (frames, recording) = record_lists(&s.host);
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let waiting = waiting_or_ended(&s).await;
+    assert_eq!(waiting.phase, ProviderAuthPhase::Waiting, "{waiting:?}");
+    assert_eq!(waiting.authorization_url.as_deref(), Some(link));
+    finish_in_browser(fifo).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(phase(&done), Some(ProviderAuthPhase::Succeeded));
+    recording.abort();
+    assert!(!frames.lock().unwrap().contains("sk-live-review"));
+}
+
+/// Finding 2: a value the person typed into a secret credentials field is replaced in the
+/// failed flow whatever its length.
+#[tokio::test]
+async fn a_short_value_the_person_gave_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = sign_in_scenario(dir.path());
+    scenario.push(("GOAT_ACP_FAIL_ECHOING", "session/new".into()));
+    scenario.push(("GOAT_ACP_FAIL_ECHO_VAR", "MOCK_API_KEY".into()));
+    let s = setup(&scenario).await;
+    signed_out_agent(&s).await;
+    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
+        .await
+        .auth_state
+        .unwrap()
+        .flow_id
+        .unwrap();
+    let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials { id, .. })) =
+        waiting_or_ended(&s).await.interaction
+    else {
+        panic!("a credentials interaction");
+    };
+    command(
+        &s.host,
+        auth_respond("acp-example-agent", &flow_id, &id, "pin42"),
+    )
+    .await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(
+        done.auth_flow.unwrap().message.as_deref(),
+        Some(
+            "The provider could not create a session after sign-in. Internal error: bad baseUrl \
+             <redacted>"
+        )
+    );
+}
+
+/// Finding 4: a percent-encoded echo of an instance value is replaced.
+#[tokio::test]
+async fn a_percent_encoded_echo_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = sign_in_scenario(dir.path());
+    scenario.push(("GOAT_ACP_FAIL_ECHOING", "initialize".into()));
+    scenario.push(("GOAT_ACP_FAIL_ECHO_ENCODED", "1".into()));
+    let s = setup(&scenario).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(
+        &s.host,
+        add_agent_with_env("example-agent", &[("OPENAI_BASE_URL", BASE_URL_SECRET)]),
+    )
+    .await;
+    row(&s.host, "acp-example-agent", checked).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(
+        done.auth_flow.unwrap().message.as_deref(),
+        Some(
+            "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
+        )
+    );
+}
+
+/// Finding 3: a value the agent inherits whose name looks secret is replaced when the agent
+/// echoes it (here in a failed discovery).
+#[tokio::test]
+async fn an_inherited_secret_the_agent_echoes_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = sign_in_scenario(dir.path());
+    scenario.push(("GOAT_ACP_FAIL_ECHOING", "initialize".into()));
+    scenario.push(("GOAT_ACP_FAIL_ECHO_VAR", "PROXY_AUTH_TOKEN".into()));
+    let s = setup_with_host_env(
+        &scenario,
+        None,
+        &[("PROXY_AUTH_TOKEN", "tok-inherited-7781-secret")],
+    )
+    .await;
+    signed_out_agent(&s).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(
+        done.auth_flow.unwrap().message.as_deref(),
+        Some(
+            "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
+        )
+    );
+}
+
 /// Finding 2: a value that crosses v1's 500-character cut leaves no part of itself.
 #[tokio::test]
 async fn a_long_echoed_value_is_replaced_before_the_cut() {
@@ -1227,6 +1357,15 @@ async fn a_short_instance_value_is_left_in_the_message() {
 /// An agent whose `authenticate` prints `lines` on stderr, then waits until the returned pipe
 /// is written (the person finished in the browser).
 async fn device_login_agent(dir: &Path, lines: &[&str]) -> (Setup, PathBuf) {
+    device_login_agent_with_env(dir, lines, &[]).await
+}
+
+/// [device_login_agent] listed with these instance variables.
+async fn device_login_agent_with_env(
+    dir: &Path,
+    lines: &[&str],
+    environment: &[(&str, &str)],
+) -> (Setup, PathBuf) {
     let fifo = dir.join("signed-in-browser");
     assert!(
         std::process::Command::new("mkfifo")
@@ -1239,7 +1378,9 @@ async fn device_login_agent(dir: &Path, lines: &[&str]) -> (Setup, PathBuf) {
     scenario.push(("GOAT_ACP_AUTH_STDERR", lines.join("\n")));
     scenario.push(("GOAT_ACP_AUTH_HOLD_FIFO", fifo.display().to_string()));
     let s = setup(&scenario).await;
-    signed_out_agent(&s).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent_with_env("example-agent", environment)).await;
+    row(&s.host, "acp-example-agent", checked).await;
     (s, fifo)
 }
 
@@ -1322,8 +1463,8 @@ async fn only_the_first_usable_https_link_on_stderr_is_used() {
             "Open http://insecure.example.invalid/device",
             "Open https:// now",
             "Open https://[::1/login",
-            "Then https://example.invalid/device",
-            "Or https://example.invalid/second",
+            "Then sign in at https://example.invalid/device",
+            "Or sign in at https://example.invalid/second",
         ],
     )
     .await;

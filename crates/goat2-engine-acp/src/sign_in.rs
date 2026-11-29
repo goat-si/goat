@@ -91,9 +91,73 @@ pub struct SignInRun {
     on_verifying: Box<dyn Fn() + Send + Sync>,
     on_link: Box<LinkHandler>,
     link: Mutex<LinkWatch>,
-    /// The values of the agent's launch environment (see [SignInRun::agent_failure]).
-    secrets: Mutex<Vec<String>>,
+    /// Values to keep out of this run's failures and sign-in links (see [Secrets]).
+    secrets: Mutex<Secrets>,
     result: Mutex<Option<Result<SignInOutcome, String>>>,
+}
+
+/// Values the agent could echo back. `plausible`: the instance's variables and inherited
+/// values that look secret, replaced from [MIN_REDACTED_CHARS] characters on. `given`: values
+/// the person typed into secret fields, replaced whatever their length.
+#[derive(Default, Clone)]
+pub(crate) struct Secrets {
+    plausible: Vec<String>,
+    given: Vec<String>,
+    /// User names and passwords of the URLs among `plausible` and `given`.
+    user_info: Vec<String>,
+}
+
+impl Secrets {
+    /// The values to replace, longest first, each once. A value that is a URL with user info
+    /// also gives its password and user name (as written and percent-decoded) as plausible
+    /// values: an agent may print the credential without the rest of the URL.
+    fn values(&self) -> Vec<&str> {
+        let mut values: Vec<&str> = self
+            .plausible
+            .iter()
+            .chain(&self.user_info)
+            .filter(|s| s.chars().count() >= MIN_REDACTED_CHARS)
+            .chain(self.given.iter().filter(|s| !s.is_empty()))
+            .map(String::as_str)
+            .collect();
+        values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        values
+    }
+
+    /// Add plausible values, with the user info of the ones that are URLs.
+    fn add_plausible(&mut self, values: impl IntoIterator<Item = String>) {
+        for value in values {
+            self.add_user_info(&value);
+            self.plausible.push(value);
+        }
+    }
+
+    /// Add values the person gave, with the user info of the ones that are URLs.
+    fn add_given(&mut self, values: impl IntoIterator<Item = String>) {
+        for value in values {
+            self.add_user_info(&value);
+            self.given.push(value);
+        }
+    }
+
+    fn add_user_info(&mut self, value: &str) {
+        if let Ok(url) = reqwest::Url::parse(value) {
+            let parts = [Some(url.username()), url.password()];
+            for part in parts.into_iter().flatten().filter(|p| !p.is_empty()) {
+                self.user_info.push(part.to_owned());
+                self.user_info.push(percent_decode(part));
+            }
+        }
+    }
+
+    /// True when `text`, as it is or percent-decoded, holds one of the values.
+    fn found_in(&self, text: &str) -> bool {
+        let decoded = percent_decode(text);
+        self.values()
+            .iter()
+            .any(|v| text.contains(v) || decoded.contains(v))
+    }
 }
 
 /// Gets a sign-in link and the device code seen with it (see [SignInRun::on_link]).
@@ -115,7 +179,7 @@ impl SignInRun {
             on_verifying: Box::new(|| {}),
             on_link: Box::new(|_, _| {}),
             link: Mutex::new(LinkWatch::default()),
-            secrets: Mutex::new(Vec::new()),
+            secrets: Mutex::new(Secrets::default()),
             result: Mutex::new(None),
         }
     }
@@ -181,18 +245,40 @@ impl SignInRun {
         }
         if watch.url.is_none()
             && let Some(url) = stderr_sign_in_url(line)
+            && sign_in_prompt(line)
+            && !self
+                .secrets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .found_in(&url)
         {
             (self.on_link)(&url, watch.code.as_deref());
             watch.url = Some(url);
         }
     }
 
-    /// Values the agent may echo in an error: replaced in every failure of this run.
+    /// Values the agent may echo (the instance's variables): replaced in every failure of this
+    /// run from [MIN_REDACTED_CHARS] characters on, and never part of a published sign-in link.
     fn keep_secrets(&self, values: impl IntoIterator<Item = String>) {
         self.secrets
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend(values);
+            .add_plausible(values);
+    }
+
+    /// Values the person typed into secret fields: replaced whatever their length.
+    fn keep_given(&self, values: impl IntoIterator<Item = String>) {
+        self.secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add_given(values);
+    }
+
+    /// The environment the agent process gets (inherited and set): values whose names look
+    /// secret, and URLs with user info, are kept like the instance's variables
+    /// ([inherited_secrets]).
+    pub(crate) fn keep_launch_secrets(&self, vars: impl IntoIterator<Item = (String, String)>) {
+        self.keep_secrets(inherited_secrets(vars));
     }
 
     /// A failed ACP request of this run: v1's detail, then the agent's text ([error_text]) with
@@ -246,7 +332,111 @@ pub(crate) fn stderr_sign_in_url(line: &str) -> Option<String> {
         .trim_end_matches(|c: char| ".,;:)]}!".contains(c));
     let url = crate::probe::registry::normalize_web_url(raw)?;
     let parsed = reqwest::Url::parse(&url).ok()?;
-    (parsed.scheme() == "https" && parsed.host_str().is_some_and(|h| !h.is_empty())).then_some(url)
+    // A link with user info carries a credential, never a sign-in page (fix round 3).
+    (parsed.scheme() == "https"
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none())
+    .then_some(url)
+}
+
+/// Words that make a stderr line read as a sign-in prompt (Cline prints `[acp/auth] <link>`).
+const SIGN_IN_WORDS: &[&str] = &[
+    "[acp/auth]",
+    "login",
+    "log in",
+    "sign in",
+    "sign-in",
+    "signin",
+    "device",
+    "user_code",
+    "verification",
+    "authorize",
+    "authenticate",
+];
+
+/// True when the line, links left out, reads as a sign-in prompt: a link an agent prints for
+/// another reason ("using base url https://...") is not a sign-in page.
+pub(crate) fn sign_in_prompt(line: &str) -> bool {
+    let words = line
+        .split_whitespace()
+        .filter(|w| !w.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    SIGN_IN_WORDS.iter().any(|w| words.contains(w))
+}
+
+/// Names whose values are kept as secrets when the agent inherits them.
+const SECRET_NAME_PARTS: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"];
+
+/// The values of an agent's environment that look secret: a name containing KEY, TOKEN,
+/// SECRET, PASSWORD or CREDENTIAL (any case), or a URL with user info.
+pub(crate) fn inherited_secrets(vars: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    vars.into_iter()
+        .filter(|(name, value)| {
+            let upper = name.to_ascii_uppercase();
+            SECRET_NAME_PARTS.iter().any(|p| upper.contains(p))
+                || reqwest::Url::parse(value)
+                    .is_ok_and(|u| !u.username().is_empty() || u.password().is_some())
+        })
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// Percent-decoding of `text` (`%XX` sequences; anything else kept), lossy for non-UTF-8.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Percent-encoding of `value`, every byte outside `keep` and ASCII letters and digits as
+/// `%XX` (upper- or lower-case hex).
+fn percent_encode(value: &str, keep: &str, upper: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || keep.as_bytes().contains(&b) {
+            out.push(b as char);
+        } else if upper {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push_str(&format!("%{b:02x}"));
+        }
+    }
+    out
+}
+
+/// The forms an agent may echo a value in: as it is, percent-encoded (RFC 3986 unreserved
+/// kept, and JavaScript `encodeURIComponent`'s set, upper- and lower-case hex) and
+/// JSON-escaped.
+fn echo_forms(value: &str) -> Vec<String> {
+    let mut forms = vec![value.to_owned()];
+    for keep in ["-._~", "-_.!~*'()"] {
+        for upper in [true, false] {
+            forms.push(percent_encode(value, keep, upper));
+        }
+    }
+    if let Ok(json) = serde_json::to_string(value) {
+        forms.push(json[1..json.len() - 1].to_owned());
+    }
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    forms.dedup();
+    forms
 }
 
 /// A device code on a stderr line without a link, as Cline prints it (`Enter this code in your
@@ -359,20 +549,23 @@ pub async fn run_on_agent(
     url_auth: Option<UrlAuthHandler>,
 ) -> Result<Option<SignInOutcome>, String> {
     let mut target = target.clone();
-    if !extra_env.is_empty() {
-        let launch = target.launch.get_or_insert_with(Default::default);
-        launch
-            .env
-            .extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    }
-    // Every value of the agent's environment (the instance's variables and `extra_env`) is
-    // replaced in this run's failures: discovery, sign-in and sign-out alike.
+    // The instance's variables (kept like plausible secrets) and the values the person gave in
+    // this flow (`extra_env`, replaced whatever their length) stay out of this run's failures
+    // and sign-in links: discovery, sign-in and sign-out alike. The engine adds the inherited
+    // values that look secret once it knows the agent's launch.
     run.keep_secrets(
         target
             .launch
             .iter()
             .flat_map(|launch| launch.env.values().cloned()),
     );
+    run.keep_given(extra_env.values().cloned());
+    if !extra_env.is_empty() {
+        let launch = target.launch.get_or_insert_with(Default::default);
+        launch
+            .env
+            .extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     let mut factory = factory
         .for_target(Some(&target))
         .map_err(|_| START_FAILED.to_owned())?
@@ -728,21 +921,18 @@ fn cancelled(state: &ProviderAuthState) -> ProviderAuthState {
     }
 }
 
-/// Shorter values are not replaced: they are not plausibly secret, and replacing `openai` or
-/// `1` would blank ordinary words of a message.
+/// Shorter instance or inherited values are not replaced: they are not plausibly secret, and
+/// replacing `openai` or `1` would blank ordinary words of a message. Values the person typed
+/// into secret fields are replaced whatever their length.
 pub const MIN_REDACTED_CHARS: usize = 8;
 
-/// `text` with every given secret of at least [MIN_REDACTED_CHARS] characters replaced, the
-/// longest first, so a value inside another leaves no fragment of the longer one.
-fn redact(mut text: String, secrets: &[String]) -> String {
-    let mut secrets: Vec<&String> = secrets
-        .iter()
-        .filter(|s| s.chars().count() >= MIN_REDACTED_CHARS)
-        .collect();
-    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    secrets.dedup();
-    for secret in secrets {
-        text = text.replace(secret.as_str(), "<redacted>");
+/// `text` with every secret ([Secrets::values]) replaced in each of its [echo_forms], the longest
+/// values first, so a value inside another leaves no fragment of the longer one.
+fn redact(mut text: String, secrets: &Secrets) -> String {
+    for value in secrets.values() {
+        for form in echo_forms(value) {
+            text = text.replace(form.as_str(), "<redacted>");
+        }
     }
     text
 }
@@ -896,7 +1086,14 @@ impl FlowHandle {
         };
         let (phase, message) = match result {
             Ok(()) => (ProviderAuthPhase::Succeeded, SUCCEEDED.to_owned()),
-            Err(detail) => (ProviderAuthPhase::Failed, redact(detail, &flow.secrets)),
+            Err(detail) => (
+                ProviderAuthPhase::Failed,
+                redact(detail, &{
+                    let mut secrets = Secrets::default();
+                    secrets.add_given(flow.secrets.iter().cloned());
+                    secrets
+                }),
+            ),
         };
         let _ = flow.updates.send(ProviderAuthState {
             phase,
@@ -965,30 +1162,148 @@ mod tests {
     #[test]
     fn secrets_are_replaced_in_messages() {
         assert_eq!(
-            redact("bad key sk-12345678 here".into(), &["sk-12345678".into()]),
+            redact(
+                "bad key sk-12345678 here".into(),
+                &plausible(&["sk-12345678"])
+            ),
             "bad key <redacted> here"
         );
+    }
+
+    fn plausible(list: &[&str]) -> Secrets {
+        let mut secrets = Secrets::default();
+        secrets.add_plausible(list.iter().map(|s| (*s).to_owned()));
+        secrets
     }
 
     /// Fix round 2, finding 3: short values are not plausibly secret and stay; a value inside a
     /// longer one leaves no fragment of the longer one.
     #[test]
     fn only_plausible_secrets_are_replaced_longest_first() {
-        let secrets = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             redact(
                 "Missing API key for openai auth, mode 1.".into(),
-                &secrets(&["openai", "1", ""])
+                &plausible(&["openai", "1", ""])
             ),
             "Missing API key for openai auth, mode 1."
         );
         assert_eq!(
             redact(
                 "a sk-live-123456 b sk-live-123456-extra c".into(),
-                &secrets(&["sk-live-123456", "sk-live-123456-extra", "sk-live-123456"])
+                &plausible(&["sk-live-123456", "sk-live-123456-extra", "sk-live-123456"])
             ),
             "a <redacted> b <redacted> c"
         );
+    }
+
+    /// Fix round 3, finding 2: a value the person typed into a secret field is replaced
+    /// whatever its length; the 8-character floor is for instance and inherited values only.
+    #[test]
+    fn values_the_person_gave_are_replaced_at_any_length() {
+        let mut secrets = plausible(&["abc123"]);
+        secrets.add_given(["pin42".to_owned(), String::new()]);
+        assert_eq!(
+            redact("bad key pin42 for abc123".into(), &secrets),
+            "bad key <redacted> for abc123"
+        );
+        let run = SignInRun::new(SignInAction::Discover);
+        run.keep_given(["pin42".to_owned()]);
+        let EngineError::StartFailed(detail) = run.agent_failure("D.", "bad key pin42", None)
+        else {
+            panic!("a start failure");
+        };
+        assert_eq!(detail, "D. bad key <redacted>");
+    }
+
+    /// Fix round 3, finding 4: percent-encoded and JSON-escaped echoes are replaced too.
+    #[test]
+    fn encoded_echoes_are_replaced() {
+        let secret = "https://u:sk-live/x?a=1&b=\"q\"";
+        let secrets = plausible(&[secret]);
+        for echo in [
+            "https%3A%2F%2Fu%3Ask-live%2Fx%3Fa%3D1%26b%3D%22q%22",
+            "https%3a%2f%2fu%3ask-live%2fx%3fa%3d1%26b%3d%22q%22",
+            "https://u:sk-live/x?a=1&b=\\\"q\\\"",
+        ] {
+            assert_eq!(
+                redact(format!("baseUrl={echo}."), &secrets),
+                "baseUrl=<redacted>.",
+                "{echo}"
+            );
+        }
+        // The password of a URL-valued secret on its own.
+        let url = plausible(&["https://u:sk-live-review-123456@proxy.invalid/v1"]);
+        assert_eq!(
+            redact("key=sk-live-review-123456 user u".into(), &url),
+            "key=<redacted> user u"
+        );
+        assert!(url.found_in("https://proxy.invalid/login?key=sk-live-review-123456"));
+    }
+
+    /// Fix round 3, finding 3: inherited values whose names look secret, and URLs with user
+    /// info, are kept; other values are not.
+    #[test]
+    fn inherited_values_that_look_secret_are_kept() {
+        let vars = [
+            ("OPENAI_API_KEY", "sk-inherited-1"),
+            ("github_token", "ghp-inherited-2"),
+            ("MY_SECRET", "s3"),
+            ("DB_PASSWORD", "pw-inherited-4"),
+            ("AWS_CREDENTIALS_FILE", "/creds"),
+            ("PROXY", "https://u:p@proxy.invalid/"),
+            ("HOME", "/Users/me"),
+            ("BASE_URL", "https://proxy.invalid/v1"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        assert_eq!(
+            inherited_secrets(vars),
+            [
+                "sk-inherited-1",
+                "ghp-inherited-2",
+                "s3",
+                "pw-inherited-4",
+                "/creds",
+                "https://u:p@proxy.invalid/"
+            ]
+        );
+        let run = SignInRun::new(SignInAction::Discover);
+        run.keep_launch_secrets([("XAI_API_KEY".to_owned(), "xai-inherited-123".to_owned())]);
+        let EngineError::StartFailed(detail) =
+            run.agent_failure("D.", "key xai-inherited-123 refused", None)
+        else {
+            panic!("a start failure");
+        };
+        assert_eq!(detail, "D. key <redacted> refused");
+    }
+
+    /// Fix round 3, finding 1: a link with user info, one holding a run secret (also
+    /// percent-encoded), or one on a line that is no sign-in prompt is never published.
+    #[test]
+    fn sign_in_links_never_carry_secrets_or_come_from_other_lines() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let run = SignInRun::new(SignInAction::Authenticate {
+            method_id: "cline".into(),
+        })
+        .on_link(move |url, _| into.lock().unwrap().push(url.to_owned()));
+        run.keep_secrets(["sk-live-review-123456".to_owned()]);
+        run.authenticating(true);
+        for line in [
+            "[agent] using base url https://proxy.invalid/v1",
+            "[acp/auth] Sign in at https://u:pass@proxy.invalid/login",
+            "[acp/auth] Sign in at https://u@proxy.invalid/login",
+            "Log in: https://proxy.invalid/login?token=sk-live-review-123456",
+            "Log in: https://proxy.invalid/login?token=sk%2Dlive%2Dreview%2D123456",
+            "[acp/auth] https://example.com/device?user_code=AB12-CD34",
+        ] {
+            run.stderr_line(line);
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["https://example.com/device?user_code=AB12-CD34"]
+        );
+        assert!(sign_in_prompt("Then sign in at https://x.invalid/a"));
+        assert!(!sign_in_prompt("proxy https://x.invalid/login"));
     }
 
     /// Fix round 2, finding 2: the agent's text is redacted before v1's 500-character cut, so a
@@ -1104,13 +1419,13 @@ mod tests {
                 .unwrap()
                 .push((url.to_owned(), code.map(str::to_owned)));
         });
-        run.stderr_line("https://example.com/before");
+        run.stderr_line("Sign in at https://example.com/before");
         run.authenticating(true);
-        run.stderr_line("https://example.com/first");
-        run.stderr_line("https://example.com/second");
+        run.stderr_line("Sign in at https://example.com/first");
+        run.stderr_line("Sign in at https://example.com/second");
         run.stderr_line("Enter this code in your browser: AB12-CD34");
         run.authenticating(false);
-        run.stderr_line("https://example.com/after");
+        run.stderr_line("Sign in at https://example.com/after");
         assert_eq!(
             *seen.lock().unwrap(),
             [
