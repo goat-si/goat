@@ -33,6 +33,8 @@ struct FakeState {
 #[derive(Clone)]
 pub struct TuiRun {
     pub params: Value,
+    /// The CLI's arguments after its program, as the launcher receives them.
+    pub args: Vec<OsString>,
     pub env: std::collections::BTreeMap<OsString, OsString>,
 }
 
@@ -234,10 +236,11 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes).await.unwrap();
-            let env: Vec<(OsString, OsString)> = serde_json::from_slice(&bytes).unwrap();
+            let payload: super::tui::Payload = serde_json::from_slice(&bytes).unwrap();
             Some(TuiRun {
                 params: params.clone(),
-                env: env.into_iter().collect(),
+                args: payload.args,
+                env: payload.env.into_iter().collect(),
             })
         } else {
             None

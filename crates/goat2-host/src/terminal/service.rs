@@ -33,6 +33,9 @@ pub const LABEL_THREAD: &str = "goat2.thread";
 pub const LABEL_DATA: &str = "goat2.data";
 pub(crate) const LABEL_ROLE: &str = "goat2.role";
 const TUI_ROLE: &str = "tui";
+/// A terminal UI's shown arguments after its program (JSON array of strings): the resume
+/// subcommand or flag and the session id. The CLI's real arguments never reach hc.
+const LABEL_TUI_ARGS: &str = "goat2.tui_args";
 
 /// Return credit to the core once this much output is buffered.
 const CREDIT_BATCH: usize = 64 << 10;
@@ -337,7 +340,15 @@ impl Owner {
                 .get(1)
                 .is_some_and(|arg| arg == super::tui::LAUNCH_FLAG)
         {
+            // [launcher, --terminal-tui, program]: show the program and its display arguments.
             argv.drain(..2);
+            argv.truncate(1);
+            argv.extend(
+                record["labels"][LABEL_TUI_ARGS]
+                    .as_str()
+                    .and_then(|args| serde_json::from_str::<Vec<String>>(args).ok())
+                    .unwrap_or_default(),
+            );
         }
         Some(TerminalInfo {
             address: str_of("address"),
@@ -636,20 +647,26 @@ impl TerminalService {
                 Some(launcher) => launcher.clone(),
                 None => std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?,
             };
+            // hc persists and lists argv: the CLI's arguments go through the relay only.
             let argv = [
                 host.into_os_string(),
                 LAUNCH_FLAG.into(),
                 launch.program.into_os_string(),
             ]
             .into_iter()
-            .chain(launch.args)
             .map(|arg| arg.into_string().map_err(|_| TerminalError::Tui("start")))
             .collect::<Result<_, _>>()?;
+            let shown = serde_json::to_string(&launch.display_args)
+                .map_err(|_| TerminalError::Tui("start"))?;
             self.client().await?;
             let relay = Relay::bind().map_err(|_| TerminalError::Tui("start"))?;
             let options = OpenOptions {
                 argv,
-                labels: [(LABEL_ROLE.to_owned(), TUI_ROLE.to_owned())].into(),
+                labels: [
+                    (LABEL_ROLE.to_owned(), TUI_ROLE.to_owned()),
+                    (LABEL_TUI_ARGS.to_owned(), shown),
+                ]
+                .into(),
                 env: [(
                     LAUNCH_SOCKET.to_owned(),
                     relay.socket.to_string_lossy().into_owned(),
@@ -664,7 +681,7 @@ impl TerminalService {
             let (info, ()) =
                 tokio::try_join!(self.open_with(thread_id, cwd, size, options), async {
                     relay
-                        .send(launch.env)
+                        .send(launch.args, launch.env)
                         .await
                         .map_err(|_| TerminalError::Tui("start"))
                 })?;

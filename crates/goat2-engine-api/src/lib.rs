@@ -91,12 +91,16 @@ impl std::fmt::Debug for LaunchSpec {
     }
 }
 
-/// An interactive resume command and its effective environment. Keep it out of logs and wire
-/// replies: the environment may contain provider credentials.
+/// An interactive resume command and its effective environment. Keep `args` and `env` out of
+/// logs, the terminal core and wire replies: a launch argument (`--settings` JSON, a `-c` override,
+/// an inline MCP config) or the environment may contain provider credentials.
 pub struct TerminalLaunch {
     pub program: PathBuf,
     pub args: Vec<std::ffi::OsString>,
     pub env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    /// What a terminal listing shows after the program: the resume subcommand or flag and the
+    /// session id, never other arguments.
+    pub display_args: Vec<String>,
 }
 
 /// One input handed to the engine.

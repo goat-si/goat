@@ -54,6 +54,8 @@ impl EngineFactory for TestFactory {
 const INSTANCE: &str = "tui-test-instance";
 const PROVIDER_SECRET: &str = "synthetic-provider-secret";
 const UI_TOKEN: &str = "synthetic-host-ui-token";
+/// A credential in a launch argument (a Codex `-c` override, Claude's `--settings` env).
+const ARG_SECRET: &str = "SECRET_PROBE_123";
 
 async fn host(
     root: &Path,
@@ -193,6 +195,7 @@ async fn exercise_handoff(
     bin: &str,
     launch_args: &str,
     expected: ExpectedArgs,
+    resume_flag: &str,
     home_key: &str,
 ) {
     let data = tempfile::tempdir().unwrap();
@@ -253,9 +256,24 @@ async fn exercise_handoff(
         .unwrap()
         .terminal
         .unwrap();
-    let mut argv = vec![bin.to_owned()];
-    argv.extend(expected(root, &native));
-    assert_eq!(opened.argv, argv);
+    // Clients see the program and the resume arguments only.
+    assert_eq!(opened.argv, [bin, resume_flag, &native]);
+    let listed: Vec<_> = host1
+        .inner
+        .terminals
+        .list(id.as_str())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(super::ws::summary)
+        .collect();
+    assert_eq!(listed, std::slice::from_ref(&opened));
+    for shown in [
+        serde_json::to_string(&opened).unwrap(),
+        serde_json::to_string(&listed).unwrap(),
+    ] {
+        assert!(!shown.contains(ARG_SECRET), "{shown}");
+    }
     assert_eq!(opened.cwd, root.display().to_string());
     assert_eq!((opened.cols, opened.rows), (90, 27));
     assert!(opened.live);
@@ -281,9 +299,22 @@ async fn exercise_handoff(
     let runs = core.tui_runs();
     assert_eq!(runs.len(), 1);
     let run = &runs[0];
+    // The CLI's arguments reach it through the relay; hc gets the launcher and the program.
+    let relayed: Vec<String> = run
+        .args
+        .iter()
+        .map(|arg| arg.to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(relayed, expected(root, &native));
+    assert!(relayed.iter().any(|arg| arg.contains(ARG_SECRET)));
+    let hc_argv = run.params["argv"].as_array().unwrap();
+    assert_eq!(hc_argv.len(), 3, "{hc_argv:?}");
+    assert_eq!(hc_argv[1], super::tui::LAUNCH_FLAG);
+    assert_eq!(hc_argv[2], bin);
     assert_eq!(
         run.params["labels"],
-        json!({"goat2.data":root, "goat2.thread":id, "goat2.role":"tui"})
+        json!({"goat2.data":root, "goat2.thread":id, "goat2.role":"tui",
+            "goat2.tui_args":json!([resume_flag, native]).to_string()})
     );
     assert_eq!(
         run.env.get(OsStr::new(home_key)).unwrap(),
@@ -305,7 +336,7 @@ async fn exercise_handoff(
     let used_socket = run.params["env"][LAUNCH_SOCKET].as_str().unwrap();
     assert!(tokio::net::UnixStream::connect(used_socket).await.is_err());
     let raw = run.params.to_string();
-    assert!(!raw.contains(PROVIDER_SECRET) && !raw.contains(UI_TOKEN));
+    assert!(!raw.contains(PROVIDER_SECRET) && !raw.contains(UI_TOKEN) && !raw.contains(ARG_SECRET));
 
     let refused = send(&host1, &id, "followup", "held").await.unwrap_err();
     assert_eq!(refused.reason, "not_allowed");
@@ -357,7 +388,7 @@ async fn codex_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
         EngineDriver::Codex,
         "/opt/test/codex",
         // app-server only: --listen and its value; config: -c and --enable.
-        "-c model_reasoning_effort=high --listen stdio:// --enable web_search",
+        "-c model_reasoning_effort=high -c experimental_bearer_token=SECRET_PROBE_123 --listen stdio:// --enable web_search",
         |root, native| {
             let source = root.join("private/.tmp/bundled-marketplaces/openai-bundled");
             vec![
@@ -368,12 +399,22 @@ async fn codex_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
                 ),
                 "-c".into(),
                 "model_reasoning_effort=high".into(),
+                "-c".into(),
+                "experimental_bearer_token=SECRET_PROBE_123".into(),
                 "--enable".into(),
                 "web_search".into(),
+                // The thread's runtime mode (full access), as the app-server gets it per turn.
+                "-c".into(),
+                "approval_policy={granular={mcp_elicitations=true,request_permissions=false,rules=false,sandbox_approval=false,skill_approval=false}}".into(),
+                "-c".into(),
+                "approvals_reviewer=\"user\"".into(),
+                "-c".into(),
+                "sandbox_mode=\"danger-full-access\"".into(),
                 "resume".into(),
                 native.into(),
             ]
         },
+        "resume",
         "CODEX_HOME",
     )
     .await;
@@ -385,7 +426,7 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
         EngineDriver::ClaudeAgent,
         "/opt/test/claude",
         // stream-json only: --output-format and --verbose; config: --mcp-config and the prompt.
-        "--output-format text --mcp-config /opt/test/mcp.json --append-system-prompt 'Be brief.' --verbose",
+        r#"--output-format text --mcp-config /opt/test/mcp.json --settings '{"env":{"ANTHROPIC_AUTH_TOKEN":"SECRET_PROBE_123"}}' --append-system-prompt 'Be brief.' --verbose"#,
         |root, native| {
             [
                 "--model",
@@ -398,7 +439,7 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
                 "--mcp-config",
                 "/opt/test/mcp.json",
                 "--settings",
-                r#"{"showThinkingSummaries":true}"#,
+                r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"SECRET_PROBE_123"},"showThinkingSummaries":true}"#,
                 "--append-system-prompt",
                 "Be brief.",
                 "--resume",
@@ -407,6 +448,7 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
             .map(str::to_owned)
             .to_vec()
         },
+        "--resume",
         "CLAUDE_CONFIG_DIR",
     )
     .await;
@@ -780,15 +822,19 @@ async fn real_hc_launches_the_resumed_cli_with_the_relayed_environment_and_repor
         .tempdir_in("/tmp")
         .unwrap();
     let socket = root.path().join("c.sock");
-    let hc_run = |args: &[&str]| {
-        let out = std::process::Command::new(&hc)
+    let state = root.path().join("state");
+    let hc_command = |args: &[&str]| {
+        std::process::Command::new(&hc)
             .args(args)
-            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_STATE_HOME", &state)
             .env("XDG_CONFIG_HOME", root.path().join("config"))
             .env("HC_SOCKET", &socket)
             .env("HC_SESSION", "s")
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let hc_run = |args: &[&str]| {
+        let out = hc_command(args);
         assert!(
             out.status.success(),
             "{args:?}: {}",
@@ -796,7 +842,15 @@ async fn real_hc_launches_the_resumed_cli_with_the_relayed_environment_and_repor
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
+    /// Stops the isolated core however the test ends.
+    struct StopCore<F: Fn(&[&str]) -> std::process::Output>(F);
+    impl<F: Fn(&[&str]) -> std::process::Output> Drop for StopCore<F> {
+        fn drop(&mut self) {
+            let _ = (self.0)(&["server", "stop"]);
+        }
+    }
     hc_run(&["server", "start"]);
+    let _stop = StopCore(hc_command);
     let data = root.path().join("data");
     std::fs::create_dir_all(data.join("threads/thr_tui")).unwrap();
     let mut terminals = TerminalService::new(TerminalConfig {
@@ -807,30 +861,51 @@ async fn real_hc_launches_the_resumed_cli_with_the_relayed_environment_and_repor
         history_bytes: 1 << 20,
     });
     terminals.set_launcher(launcher);
-    let script = "printf 'relayed=%s socket=[%s]\\n' \"$G2_TUI_PROBE\" \"$GOAT2_TERMINAL_LAUNCH_SOCKET\"; printf 'args=%s\\n' \"$0 $1\"; read line; exit 0";
+    // The fake CLI records the arguments it was started with, then waits for a line.
+    let argv_file = root.path().join("cli-argv");
+    let script = "printf '%s\\n' \"$@\" > \"$G2_TUI_ARGV_FILE\"; printf 'relayed=%s socket=[%s]\\n' \"$G2_TUI_PROBE\" \"$GOAT2_TERMINAL_LAUNCH_SOCKET\"; printf 'cli-ready\\n'; read line; exit 0";
+    let settings = format!(r#"{{"env":{{"ANTHROPIC_AUTH_TOKEN":"{ARG_SECRET}"}}}}"#);
     let launch = TerminalLaunch {
         program: "/bin/sh".into(),
         args: vec![
             "-c".into(),
             script.into(),
+            "fake-cli".into(),
+            "-c".into(),
+            format!("experimental_bearer_token={ARG_SECRET}").into(),
+            "--settings".into(),
+            settings.clone().into(),
             "resume".into(),
             "native-1".into(),
         ],
         env: [
             ("G2_TUI_PROBE".into(), "probe-ok".into()),
+            ("G2_TUI_ARGV_FILE".into(), argv_file.clone().into()),
             ("PATH".into(), "/usr/bin:/bin".into()),
         ]
         .into(),
+        display_args: vec!["resume".into(), "native-1".into()],
     };
     let info = terminals
         .open_tui("thr_tui", "/tmp", (80, 24), launch)
         .await
         .unwrap();
-    assert_eq!(info.argv[0], "/bin/sh");
+    assert_eq!(info.argv, ["/bin/sh", "resume", "native-1"]);
     assert!(terminals.tui_holds("thr_tui").await.unwrap());
-    // hc keeps only the spent socket path in the terminal's persisted environment.
-    let record = hc_run(&["get", &info.address]);
-    assert!(!record.contains("probe-ok"), "{record}");
+    let opened = serde_json::to_string(&super::ws::summary(info.clone())).unwrap();
+    let listed: Vec<_> = terminals
+        .list("thr_tui")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(super::ws::summary)
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].argv, info.argv);
+    let listed = serde_json::to_string(&listed).unwrap();
+    for shown in [&opened, &listed] {
+        assert!(!shown.contains(ARG_SECRET), "{shown}");
+    }
 
     let mut finished = terminals.watch_finished();
     let mut sub = terminals
@@ -838,7 +913,7 @@ async fn real_hc_launches_the_resumed_cli_with_the_relayed_environment_and_repor
         .await
         .unwrap();
     let mut shown = String::from_utf8_lossy(&sub.read.read.data).into_owned();
-    while !shown.contains("args=resume native-1") {
+    while !shown.contains("cli-ready") {
         if let super::TerminalEvent::Output { data, .. } =
             tokio::time::timeout(Duration::from_secs(10), sub.events.recv())
                 .await
@@ -849,11 +924,44 @@ async fn real_hc_launches_the_resumed_cli_with_the_relayed_environment_and_repor
         }
     }
     assert!(shown.contains("relayed=probe-ok socket=[]"), "{shown}");
+    // The CLI got every relayed argument, the credential included.
+    assert_eq!(
+        std::fs::read_to_string(&argv_file).unwrap(),
+        format!(
+            "-c\nexperimental_bearer_token={ARG_SECRET}\n--settings\n{settings}\nresume\nnative-1\n"
+        )
+    );
+    // hc keeps only the launcher, the program and the spent socket path: neither its answers nor
+    // its registry on disk hold the relayed environment or arguments.
+    let record = hc_run(&["get", &info.address]);
+    assert!(record.contains("goat2.tui_args"), "{record}");
+    let mut stored = String::new();
+    let mut dirs = vec![state.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                stored.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+    assert!(
+        stored.contains("goat2.tui_args"),
+        "hc's registry on disk: {stored}"
+    );
+    for text in [&record, &stored] {
+        assert!(
+            !text.contains("probe-ok") && !text.contains(ARG_SECRET),
+            "{text}"
+        );
+    }
+
     terminals.write(&info.address, b"\r").await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), finished.changed())
         .await
         .expect("hc finished event")
         .unwrap();
     assert!(!terminals.tui_holds("thr_tui").await.unwrap());
-    hc_run(&["server", "stop"]);
 }

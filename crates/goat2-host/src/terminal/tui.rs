@@ -1,5 +1,8 @@
-//! Local relay for a TUI's environment. hc 0.1.22 persists `terminal.run.env` in its registry,
-//! even for a terminal with `keep=false`. Pass only the one-use socket path in hc's environment.
+//! Local relay for a TUI's arguments and environment. hc 0.1.22 persists `terminal.run`'s argv
+//! and env in its registry, even for a terminal with `keep=false`, and lists the argv to every
+//! client. A CLI argument can hold a credential (Claude's merged `--settings` JSON, a Codex `-c`
+//! override), so hc gets only `goat2-host --terminal-tui <program>` and, in its environment, the
+//! one-use socket path; the arguments and environment come through the socket.
 
 pub const LAUNCH_FLAG: &str = "--terminal-tui";
 #[cfg(unix)]
@@ -27,6 +30,13 @@ mod unix {
 
     pub(super) type Environment = BTreeMap<OsString, OsString>;
 
+    /// What the socket carries: the CLI's arguments after its program, and its environment.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub(crate) struct Payload {
+        pub args: Vec<OsString>,
+        pub env: Vec<(OsString, OsString)>,
+    }
+
     pub(crate) struct Relay {
         dir: PathBuf,
         pub socket: PathBuf,
@@ -53,14 +63,16 @@ mod unix {
             }
         }
 
-        pub async fn send(&self, env: Environment) -> io::Result<()> {
+        pub async fn send(&self, args: Vec<OsString>, env: Environment) -> io::Result<()> {
+            let payload = Payload {
+                args,
+                env: env.into_iter().collect(),
+            };
             tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
                 let (mut stream, _) = self.listener.accept().await?;
                 // Unlink before sending so a second process cannot connect or read the data.
                 std::fs::remove_file(&self.socket)?;
-                stream
-                    .write_all(&serde_json::to_vec(&env.into_iter().collect::<Vec<_>>())?)
-                    .await?;
+                stream.write_all(&serde_json::to_vec(&payload)?).await?;
                 stream.shutdown().await
             })
             .await?
@@ -121,16 +133,21 @@ mod unix {
     pub fn exec(mut argv: impl Iterator<Item = OsString>) -> io::Error {
         let result = (|| -> io::Result<io::Error> {
             let program = argv.next().ok_or(io::Error::other("missing CLI"))?;
+            if argv.next().is_some() {
+                return Err(io::Error::other(
+                    "CLI arguments come only through the relay",
+                ));
+            }
             let path =
                 std::env::var_os(LAUNCH_SOCKET).ok_or(io::Error::other("missing launch socket"))?;
             let mut stream = std::os::unix::net::UnixStream::connect(path)?;
             stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes)?;
-            let env: Vec<(OsString, OsString)> = serde_json::from_slice(&bytes)?;
+            let Payload { args, env } = serde_json::from_slice(&bytes)?;
             drop(bytes);
             Ok(std::process::Command::new(program)
-                .args(argv)
+                .args(args)
                 .env_clear()
                 .envs(env)
                 .envs(std::env::vars_os().filter(|(name, _)| terminal_variable(name)))
@@ -142,6 +159,8 @@ mod unix {
     }
 }
 
+#[cfg(all(unix, test))]
+pub(crate) use unix::Payload;
 #[cfg(unix)]
 pub(crate) use unix::Relay;
 #[cfg(unix)]

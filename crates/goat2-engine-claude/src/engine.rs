@@ -191,6 +191,7 @@ impl EngineFactory for ClaudeEngineFactory {
             program: launch.binary,
             args,
             env,
+            display_args: vec!["--resume".into(), session.id.clone()],
         })
     }
 

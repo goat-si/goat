@@ -152,7 +152,7 @@ impl EngineFactory for CodexEngineFactory {
         &self,
         target: &ProviderTarget,
         session: &EngineRef,
-        _engine: &goat2_contracts::EngineConfig,
+        engine: &goat2_contracts::EngineConfig,
     ) -> Result<TerminalLaunch, EngineError> {
         if session.driver != EngineDriver::Codex {
             return Err(EngineError::Unsupported("terminal_resume".into()));
@@ -174,17 +174,22 @@ impl EngineFactory for CodexEngineFactory {
             })
             .collect();
         // The same configuration as GOAT's app-server: the overlay's marketplace override, then
-        // the factory's and instance's config overrides, before the subcommand.
+        // the factory's and instance's config overrides, then the thread's runtime mode (sent
+        // with every turn to the app-server), before the subcommand.
         let mut args: Vec<OsString> = layout
             .as_ref()
             .map(HomeLayout::launch_args)
             .unwrap_or_default();
         args.extend(config_overrides(&options.extra_args));
+        args.extend(crate::runtime::terminal_overrides(
+            engine.runtime_mode.clone(),
+        ));
         args.extend(["resume".into(), session.id.clone().into()]);
         Ok(TerminalLaunch {
             program: launch.program,
             args,
             env,
+            display_args: vec!["resume".into(), session.id.clone()],
         })
     }
 
