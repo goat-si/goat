@@ -120,6 +120,8 @@ pub enum GitFailureReason {
     NonZeroExit,
     /// Machine-readable output went past [`STDOUT_CAP`].
     OutputTooLarge,
+    /// Not enough free disk space for a new worktree.
+    DiskSpace,
     /// A branch a new worktree should create already exists and cannot be reused.
     BranchAlreadyExists,
     InvalidInput,

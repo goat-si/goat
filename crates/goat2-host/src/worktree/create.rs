@@ -20,15 +20,22 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
-use super::directory::{WorktreesDirectoryStatus, resolve_available_worktrees_directory};
+use super::attach::outside_managed_note;
+use super::directory::{
+    WorktreesDirectoryStatus, ensure_unindexed, is_managed_worktree_path,
+    managed_worktrees_directories, resolve_available_worktrees_directory, scratch_dir,
+    scratch_root,
+};
 use super::git::{
     Git, GitCommandError, GitFailureReason, GitOptions, LineSink, NON_INTERACTIVE_ENV,
     WORKTREE_ADD_STALL, WORKTREE_BASE_FETCH_STALL,
 };
+use super::include::{IncludeReport, copy_worktree_include};
 use super::list::{WorktreeRecord, list_worktrees};
 use super::names::{
     available_worktree_path, generated_worktree_name, is_same_worktree_path, refuse_option_like_ref,
 };
+use super::space::{DiskSpace, SpaceLevel};
 
 const OP: &str = "worktree.create";
 
@@ -97,6 +104,16 @@ pub struct CreatedWorktree {
     pub submodules: Option<SubmoduleOutcome>,
     pub existing: Option<ExistingBranch>,
     pub fast_forwarded: bool,
+    /// An explicit path outside the managed folder: shown as set by hand, never auto-cleaned.
+    pub outside_managed_root: bool,
+    /// One line for the person or agent, when something is unusual.
+    pub note: Option<String>,
+    /// The worktree's own scratch folder (`GOAT_SCRATCH`), removed with it.
+    pub scratch: Option<PathBuf>,
+    /// What `.worktreeinclude` copied.
+    pub include: Option<IncludeReport>,
+    /// Free space is low (v1 elevated level); the worktree was still made.
+    pub disk_warning: Option<String>,
 }
 
 /// Creation locks this process holds (by reason) until [`release_worktree`].
@@ -714,6 +731,18 @@ pub async fn inspect_existing_branch(
     }))
 }
 
+/// The free space where the worktree goes (a test can stand in a value for a branch).
+fn disk_space_for(path: &Path, branch: Option<&str>) -> Option<DiskSpace> {
+    #[cfg(test)]
+    if let Some(b) = branch
+        && let Some(space) = test_hooks::DISK_SPACE.lock().unwrap().get(b)
+    {
+        return Some(*space);
+    }
+    let _ = branch;
+    super::space::disk_space(path)
+}
+
 /// v1 `defaultCheckoutWorkers` (`worktreeCheckout.ts:114-116`).
 fn default_checkout_workers() -> &'static str {
     if cfg!(windows) { "8" } else { "0" }
@@ -922,6 +951,37 @@ pub async fn create_worktree(
             )
         })?;
     }
+    // Only a new checkout needs room; continuing one never is refused (owner 2026-11-29).
+    let mut disk_warning = None;
+    if existing != Some(ExistingBranch::Reused) {
+        match disk_space_for(&path, new_branch).map(super::space::level) {
+            Some(SpaceLevel::Critical(detail)) => {
+                return Err(GitCommandError {
+                    operation: OP,
+                    command: "git worktree add".into(),
+                    cwd: cwd.to_path_buf(),
+                    detail: format!(
+                        "Not enough free disk space for a new worktree: {detail}. Free up space or run it on another machine."
+                    ),
+                    reason: GitFailureReason::DiskSpace,
+                    exit_code: None,
+                });
+            }
+            Some(SpaceLevel::Low(detail)) => {
+                log(&format!("Disk space is low: {detail}."));
+                disk_warning = Some(detail);
+            }
+            _ => {}
+        }
+    }
+    let managed_roots = managed_worktrees_directories(
+        &input.worktrees_directory,
+        &[],
+        &input.default_dir,
+        input.home.as_deref(),
+    );
+    let outside_managed_root =
+        input.path.is_some() && !is_managed_worktree_path(&path, &managed_roots);
     let path_str = path.to_string_lossy().into_owned();
     let base = match (new_branch, &input.base_ref_name) {
         (Some(_), Some(b)) => resolve_branch_base(git, cwd, b).await?,
@@ -935,7 +995,15 @@ pub async fn create_worktree(
         submodules: None,
         existing,
         fast_forwarded,
+        outside_managed_root,
+        note: outside_managed_root.then(|| outside_managed_note(&input.default_dir)),
+        scratch: None,
+        include: None,
+        disk_warning,
     };
+    if let Some(status) = &created.directory {
+        ensure_unindexed(&status.directory).await;
+    }
 
     // GOAT's creation lock stays releasable until the worktree is handed to the caller: a
     // cancellation anywhere before `Ok` (submodules, config writes) unlocks it.
@@ -1079,6 +1147,35 @@ pub async fn create_worktree(
         created.submodules = Some(update_submodules(git, &path, mode, log).await);
     }
 
+    if existing != Some(ExistingBranch::Reused) {
+        match copy_worktree_include(git, cwd, &path).await {
+            Ok(Some(report)) => {
+                if !report.copied.is_empty() {
+                    log(&format!(
+                        "Copied {} files listed in .worktreeinclude.",
+                        report.copied.len()
+                    ));
+                }
+                for (what, why) in &report.skipped {
+                    log(&format!(".worktreeinclude: skipped {what}: {why}."));
+                }
+                created.include = Some(report);
+            }
+            Ok(None) => {}
+            Err(e) => log(&format!(".worktreeinclude was not applied: {}", e.detail)),
+        }
+    }
+    let scratch_root = scratch_root(&input.default_dir);
+    ensure_unindexed(&scratch_root).await;
+    let scratch = scratch_dir(&scratch_root, &path);
+    match std::fs::create_dir_all(&scratch) {
+        Ok(()) => created.scratch = Some(scratch),
+        Err(e) => log(&format!(
+            "Could not create the scratch folder {}: {e}",
+            scratch.display()
+        )),
+    }
+
     if let (Some(branch), Some(base)) = (new_branch, &base) {
         let env = vec![("LC_ALL".to_string(), "C".to_string())];
         let mut write = vec![(branch_base_config_key(branch), base.branch_name.clone())];
@@ -1216,6 +1313,10 @@ pub(crate) mod test_hooks {
 
     pub(crate) static PAUSE_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
         LazyLock::new(Default::default);
+    /// Free space a test stands in for the creation of a branch.
+    pub(crate) static DISK_SPACE: LazyLock<
+        Mutex<std::collections::HashMap<String, super::DiskSpace>>,
+    > = LazyLock::new(Default::default);
 
     pub(crate) async fn pause_after_add(branch: Option<&str>) {
         let paused = branch.is_some_and(|b| PAUSE_AFTER_ADD.lock().unwrap().contains(b));
