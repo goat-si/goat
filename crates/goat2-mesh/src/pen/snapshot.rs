@@ -1,0 +1,237 @@
+//! `watch.snapshot`: the node's member list, one complete line now and one per change
+//! (CONTRACT "Snapshot watch"). Ported from v1 `packages/pen-protocol/src/snapshot.ts:1-167` @
+//! 916b5ccc1b2; adds the v1.3 `relays` list, which v1's reader ignored.
+//!
+//! The list proposes, it never authorizes. A gap in `gen`, a closed socket or a bad line means the
+//! list is stale: drop it and watch again (a dead watch is not a departure; only `left` is).
+
+use serde_json::Value;
+use tokio::io::AsyncBufReadExt as _;
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::mpsc;
+
+use super::control::{ControlError, connect};
+use super::home::PenNode;
+
+/// One snapshot line at most 1 MiB (snapshot.ts:5).
+pub const SNAPSHOT_LINE_CAP: usize = 1 << 20;
+const MAX_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotMember {
+    pub node_id: String,
+    pub noise_pub: String,
+    pub name: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRevoked {
+    pub node_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRelay {
+    pub url: String,
+    /// `connecting`, `up` or `replaced`; kept as text so a newer state reads through.
+    pub uplink: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub generation: u64,
+    pub mesh: String,
+    pub self_id: String,
+    pub members: Vec<SnapshotMember>,
+    pub revoked: Vec<SnapshotRevoked>,
+    /// Empty from a node older than v1.3, which sends none.
+    pub relays: Vec<SnapshotRelay>,
+}
+
+/// Why a watch ended (snapshot.ts:20, `PenWatchStale`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchStale {
+    Connect,
+    Refused(String),
+    Closed,
+    Gap {
+        after: u64,
+        got: u64,
+    },
+    Line,
+    /// This reader fell 16 lines behind, as the node itself would drop it (CONTRACT "Snapshot watch").
+    Lagged,
+}
+
+fn is_id(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| {
+        s.len() == 26
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
+    })
+}
+fn is_name(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| s.chars().count() <= 64)
+}
+fn is_key(v: &Value) -> Option<&str> {
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+}
+
+/// snapshot.ts:30-74. Unknown members are ignored; a missing `online` reads false.
+pub fn parse_snapshot(line: &str) -> Option<Snapshot> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let o = v.as_object()?;
+    if o.get("t")?.as_str()? != "snapshot" {
+        return None;
+    }
+    // Number.isSafeInteger and >= 0
+    let generation = o.get("gen")?.as_u64().filter(|g| *g < (1u64 << 53))?;
+    let mesh = is_id(o.get("mesh")?)?.to_owned();
+    let self_id = is_id(o.get("self")?)?.to_owned();
+    let members_v = o
+        .get("members")?
+        .as_array()
+        .filter(|a| a.len() <= MAX_ENTRIES)?;
+    let revoked_v = o
+        .get("revoked")?
+        .as_array()
+        .filter(|a| a.len() <= MAX_ENTRIES)?;
+    let mut members = Vec::with_capacity(members_v.len());
+    for m in members_v {
+        let m = m.as_object()?;
+        let online = match m.get("online") {
+            None => false,
+            Some(x) => x.as_bool()?,
+        };
+        members.push(SnapshotMember {
+            node_id: is_id(m.get("nodeId")?)?.to_owned(),
+            noise_pub: is_key(m.get("noisePub")?)?.to_owned(),
+            name: is_name(m.get("name")?)?.to_owned(),
+            online,
+        });
+    }
+    let mut revoked = Vec::with_capacity(revoked_v.len());
+    for r in revoked_v {
+        let r = r.as_object()?;
+        revoked.push(SnapshotRevoked {
+            node_id: is_id(r.get("nodeId")?)?.to_owned(),
+            name: is_name(r.get("name")?)?.to_owned(),
+        });
+    }
+    let mut relays = Vec::new();
+    if let Some(rs) = o.get("relays") {
+        for r in rs.as_array().filter(|a| a.len() <= MAX_ENTRIES)? {
+            let r = r.as_object()?;
+            relays.push(SnapshotRelay {
+                url: r.get("url")?.as_str()?.to_owned(),
+                uplink: r.get("uplink")?.as_str()?.to_owned(),
+            });
+        }
+    }
+    Some(Snapshot {
+        generation,
+        mesh,
+        self_id,
+        members,
+        revoked,
+        relays,
+    })
+}
+
+/// A running watch. Dropping it closes the watch socket (one of the node's 8 watcher places).
+pub struct SnapshotWatch {
+    pub snapshots: mpsc::Receiver<Snapshot>,
+    /// Set once, when the watch ends; snapshots received before it stay valid until then.
+    pub stale: tokio::sync::oneshot::Receiver<WatchStale>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SnapshotWatch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Opens `watch.snapshot` on `node` (its channel record checked first) (snapshot.ts:98-167). Snapshots arrive in order
+/// with consecutive `gen`; the first one may start anywhere. The channel holds 16 lines, as many as the
+/// node lets a watcher fall behind; a reader slower than that loses the watch, never a line.
+pub async fn watch_snapshots(node: &PenNode) -> Result<SnapshotWatch, ControlError> {
+    let stream = connect(node).await?;
+    let (tx, snapshots) = mpsc::channel(16);
+    let (stale_tx, stale) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let reason = run_watch(stream, tx).await;
+        let _ = stale_tx.send(reason);
+    });
+    Ok(SnapshotWatch {
+        snapshots,
+        stale,
+        task,
+    })
+}
+
+async fn run_watch<S>(stream: S, tx: mpsc::Sender<Snapshot>) -> WatchStale
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut r = tokio::io::BufReader::new(stream);
+    if r.get_mut()
+        .write_all(b"{\"op\":\"watch.snapshot\"}\n")
+        .await
+        .is_err()
+    {
+        return WatchStale::Connect;
+    }
+    let mut previous: Option<u64> = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut r)
+            .take(SNAPSHOT_LINE_CAP as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .await
+        {
+            Err(_) => return WatchStale::Closed,
+            Ok(0) => return WatchStale::Closed,
+            Ok(_) => {}
+        }
+        if line.last() != Some(&b'\n') {
+            // over the cap, or EOF in the middle of a line
+            return if line.len() > SNAPSHOT_LINE_CAP {
+                WatchStale::Line
+            } else {
+                WatchStale::Closed
+            };
+        }
+        let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+        let Some(snapshot) = parse_snapshot(&text) else {
+            let refused = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned));
+            return refused.map_or(WatchStale::Line, WatchStale::Refused);
+        };
+        if let Some(p) = previous
+            && snapshot.generation != p + 1
+        {
+            return WatchStale::Gap {
+                after: p,
+                got: snapshot.generation,
+            };
+        }
+        previous = Some(snapshot.generation);
+        // A full channel means this reader fell behind as the node would have dropped it: end the watch.
+        match tx.try_send(snapshot) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => return WatchStale::Lagged,
+            Err(mpsc::error::TrySendError::Closed(_)) => return WatchStale::Closed,
+        }
+    }
+}
+
+use tokio::io::AsyncReadExt as _;
+
+#[cfg(test)]
+#[path = "snapshot_tests.rs"]
+mod tests;
