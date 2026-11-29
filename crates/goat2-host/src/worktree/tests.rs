@@ -752,7 +752,11 @@ mod review_round_1 {
                 ..Default::default()
             },
         );
-        let _ = tokio::time::timeout(Duration::from_millis(800), run).await;
+        // Cancel once the grandchild is running: the select drops `run`.
+        tokio::select! {
+            _ = run => panic!("the fake fetch never ends"),
+            ok = wait_for(|| std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n'))) => assert!(ok),
+        }
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()
