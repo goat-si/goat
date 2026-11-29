@@ -273,7 +273,9 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
   useEffect(() => {
     const m = newTarget.modelSelection;
     if (m) setNewSelection({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) });
-  }, [newTarget.modelSelection]);
+    // Keyed by value (project + default), so a re-sent projects frame keeps a model the person picked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newTarget.modelKey]);
   // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
   // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
   const [newRuntimeMode, setNewRuntimeMode] = useState<RuntimeModeKnown>("full-access");

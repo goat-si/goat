@@ -46,6 +46,8 @@ export declare function useNewThreadTarget(): {
   readonly cwd: string | undefined;
   readonly projectTitle: string;
   readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> } | null;
+  /** The project and its default model by value: changes only when either really changes. */
+  readonly modelKey: string;
 };
 /** The thread sidebar's top row from v1 (SidebarThreadHeader + SidebarProjectScope): search, project filter, new thread.
  * Its search text and project scope are shared with ThreadSidebarList, which lists the results and applies the scope. */

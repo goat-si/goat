@@ -18,6 +18,8 @@ export function NewThreadHero() {
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
   const [notice, setNotice] = useState<string | null>(null);
+  // A notice answers one Add project request; choosing another target clears it.
+  useEffect(() => { setNotice(null); }, [draft.projectId]);
   useEffect(() => onOpenCommandPalette((detail) => {
     if (detail.open !== "add-project") return;
     setNotice(draft.projectsUnavailable !== null ? `Projects are not available yet: ${draft.projectsUnavailable}` : "Adding a project from the app is not available yet.");
@@ -39,8 +41,12 @@ export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, una
   useEffect(() => { setGoat2HostProjects(projects, unavailable); }, [projects, unavailable]);
 }
 
-/** The new thread's start: the chosen project's folder (none without a project), its title and its default model. */
-export function useNewThreadTarget(): { readonly cwd: string | undefined; readonly projectTitle: string; readonly modelSelection: ModelSelection | null } {
+/** The new thread's start: the chosen project's folder (none without a project), its title and its default model;
+ * modelKey names the project and its default by value, so a re-sent projects frame (new objects, same values) does not
+ * look like a new default and never overwrites a model the person picked. */
+export function useNewThreadTarget(): { readonly cwd: string | undefined; readonly projectTitle: string; readonly modelSelection: ModelSelection | null; readonly modelKey: string } {
   const draft = useNewThreadDraft();
-  return { cwd: newThreadCwd(draft), projectTitle: newThreadProject(draft).title, modelSelection: newThreadDefaultModel(draft) };
+  const project = newThreadProject(draft);
+  const modelSelection = newThreadDefaultModel(draft);
+  return { cwd: newThreadCwd(draft), projectTitle: project.title, modelSelection, modelKey: project.id + "\n" + JSON.stringify(modelSelection) };
 }
