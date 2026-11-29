@@ -124,6 +124,15 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             host.send(&card.id, Msg::Tick);
         }
     }
+    // P5-W: a workspace left `preparing` by the previous process shows as a failed preparation
+    // with Retry; its actor records that when it starts (actor::settle_interrupted_preparation).
+    for card in cards.iter().filter(|c| {
+        c.workspace
+            .as_ref()
+            .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing))
+    }) {
+        host.send(&card.id, Msg::Tick);
+    }
     Ok(())
 }
 

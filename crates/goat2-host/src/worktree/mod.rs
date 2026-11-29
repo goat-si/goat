@@ -24,10 +24,12 @@ pub mod list;
 pub mod names;
 pub mod preflight;
 pub mod prep_log;
+pub mod prepare;
 pub mod redact;
 pub mod remove;
 pub mod setup_script;
 pub mod space;
+pub mod wiring;
 
 #[cfg(test)]
 mod tests;
