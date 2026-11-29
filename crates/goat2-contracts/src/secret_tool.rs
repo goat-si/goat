@@ -1,0 +1,209 @@
+//! The agent's secure-input ask (MCP `request_secret`), Part 3 lane P3-V.
+//!
+//! Source: GOAT v1 `packages/contracts/src/secretRequestTool.ts:6-71` @ 916b5ccc1b2
+//! (`OrchestratorMcpRequestSecretInput`, `OrchestratorMcpRequestSecretResult`). GOAT 2 widens
+//! `kind` to the four dock card kinds (PRD `secrets.md`; omitted still means one `secret`) and a
+//! pending result names the dock request instead of a v1 handoff. The tool wiring is lane E's;
+//! these are the argument and result shapes. No value ever appears in either.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::ids::RequestId;
+use crate::secret::SecretRequestKindKnown;
+
+/// v1 `delivery`: how the agent receives a saved value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+pub enum RequestSecretDelivery {
+    /// A one-use reference for a GOAT tool (default).
+    #[serde(rename = "secretRef")]
+    SecretRef,
+    /// An owner-only file a shell command reads; not with `origin`.
+    #[serde(rename = "file")]
+    File,
+}
+
+/// Default ask timeout (v1 "Default 10 min").
+pub const REQUEST_SECRET_DEFAULT_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+/// v1 `timeoutMs` lower bound.
+pub const REQUEST_SECRET_MIN_TIMEOUT_MS: u64 = 1000;
+/// v1 `timeoutMs` upper bound.
+pub const REQUEST_SECRET_MAX_TIMEOUT_MS: u64 = 60 * 60 * 1000;
+
+/// v1 `OrchestratorMcpRequestSecretInput`. Reading applies v1's checks: `label`, `reason`,
+/// `placeholder`, `origin` and `clientRequestId` are trimmed (JavaScript `trim`) and not blank,
+/// `origin` is at most 2048 and `clientRequestId` at most 256 UTF-16 units, `timeoutMs` is 1 s to
+/// 60 min. Unknown keys are ignored, as v1's decoder does. The host checks the rules between
+/// fields (`origin` not with `file`; `wait: false` needs `clientRequestId`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSecretInput {
+    /// Omitted: one secret value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<SecretRequestKindKnown>,
+    pub label: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery: Option<RequestSecretDelivery>,
+    /// The sign-in page's origin, e.g. `https://github.com`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(as = "Option<u64>", optional)]
+    #[schemars(with = "Option<u64>", range(min = 1000, max = 3_600_000))]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+    /// `false`: return `pending` at once; call again with the same `clientRequestId` to collect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub wait: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawInput {
+    #[serde(default)]
+    kind: Option<SecretRequestKindKnown>,
+    label: String,
+    reason: String,
+    #[serde(default)]
+    placeholder: Option<String>,
+    #[serde(default)]
+    delivery: Option<RequestSecretDelivery>,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default, with = "crate::serde_util::safe_u64_opt")]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    client_request_id: Option<String>,
+    #[serde(default)]
+    wait: Option<bool>,
+}
+
+fn trimmed(value: String, field: &str, max_units: Option<usize>) -> Result<String, String> {
+    let t = value.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    if t.is_empty() {
+        return Err(format!("{field} is blank"));
+    }
+    if let Some(max) = max_units
+        && t.encode_utf16().count() > max
+    {
+        return Err(format!("{field} is longer than {max}"));
+    }
+    Ok(t.to_owned())
+}
+
+impl<'de> Deserialize<'de> for RequestSecretInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawInput::deserialize(deserializer)?;
+        let check = || -> Result<Self, String> {
+            if let Some(ms) = raw.timeout_ms
+                && !(REQUEST_SECRET_MIN_TIMEOUT_MS..=REQUEST_SECRET_MAX_TIMEOUT_MS).contains(&ms)
+            {
+                return Err("timeoutMs must be 1000 to 3600000".into());
+            }
+            Ok(Self {
+                kind: raw.kind,
+                label: trimmed(raw.label, "label", None)?,
+                reason: trimmed(raw.reason, "reason", None)?,
+                placeholder: raw
+                    .placeholder
+                    .map(|v| trimmed(v, "placeholder", None))
+                    .transpose()?,
+                delivery: raw.delivery,
+                origin: raw
+                    .origin
+                    .map(|v| trimmed(v, "origin", Some(2048)))
+                    .transpose()?,
+                timeout_ms: raw.timeout_ms,
+                client_request_id: raw
+                    .client_request_id
+                    .map(|v| trimmed(v, "clientRequestId", Some(256)))
+                    .transpose()?,
+                wait: raw.wait,
+            })
+        };
+        check().map_err(serde::de::Error::custom)
+    }
+}
+
+crate::open_enum! {
+    /// v1 result `status`.
+    pub enum RequestSecretStatus {
+    Saved => "saved",
+    Pending => "pending",
+    Declined => "declined",
+    Cancelled => "cancelled",
+    TimedOut => "timed_out",
+    }
+}
+
+/// v1 `OrchestratorMcpRequestSecretResult`, flattened: `saved` carries `secretRef` or `file`,
+/// `pending` the dock `requestId`, the rest an optional `note`. Never the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSecretResult {
+    pub status: RequestSecretStatus,
+    /// `saved` with delivery `secretRef`: one-use, for a tool that takes a secretRef.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret_ref: Option<String>,
+    /// `saved` with delivery `file`: owner-only file holding the value, deleted after 24 hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file: Option<String>,
+    /// `pending`: the dock request still waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_id: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn input(value: serde_json::Value) -> Result<RequestSecretInput, serde_json::Error> {
+        serde_json::from_value(value)
+    }
+
+    #[test]
+    fn v1_checks_apply() {
+        let ok = input(
+            json!({"label": " GitHub ", "reason": "sign in", "kind": "code",
+            "timeoutMs": 1000, "origin": "https://github.com", "extra": 1}),
+        )
+        .unwrap();
+        assert_eq!(ok.label, "GitHub");
+        assert_eq!(ok.kind, Some(SecretRequestKindKnown::Code));
+        for bad in [
+            json!({"label": " ", "reason": "r"}),
+            json!({"label": "l", "reason": ""}),
+            json!({"label": "l", "reason": "r", "timeoutMs": 999}),
+            json!({"label": "l", "reason": "r", "timeoutMs": 3_600_001}),
+            json!({"label": "l", "reason": "r", "origin": "a".repeat(2049)}),
+            json!({"label": "l", "reason": "r", "clientRequestId": "a".repeat(257)}),
+            json!({"label": "l", "reason": "r", "kind": "future"}),
+            json!({"label": "l", "reason": "r", "delivery": "env"}),
+        ] {
+            assert!(input(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(input(json!({"label": "l", "reason": "r", "origin": "a".repeat(2048)})).is_ok());
+    }
+}

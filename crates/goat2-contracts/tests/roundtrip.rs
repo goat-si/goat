@@ -42,6 +42,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "secret_request" => roundtrip::<SecretRequest>(value),
         "secret_request_answer_input" => roundtrip::<SecretRequestAnswerInput>(value),
         "secret_request_failure_reason" => roundtrip::<SecretRequestFailureReason>(value),
+        "request_secret_input" => roundtrip::<RequestSecretInput>(value),
+        "request_secret_result" => roundtrip::<RequestSecretResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -83,6 +85,8 @@ fn schema(root: &str) -> Value {
         "secret_request" => s!(SecretRequest),
         "secret_request_answer_input" => s!(SecretRequestAnswerInput),
         "secret_request_failure_reason" => s!(SecretRequestFailureReason),
+        "request_secret_input" => s!(RequestSecretInput),
+        "request_secret_result" => s!(RequestSecretResult),
         _ => panic!("unknown root {root}"),
     }
 }

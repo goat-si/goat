@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 30] = [
+pub const ROOTS: [&str; 32] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -50,6 +50,8 @@ pub const ROOTS: [&str; 30] = [
     "ProviderUsageSnapshot",
     "PullRequestDetailTab",
     "PullRequestSummary",
+    "RequestSecretInput",
+    "RequestSecretResult",
     "RightPanelKind",
     "ScreenRunResult",
     "SecretRequest",
@@ -154,6 +156,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<RequestSecretInput>(&cfg)?;
+        export::<RequestSecretResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -306,6 +310,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
+    schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
     files
 }
 
@@ -359,6 +365,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "secret_request",
         "secret_request_answer_input",
         "secret_request_failure_reason",
+        "request_secret_input",
+        "request_secret_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }
