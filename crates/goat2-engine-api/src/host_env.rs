@@ -1,80 +1,6 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn isolated_handles_apply_set_and_unset() {
-        let env = HostEnv::default();
-        let other = HostEnv::default();
-        let initial = env.generation();
-        env.set([(String::from("PATH"), Some(String::from("/overlay-only")))])
-            .unwrap();
-        assert_eq!(env.var_os("PATH"), Some("/overlay-only".into()));
-        assert_eq!(other.var_os("PATH"), std::env::var_os("PATH"));
-        assert_eq!(env.generation(), initial + 1);
-        env.set([(String::from("PATH"), None)]).unwrap();
-        assert_eq!(env.var_os("PATH"), None);
-        assert!(!env.vars_os().iter().any(|(name, _)| name == "PATH"));
-        assert!(matches!(
-            env.overlay().get(std::ffi::OsStr::new("PATH")),
-            Some(OverlayEntry::Unset)
-        ));
-    }
-
-    #[test]
-    fn rejects_invalid_patch_atomically() {
-        let env = HostEnv::default();
-        assert!(
-            env.set([
-                (String::from("PATH"), Some(String::from("/ok"))),
-                (String::from("NOT_ALLOWED"), None)
-            ])
-            .is_err()
-        );
-        assert_eq!(env.generation(), 0);
-        assert_eq!(env.var_os("PATH"), std::env::var_os("PATH"));
-    }
-
-    #[test]
-    fn limits_and_sensitive_names_are_rejected_without_notification() {
-        let env = HostEnv::default();
-        let changes = env.subscribe();
-        for name in [
-            "GOAT2_HOST_TOKEN",
-            "GOAT2_FOO",
-            "CODEX_HOME",
-            "CLAUDE_CONFIG_DIR",
-        ] {
-            assert!(env.set([(name.to_owned(), Some("secret".into()))]).is_err());
-        }
-        assert!(
-            env.set([("PATH".into(), Some("x".repeat(MAX_VALUE_BYTES + 1)))])
-                .is_err()
-        );
-        assert!(
-            env.set((0..=MAX_ENTRIES).map(|_| ("PATH".into(), None)))
-                .is_err()
-        );
-        assert!(!changes.has_changed().unwrap());
-        assert_eq!(env.generation(), 0);
-    }
-
-    #[test]
-    fn path_subscription_tracks_only_effective_path_changes() {
-        let env = HostEnv::default();
-        let mut path_changes = env.subscribe_path();
-        env.set([("LANG".into(), Some("C".into()))]).unwrap();
-        assert!(!path_changes.has_changed().unwrap());
-        env.set([("PATH".into(), Some("/overlay".into()))]).unwrap();
-        assert!(path_changes.has_changed().unwrap());
-        path_changes.borrow_and_update();
-        env.set([("PATH".into(), Some("/overlay".into()))]).unwrap();
-        assert!(!path_changes.has_changed().unwrap());
-    }
-}
-// An isolated, live view of the environment supplied by the desktop login shell.
-// Patches never modify the process environment. A removed shell name is represented by
-// OverlayEntry::Unset, so child processes must remove it instead of inheriting it.
+//! An isolated, live view of the environment supplied by the desktop login shell.
+//! Patches never modify the process environment. A removed shell name is represented by
+//! OverlayEntry::Unset, so child processes must remove it instead of inheriting it.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -132,6 +58,10 @@ struct State {
 }
 
 /// A host-owned environment view. Values are deliberately omitted from Debug output.
+///
+/// The host creates exactly one and passes the same `Arc<HostEnv>` to every engine factory, so
+/// every spawn sees the live login-shell values. `Default` makes an isolated, empty overlay
+/// meant for tests; a factory never builds a second live one.
 pub struct HostEnv {
     state: RwLock<State>,
     changed: watch::Sender<u64>,
@@ -209,6 +139,10 @@ impl HostEnv {
     }
 
     /// Apply a partial patch atomically. Invalid names and oversized values are rejected.
+    ///
+    /// Names the patch leaves out keep their current entry: a caller that learned a name is no
+    /// longer set must send it as `None` (the `/env/shell` route does, for every name the desktop
+    /// reports absent). When a patch names the same variable twice, the last one wins.
     pub fn set(
         &self,
         entries: impl IntoIterator<Item = (String, Option<String>)>,
@@ -261,5 +195,80 @@ fn same_name(left: &OsStr, right: &OsStr) -> bool {
     #[cfg(not(windows))]
     {
         left == right
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_handles_apply_set_and_unset() {
+        let env = HostEnv::default();
+        let other = HostEnv::default();
+        let initial = env.generation();
+        env.set([(String::from("PATH"), Some(String::from("/overlay-only")))])
+            .unwrap();
+        assert_eq!(env.var_os("PATH"), Some("/overlay-only".into()));
+        assert_eq!(other.var_os("PATH"), std::env::var_os("PATH"));
+        assert_eq!(env.generation(), initial + 1);
+        env.set([(String::from("PATH"), None)]).unwrap();
+        assert_eq!(env.var_os("PATH"), None);
+        assert!(!env.vars_os().iter().any(|(name, _)| name == "PATH"));
+        assert!(matches!(
+            env.overlay().get(std::ffi::OsStr::new("PATH")),
+            Some(OverlayEntry::Unset)
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_patch_atomically() {
+        let env = HostEnv::default();
+        assert!(
+            env.set([
+                (String::from("PATH"), Some(String::from("/ok"))),
+                (String::from("NOT_ALLOWED"), None)
+            ])
+            .is_err()
+        );
+        assert_eq!(env.generation(), 0);
+        assert_eq!(env.var_os("PATH"), std::env::var_os("PATH"));
+    }
+
+    #[test]
+    fn limits_and_sensitive_names_are_rejected_without_notification() {
+        let env = HostEnv::default();
+        let changes = env.subscribe();
+        for name in [
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_FOO",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+        ] {
+            assert!(env.set([(name.to_owned(), Some("secret".into()))]).is_err());
+        }
+        assert!(
+            env.set([("PATH".into(), Some("x".repeat(MAX_VALUE_BYTES + 1)))])
+                .is_err()
+        );
+        assert!(
+            env.set((0..=MAX_ENTRIES).map(|_| ("PATH".into(), None)))
+                .is_err()
+        );
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(env.generation(), 0);
+    }
+
+    #[test]
+    fn path_subscription_tracks_only_effective_path_changes() {
+        let env = HostEnv::default();
+        let mut path_changes = env.subscribe_path();
+        env.set([("LANG".into(), Some("C".into()))]).unwrap();
+        assert!(!path_changes.has_changed().unwrap());
+        env.set([("PATH".into(), Some("/overlay".into()))]).unwrap();
+        assert!(path_changes.has_changed().unwrap());
+        path_changes.borrow_and_update();
+        env.set([("PATH".into(), Some("/overlay".into()))]).unwrap();
+        assert!(!path_changes.has_changed().unwrap());
     }
 }
