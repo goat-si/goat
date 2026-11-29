@@ -236,6 +236,8 @@ export declare const sideChat: {
 /** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
  * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
  * inside a V1Boundary as the workspace row's last column. */
+/** P3-W: the thread header's notes button (v1 ThreadNotesButton look) as a Planned shell: GOAT 2 has no notes service. */
+export declare const V1ThreadNotesButton: ComponentType;
 export declare const V1ThreadRightPanel: ComponentType<{
   readonly threadId: string | null;
   /** The thread's workspace folder (terminal and files need one, as v1's active project). */

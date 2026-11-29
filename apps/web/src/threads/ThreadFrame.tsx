@@ -13,10 +13,12 @@ import type { El } from "../paper/parts.tsx";
 // P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
 // header, the main pane and the window's top-right controls live in the chat column, so an open inline panel takes the
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
   /** P3-T wp5b: the side chat toggle, before the menu in the PRD's fixed order (part3/sidebar.md: notes, side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
+  /** P3-W: the notes button, first of the PRD's five (part3/sidebar.md R0: notes, side chat, menu, terminal, panel). */
+  notes?: ReactNode;
   /** Lane F (new thread): v1's thread panel control (details card) in the place of the planned menu button. */
   threadPanel?: ReactNode;
   /** P3-W: v1's right panel (seam goat2/rightPanel), the row's last column. */
@@ -46,6 +48,7 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
               </div>
               <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
                 {stamp}
+                {notes}
                 {sideChat}
                 {threadPanel ?? (
                 <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>

@@ -19,6 +19,9 @@ export const PLANNED = {
   attachments: { state: "planned", what: "Attach files and images" },
   voice: { state: "planned", what: "Talk instead of typing" },
   "thread-filters": { state: "planned", what: "Filter and group threads into folders" },
+  // Thread header buttons (P3-W, PRD part3/sidebar.md R0) until their slices land.
+  "thread-notes": { state: "planned", what: "Notes for this thread" },
+  "thread-details": { state: "planned", what: "This thread's workspace, git and agents" },
   "bot-settings": { state: "planned", what: "Change a bot's name, face, job and runtime" },
   // Right panel tabs (P3-W frame): each lane replaces its surface's shell with the real page.
   "panel-files": { state: "planned", what: "Read and edit the picked file in this tab (P3-F)" },

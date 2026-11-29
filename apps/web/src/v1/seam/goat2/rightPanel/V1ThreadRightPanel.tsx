@@ -22,7 +22,7 @@
 //   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
 //   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
 //   P3-W's tab row (seam components/RightPanelTabs.tsx) shows a side chat tab as its "Side N" title with the tooltip
-//   "Side N · <parent title>", its tab menu's "Open as a full thread" calls onOpenSideChatThread, and the "+" menu's
+//   "Side N · <parent title> · <parent status>", its tab menu's "Open as a full thread" calls onOpenSideChatThread, and the "+" menu's
 //   "New side chat" calls onNewSideChat (P3-T's newSideChat).
 // - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
 //   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
