@@ -77,6 +77,7 @@ fn target() -> ProviderTarget {
 
 fn request(dir: &Path, timeout: Duration) -> TextGenerationRequest {
     TextGenerationRequest {
+        thread_id: Some(goat2_contracts::ThreadId::new("thr_title")),
         model: "gpt-5.4-mini".into(),
         reasoning_effort: None,
         prompt: "Generate a title.\n\nUser message:\nthe sidebar flickers".into(),
@@ -194,7 +195,8 @@ async fn a_failed_exec_keeps_codexs_stderr_out_of_the_error_and_in_the_diagnosti
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].what, "text_generation");
-        assert_eq!(seen[0].thread_id, "codex");
+        // Filed with the title's thread.
+        assert_eq!(seen[0].thread_id, "thr_title");
         assert!(
             seen[0].text.contains("boom: unknown model"),
             "{}",
@@ -206,6 +208,15 @@ async fn a_failed_exec_keeps_codexs_stderr_out_of_the_error_and_in_the_diagnosti
             seen[0].text
         );
     }
+
+    // Text not tied to a thread files under the provider instance.
+    let mut unthreaded = request(&dir, Duration::from_secs(20));
+    unthreaded.thread_id = None;
+    let _ = factory
+        .generate_text(&target(), unthreaded)
+        .await
+        .unwrap_err();
+    assert_eq!(seen.lock().unwrap()[1].thread_id, "codex");
 
     // Without a diagnostics log the error is the fixed text alone.
     let (factory, dir) = fake("fail");

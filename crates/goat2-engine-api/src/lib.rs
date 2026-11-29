@@ -564,6 +564,9 @@ pub struct ProviderTarget {
 /// One [EngineFactory::generate_text] call (v1 `TextGenerationOperations.Request`).
 #[derive(Clone)]
 pub struct TextGenerationRequest {
+    /// The thread the text is for (a title job's thread), so a driver can file its diagnostics
+    /// with that thread; `None` for text not tied to a thread.
+    pub thread_id: Option<ThreadId>,
     /// The provider's model id (v1 `modelSelection.model`).
     pub model: String,
     /// v1 `reasoningEffort` option; `None` lets the driver use v1's text-generation default.
@@ -582,6 +585,7 @@ impl std::fmt::Debug for TextGenerationRequest {
     /// The prompt (a person's message) and the folder are never printed.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextGenerationRequest")
+            .field("thread_id", &self.thread_id)
             .field("model", &self.model)
             .field("reasoning_effort", &self.reasoning_effort)
             .field(

@@ -396,7 +396,10 @@ async fn run(
         let details = crate::engine::diagnostic_ref(
             options,
             redact,
-            target.instance_id.as_str(),
+            request
+                .thread_id
+                .as_ref()
+                .map_or(target.instance_id.as_str(), |id| id.as_str()),
             "text_generation",
             detail,
         );

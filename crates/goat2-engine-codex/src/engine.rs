@@ -58,6 +58,8 @@ const CREDENTIALS_REJECTED_REASON: &str =
 pub struct CodexDiagnostic {
     /// Short id the reason names.
     pub id: String,
+    /// The thread the diagnostic belongs to. Text generation without a thread
+    /// (`TextGenerationRequest::thread_id` `None`) files under the provider instance id instead.
     pub thread_id: String,
     /// "start" or "exit".
     pub what: &'static str,
