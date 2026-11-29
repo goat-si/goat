@@ -2,11 +2,12 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
+import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHost, useHostContext, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { GoatWordmark, ProjectAvatar, V1Boundary, V1ThreadTimeline } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarBell, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline } from "@v1/surfaces";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
@@ -47,6 +48,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
+  // The bell's count: asks that wait on the person across threads (structure/71; card.openAsks).
+  const needsYouCount = cards.reduce((n, c) => n + (c.openAsks ?? (c.needsYou ? 1 : 0)), 0);
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
   useTicker(working.length > 0);
@@ -69,8 +72,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
-        <P.ThreadSidebarTop mark={<GoatWordmark data-goat-mark="" width={16} height={16} color="#0D0D0D" style={{ flexShrink: 0 }} aria-hidden />} toggle={btn("GOAT", () => setUi({ mode: "bots" }))} back={btn("Back", () => history.back())} forward={btn("Forward", () => history.forward())}
-          bell={plannedProps("notifications")} count={null} />
+        <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "40px" }}>
+          <ThreadSidebarBell count={needsYouCount} bell={plannedProps("notifications") as HTMLAttributes<HTMLButtonElement>} />
+        </V1Boundary>
         {(!snap.state.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
@@ -89,8 +93,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     />
   ) : null;
   return (
-    <P.ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
-      toggle={btn("Toggle main sidebar (⌘B)", toggleSidebar, { title: "Toggle main sidebar (⌘B)" })}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
+      toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
+        <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main" })} />
+      </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
       header={selected ? <P.ThreadHeader icon={<ThreadProviderIcon card={selected} size={12} />} project={project(selected)} title={selected.title} /> : null}
       main={<ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={(id) => open(id)} />} />

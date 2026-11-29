@@ -8,6 +8,7 @@ import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
+import { bindUiHistory } from "./ui-state/history.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { Face } from "./bot-home/Face.tsx";
 import { BotFace, FaceGallery, faceFromId } from "@goat2/bot-face";
@@ -55,6 +56,8 @@ function WithProviders({ children }: { children: ReactNode }) {
 
 function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const [ui, setUi] = useUi(store);
+  // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
+  useEffect(() => bindUiHistory(store), [store]);
   const snap = useHost();
   const client = useClient();
   const { desktop, build } = useHostContext();
