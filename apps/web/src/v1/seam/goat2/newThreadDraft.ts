@@ -1,0 +1,81 @@
+// GOAT 2 seam (lane F, owner new-thread brief part 1, 2026-11-29): the new thread's draft as v1's draft hero sees it.
+// v1 targets a composer draft session at a project (composerDraftStore, useHandleNewThread); GOAT 2's new thread has one
+// draft, and its target project becomes start_thread's cwd (the wire has no project field: a project is its folder).
+// "No project" is v1's scratch project (useScratchProject): GOAT 2's is the host's default folder, so a thread started
+// without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
+// useProjects (seam state/entities) lists them with the scratch project.
+import type { EnvironmentProject } from "@goat/client-runtime/state/models";
+import { OrchestrationProjectShell, type ModelSelection, type ProjectId, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
+import * as Schema from "effect/Schema";
+import { useSyncExternalStore } from "react";
+import type { Project as WireProject } from "@goat2/contracts-rs";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { environmentProjectsOf } from "./sidebar/sidebarProjects";
+
+export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
+/** The no-project folder: the host's default working folder (start_thread without cwd). */
+export const GOAT2_SCRATCH_ROOT = "~";
+export const GOAT2_SCRATCH_PROJECT_ID = "goat2-no-project" as ProjectId;
+
+const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
+const EPOCH = "1970-01-01T00:00:00.000Z";
+export const GOAT2_SCRATCH_PROJECT: EnvironmentProject = {
+  ...decodeProject({ id: GOAT2_SCRATCH_PROJECT_ID, title: "No project", workspaceRoot: GOAT2_SCRATCH_ROOT, defaultModelSelection: null, scripts: [], createdAt: EPOCH, updatedAt: EPOCH }),
+  environmentId: GOAT2_ENVIRONMENT_ID,
+};
+
+interface NewThreadDraftState {
+  /** The chosen project; null = not chosen yet (the newest project, else no project). */
+  readonly projectId: ProjectId | null;
+  /** v1's logical project key for the chosen project (draft session). */
+  readonly logicalProjectKey: string | null;
+  /** The project's default model, applied to the new thread's model control when chosen (v1 applies project defaults). */
+  readonly modelSelection: ModelSelection | null;
+  readonly hostProjects: ReadonlyArray<WireProject>;
+}
+let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, modelSelection: null, hostProjects: [] };
+const listeners = new Set<() => void>();
+function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+export const readNewThreadDraft = () => state;
+export function useNewThreadDraft(): NewThreadDraftState { return useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft); }
+
+let listed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
+/** v1's project list for GOAT 2: the host's projects, then the no-project folder. */
+export function listedProjects(): ReadonlyArray<EnvironmentProject> {
+  if (listed?.from !== state.hostProjects) listed = { from: state.hostProjects, projects: [...environmentProjectsOf(state.hostProjects), GOAT2_SCRATCH_PROJECT] };
+  return listed.projects;
+}
+export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
+  useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft);
+  return listedProjects();
+}
+export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>) {
+  if (projects !== state.hostProjects) set({ ...state, hostProjects: projects });
+}
+
+/** Targets the new thread at a project (v1 useNewThreadHandler / setLogicalProjectDraftThreadId). */
+export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey: string | null = null) {
+  const project = listedProjects().find((p) => p.id === projectRef.projectId) ?? null;
+  set({ ...state, projectId: projectRef.projectId, logicalProjectKey, modelSelection: project?.defaultModelSelection ?? null });
+}
+
+/** The project the new thread starts in: the chosen one, else the newest host project, else no project. */
+export function newThreadProject(s: NewThreadDraftState = state): EnvironmentProject {
+  const projects = listedProjects();
+  const chosen = s.projectId === null ? null : projects.find((p) => p.id === s.projectId);
+  if (chosen) return chosen;
+  const newest = projects.filter((p) => p.id !== GOAT2_SCRATCH_PROJECT_ID).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  return newest ?? GOAT2_SCRATCH_PROJECT;
+}
+/** start_thread's cwd for the new thread: the project's folder, none without a project. */
+export function newThreadCwd(s: NewThreadDraftState = state): string | undefined {
+  const project = newThreadProject(s);
+  return project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.workspaceRoot;
+}
+/** The draft session v1 reads (composerDraftStore getDraftSession). */
+export function newThreadDraftSession() {
+  const project = newThreadProject();
+  // No thread exists yet: the draft's own id stands in for v1's draft thread id (toast.tsx routes a draft by it).
+  return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId, projectId: project.id, logicalProjectKey: state.logicalProjectKey ?? project.id, promotedTo: null };
+}

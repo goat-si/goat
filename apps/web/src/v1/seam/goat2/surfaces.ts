@@ -18,6 +18,7 @@ import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
 import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
 import { ThreadSidebarHeader as SidebarHeader } from "./sidebar/ThreadSidebarHeader.tsx";
+import { NewThreadHero as Hero, useNewThreadTarget as useNewTarget, usePublishHostProjects as usePublishProjects } from "./NewThreadHero.tsx";
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
 import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
@@ -36,6 +37,9 @@ export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = Titleba
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
+export const NewThreadHero: typeof Api.NewThreadHero = Hero;
+export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
+export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
