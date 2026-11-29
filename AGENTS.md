@@ -177,3 +177,7 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
 ### 9. Toolchains are owner-only (owner 2026-11-29)
 
 Lanes never run `rustup install/update/self update`, `rustup toolchain ...`, `rustup component add`, `brew upgrade`, `nvm install`, `cargo install` of shared tools, or anything that rewrites a shared toolchain: a lane's rustup call raced another lane's build on juns-macbook-pro and left Rust 1.95 half-installed (missing libcompiler_builtins). If a lane needs a toolchain change, it asks the owner, who does it when no build runs on that machine.
+
+### Tests with a fake child and a short deadline (owner 2026-11-30)
+
+The Dev gate runs on a loaded Mac (`RUST_TEST_THREADS=4`), and three races of one kind blocked Dev builds (goat2-mesh `pen::dial`, fixed `7800440`; goat2-engine-codex `text_generation.rs`). Rule: a test that starts a fake child (shell, fake codex/pen/helper) and then bounds it with a deadline must first wait (bounded, e.g. up to 10 s polling) for the child to prove it started (pid file, ready line, out-path file), and only then arm the deadline it is testing. Never read back a file the child writes after a fixed sleep. Prove a new or changed test of this kind with 50 runs under CPU load (`RUST_TEST_THREADS=4` plus busy loops on every core). Reviewers reject tests that do not follow this.
