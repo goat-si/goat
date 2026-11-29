@@ -41,6 +41,9 @@
 //                           <dir>/server-owner.log (FAKE_HOST_OWNER_LOG=skip leaves the log alone)
 //   FAKE_HOST_HEALTH_DATA_DIR  dataDir /health reports instead of the real one
 //   POST /lifecycle/stop-if-idle  as goat2-host: 409 when detached or busy, else 200 and exit
+//   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
+//                             app's proof saw none)
+//   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -161,6 +164,7 @@ const server = createServer((req, res) => {
       if (record.owner === "service") return void refuse({ refused: "detached" });
       if (stopping) return void refuse({ refused: "stopping" });
       const busy = busyNow();
+      if (process.env.FAKE_HOST_STOP_IDLE_BUSY) return void refuse({ refused: "busy", busyThreads: Number(process.env.FAKE_HOST_STOP_IDLE_BUSY) });
       if (busy > 0) return void refuse({ refused: "busy", busyThreads: busy });
       stopping = true;
       res.writeHead(200, { "content-type": "application/json" });
@@ -234,7 +238,15 @@ server.listen(port, "127.0.0.1", () => {
       });
       if (process.env.FAKE_HOST_NO_OWNER !== "1") record.owner = process.env.GOAT2_HOST_OWNER ?? "app";
       if (appOwnerId !== "") {
-        Object.assign(record, { ownerId: appOwnerId, startedAtMs: startedAt, dataDir });
+        Object.assign(record, {
+          ownerId: appOwnerId,
+          startedAtMs: startedAt,
+          dataDir,
+          // As goat2-host: its group leader's start time + executable.
+          identity:
+            process.env.FAKE_HOST_IDENTITY ??
+            execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], { encoding: "utf8" }).trim(),
+        });
         if (process.env.FAKE_HOST_OWNER_LOG !== "skip") {
           appendFileSync(
             join(dataDir, "server-owner.log"),

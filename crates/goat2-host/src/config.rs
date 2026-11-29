@@ -78,7 +78,7 @@ pub struct HostConfig {
     pub exit_on_stdin_close: bool,
     /// Recorded in `host.json`; decides whether the app may stop this host.
     pub owner: HostOwner,
-    /// `GOAT2_APP_OWNER_ID`: the desktop app install that started this host (v1's server owner
+    /// `GOAT2_APP_OWNER_ID`: the desktop app that started this host, one id per data dir (v1's server owner
     /// tag). Recorded in `host.json`, `/health` and the owner log, so that app can later prove
     /// the host is its own before it replaces it. App-owned hosts only.
     pub owner_id: Option<String>,

@@ -1,6 +1,6 @@
 // Ownership proof before the app replaces a running goat2-host (owner rule 2026-11-29, R-L slice 1b):
 // the app signals a host it did not start in this run only when the host is proven to be one this
-// app install started, and only while no run is in flight. No Electron imports (node --test).
+// app started (its id is kept per data dir), and only while no run is in flight. No Electron imports (node --test).
 //
 // Lifted from GOAT v1 @ 916b5ccc1b2, not a new heuristic:
 // - the owner generation log: apps/server/src/serverOwnerLockFile.ts:17-86 (every acquisition of the
@@ -10,10 +10,24 @@
 //   startedAt), here host.json's instance, pid, ownerId, startedAtMs, dataDir;
 // - the listener check: apps/desktop/src/backend/DesktopHeadlessServer.ts:187-206 (the listener must
 //   report the record's own instance before anything is sent to it) and sameDirectory :117-132.
+import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { healthOf, readHostRecordState, type HostRecord } from "./hostAttach.ts";
+import { healthOf, processAlive, readHostRecordState, type HostRecord } from "./hostAttach.ts";
+
+/**
+ * `ps -o lstart= -o comm=` of a live process: its start time and executable, as goat2-host records
+ * its own group leader in host.json (server.rs process_identity). Null when it cannot be read.
+ */
+export function processIdentity(pid: number): string | null {
+  try {
+    const line = execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
+    return line === "" ? null : line;
+  } catch {
+    return null;
+  }
+}
 
 /** One line of <dataDir>/server-owner.log (crates/goat2-host/src/server.rs OwnerGeneration). */
 export interface OwnerGeneration {
@@ -67,7 +81,7 @@ export function sameDirectory(a: string, b: string, platform: NodeJS.Platform = 
 }
 
 export type ReplaceProof =
-  /** This app install started it, it answers as that start, and no run is in flight. */
+  /** This app started it, it answers as that start, and no run is in flight. */
   | { readonly kind: "proven"; readonly record: HostRecord }
   /** Proven ours, but work is running: replace only after it finishes. */
   | { readonly kind: "busy"; readonly record: HostRecord; readonly busyThreads: number }
@@ -96,6 +110,11 @@ export async function proveReplaceable(options: {
   if (record.token === null) return refused("its host.json gives no token.");
   if (platform === "win32" || record.pgid === null || record.pgid !== record.pid) {
     return refused("its process group cannot be proven on this platform.");
+  }
+  // The recorded process itself, by pid and identity (start time + executable), so a reused pid or a
+  // listener replaying a dead host's /health is never taken for it.
+  if (!processAlive(record.pid) || record.identity === null || processIdentity(record.pid) !== record.identity) {
+    return refused("the process its host.json names is not running as recorded.");
   }
   const last = lastOwnerGeneration(dataDir);
   if (

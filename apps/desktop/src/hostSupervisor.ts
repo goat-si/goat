@@ -46,7 +46,7 @@ import {
   type HostOwner,
   type HostRecord,
 } from "./hostAttach.ts";
-import { proveReplaceable, type ReplaceProof } from "./hostOwnership.ts";
+import { processIdentity, proveReplaceable, type ReplaceProof } from "./hostOwnership.ts";
 
 /** goat2-host's exit code when another host already serves the data dir (server.rs ALREADY_RUNNING_EXIT). */
 export const ALREADY_RUNNING_EXIT = 75;
@@ -366,6 +366,8 @@ export class HostSupervisor {
         if (ok) return this.#watchAttached(record, lookup, 0);
         if (misses + 1 < 2) return this.#watchAttached(record, lookup, misses + 1);
         this.#log(`attached host pid=${record.pid} stopped answering; looking again`);
+        // A restart queued for that host has nothing left to wait for.
+        this.cancelReplaceWhenIdle();
         this.#set({ mode: null, announce: null, token: null, pid: null });
         this.#attachOrSpawn();
       });
@@ -587,7 +589,7 @@ export class HostSupervisor {
 
   /**
    * "Restart GOAT host" on a host this app attached to (owner rule 2026-11-29, R-L slice 1b). The
-   * host is replaced only when proven started by this app install (hostOwnership.ts, v1's owner log
+   * host is replaced only when proven started by this app (hostOwnership.ts, v1's owner log
    * and runtime record) and idle, and the host makes the last decision itself (stop-if-idle, under
    * the lifecycle lock that also decides a detach). Then its proven group is cleaned and this app
    * starts its own host. Anything else changes nothing and says why.
@@ -651,9 +653,12 @@ export class HostSupervisor {
       this.#set({ phase: "restarting", mode: null, pid: null, announce: null, token: null, owner: null, updateNeeded: false });
       const deadline = Date.now() + (this.#opts.stopGraceMs ?? 5_000) + 5_000;
       while (processAlive(record.pid) && Date.now() < deadline) await sleep(100);
-      // The proven group (pgid = the host's pid): whatever it left, engines included, ends with it.
-      const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid!, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
-      if (!empty) this.#log(`replaced host group ${record.pgid} still has processes after SIGKILL`);
+      // The host stops its engines (own groups) itself. Only if its leader is still running, with the
+      // identity host.json recorded (never a reused pid), is its group signalled.
+      if (processAlive(record.pid) && processIdentity(record.pid) === record.identity) {
+        const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid!, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
+        if (!empty) this.#log(`replaced host group ${record.pgid} still has processes after SIGKILL`);
+      }
       outcome = { kind: "replaced", previousPid: record.pid };
       if (!this.#stopping) this.#attachOrSpawn();
     })().finally(() => {
@@ -669,6 +674,7 @@ export class HostSupervisor {
   replaceAttachedWhenIdle(ownerId: string): Promise<ReplaceOutcome> {
     this.cancelReplaceWhenIdle();
     return new Promise((resolve) => {
+      let refusedOnce = false;
       const cancel = () => {
         if (this.#idleTimer !== null) clearTimeout(this.#idleTimer);
         this.#idleTimer = null;
@@ -678,8 +684,25 @@ export class HostSupervisor {
       };
       const attempt = () => {
         this.#idleTimer = null;
+        const waitedFor = this.#state.pid;
         void this.replaceAttached(ownerId, () => this.#idleCancel === cancel).then((outcome) => {
           if (this.#idleCancel !== cancel) return;
+          if (outcome.kind === "refused") {
+            if (this.#state.mode !== "attached" || this.#state.pid !== waitedFor) {
+              // The host it waited for is gone (stopped by hand, or replaced): nothing to restart.
+              cancel();
+              return;
+            }
+            if (!refusedOnce && !this.#stopping) {
+              // A host on its way out fails the proof before the attached watch notices: look once
+              // more before telling the person it cannot be restarted.
+              refusedOnce = true;
+              this.#idleTimer = setTimeout(attempt, Math.max(this.#opts.idleRetryMs ?? 5_000, (this.#opts.attachWatchMs ?? 5_000) * 2 + 500));
+              return;
+            }
+          } else {
+            refusedOnce = false;
+          }
           if (outcome.kind === "busy" && !this.#stopping) {
             this.#idleTimer = setTimeout(attempt, this.#opts.idleRetryMs ?? 5_000);
             return;
