@@ -75,9 +75,10 @@ targets="linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows
 # A Dev build compiles a copy whose texts name goat2-dev-pen (scripts/devsrc.sh); release builds pen/ itself.
 src="$here"
 if [ "$CHANNEL" = dev ]; then
-	src="$HOME/.cache/goat2/scratch/pen/devsrc-$$"
+	mkdir -p "$HOME/.cache/goat2/scratch/pen"
+	src="$(mktemp -d "$HOME/.cache/goat2/scratch/pen/devsrc.XXXXXX")"
+	trap 'rm -rf "$src"' EXIT # armed right after the reservation (review of 255739cc871, finding 3)
 	"$here/scripts/devsrc.sh" "$src"
-	trap 'rm -rf "$src"' EXIT
 fi
 cd "$src"
 for target in $targets; do

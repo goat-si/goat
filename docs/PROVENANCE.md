@@ -1750,6 +1750,14 @@ control socket itself, goat2-mesh).
 | `scripts/devsrc.sh`, `scripts/devbuild.sh`, `scripts/build.sh` Dev source, `state/names.go` TextBinary + CheckChannel | (GOAT 2) | review r7, findings 1, 2: a Dev binary is built from a copy of pen/ whose Go strings and embedded templates name `goat2-dev-pen` (dashboard answers, generated ssh config, service texts included); a Dev link from pen/ itself refuses to start. Replaces the r4/r6 output renamer |
 | `scripts/build.sh` public path; `cli/sshconfig.go` --write advice | same | r7 findings 3, 4: GOAT2_PEN_PUBLIC is resolved once to an absolute path before any check or write; the manual advice keeps v1 Pen's Include first |
 
+## goat2-mesh (lane R-D), from goat-si/goat `916b5ccc1b2` and GOAT 2 `pen/`
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `crates/goat2-mesh/src/pen/key.rs` | `packages/pen-protocol/src/service.ts:23-41` (decodeKey32, encodeKey32, validServiceName) | ported to Rust; ServiceKey (32 random bytes per run, never printed) is new |
+| `crates/goat2-mesh/src/pen/home.rs` PenNode | `packages/pen-protocol/src/snapshot.ts:76-96` (penStateDir, penLeftMesh); `pen/internal/state/state.go` Dir, channel record | ported to Rust with Pen 2's folders and channels (GOAT2_PEN_HOME / GOAT2_DEV_PEN_HOME, ~/.goat2/pen / ~/.goat2-dev/pen); a relative override resolves against the working directory as Go's does (v1's TS refused it), and the folder's `channel` record is checked before every connection (review of 71fbc5a9a84, findings 1, 2) |
+| `crates/goat2-mesh/src/pen/control.rs` | `pen/internal/daemon/control.go` (owner-only socket, JSON lines), `pen/internal/cli/svcregister.go` (holding a registration), `pen/internal/cli/traffic.go` (report outcomes), CONTRACT "Registration", "Traffic counters" | new Rust client: `service.register` held for the registration's life (replaced / closed events), `traffic.report` within 1 s answering NotCounted (keep the bytes) or MaybeCounted (never resend) as traffic.go does; errors never carry the node's raw answer; v1 GOAT registered no service (`docs/internals/pen.md:131-132`); Windows answers "not supported yet" until GOAT 2 runs there |
+
 Perf note: nothing in v1 Pen's hot paths changes; the PRD's Pen hazards (10-minute full push, "is it on" probing,
 `pen pipe` losing its last traffic report on SIGHUP) are R-A's scope.
 ## packages/secret-redaction and goat2-host secrets::redact (lane P3-V, owner decision 2026-11-29)
