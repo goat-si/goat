@@ -103,7 +103,7 @@ lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ow
 - PRD: https://goat2.lidgeai.com/prd/mesh-design (`prd-src/mesh-design.md`), `part4/plan.md` stage C.
 - Done: same Wi-Fi → direct, relay bytes 0; 200 fake devices start in 2-3 round trips (relay test mode).
 - **Must fix (owner, 2026-11-29, found by R-0):** an outbound `pen pipe` must count the bytes of a session that ssh
-  ends. OpenSSH ends its still-running ProxyCommand with SIGHUP (seen with OpenSSH 10.5p1), but v1 `pen pipe` stops
+  ends. OpenSSH ends its still-running ProxyCommand with SIGHUP (openssh-portable `sshconnect.c:304-312` @ V_10_5_P1), but v1 `pen pipe` stops
   only on SIGINT/SIGTERM (`apps/pen/internal/cli/pipe.go:161 @ 916b5ccc1b2`), so its deferred final report
   (`pipe.go:210-212`, `internal/cli/traffic.go:131-146`) never goes out: ssh sessions shorter than the 2 min report
   interval (`traffic.go:21`) count nothing on the dialing machine and longer ones lose their last stretch of under

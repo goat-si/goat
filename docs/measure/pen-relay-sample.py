@@ -197,12 +197,14 @@ def sample():
                     b = relays.setdefault(RELAYS.get(r.get("url") or "", "other"), {"in": 0, "out": 0})
                     b["in"] += r.get("in") or 0
                     b["out"] += r.get("out") or 0
-                # counted: a 24 h window with bytes; empty: a build with counters that saw nothing (relays24h is
-                # omitted while empty, daemon/control.go:82-85); unavailable: a build without counters (before #3080).
+                # counted: a 24 h window with bytes; none-reported: no relays24h (nothing counted, or no counters);
+                # unavailable: the daemon is not running.
                 if d.get("uplink") == "daemon not running":  # offline reply, apps/pen/internal/cli/ls.go:302
                     state = "unavailable"
                 else:
-                    state = "counted" if relays else ("empty" if "pin" in ver else "unavailable")
+                    # Pen omits relays24h both when nothing was counted and when the build has no counters
+                    # (apps/pen/internal/daemon/control.go:82-85), so an absent field proves neither
+                    state = "counted" if relays else "none-reported"
                 rec["pen"] = {"version": ver, "relay": relay_label(d.get("relay")), "uplink": d.get("uplink"),
                               "trafficSince": d.get("trafficSince"), "state": state, "relays24h": relays}
         with open(DATA / f"samples-{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}.jsonl", "a") as f:

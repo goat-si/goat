@@ -8,14 +8,14 @@ R-0, `docs/lanes/PART4.md`. v1 references are `path:line @ 916b5ccc1b2` (`goat-s
 **Where the numbers are.** This public page holds the method, the sources and a synthetic example. The measured numbers
 and the observations of the owner's machines live in the private PRD page
 [R-0 릴레이 바이트 실측](https://goat2.lidgeai.com/prd/part4/relay-measure) (owner decision 2026-11-29), which the
-sampler's `summarize` fills. The sampler records every 15 minutes on the lane's Mac (the OpenCodex Home) since 2026-11-29.
+sampler's `summarize` fills. The sampler records every 15 minutes on the OpenCodex Home.
 
 ## What is measured, and from where
 
 | Kind (PRD channel) | Source on this Mac | v1 / OpenCodex code | State |
 |---|---|---|---|
 | `tcp`: OpenCodex Remote Link payload (model requests and responses) | `ocx link status --json`, per link `traffic` (`toHomeBytes`, `fromHomeBytes`, `epoch`, `generation`) | `opencodex src/link/traffic.ts:14-37,56-67`, requested by `src/cli/link.ts:378` | **recording** |
-| All Pen streams of this node, per relay: ssh via `pen pipe` (Remote Link, GOAT remote, git, rsync), `pen forward`, sessions this node accepts | `pen ls --json` `relays24h` (every member and revoked key; rolling 24 h in 15 min buckets) | `apps/pen/internal/daemon/control.go:82-85,398-402`, `traffic.go:16-46`, `internal/traffic/window.go:13-17`, reporter `internal/cli/traffic.go:68-200` | **recording since 2026-11-29** (needs a pen build with #3080; the lane's Mac runs one) |
+| All Pen streams of this node, per relay: ssh via `pen pipe` (Remote Link, GOAT remote, git, rsync), `pen forward`, sessions this node accepts | `pen ls --json` `relays24h` (every member and revoked key; rolling 24 h in 15 min buckets) | `apps/pen/internal/daemon/control.go:82-85,398-402`, `traffic.go:16-46`, `internal/traffic/window.go:13-17`, reporter `internal/cli/traffic.go:68-200` | **recorded** when the node's pen includes the counters (#3080) |
 | Other ssh over Pen (not Remote Link) | not measured separately | - | Pen minus ocx would mix Pen stream bytes with OpenCodex body bytes and inherit the SIGHUP gap (Limits), so no such row is derived |
 | Relay-wide totals (both relays) | the relays' own per-node counters (`apps/pen/internal/relayserver/traffic.go:11-30`, `infra/pen-relay/src/traffic.ts`) | - | **not available to this lane**: relay-side counts were not obtainable for this measurement; they matter for stage C (R-B) |
 | `mesh` sync, `service goat2` session | do not exist in v1 (GOAT 2 channels) | - | - |
@@ -40,7 +40,7 @@ shows another path it stays unknown (`path-unconfirmed`) until the tunnel change
   tunnel without a proxy child,
   and appends one JSON line to `~/.goat2-measure/pen-relay/samples-<UTC date>.jsonl` with the time of each read.
   A line holds hashed link labels (`L-` + 12 hex of SHA-256 of the link id), path kinds, link state, counters and relay labels (`seoul`, `worker`, `other`). It
-  never holds ssh aliases, host names, addresses, process ids or other relay URLs. A run takes under a second.
+  never holds ssh aliases, host names, addresses, process ids or other relay URLs.
 - `install` copies the script next to the samples and loads the launchd agent `si.goat.goat2.r0-pen-relay-sample`
   (every 900 s, `Nice` 10, low-priority I/O, run at load). `uninstall` removes the agent and keeps the samples.
   `legend` prints each opaque label with its alias, on the sampling machine only.
@@ -56,9 +56,10 @@ shows another path it stays unknown (`path-unconfirmed`) until the tunnel change
   The x30 column appears only for full days with no unknown-path bytes and none of these flags nor
   `partial`/`reset`/`regressed`. Pen `relays24h` is a rolling window,
   so each day shows its last reading per relay by Pen's own read time with the hours that window covers (`partial`
-  under 24 h, e.g. after a daemon restart), or `empty` / `unavailable` (daemon down or a build without counters).
+  under 24 h, e.g. after a daemon restart), or `none-reported` (no bytes in the window, or a build without counters: Pen omits the field in both
+  cases, `apps/pen/internal/daemon/control.go:82-85`) / `unavailable` (daemon down).
 
-Installed on the Home 2026-11-29. Refresh the private page with `python3 docs/measure/pen-relay-sample.py summarize ~/Developer/goat2-design/prd-src/part4/relay-measure.md` and commit it there.
+Refresh the private page with `python3 docs/measure/pen-relay-sample.py summarize ~/Developer/goat2-design/prd-src/part4/relay-measure.md` and commit it there.
 
 ## Limits
 
@@ -69,13 +70,11 @@ Installed on the Home 2026-11-29. Refresh the private page with `python3 docs/me
 - This Mac sees only the links it is Home for, and only its own Pen streams. Traffic between two other machines over
   the relay is not visible here, and the relay-wide numbers that would show it are missing (above).
 - **v1 Pen loses the last report of an outbound ssh session.** OpenSSH ends its still-running ProxyCommand with SIGHUP
-  ([sshconnect.c](https://github.com/openssh/openssh-portable/blob/V_10_5_P1/sshconnect.c#L285-L293)), but `pen pipe`
+  ([sshconnect.c](https://github.com/openssh/openssh-portable/blob/V_10_5_P1/sshconnect.c#L304-L312)), but `pen pipe`
   stops only on SIGINT/SIGTERM (`apps/pen/internal/cli/pipe.go:161`), so the deferred `finish` (`pipe.go:210-212`,
   `internal/cli/traffic.go:131-146`) never sends its final report. On the dialing machine, ssh sessions shorter than
   the 2 min report interval (`traffic.go:21`) count nothing and longer ones lose their last stretch of under 2 min;
-  the receiving daemon meters the sessions it accepts on its own (`apps/pen/internal/daemon/traffic.go:99-107`). Checked 2026-11-29: a 200 KB
-  `ssh` command left no count, a `pen pipe` run by hand that ended on EOF counted, and a ProxyCommand wrapper logged
-  SIGHUP from OpenSSH 10.5p1. Long-lived tunnels (Remote Link, GOAT) report every 2 min and lose little. Pen 2 must fix
+  the receiving daemon meters the sessions it accepts on its own (`apps/pen/internal/daemon/traffic.go:99-107`). Long-lived tunnels (Remote Link, GOAT) report every 2 min and lose little. Pen 2 must fix
   this (`docs/lanes/PART4.md` R-A).
 - Pen counters live in daemon memory (`docs/internals/pen.md:181-186`); `trafficSince` is the later of the daemon's
   start and 24 h before the read.
