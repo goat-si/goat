@@ -79,6 +79,17 @@ impl OutputRedaction {
                 .iter()
                 .find(|(n, _)| text[i..].starts_with(n.as_str()))
             {
+                // A complete secret that the rest of the text could still extend into a longer
+                // one ("abc" of "abcdef" at the end): held whole, so the longer one is replaced
+                // whole however the chunks fall.
+                let rest = &text[i..];
+                if self
+                    .needles
+                    .iter()
+                    .any(|(m, _)| m.len() > rest.len() && m.starts_with(rest))
+                {
+                    return i;
+                }
                 i += n.len();
                 after_match = i;
             } else {
@@ -135,7 +146,8 @@ impl CommandOutput {
         let shown = if tail.chars().count() >= HIDE_TAIL_FROM {
             redaction.replacement_for_tail(&tail).to_string()
         } else {
-            tail
+            // Short, but it may hold a complete short secret.
+            redaction.replace_all(&tail)
         };
         self.send(shown)
     }

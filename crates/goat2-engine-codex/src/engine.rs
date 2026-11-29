@@ -1062,6 +1062,9 @@ struct Owned {
     positions: HashMap<String, (u32, Option<i64>)>,
     /// Live output of this turn's commands, by item id (src/output.rs).
     outputs: HashMap<String, crate::output::CommandOutput>,
+    /// Items of this turn that completed: output for them arriving later is dropped (its
+    /// stream state, cap and held-back tail are gone).
+    completed: HashSet<String>,
 }
 
 enum DispatchPhase {
@@ -1967,6 +1970,9 @@ impl Actor {
                 // What the command printed last streams before its completed item.
                 if let Some(id) = n.item.id().map(str::to_string) {
                     self.finish_output(&n.turn_id, &id);
+                    if let Some(owned) = self.owned.as_mut() {
+                        owned.completed.insert(id);
+                    }
                 }
                 let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
                     return;
@@ -2011,6 +2017,9 @@ impl Actor {
                 if self.owned.as_ref().is_some_and(|o| o.turn_id == d.turn_id) =>
             {
                 let owned = self.owned.as_mut().expect("owned turn");
+                if owned.completed.contains(&d.item_id) {
+                    return;
+                }
                 let ready = owned
                     .outputs
                     .entry(d.item_id.clone())
@@ -2528,6 +2537,7 @@ impl Actor {
                         announced: std::cell::Cell::new(false),
                         positions: HashMap::new(),
                         outputs: HashMap::new(),
+                        completed: HashSet::new(),
                     });
                     if started {
                         self.announce();

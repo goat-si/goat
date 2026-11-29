@@ -112,3 +112,31 @@ fn the_limit_never_cuts_a_character() {
     let last = out.push(&r, "✓✓").unwrap();
     assert_eq!(last, LIMIT_NOTICE);
 }
+
+#[test]
+fn a_secret_that_starts_another_is_replaced_the_same_however_chunks_fall() {
+    // The private home is a prefix of the token here: each is replaced whole at every split.
+    let r = OutputRedaction::new("abcdefgh12", &["abcdef".to_string()]);
+    for (line, want) in [
+        ("x abcdefgh12 y\n", "x [redacted] y\n"),
+        ("x abcdef y\n", "x <instance home> y\n"),
+    ] {
+        for a in 1..line.len() {
+            let mut out = CommandOutput::default();
+            let mut shown = String::new();
+            shown.extend(out.push(&r, &line[..a]));
+            shown.extend(out.push(&r, &line[a..]));
+            shown.extend(out.finish(&r));
+            assert_eq!(shown, want, "{line:?} cut at {a}");
+        }
+    }
+}
+
+#[test]
+fn a_complete_short_secret_held_at_completion_is_still_replaced() {
+    // "abc" could still grow into the token when the command completes: held, then replaced.
+    let r = OutputRedaction::new("abcxyz-token", &["abc".to_string()]);
+    let mut out = CommandOutput::default();
+    assert_eq!(out.push(&r, "q abc").as_deref(), Some("q "));
+    assert_eq!(out.finish(&r).as_deref(), Some("<instance home>"));
+}

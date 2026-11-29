@@ -807,6 +807,8 @@ async fn a_running_command_streams_its_output_under_its_item_id() {
     done["status"] = json!("completed");
     done["exitCode"] = json!(0);
     entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": done}})));
+    // Output for the command after it completed (its stream state is gone): dropped.
+    entries.push(delta(&turn, "late output after completion\n"));
     entries.push(turn_completed(&thread, &turn, "completed"));
     let t = synthetic("command-output", entries);
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
