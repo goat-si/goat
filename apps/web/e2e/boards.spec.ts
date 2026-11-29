@@ -335,6 +335,20 @@ test("narrow window: the sidebar keeps v1's width rule against the viewport; no 
   await expect.poll(colWidth).toBe(expected(1600));
 });
 
+test("history keeps a closed right panel closed, and closing it is not a step of its own", async ({ page }) => {
+  await open(page, "25D-0");
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+  await page.getByLabel("Toggle right panel").click();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await expect(page.locator("[data-thread-titlebar]")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByLabel("Message Reviewer")).toBeVisible();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+  await page.getByLabel("Toggle right panel").click();
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+});
+
 test("the GOAT logo opens GOAT's home without another bot's worker panel", async ({ page }) => {
   await open(page, "25D-0");
   await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();

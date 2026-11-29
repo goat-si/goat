@@ -4,7 +4,8 @@
 // Starting a thread from the empty "New thread" composer replaces that draft entry (the composer calls
 // replaceNextPlace just before it opens the new thread): Back goes to where the person was before, not to an empty
 // draft. Any other move, picking an existing thread from the draft included, adds an entry. The worker panel a bot
-// shows (panelThreadId) is part of the place.
+// shows (panelThreadId) and whether the right panel is open are part of the place; opening or closing the panel only
+// updates the current entry (it is not a step of its own).
 import type { UiState, UiStore } from "./uiState.ts";
 
 interface Place {
@@ -12,14 +13,16 @@ interface Place {
   readonly botId: string;
   readonly threadId: string | null;
   readonly panelThreadId: string | null;
+  readonly panelOpen: boolean;
   readonly settingsPath: string | null;
   readonly settingsSearch: Readonly<Record<string, string>>;
 }
 
 const placeOf = (s: UiState): Place => ({
-  mode: s.mode, botId: s.botId, threadId: s.threadId, panelThreadId: s.panelThreadId, settingsPath: s.settingsPath ?? null, settingsSearch: s.settingsSearch ?? {},
+  mode: s.mode, botId: s.botId, threadId: s.threadId, panelThreadId: s.panelThreadId, panelOpen: s.panelOpen, settingsPath: s.settingsPath ?? null, settingsSearch: s.settingsSearch ?? {},
 });
 const keyOf = (p: Place) => JSON.stringify(p);
+const onlyPanelOpenChanged = (from: Place, to: Place) => keyOf({ ...from, panelOpen: to.panelOpen }) === keyOf(to);
 const isDraftToStarted = (from: Place, to: Place) =>
   from.mode === "threads" && to.mode === "threads" && from.threadId === null && to.threadId !== null;
 
@@ -41,7 +44,7 @@ export function bindUiHistory(store: UiStore): () => void {
     const replace = replaceNext;
     replaceNext = false;
     if (restoring) return;
-    if (replace && isDraftToStarted(previous, place)) window.history.replaceState({ goat2Place: place }, "");
+    if ((replace && isDraftToStarted(previous, place)) || onlyPanelOpenChanged(previous, place)) window.history.replaceState({ goat2Place: place }, "");
     else window.history.pushState({ goat2Place: place }, "");
   });
   const onPop = (event: PopStateEvent) => {
@@ -51,7 +54,7 @@ export function bindUiHistory(store: UiStore): () => void {
     current = place;
     store.set({
       mode: place.mode, botId: place.botId, threadId: place.threadId,
-      panelThreadId: place.panelThreadId ?? null, ...(place.panelThreadId ? { panelOpen: true } : {}),
+      panelThreadId: place.panelThreadId ?? null, ...(place.panelOpen !== undefined ? { panelOpen: place.panelOpen } : {}),
       settingsPath: place.settingsPath ?? undefined, settingsSearch: { ...place.settingsSearch },
     });
     restoring = false;
