@@ -63,6 +63,7 @@ import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.
 import { createPreviewManager } from "./preview/Manager.ts";
 import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
+import { inspectorAllowed, installInspectorGuard } from "./inspectorGuard.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -109,6 +110,8 @@ interface BuildInfo {
   readonly branch: string;
   readonly dirty: boolean;
   readonly builtAt: string | null;
+  /** The build kept the Node inspector (GOAT2_DEV_INSPECT=1 at build time). */
+  readonly inspect?: boolean;
 }
 
 function readBuildInfo(): BuildInfo {
@@ -160,6 +163,9 @@ mkdirSync(logsDir, { recursive: true });
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
+
+// No inspector from other processes (owner 2026-11-30): see inspectorGuard.ts.
+installInspectorGuard(process, inspectorAllowed(process.env, build), log);
 
 // Lane P3-B: the built-in browser (structure/10_processes.md proposal: main also runs the browser manager, and
 // each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
@@ -828,7 +834,9 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 // v1 PreviewManager finalizer (Manager.ts:3307): close every browser tab, which detaches its debugger. Quitting
-// waits for it once (at most 2 s), then quits again; the guard lets that second quit through.
+// waits for it once (at most 2 s), then exits. will-quit only fires after before-quit let the quit through (host
+// stopped or detached) and every window closed, so nothing is left to run; a second app.quit() from here was
+// ignored and left the main process alive with no window and no host (the Dev install could not replace it).
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
@@ -855,7 +863,7 @@ app.on("will-quit", (event) => {
     clearTimeout(timer);
     if (outcome === "timeout") log(`browser close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
     previewClosedForQuit = true;
-    app.quit();
+    app.exit(0);
   })();
 });
 
