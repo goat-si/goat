@@ -10,7 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,12 +37,18 @@ func directFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, name
 	if _, err := mesh.Found(st, id, name, 1); err != nil {
 		t.Fatal(err)
 	}
-	n := startWith(t, ctx, rs, st, func(o *Options) { o.DirectListen = "127.0.0.1:0" })
+	n := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.InterfaceAddrs = noInterfaces
+	})
 	if n.d.DirectAddr() == "" {
 		t.Fatal("the direct listener did not start")
 	}
 	return n
 }
+
+// noInterfaces keeps a test node's addrs record free of this machine's real (tailnet) addresses.
+func noInterfaces() []IfaceAddr { return nil }
 
 func directURL(n *node) string { return "ws://" + n.d.DirectAddr() }
 
@@ -261,7 +271,7 @@ func TestPathRaceTakesTheDirectPathAndNeverDialsTheRelay(t *testing.T) {
 		t.Fatalf("won by %q, want %q", used, relay.DirectLabel)
 	}
 	echoes(t, ctx, sec)
-	time.Sleep(DirectHeadStart + 200*time.Millisecond)
+	time.Sleep(DirectHeadStart() + 200*time.Millisecond)
 	if n := dials.Load(); n != 0 {
 		t.Fatalf("the relay was dialed %d times; a direct answer within the head start keeps it out", n)
 	}
@@ -285,9 +295,7 @@ func TestPathRaceCountsAURLInBothListsOnce(t *testing.T) {
 		httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: a.d.DirectAddr()}).ServeHTTP(w, r)
 	}))
 	defer slow.Close()
-	old := DirectHeadStart
-	DirectHeadStart = time.Hour
-	defer func() { DirectHeadStart = old }()
+	defer setDirectHeadStart(time.Hour)()
 	_, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{dead, "ws" + slow.URL[len("http"):]}, []string{dead, rs.URL})
 	if used != relay.DirectLabel {
 		t.Fatalf("won by %q; the relay joined before the second direct candidate had failed", used)
@@ -305,9 +313,7 @@ func TestPathRaceFallsBackToTheRelayWhenTheDirectPathIsDead(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	dead := "ws://" + ln.Addr().String()
 	ln.Close()
-	old := DirectHeadStart
-	DirectHeadStart = time.Hour // only the direct path's failure can let the relay in
-	defer func() { DirectHeadStart = old }()
+	defer setDirectHeadStart(time.Hour)() // only the direct path's failure can let the relay in
 	sec, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{dead}, []string{rs.URL})
 	if used != rs.URL {
 		t.Fatalf("won by %q, want the relay", used)
@@ -342,8 +348,433 @@ func TestPathRaceLetsTheRelayInAfterTheHeadStart(t *testing.T) {
 	if used != rs.URL {
 		t.Fatalf("won by %q, want the relay", used)
 	}
-	if d := time.Since(start); d < DirectHeadStart {
-		t.Fatalf("the relay won after %v, before the direct head start of %v", d, DirectHeadStart)
+	if d := time.Since(start); d < DirectHeadStart() {
+		t.Fatalf("the relay won after %v, before the direct head start of %v", d, DirectHeadStart())
 	}
 	echoes(t, ctx, sec)
+}
+
+// A member that publishes its direct address in its addrs record is reached there by an ordinary OpenTCPVia: the
+// relay is never dialed and both sides count the bytes as direct.
+func TestAMemberIsReachedOnItsPublishedAddressWithoutTheRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dialLoopback.Store(true)
+	defer dialLoopback.Store(false)
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.DirectAddrs = []string{"127.0.0.1"}
+		o.InterfaceAddrs = noInterfaces // this machine's own tailnet addresses stay out of the test
+	})
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	var am mesh.Member
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		am = memberNamed(t, b, "a")
+		if len(am.Addrs) == 1 && am.Addrs[0] == a.d.DirectAddr() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("b sees a's addrs %v, want [%s]", am.Addrs, a.d.DirectAddr())
+		}
+	}
+	var dials atomic.Int32
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dials.Add(1)
+		rs.Handler().ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	sec, used, err := OpenTCPVia(ctx, []string{front.URL}, b.id, am, echoServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != relay.DirectLabel {
+		t.Fatalf("won by %q, want %q", used, relay.DirectLabel)
+	}
+	echoes(t, ctx, sec)
+	time.Sleep(DirectHeadStart() + 200*time.Millisecond)
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("the relay was dialed %d times", n)
+	}
+	// a signed its addrs once: a second check with nothing changed signs nothing.
+	before := a.d.mesh().Len()
+	a.d.checkAddrs(ctx)
+	if after := a.d.mesh().Len(); after != before {
+		t.Fatalf("an unchanged address list signed a new record (%d -> %d records)", before, after)
+	}
+}
+
+// The addrs record takes Tailscale addresses and the configured ones, never a LAN or link-local address that changes
+// with the network (owner decision 2026-11-30), each with the listener's port.
+func TestStableAddrsKeepsTailscaleAndConfiguredAddressesOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "[::]:0"
+		o.DirectAddrs = []string{"192.168.7.7"}
+		o.InterfaceAddrs = fakeInterfaces
+	})
+	_, port, _ := net.SplitHostPort(a.d.DirectAddr())
+	// Not wwan0 (shared range, not Tailscale), utun7 (another VPN's MTU) or utun8 (Tailscale's MTU but no Tailscale
+	// IPv6 address beside it).
+	want := []string{"100.100.1.1:" + port, "100.64.0.7:" + port, "192.168.7.7:" + port, "[fd7a:115c:a1e0::1]:" + port}
+	if got := a.d.stableAddrs(); !slices.Equal(got, want) {
+		t.Fatalf("stable addrs %v, want %v", got, want)
+	}
+}
+
+// fakeInterfaces is a machine with a LAN address, a Tailscale interface, a non-Tailscale interface in the shared
+// 100.64.0.0/10 range, Tailscale's IPv6 range and a link-local address.
+func fakeInterfaces() []IfaceAddr {
+	a := netip.MustParseAddr
+	return []IfaceAddr{
+		{Name: "en0", MTU: 1500, Addr: a("192.168.1.5")}, {Name: "tailscale0", MTU: 1280, Addr: a("100.64.0.7")},
+		{Name: "wwan0", MTU: 1500, Addr: a("100.70.1.1")}, {Name: "utun7", MTU: 1420, Addr: a("100.80.2.2")},
+		{Name: "utun4", MTU: 1280, Addr: a("fd7a:115c:a1e0::1")}, {Name: "utun4", MTU: 1280, Addr: a("100.100.1.1")},
+		{Name: "utun8", MTU: 1280, Addr: a("100.90.3.3")}, {Name: "en0", MTU: 1500, Addr: a("fe80::1")},
+		{Name: "en0", MTU: 1500, Addr: a("10.0.0.2")},
+	}
+}
+
+// A listener bound to one IP publishes that IP only: it serves no other.
+func TestStableAddrsOfABoundListenerAreItsOwnIPOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.DirectAddrs = []string{"192.168.7.7", "127.0.0.1"}
+		o.InterfaceAddrs = fakeInterfaces
+	})
+	if got, want := a.d.stableAddrs(), []string{a.d.DirectAddr()}; !slices.Equal(got, want) {
+		t.Fatalf("stable addrs %v, want %v", got, want)
+	}
+}
+
+// A node whose last signed addrs record the lineage's share evicted (the view no longer shows it) does not sign the
+// unchanged list again: it compares with the list it recorded when it signed.
+func TestAddrsAreNotSignedAgainAfterTheShareEvictedTheRecord(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	found, err := mesh.Found(st, id, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := free.Addr().String()
+	free.Close()
+	// Signed before, then evicted: the record is gone from the set, the recorded list stays.
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{listen}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := 0
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = listen
+		o.DirectAddrs = []string{"127.0.0.1"}
+		o.InterfaceAddrs = noInterfaces
+	})
+	if a.d.DirectAddr() != listen {
+		t.Fatalf("listening on %q, want %q", a.d.DirectAddr(), listen)
+	}
+	before = a.d.mesh().Len()
+	for range 3 {
+		a.d.checkAddrs(ctx)
+	}
+	if after := a.d.mesh().Len(); after != before {
+		t.Fatalf("an unchanged list was signed again after its record was gone (%d -> %d records)", before, after)
+	}
+	if self := memberNamed(t, a, "a"); len(self.Addrs) != 0 {
+		t.Fatalf("view shows addrs %v; the test needs the record absent", self.Addrs)
+	}
+}
+
+// Only addresses that lead to the member are dialed: never loopback, link-local, multicast or unspecified.
+func TestDirectURLsSkipAddressesThatLeadBackToThisNode(t *testing.T) {
+	m := mesh.Member{Addrs: []string{"127.0.0.1:1", "[::1]:1", "[fe80::1]:1", "0.0.0.0:1", "224.0.0.1:1", "169.254.1.1:1",
+		"100.64.0.7:47021", "[fd7a:115c:a1e0::1]:47021", "192.168.1.5:47021"}}
+	want := []string{"ws://100.64.0.7:47021", "ws://[fd7a:115c:a1e0::1]:47021", "ws://192.168.1.5:47021"}
+	if got := directURLs(m); !slices.Equal(got, want) {
+		t.Fatalf("direct candidates %v, want %v", got, want)
+	}
+}
+
+// A direct candidate that answers with a redirect is not followed: the published address is the only place a direct
+// dial sends a request, and the relay wins.
+func TestPathRaceFollowsNoRedirectFromADirectCandidate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer target.Close()
+	redirect := httptest.NewServer(http.RedirectHandler(target.URL+"/internal", http.StatusFound))
+	defer redirect.Close()
+	_, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{"ws" + redirect.URL[len("http"):]}, []string{rs.URL})
+	if used != rs.URL {
+		t.Fatalf("won by %q, want the relay", used)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the redirect was followed: the other host got %d requests", n)
+	}
+}
+
+// A direct candidate that closes 4401 before message 2 is that candidate's failure: it may be a stale address or
+// another host, so the relay still races and wins.
+func TestPathRaceTreatsADirectRefusalAsThatCandidatesFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	refuser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		ws.Read(r.Context())
+		ws.Close(websocket.StatusCode(wire.CodeNotAdmitted), "")
+	}))
+	defer refuser.Close()
+	_, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{"ws" + refuser.URL[len("http"):]}, []string{rs.URL})
+	if used != rs.URL {
+		t.Fatalf("won by %q, want the relay", used)
+	}
+}
+
+// Only a relay's close can be the race's answer: when every path fails, a direct candidate's 4401 (unauthenticated) is
+// never returned, since a caller reads a refusal as the node's own (a push counts it as taken, and leave trusts that).
+func TestARaceNeverAnswersWithADirectCandidatesClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	refuser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		ws.Read(r.Context())
+		ws.Close(websocket.StatusCode(wire.CodeNotAdmitted), "")
+	}))
+	defer refuser.Close()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	deadRelay := "http://" + ln.Addr().String()
+	ln.Close()
+	am := memberNamed(t, b, "a")
+	noise, err := ident.DecodeKey(am.NoisePub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := []string{"ws" + refuser.URL[len("http"):]}
+	for _, relays := range [][]string{{deadRelay}, nil} {
+		_, _, err := openMemberPathsVia(ctx, direct, relays, b.id, am.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+		if err == nil || nodeRefused(err) {
+			t.Fatalf("relays %v: race answered %v; a direct close must never be the node's refusal", relays, err)
+		}
+	}
+}
+
+// A list signed in another mesh does not count in this one: a node that joined a new mesh publishes its addresses there.
+func TestAddrsAreSignedInANewMeshEvenWhenTheListIsUnchanged(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := free.Addr().String()
+	free.Close()
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: "an-earlier-mesh", Addrs: []string{listen}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = listen
+		o.DirectAddrs = []string{"127.0.0.1"}
+		o.InterfaceAddrs = noInterfaces
+	})
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if self := memberNamed(t, a, "a"); slices.Equal(self.Addrs, []string{listen}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the node never published %s in its new mesh", listen)
+		}
+	}
+}
+
+// A list whose addrs.json write failed is still remembered: the file keeps the list signed before it, and the
+// next checks compare with what was signed, so they do not sign the same list again.
+func TestAddrsAreNotSignedAgainWhenTheirFileKeepsAnOlderList(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	found, err := mesh.Found(st, id, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.DirectAddrs = []string{"127.0.0.1"}
+		o.InterfaceAddrs = noInterfaces
+	})
+	for deadline := time.Now().Add(5 * time.Second); len(memberNamed(t, a, "a").Addrs) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the node never published its address")
+		}
+	}
+	// The node records the list right after signing it: wait for that write, so this test's write comes last.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var f signedAddrs
+		if ok, _ := st.ReadJSON(addrsFile, &f); ok && slices.Equal(f.Addrs, []string{a.d.DirectAddr()}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the node never recorded the list it signed")
+		}
+	}
+	// What a failed write leaves, then a restart: the file still holds the list signed before this one, and nothing is
+	// in memory; the view's record is what shows the list was signed.
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"127.0.0.1:1"}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.d.addrsMu.Lock()
+	a.d.addrsSigned, a.d.addrsOnFile = nil, false
+	a.d.addrsMu.Unlock()
+	before := a.d.mesh().Len()
+	for range 3 {
+		a.d.checkAddrs(ctx)
+	}
+	if after := a.d.mesh().Len(); after != before {
+		t.Fatalf("the same list was signed again because the file held an older one (%d -> %d records)", before, after)
+	}
+}
+
+// A 4401 close injected on a direct path after message 2 verified (close codes travel outside Noise, and a direct socket
+// is plain ws) is never the member's refusal: a push does not report it refused, which leave would count as taken.
+func TestAForgedCloseOnADirectPathIsNeverARefusal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dialLoopback.Store(true)
+	defer dialLoopback.Store(false)
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	// On the path: passes the handshake both ways, then answers the client's key confirmation with a forged 4401.
+	mitm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		nws, _, err := websocket.Dial(r.Context(), directURL(a)+r.URL.Path, nil)
+		if err != nil {
+			cws.CloseNow()
+			return
+		}
+		defer nws.CloseNow()
+		_, m1, err := cws.Read(r.Context())
+		if err != nil || nws.Write(r.Context(), websocket.MessageBinary, m1) != nil {
+			return
+		}
+		_, m2, err := nws.Read(r.Context())
+		if err != nil || cws.Write(r.Context(), websocket.MessageBinary, m2) != nil {
+			return
+		}
+		cws.Read(r.Context()) // the key confirmation
+		cws.Close(websocket.StatusCode(wire.CodeNotAdmitted), "")
+	}))
+	defer mitm.Close()
+	am := memberNamed(t, b, "a")
+	am.Addrs = []string{mitm.Listener.Addr().String()}
+	if got := b.d.push(ctx, am, 10*time.Second); got == "refused" || got == "taken" {
+		t.Fatalf("push over a path that forged 4401 reported %q", got)
+	}
+}
+
+// A failed addrs.json write is retried at the next check.
+func TestTheSignedAddrsAreWrittenOnceTheFileCanBe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	found, err := mesh.Found(st, id, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory with something in it where the file goes: writes fail (an empty one would just be replaced).
+	if err := os.Mkdir(st.Path(addrsFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.Path(addrsFile), "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "127.0.0.1:0"
+		o.DirectAddrs = []string{"127.0.0.1"}
+		o.InterfaceAddrs = noInterfaces
+	})
+	for deadline := time.Now().Add(5 * time.Second); len(memberNamed(t, a, "a").Addrs) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the node never published its address")
+		}
+	}
+	// The check holds addrsMu until it has tried the file: take it, so the first write has failed before this goes on.
+	a.d.addrsMu.Lock()
+	onFile := a.d.addrsOnFile
+	a.d.addrsMu.Unlock()
+	if onFile {
+		t.Fatal("the first write did not fail; the test needs it to")
+	}
+	if err := os.RemoveAll(st.Path(addrsFile)); err != nil {
+		t.Fatal(err)
+	}
+	a.d.checkAddrs(ctx)
+	var f signedAddrs
+	if ok, err := st.ReadJSON(addrsFile, &f); !ok || err != nil || f.Mesh != found.MeshID || !slices.Equal(f.Addrs, []string{a.d.DirectAddr()}) {
+		t.Fatalf("addrs.json %+v (%v, %v) after the retry, want mesh %s and [%s]", f, ok, err, found.MeshID, a.d.DirectAddr())
+	}
 }

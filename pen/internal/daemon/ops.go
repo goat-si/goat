@@ -234,6 +234,8 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 		d.startUplinks()
 	}
 	d.viewChanged()
+	// This node's addresses belong in the new mesh too: publish them now, not at the next hourly check.
+	d.spawn(func() { d.checkAddrs(d.runCtx) })
 	return nil
 }
 

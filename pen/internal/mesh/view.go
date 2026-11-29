@@ -18,8 +18,10 @@ type Member struct {
 	AdmittedBy string   `json:"admittedBy,omitempty"`
 	HostKeys   []string `json:"hostKeys,omitempty"`
 	// User is the SSH login name from the member's latest hostkeys record.
-	User  string `json:"user,omitempty"`
-	Since int64  `json:"since"`
+	User string `json:"user,omitempty"`
+	// Addrs are the member's stable direct addresses from its latest addrs record (contract "Direct listener").
+	Addrs []string `json:"addrs,omitempty"`
+	Since int64    `json:"since"`
 	// Via is "google" for a member admitted for a Google account assertion; Email is that account's.
 	Via   string `json:"via,omitempty"`
 	Email string `json:"email,omitempty"`
@@ -323,6 +325,10 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 			if b.User != nil {
 				m.User = *b.User
 			}
+			v.Members[b.By] = m
+		case TypeAddrs:
+			m := v.Members[b.By]
+			m.Addrs = append([]string(nil), b.Addrs...)
 			v.Members[b.By] = m
 		case TypeAccount:
 			accounts = append(accounts, i)

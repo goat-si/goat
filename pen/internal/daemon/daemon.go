@@ -106,6 +106,12 @@ type Options struct {
 	// DirectListen, when set, is the address of this node's direct listener (contract "Direct listener", v1.4), for
 	// example ":47021"; "" runs none. A listener that cannot start is logged and the node runs on its relays.
 	DirectListen string
+	// DirectAddrs are IP addresses this node also publishes in its addrs record with the direct listener's port, beside
+	// its Tailscale addresses: a fixed LAN address, or loopback in tests. Only stable addresses belong here.
+	DirectAddrs []string
+	// InterfaceAddrs, when set, replaces this machine's interface addresses where the addrs record looks for Tailscale
+	// ones (tests).
+	InterfaceAddrs func() []IfaceAddr
 }
 
 // Daemon is one running node.
@@ -124,6 +130,11 @@ type Daemon struct {
 	cfg                   state.Config
 
 	direct directState
+
+	// addrsMu orders addrs checks; addrsSigned is the list last signed and its mesh (addrs.go).
+	addrsMu     sync.Mutex
+	addrsSigned *signedAddrs
+	addrsOnFile bool
 
 	meshMu  sync.RWMutex
 	store   *mesh.Store
@@ -402,6 +413,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.serveControl(ctx, ln) })
 	d.spawn(func() { d.acceptLoop(ctx) })
 	d.startDirect(ctx)
+	d.spawn(func() { d.addrsLoop(ctx) })
 	d.spawn(func() { d.every(ctx, d.opt.SyncEvery, func() { d.pushAll(ctx) }) })
 	d.spawn(func() {
 		d.every(ctx, logCapEvery, func() {

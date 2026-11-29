@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -30,9 +32,21 @@ func openSessionVia(ctx context.Context, relays []string, nodeID string, start f
 	return openPathsVia(ctx, nil, relays, nodeID, start)
 }
 
-// DirectHeadStart is how long the relays wait for the direct candidates before they join the race (PRD mesh-design
+// directHeadStart is how long the relays wait for the direct candidates before they join the race (PRD mesh-design
 // "경주": direct 300 ms first, then the relays alongside); they start at once when every direct candidate has failed.
-var DirectHeadStart = 300 * time.Millisecond
+// Atomic: every push races paths while tests may change it.
+var directHeadStart atomic.Int64
+
+func init() { directHeadStart.Store(int64(300 * time.Millisecond)) }
+
+// DirectHeadStart is the relays' wait for the direct candidates.
+func DirectHeadStart() time.Duration { return time.Duration(directHeadStart.Load()) }
+
+// setDirectHeadStart changes it and returns the restore (tests).
+func setDirectHeadStart(d time.Duration) func() {
+	old := directHeadStart.Swap(int64(d))
+	return func() { directHeadStart.Store(old) }
+}
 
 // openPathsVia races direct candidates (URLs of members' direct listeners, contract "Direct listener") and relays for
 // one session: the direct candidates first, the relays after DirectHeadStart or as soon as every direct candidate has
@@ -66,7 +80,7 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 	if directLeft == 0 {
 		close(directFailed)
 	} else {
-		headStart = DirectHeadStart
+		headStart = DirectHeadStart()
 	}
 	var failMu sync.Mutex
 	failed := func(u string) {
@@ -134,7 +148,11 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 					return
 				}
 			}
-			c, err := relay.Dial(dctx, u, nodeID)
+			dialer := relay.Dial
+			if isDirect[u] {
+				dialer = relay.DialDirect
+			}
+			c, err := dialer(dctx, u, nodeID)
 			if err != nil {
 				failed(u)
 				emit(relay.DialEvent(dctx), u)
@@ -156,7 +174,9 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 			}
 			p, err := start(ctx, c)
 			if err != nil {
-				refusal := nodeRefused(err)
+				// A refusal ends the race only on a relay: a direct address comes from a record and may be stale or
+				// another host, so its close before message 2 verifies is that candidate's failure alone.
+				refusal := nodeRefused(err) && !isDirect[u]
 				mu.Lock()
 				delete(conns, u)
 				lost := decided
@@ -208,6 +228,10 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 			sec, err := r.pending.Confirm()
 			if err != nil {
 				r.pending.Abort(wire.CodeNormal)
+				if isDirect[r.url] {
+					// Close codes travel outside Noise, and a direct socket is plain ws: no close on it is the node's.
+					return nil, "", fmt.Errorf("direct path: %v", err)
+				}
 				return nil, "", err
 			}
 			emit("confirmed", r.url)
@@ -219,6 +243,11 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 		if r.refusal {
 			go drain(len(relays) - i - 1)
 			return nil, "", r.err
+		}
+		if isDirect[r.url] {
+			// A direct candidate's close is unauthenticated (it may be a stale address or another host): it never
+			// becomes the race's answer, which callers read as the node's (a "refused" push counts as taken).
+			continue
 		}
 		code := relay.CodeOf(r.err)
 		switch {
@@ -235,8 +264,11 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 			return nil, "", err
 		}
 	}
-	return nil, "", last
+	return nil, "", errDirectFailed
 }
+
+// errDirectFailed ends a race in which only direct candidates ran and all failed: no close among them is the node's.
+var errDirectFailed = errors.New("no direct path answered")
 
 // nodeRefused reports a close only the node sends: 4401, or 4400 from the far side. A message 2
 // that failed to verify here also carries 4400 but may be a relay's forgery.

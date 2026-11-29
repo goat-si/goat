@@ -228,6 +228,12 @@ nodeIds open sessions to which, from which addresses and when, and nothing it ca
     and optionally `user` (the login name of the account running pen there, `[a-z_][a-z0-9_.-]{0,31}`), which members use
     as the SSH user for that node.
     A node signs a new one when its sshd keys differ from its latest `hostkeys` record.
+  - `addrs` (v1.4, "Direct listener"): `addrs` (0 to 8 distinct direct listener addresses of the signer, each an IP
+    literal without a zone and a port 1..65535 in canonical form: `100.64.1.2:47021`, `[fd7a:115c:a1e0::1]:47021`).
+    Only stable addresses go here (owner decision 2026-11-30): the node's Tailscale addresses (100.64.0.0/10,
+    fd7a:115c:a1e0::/48) and ones its owner names, never a LAN address that changes with the network, since a lineage
+    keeps a fixed number of records. A node signs a new one only when that list differs from its latest `addrs`
+    record; an empty list withdraws them. Older nodes store it without effect.
 - A member card is `{"body":"<b64url>","sig":"<b64url>"}` signed by its subject over `"goat2-pen-mesh/1 card" || SHA-256(body)`;
   body `{"v":1,"mesh","inviter","nonce","nodeId","signPub","noisePub","name"}`. A card nonce admits once. The
   founder's own card (in `found`) has `"mesh":"-"` and `"inviter":"-"`, so the mesh id (a hash of the `found` body)
@@ -255,7 +261,7 @@ counter `n - 1` is in its past; a second record with the same signer and `n` (a 
 member at its turn has no effect. `admit` makes the card subject a member unless that signPub is revoked, the card
 nonce was used, or the card's noisePub or nodeId already belongs to a member. `revoke` marks each subject revoked and removes it; with `compromised`, it also revokes every key
 the subject admitted, transitively, as of that point. `name` sets a current member's name; `hostkeys` replaces the signer's
-SSH host keys. Revoked keys never return. Known weakness: a stolen member key can choose `prev` and grind a
+SSH host keys; `addrs` replaces the signer's direct addresses. Revoked keys never return. Known weakness: a stolen member key can choose `prev` and grind a
 record hash so its revoke of honest members sorts before its own revocation; the remedy is a new mesh. Every node computes the same view from the same set, whatever order records arrived in.
 
 ### Join
@@ -414,9 +420,26 @@ learns which path it took.
 - Racing: a client that knows direct candidates for a member runs the kind 0x01 handshake race of "Several relays"
   over them first; its relays join after 300 ms, or at once when every direct candidate has failed, and the first
   verified message 2 wins whichever path it came on. A session won by a direct candidate counts under `direct` on the
-  dialing side too. (Where candidates come from, the `addrs` record and discovery, is not settled yet.)
+  dialing side too. A member's candidates are `ws://<address>` for each address of its latest `addrs` record
+  ("Records"); mesh sync, `tcp` and `service` sessions race them. Current LAN addresses (mDNS, or an exchange
+  inside an open session) are not in this version. A published address comes from a member's record and is reached
+  before the Noise check, so: a client never dials a loopback, link-local, multicast or unspecified address, a direct
+  dial follows no HTTP redirect and goes through no proxy (a redirect fails that candidate), and a 4401 or 4400 close
+  on a direct candidate before message 2 verifies is that candidate's failure only (it may be a stale address or
+  another host), so the relays still race; on a relay it ends the race as in "Several relays". When every path fails,
+  the race answers with a relay's close, never a direct candidate's (a caller reads a refusal as the node's own).
+  After message 2 too, a close on a direct socket is never a refusal: close codes travel outside Noise and a direct
+  socket is plain `ws://`, so anyone on the path can send one (`leave` counts a member's refusal as taken).
+- Publishing: a node publishes its listener in an `addrs` record: its Tailscale addresses (fd7a:115c:a1e0::/48 on any
+  interface; 100.64.0.0/10, a shared range, only on a Tailscale interface: `tailscale*`, or on macOS a `utun*` with
+  Tailscale's MTU of 1280 that also holds a Tailscale IPv6 address) and
+  the addresses in `GOAT2_PEN_DIRECT_ADDRS` (comma separated), each with the listener's port; a listener bound to one
+  IP publishes that IP only. It checks at start, after joining a mesh and hourly, and signs only when the list differs
+  both from the one it last signed in this mesh (kept in memory and in the state folder with the mesh id, so a record a
+  lineage's share evicted is not signed again) and from its latest record in the view (so a list whose file write
+  failed is not signed again either; the write is retried at the next check).
 - Running it: `GOAT2_PEN_DIRECT` (Dev: `GOAT2_DEV_PEN_DIRECT`) names the listen address, for example `:47021`; unset, no
-  listener runs (until discovery and the path race land, nothing dials one). A listener that cannot start is logged
+  listener runs and the node publishes no addresses. A listener that cannot start is logged
   and the node runs on its relays.
 
 ## Accounts (v1.1)

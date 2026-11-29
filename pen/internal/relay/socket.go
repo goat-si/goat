@@ -20,8 +20,24 @@ const PingInterval = 30 * time.Second
 var TLSConfig *tls.Config
 
 func dialWS(ctx context.Context, wsURL string) (*websocket.Conn, error) {
-	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled}
-	if TLSConfig != nil {
+	return dialWSWith(ctx, wsURL, nil)
+}
+
+// noRedirect makes an HTTP client stop at a redirect: the upgrade then fails, so a direct dial never sends a request
+// anywhere but the published address.
+var noRedirect = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	// No proxy either (HTTP_PROXY and friends): the request goes to the published address itself or nowhere.
+	Transport: func() *http.Transport {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.Proxy = nil
+		return t
+	}(),
+}
+
+func dialWSWith(ctx context.Context, wsURL string, client *http.Client) (*websocket.Conn, error) {
+	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled, HTTPClient: client}
+	if TLSConfig != nil && client == nil {
 		opts.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: TLSConfig}}
 	}
 	c, _, err := websocket.Dial(ctx, wsURL, opts)
@@ -252,6 +268,16 @@ func (rc Racer) Dial(ctx context.Context, relays []string, nodeID string) (Conn,
 
 // Dial opens a client socket to nodeID through the relay.
 func Dial(ctx context.Context, relayURL, nodeID string) (Conn, error) {
+	return dial(ctx, relayURL, nodeID, nil)
+}
+
+// DialDirect opens a client socket to a member's direct listener (contract "Direct listener"): as Dial, but the
+// address comes from a member's record, so the dial follows no redirect.
+func DialDirect(ctx context.Context, listenerURL, nodeID string) (Conn, error) {
+	return dial(ctx, listenerURL, nodeID, noRedirect)
+}
+
+func dial(ctx context.Context, relayURL, nodeID string, client *http.Client) (Conn, error) {
 	u, err := wire.WebSocketURL(relayURL, "/v1/client/"+nodeID)
 	if err != nil {
 		return nil, err
@@ -259,7 +285,7 @@ func Dial(ctx context.Context, relayURL, nodeID string) (Conn, error) {
 	if IsControl(ctx) {
 		u += "?" + wire.ChannelParam + "=" + wire.ChannelControl
 	}
-	ws, err := dialWS(ctx, u)
+	ws, err := dialWSWith(ctx, u, client)
 	if err != nil {
 		return nil, err
 	}

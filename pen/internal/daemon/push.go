@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"sync"
@@ -99,12 +100,17 @@ func (d *Daemon) push(ctx context.Context, m mesh.Member, limit time.Duration) s
 		d.markSeen(noise, false, "")
 		return "error: " + err.Error()
 	}
-	sec, used, err := openMemberVia(ctx, d.relays(), d.id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+	sec, used, err := openMemberPathsVia(ctx, directURLs(m), d.relays(), d.id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
 	if err != nil {
 		return res(err)
 	}
 	defer sec.Close(wire.CodeNormal)
 	if err := mesh.SyncInitiateAs(ctx, sec, d.mesh(), d.onMerged, d.helloFrom(noise), d.announce()); err != nil {
+		if used == relay.DirectLabel {
+			// Close codes travel outside Noise, and a direct socket is plain ws: a 4401 on it may come from anyone on
+			// the path, so it is never the member's refusal (leave counts a refusal as taken).
+			return res(fmt.Errorf("direct path: %v", err))
+		}
 		return res(err)
 	}
 	d.markSeen(noise, true, used)
@@ -157,7 +163,7 @@ func OpenTCPVia(ctx context.Context, relays []string, id *ident.Identity, m mesh
 	if err != nil {
 		return nil, "", err
 	}
-	return openMemberVia(ctx, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "tcp", Port: port})
+	return openMemberPathsVia(ctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "tcp", Port: port})
 }
 
 // OpenService opens a kind 0x01 service stream for name on member m and returns the confirmed session.
@@ -172,7 +178,7 @@ func OpenServiceVia(ctx context.Context, relays []string, id *ident.Identity, m 
 	if err != nil {
 		return nil, "", err
 	}
-	return openMemberVia(ctx, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
+	return openMemberPathsVia(ctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "service", Name: name})
 }
 
 // Join runs the joiner side of tok against its relay and returns the verified set (not yet saved).

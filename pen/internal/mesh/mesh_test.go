@@ -705,3 +705,60 @@ func TestRevokeNamingAKeyNeverIntroducedInItsPastIsDropped(t *testing.T) {
 		t.Fatalf("stored a revoke of a key no found or admit introduced (added %d)", len(added))
 	}
 }
+
+func TestViewExposesTheLatestAddrsAndTheRecordTakesOnlyCanonicalAddresses(t *testing.T) {
+	f := detID(1)
+	b, found := newMesh(t, f)
+	a1 := b.sign(f, TypeAddrs, []*Record{found}, Fields{Addrs: []string{"100.64.1.2:47021"}})
+	b.sign(f, TypeAddrs, []*Record{a1}, Fields{Addrs: []string{"100.64.1.3:47021", "[fd7a:115c:a1e0::1]:47021"}})
+	if got := b.view().Members[pub(f)].Addrs; len(got) != 2 || got[0] != "100.64.1.3:47021" {
+		t.Fatalf("view addrs %v, want the latest record's", got)
+	}
+	for _, bad := range [][]string{
+		{"100.64.1.2"}, {"100.64.1.2:0"}, {"100.64.1.2:65536"}, {"host.example:47021"}, {"[fe80::1%en0]:47021"},
+		{"[::ffff:100.64.1.2]:47021"}, {"[FD7A:115C:A1E0::1]:47021"}, {"100.64.1.2:047021"},
+		{"100.64.1.2:1", "100.64.1.2:1"},
+		{"1.1.1.1:1", "1.1.1.2:1", "1.1.1.3:1", "1.1.1.4:1", "1.1.1.5:1", "1.1.1.6:1", "1.1.1.7:1", "1.1.1.8:1", "1.1.1.9:1"},
+	} {
+		if _, err := Sign(f, b.meshID, TypeAddrs, 9, []string{a1.Hash}, 1, Fields{Addrs: bad}); err == nil {
+			t.Fatalf("addrs %q was accepted", bad)
+		}
+	}
+	named, err := Sign(f, b.meshID, TypeName, 9, []string{a1.Hash}, 1, Fields{Subject: pub(f), Name: "f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := append(bytes.TrimSuffix(named.Body, []byte("}")), []byte(`,"addrs":[]}`)...)
+	forged := &Record{Body: body, Sig: ed25519.Sign(f.SignPriv, digest(recordPrefix(), body))}
+	if err := forged.Verify(); err == nil {
+		t.Fatal("addrs was accepted on a name record")
+	}
+}
+
+func TestAddrsNullOnAnotherRecordTypeIsRefused(t *testing.T) {
+	f := detID(1)
+	b, found := newMesh(t, f)
+	named, err := Sign(f, b.meshID, TypeName, 2, []string{found.Hash}, 1, Fields{Subject: pub(f), Name: "f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := append(bytes.TrimSuffix(named.Body, []byte("}")), []byte(`,"addrs":null}`)...)
+	forged := &Record{Body: body, Sig: ed25519.Sign(f.SignPriv, digest(recordPrefix(), body))}
+	if err := forged.Verify(); err == nil {
+		t.Fatal("addrs:null was accepted on a name record")
+	}
+}
+
+func TestAddrsNullOnAnAddrsRecordIsRefused(t *testing.T) {
+	f := detID(1)
+	b, found := newMesh(t, f)
+	ok, err := Sign(f, b.meshID, TypeAddrs, 2, []string{found.Hash}, 1, Fields{Addrs: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.Replace(ok.Body, []byte(`"addrs":[]`), []byte(`"addrs":null`), 1)
+	forged := &Record{Body: body, Sig: ed25519.Sign(f.SignPriv, digest(recordPrefix(), body))}
+	if err := forged.Verify(); err == nil {
+		t.Fatal("addrs:null was accepted on an addrs record")
+	}
+}
