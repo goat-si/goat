@@ -3,7 +3,7 @@
 
 use goat2_contracts::{BotFace, BotId, ModelSelection};
 
-use super::registry;
+use super::{mcp::NOTES_LOCK, notes, registry};
 use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 
@@ -81,6 +81,68 @@ pub(crate) fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> Comm
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),
         bot: Some(updated),
+        ..Default::default()
+    })
+}
+
+#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
+fn notes_path(host: &Host, bot_id: &BotId) -> Result<std::path::PathBuf, crate::api::CommandError> {
+    host.bot(bot_id)
+        .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    Ok(notes::notes_path(&host.options().data_dir, bot_id.as_str()))
+}
+
+pub(crate) async fn list_bot_notes(host: &Host, bot_id: &BotId) -> CommandReply {
+    let path = notes_path(host, bot_id)?;
+    let listed = tokio::task::spawn_blocking(move || notes::list(&path))
+        .await
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    Ok(CommandValue {
+        bot_id: Some(bot_id.clone()),
+        notes: Some(listed),
+        ..Default::default()
+    })
+}
+
+pub(crate) async fn write_bot_notes(
+    host: &Host,
+    bot_id: &BotId,
+    text: String,
+    expected_revision: Option<String>,
+) -> CommandReply {
+    let path = notes_path(host, bot_id)?;
+    let _writer = NOTES_LOCK.lock().await;
+    let p = path.clone();
+    let written =
+        tokio::task::spawn_blocking(move || notes::write(&p, &text, expected_revision.as_deref()))
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    match written {
+        Ok(()) => {}
+        Err(notes::WriteError::Changed) => {
+            return Err(command_error(
+                Reason::NotesChanged,
+                "the notes changed since you opened them; reload and edit again",
+            ));
+        }
+        Err(notes::WriteError::TooLarge) => {
+            return Err(command_error(
+                Reason::PayloadTooLarge,
+                "notes are larger than 256 KiB",
+            ));
+        }
+        Err(notes::WriteError::Io(e)) => {
+            return Err(command_error(Reason::Internal, e.to_string()));
+        }
+    }
+    let listed = tokio::task::spawn_blocking(move || notes::list(&path))
+        .await
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    Ok(CommandValue {
+        bot_id: Some(bot_id.clone()),
+        notes: Some(listed),
         ..Default::default()
     })
 }

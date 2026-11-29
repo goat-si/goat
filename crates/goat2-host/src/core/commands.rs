@@ -1038,6 +1038,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 instructions,
             },
         ),
+        Command::ListBotNotes { bot_id, .. } => {
+            crate::bot::commands::list_bot_notes(host, &bot_id).await
+        }
+        Command::WriteBotNotes {
+            bot_id,
+            text,
+            expected_revision,
+            ..
+        } => crate::bot::commands::write_bot_notes(host, &bot_id, text, expected_revision).await,
         // Part 2 commands whose host module has not landed yet (provider install, sign-in and
         // ACP registry: lane E slice 2).
         Command::ProviderAuthStart {
@@ -1164,9 +1173,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
-        Command::ListBotNotes { .. }
-        | Command::WriteBotNotes { .. }
-        | Command::GetTurnItem { .. }
+        Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
         | Command::ChangeThreadWorkspace { .. }

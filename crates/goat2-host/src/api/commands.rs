@@ -32,6 +32,8 @@ pub enum Reason {
     ChildBudget,
     PayloadTooLarge,
     InvalidRequest,
+    /// The bot's notes changed since the caller's revision (\`write_bot_notes\`).
+    NotesChanged,
     /// A command this host build does not serve yet (Part 2 frames whose module is not in).
     NotAvailable,
     /// The thread's log could not be written: it takes no more writes until the host restarts.
@@ -57,6 +59,7 @@ impl Reason {
             Self::ChildBudget => "child_budget",
             Self::PayloadTooLarge => "payload_too_large",
             Self::InvalidRequest => "invalid_request",
+            Self::NotesChanged => "notes_changed",
             Self::NotAvailable => "not_available",
             Self::RestartRequired => "restart_required",
             Self::ProviderNotFound => "provider_not_found",
@@ -76,7 +79,7 @@ impl Reason {
             | Self::ProviderNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused => AgentSurfaceErrorCode::FailedPrecondition,
-            Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun => {
+            Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun | Self::NotesChanged => {
                 AgentSurfaceErrorCode::Conflict
             }
             Self::ChildBudget => AgentSurfaceErrorCode::ResourceExhausted,
