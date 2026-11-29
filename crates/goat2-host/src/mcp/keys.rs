@@ -80,7 +80,7 @@ pub(crate) trait KeyDomain: Sync {
 }
 
 /// The domains sharing the file besides the MCP keys themselves: one line per domain.
-static DOMAINS: &[&dyn KeyDomain] = &[];
+static DOMAINS: &[&dyn KeyDomain] = &[&super::key_domains::operation_cancel::DOMAIN];
 
 /// The host's keyed-record store, opened once per host start ([open_handle]) and shared by the
 /// MCP router and the host's commands.

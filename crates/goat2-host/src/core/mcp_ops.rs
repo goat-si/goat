@@ -362,12 +362,15 @@ impl McpHost for Host {
             drop(fenced);
             let waited = self.wait_child(caller, &existing.id, args.timeout_ms).await;
             return match waited {
-                SurfaceResult::Ok { value } => SurfaceResult::ok(json!({
-                    "started": started,
-                    "deduplicated": true,
-                    "completedSteps": completed,
-                    "wait": value,
-                })),
+                SurfaceResult::Ok { value, meta } => SurfaceResult::Ok {
+                    value: json!({
+                        "started": started,
+                        "deduplicated": true,
+                        "completedSteps": completed,
+                        "wait": value,
+                    }),
+                    meta,
+                },
                 other => other,
             };
         }
