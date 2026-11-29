@@ -330,6 +330,10 @@ pub(crate) async fn run_command(
                 }
             }
         }
+        goat2_engine_api::node_inspector::remove_inspector_node_options(
+            cmd.as_std_mut(),
+            options.env.is_none(),
+        );
         let mut child = cmd.spawn().map_err(|_| could_not_run())?;
         let mut group = crate::probe::support::GroupGuard { pgid: child.id() };
         let mut stdout = child.stdout.take().ok_or_else(could_not_run)?;

@@ -368,9 +368,17 @@ impl ChildProcess {
             launch.child_path().as_deref(),
             launch.cwd.as_deref(),
         )?;
+        // No Node inspector in a child (goat2_engine_api::node_inspector).
+        let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+            program.as_os_str(),
+            &launch.args,
+            &launch.env_set,
+            !launch.env_remove_prefixes.iter().any(String::is_empty),
+            launch.cwd.as_deref(),
+        );
         let mut command = Command::new(&program);
         command
-            .args(&launch.args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -400,6 +408,10 @@ impl ChildProcess {
         for (name, value) in &launch.env_set {
             command.env(name, value);
         }
+        goat2_engine_api::node_inspector::remove_inspector_node_options(
+            command.as_std_mut(),
+            !launch.env_remove_prefixes.iter().any(String::is_empty),
+        );
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn()?;

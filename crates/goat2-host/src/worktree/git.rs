@@ -256,6 +256,7 @@ impl Git {
         .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
+        goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
         let mut child = cmd.spawn().map_err(|e| {
             fail(
                 GitFailureReason::Spawn,

@@ -102,6 +102,8 @@ impl Contained {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
+        // No Node inspector from the host's environment (goat2_engine_api::node_inspector).
+        goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         let child = command.spawn().map_err(|_| ())?;
         Ok(Self {
             #[cfg(unix)]

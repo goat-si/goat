@@ -7,6 +7,8 @@
 //! Driver results follow `structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
+pub mod node_inspector;
+
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

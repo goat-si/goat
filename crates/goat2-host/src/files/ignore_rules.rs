@@ -81,7 +81,9 @@ pub(crate) fn run_git(
 ) -> Option<(i32, Vec<u8>)> {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
+    let mut child = command
         .args(args)
         .current_dir(workdir)
         .stdin(if stdin.is_some() {

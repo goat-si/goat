@@ -299,9 +299,20 @@ pub async fn acp_initialize_only(
     let resolved =
         crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), cwd)
             .map_err(|e| format!("spawn: {e}"))?;
+    // No Node inspector in the child, in its argv or its environment (goat2_engine_api::node_inspector).
+    let env_set: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+        env.iter().map(|(k, v)| (k.into(), v.into())).collect();
+    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    let (argv, _) = goat2_engine_api::node_inspector::strip_inspector_args(
+        resolved.as_os_str(),
+        &argv,
+        &env_set,
+        false,
+        cwd,
+    );
     let mut command = tokio::process::Command::new(resolved);
     command
-        .args(args)
+        .args(argv)
         .env_clear()
         .envs(env)
         .stdin(std::process::Stdio::piped())
@@ -311,6 +322,7 @@ pub async fn acp_initialize_only(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), false);
     let mut child = command.spawn().map_err(|e| format!("spawn: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;

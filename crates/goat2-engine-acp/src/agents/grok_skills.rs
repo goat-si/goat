@@ -170,6 +170,7 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     ] {
         command.env(name, value);
     }
+    goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
     let output = tokio::time::timeout(
         probe_timeout(&context.launch_env),
         crate::probe::support::collect_command(command),

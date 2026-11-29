@@ -160,6 +160,7 @@ fn git<S: AsRef<OsStr>>(
     for name in REPOSITORY_SELECTORS {
         command.env_remove(name);
     }
+    goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
     let mut child = command.spawn().map_err(ListRefsError::Spawn)?;
     let stdout = read_capped(child.stdout.take().expect("piped stdout"));
     let stderr = read_capped(child.stderr.take().expect("piped stderr"));

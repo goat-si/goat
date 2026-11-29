@@ -118,6 +118,8 @@ pub async fn run_setup_script(
     cmd.stdout(Stdio::from(writer.try_clone()?))
         .stderr(Stdio::from(writer));
     cmd.process_group(0);
+    // The person's own setup commands (often npm or pnpm): no inspector from the host's environment.
+    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
     let mut child = cmd.spawn()?;
     // The command holds the parent's copies of the pipe's write end; without them the reader sees
     // the end of output once the script (and anything it left running) closes its own.
