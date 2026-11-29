@@ -84,6 +84,16 @@
 //!   creates the file, `logout` removes it, and `session/new` counts an existing file as signed in.
 //! - `GOAT_ACP_AUTH_ENV_VAR=<name>` (GOAT 2): `session/new` counts a non-empty variable `<name>`
 //!   as signed in (an env_var sign-in method's key).
+//! - `GOAT_ACP_AUTH_NEEDS_ENV=<name>` (GOAT 2): `authenticate` fails as Qwen Code 0.29.0 does
+//!   without its key (-32603 "Internal error", the reason in `data.details`, echoing
+//!   `OPENAI_BASE_URL` as its baseUrl) unless the variable `<name>` is set and non-empty.
+//! - `GOAT_ACP_AUTH_STDERR=<lines>` (GOAT 2): print these lines on stderr when `authenticate`
+//!   arrives (Cline 3.0.76's device-code login prints its link there).
+//! - `GOAT_ACP_AUTH_HOLD_FIFO=<path>` (GOAT 2): then answer `authenticate` only once the named
+//!   pipe was written and closed (the person finished in the browser).
+//! - `GOAT_ACP_FAIL_ECHOING=<method>` (GOAT 2): that request (`initialize`, `logout`, ...) fails
+//!   with -32603 "Internal error" and `data.details` echoing `OPENAI_BASE_URL` (or the variable
+//!   `GOAT_ACP_FAIL_ECHO_VAR` names); with `GOAT_ACP_FAIL_ECHO_ENCODED=1` percent-encoded.
 //! - `GOAT_ACP_SESSION_MODELS=<json>`: `models` of the `session/new` answer (ACP session models).
 //! - `GOAT_ACP_NO_MODEL_OPTION=1`: no model select among the config options.
 //! - `GOAT_ACP_MODEL_VALUES=<a,b,..>` (GOAT 2): the model select's values, the first current at
@@ -293,6 +303,27 @@ fn log_inbound(message: &Value) {
 }
 
 fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
+    if env("GOAT_ACP_FAIL_ECHOING").as_deref() == Some(method.as_str()) {
+        let name = env("GOAT_ACP_FAIL_ECHO_VAR").unwrap_or_else(|| "OPENAI_BASE_URL".into());
+        let mut base_url = env(&name).unwrap_or_default();
+        if flag("GOAT_ACP_FAIL_ECHO_ENCODED") {
+            base_url = base_url
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+        }
+        agent.write(json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32603, "message": "Internal error",
+            "data": {"details": format!("bad baseUrl {base_url}")}
+        }}));
+        return;
+    }
     if antigravity_fx::handle_request(&agent, &id, &method, &params) {
         return;
     }
@@ -344,12 +375,26 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
                 .get("methodId")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            if let Some(lines) = env("GOAT_ACP_AUTH_STDERR") {
+                eprintln!("{lines}");
+            }
+            if let Some(fifo) = env("GOAT_ACP_AUTH_HOLD_FIFO") {
+                let _ = std::fs::read(fifo);
+            }
+            let missing = env("GOAT_ACP_AUTH_NEEDS_ENV").filter(|name| env(name).is_none());
             if wanted.as_deref().is_some_and(|w| w != got) {
                 agent.error(
                     &id,
                     -32602,
                     &format!("Unknown mock authentication method: {got}"),
                 );
+            } else if let Some(name) = missing {
+                let base_url = env("OPENAI_BASE_URL").unwrap_or_else(|| "(default)".into());
+                agent.write(json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32603,
+                    "message": "Internal error",
+                    "data": {"details": format!("Missing API key for openai auth. Current model: 'coder-model', baseUrl: '{base_url}'. Provide an API key via settings (security.auth.apiKey), or set the environment variable '{name}'.")}
+                }}));
             } else {
                 agent.authenticated.store(true, Ordering::SeqCst);
                 if let Some(path) = env("GOAT_ACP_AUTH_STATE_PATH") {
