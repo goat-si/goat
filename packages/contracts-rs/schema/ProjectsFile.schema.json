@@ -1,75 +1,5 @@
 {
   "$defs": {
-    "KnownProjectIcon": {
-      "description": "A project icon this build knows (v1 ProjectIconOverride, project.ts:88-113).",
-      "oneOf": [
-        {
-          "properties": {
-            "color": {
-              "$ref": "#/$defs/ProjectIconColor"
-            },
-            "kind": {
-              "const": "lucide",
-              "type": "string"
-            },
-            "name": {
-              "maxLength": 64,
-              "minLength": 1,
-              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "name",
-            "color"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "emoji": {
-              "maxLength": 32,
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            "kind": {
-              "const": "emoji",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "emoji"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "color": {
-              "$ref": "#/$defs/ProjectIconColor"
-            },
-            "kind": {
-              "const": "monogram",
-              "type": "string"
-            },
-            "text": {
-              "maxLength": 32,
-              "minLength": 1,
-              "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*$",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "text",
-            "color"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -209,7 +139,81 @@
     "ProjectIcon": {
       "anyOf": [
         {
-          "$ref": "#/$defs/KnownProjectIcon"
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "lucide",
+              "type": "string"
+            },
+            "monogram": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "monogramText": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "emoji": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "emoji",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "monogram",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "color"
+          ],
+          "type": "object"
         },
         {
           "properties": {
@@ -229,8 +233,7 @@
           ],
           "type": "object"
         }
-      ],
-      "description": "v1 ReceivedProjectIcon (project.ts:115-156): a known icon, or one from a newer build. A legacy\nlucide icon carrying `monogramText` (or `monogram`) reads as a monogram with that text and color\n(v1 fromLegacyMonogram, project.ts:127-133)."
+      ]
     },
     "ProjectIconColor": {
       "anyOf": [
@@ -406,7 +409,7 @@
         "provider": {
           "maxLength": 64,
           "minLength": 1,
-          "pattern": "^[a-z][a-z0-9-]*$",
+          "pattern": "^\\s*(?:[a-z][a-z0-9-]*)\\s*$",
           "type": "string"
         },
         "rootPath": {
@@ -513,6 +516,8 @@
       "type": "array"
     },
     "version": {
+      "const": 1,
+      "description": "Always [PROJECTS_FILE_VERSION]; any other value is refused, so a build never rewrites a\nnewer file it cannot fully read.",
       "format": "uint32",
       "maximum": 4294967295,
       "minimum": 0,

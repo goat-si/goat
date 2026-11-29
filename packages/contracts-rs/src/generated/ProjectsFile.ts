@@ -5,4 +5,9 @@ import type { Project } from "./Project.ts";
  * The host's `projects.json` (PRD part5/projects.md section 2: one file, written to a temporary file and
  * renamed, like card.json). `version` is [PROJECTS_FILE_VERSION].
  */
-export type ProjectsFile = { version: number, projects: Array<Project>, };
+export type ProjectsFile = {
+/**
+ * Always [PROJECTS_FILE_VERSION]; any other value is refused, so a build never rewrites a
+ * newer file it cannot fully read.
+ */
+version: 1, projects: Array<Project>, };

@@ -11,8 +11,8 @@ import type { ThreadEnvMode } from "./ThreadEnvMode.ts";
  * written absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).
  * Timestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).
  */
-export type Project = { id: ProjectId, title: string, workspaceRoot: string, repositoryIdentity?: RepositoryIdentity, faviconPath?: string, projectIcon?: ProjectIcon, defaultModelSelection: ModelSelection | null, defaultThreadEnvMode?: ThreadEnvMode,
+export type Project = { id: ProjectId, title: string, workspaceRoot: string, repositoryIdentity?: RepositoryIdentity | null, faviconPath?: string | null, projectIcon?: ProjectIcon | null, defaultModelSelection: ModelSelection | null, defaultThreadEnvMode?: ThreadEnvMode | null,
 /**
  * Opt-in: background sync performs network I/O and may move the checkout.
  */
-autoPull?: boolean, scripts: Array<ProjectScript>, pinnedAt?: string, archivedAt?: string, createdAt: string, updatedAt: string, deletedAt: string | null, };
+autoPull?: boolean, scripts: Array<ProjectScript>, pinnedAt?: string | null, archivedAt?: string | null, createdAt: string, updatedAt: string, deletedAt: string | null, };

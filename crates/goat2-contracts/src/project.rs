@@ -36,7 +36,11 @@ fn utf16_len(s: &str) -> usize {
 }
 
 /// A string that v1 reads as a TrimmedNonEmptyString with optional extra checks. Serde trims
-/// ECMAScript whitespace and returns the trimmed value; the schema describes the trimmed form.
+/// ECMAScript whitespace and returns the trimmed value. The schema allows that whitespace around a
+/// patterned value; its `maxLength` counts the untrimmed string in code points, while serde
+/// counts the trimmed one in UTF-16 units (the crate precedent, tests/roundtrip.rs
+/// decision_reason_counts_utf16_units_like_v1), so the two differ only for padded or astral text
+/// at the bound.
 macro_rules! text_type {
     ($(#[$meta:meta])* $name:ident { max: $max:expr, raw_max: $raw:expr, pattern: $pattern:expr }) => {
         $(#[$meta])*
@@ -112,10 +116,16 @@ macro_rules! text_type {
                 stringify!($name).into()
             }
             fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                // Serde trims before checking, so the schema pattern allows the same surrounding
+                // ECMAScript whitespace around the checked value.
+                let pattern = match Self::PATTERN {
+                    Some(p) => format!(r"^\s*(?:{})\s*$", p.trim_start_matches('^').trim_end_matches('$')),
+                    None => r"\S".to_owned(),
+                };
                 let mut schema = schemars::json_schema!({
                     "type": "string",
                     "minLength": 1,
-                    "pattern": Self::PATTERN.unwrap_or(r"\S"),
+                    "pattern": pattern,
                 });
                 if let Some(max) = Self::MAX {
                     schema.insert("maxLength".into(), max.into());
@@ -347,11 +357,56 @@ impl JsonSchema for UnknownProjectIcon {
 /// v1 ReceivedProjectIcon (project.ts:115-156): a known icon, or one from a newer build. A legacy
 /// lucide icon carrying `monogramText` (or `monogram`) reads as a monogram with that text and color
 /// (v1 fromLegacyMonogram, project.ts:127-133).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(untagged)]
 pub enum ProjectIcon {
     Known(KnownProjectIcon),
     Unknown(UnknownProjectIcon),
+}
+
+/// The reader's input: the three known kinds (lucide may carry the legacy `monogramText` or
+/// `monogram`, each a [ProjectMonogramText]) or an object of another kind.
+impl JsonSchema for ProjectIcon {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ProjectIcon".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let name = generator.subschema_for::<ProjectLucideIconName>();
+        let color = generator.subschema_for::<ProjectIconColor>();
+        let emoji = generator.subschema_for::<ProjectEmoji>();
+        let text = generator.subschema_for::<ProjectMonogramText>();
+        let unknown = generator.subschema_for::<UnknownProjectIcon>();
+        schemars::json_schema!({
+            "anyOf": [
+                {
+                    "type": "object",
+                    "required": ["kind", "name", "color"],
+                    "properties": {
+                        "kind": {"type": "string", "const": "lucide"},
+                        "name": name,
+                        "color": color,
+                        "monogramText": text,
+                        "monogram": text,
+                    },
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "emoji"],
+                    "properties": {"kind": {"type": "string", "const": "emoji"}, "emoji": emoji},
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "text", "color"],
+                    "properties": {
+                        "kind": {"type": "string", "const": "monogram"},
+                        "text": text,
+                        "color": color,
+                    },
+                },
+                unknown,
+            ]
+        })
+    }
 }
 
 impl<'de> Deserialize<'de> for ProjectIcon {
@@ -498,19 +553,19 @@ pub struct Project {
     pub title: ProjectText,
     pub workspace_root: ProjectText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub repository_identity: Option<RepositoryIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub favicon_path: Option<ProjectText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub project_icon: Option<ProjectIcon>,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<ModelSelection>")]
     pub default_model_selection: Option<ModelSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub default_thread_env_mode: Option<ThreadEnvMode>,
     /// Opt-in: background sync performs network I/O and may move the checkout.
     #[serde(
@@ -523,10 +578,10 @@ pub struct Project {
     pub auto_pull: Option<bool>,
     pub scripts: Vec<ProjectScript>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub pinned_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub archived_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -540,8 +595,32 @@ pub struct Project {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsFile {
+    /// Always [PROJECTS_FILE_VERSION]; any other value is refused, so a build never rewrites a
+    /// newer file it cannot fully read.
+    #[serde(with = "projects_file_version")]
+    #[ts(type = "1")]
+    #[schemars(with = "u32", extend("const" = 1))]
     pub version: u32,
     pub projects: Vec<Project>,
+}
+
+mod projects_file_version {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        if *v != super::PROJECTS_FILE_VERSION {
+            return Err(ser::Error::custom("unsupported projects.json version"));
+        }
+        s.serialize_u32(*v)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let v = u32::deserialize(d)?;
+        if v != super::PROJECTS_FILE_VERSION {
+            return Err(de::Error::custom(format!(
+                "unsupported projects.json version {v}"
+            )));
+        }
+        Ok(v)
+    }
 }
 
 /// v1 GoatProjectFileScript (goatProjectFile.ts:25-87). Every field but name and command may be
