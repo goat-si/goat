@@ -714,6 +714,17 @@ impl Service {
             return invalid(e, "decision requires options".into());
         }
         if e.get("operation").is_some() {
+            // The generic operation registry is in-memory and cannot atomically admit an
+            // operation handle with a domain's own durable key settlement. Keep this
+            // combination closed until a durable producer supplies that integration.
+            if self.host.settles_own_key(path) {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "self_settling_operation_unavailable",
+                    "Self-settling operation producers are not available",
+                    false,
+                );
+            }
             if !matches!(self.keys(), Keys::Durable(_)) {
                 return storage_failed();
             }

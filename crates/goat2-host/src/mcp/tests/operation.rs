@@ -15,8 +15,15 @@ fn producer_entry() -> &'static Value {
     })
 }
 async fn serve_producer(dir: Option<std::path::PathBuf>) -> (String, Arc<Fake>) {
+    serve_producer_with_settlement(dir, false).await
+}
+async fn serve_producer_with_settlement(
+    dir: Option<std::path::PathBuf>,
+    settles_own: bool,
+) -> (String, Arc<Fake>) {
     let host = Arc::new(Fake {
         dir,
+        settles_own,
         ..Fake::default()
     });
     let service = Service {
@@ -30,6 +37,29 @@ async fn serve_producer(dir: Option<std::path::PathBuf>) -> (String, Arc<Fake>) 
     let addr = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, router_with_service(host.clone(), service)).into_future());
     (format!("http://{addr}/mcp"), host)
+}
+
+#[tokio::test]
+async fn self_settling_operation_is_refused_before_reservation_or_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_producer_with_settlement(Some(dir.path().into()), true).await;
+    for args in [
+        json!({"task":"one"}),
+        json!({"task":"one","clientRequestId":"key"}),
+    ] {
+        let result = invoke(&url, "good", "thread.start", args).await;
+        assert_eq!(
+            result["error"]["reason"],
+            "self_settling_operation_unavailable"
+        );
+        assert!(result.get("meta").is_none());
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
+    let store = keys::KeyStore::open(dir.path(), keys::now_ms()).unwrap();
+    let count: i64 = store
+        .with_db(|db| db.query_row("SELECT COUNT(*) FROM mcp_keys", [], |row| row.get(0)))
+        .unwrap();
+    assert_eq!(count, 0);
 }
 async fn invoke(url: &str, caller: &str, path: &str, args: Value) -> Value {
     call(url, caller, "goat_call", json!({"path":path,"args":args})).await
