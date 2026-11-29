@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -38,6 +38,53 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     const total = readdirSync(directory).reduce((sum, entry) => sum + statSync(join(directory, entry)).size, 0);
     assert.ok(total <= 1000 * 4, `logs hold ${total} bytes`);
     assert.match(readFileSync(filePath, "utf8"), /line 499 /);
+  });
+
++  it("an existing log over the cap, live or rotated, is trimmed to its newest bytes at startup", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    writeFileSync(filePath, "o".repeat(4000) + "NEWEST-LIVE");
+    writeFileSync(`${filePath}.1`, "o".repeat(3000) + "NEWEST-BACKUP");
+    new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 2 });
+    assert.ok(statSync(filePath).size <= 1000);
+    assert.ok(statSync(`${filePath}.1`).size <= 1000);
+    assert.match(readFileSync(filePath, "utf8"), /NEWEST-LIVE$/);
+    assert.match(readFileSync(`${filePath}.1`, "utf8"), /NEWEST-BACKUP$/);
+  });
+
+  it("a single write larger than the cap keeps only its newest bytes", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    log.writeBytes(Buffer.from("z".repeat(5000) + "TAIL"));
+    const total = readdirSync(directory).reduce((sum, entry) => sum + statSync(join(directory, entry)).size, 0);
+    assert.ok(total <= 2000, `logs hold ${total} bytes`);
+    assert.ok(statSync(filePath).size <= 1000);
+    assert.match(readFileSync(filePath, "utf8"), /TAIL$/);
+  });
+
+  it("when rotation fails, the live file stops growing at the cap instead of growing without bound", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "desktop.log");
+    // A non-empty directory where the rotated copy goes: removing and renaming onto it both fail.
+    mkdirSync(`${filePath}.1`);
+    writeFileSync(join(`${filePath}.1`, "keep"), "x");
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    for (let i = 0; i < 200; i++) log.writeBytes(Buffer.from(`line ${i} ${"y".repeat(40)}\n`));
+    assert.ok(statSync(filePath).size <= 1000, `live log is ${statSync(filePath).size} bytes`);
+  });
+
+  it("a backup that cannot be pruned at startup does not stop the app, and logging still works", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "desktop.log");
+    mkdirSync(`${filePath}.5`);
+    writeFileSync(join(`${filePath}.5`, "keep"), "x");
+    let log: RotatingLogFile | undefined;
+    assert.doesNotThrow(() => {
+      log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    });
+    log?.writeBytes(Buffer.from("still logging\n"));
+    assert.equal(readFileSync(filePath, "utf8"), "still logging\n");
   });
 
   it("never throws when the log cannot be written", () => {

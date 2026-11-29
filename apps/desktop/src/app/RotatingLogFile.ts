@@ -1,10 +1,24 @@
 // Lifted from GOAT v1 apps/desktop/src/app/DesktopObservability.ts makeRotatingLogFileWriter (adapted:
 // plain node:fs instead of Effect, and a Writable so the host's stdout/stderr can be piped into it).
 // The live file rotates to <file>.1 .. <file>.<maxFiles> once it passes maxBytes, so one log never
-// holds more than about maxBytes * (maxFiles + 1). Startup prunes rotation suffixes above maxFiles
-// (only canonical integer suffixes, as v1). Log writes never throw: a failed write or rotation only
-// re-reads the file size, so logging can never take the app down.
-import { appendFileSync, readdirSync, renameSync, rmSync, statSync, mkdirSync } from "node:fs";
+// holds more than maxBytes * (maxFiles + 1). Startup prunes rotation suffixes above maxFiles (only
+// canonical integer suffixes, as v1). GOAT 2 additions (review perf-1/2): startup trims a live or
+// rotated file already over maxBytes (logs written before the cap existed) to its newest bytes; a
+// write larger than maxBytes keeps only its newest bytes; when rotation fails the live file stops
+// at maxBytes and further lines are dropped until a rotation succeeds. Nothing here throws into the
+// app: a failed write, rotation, trim or prune is skipped.
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Writable } from "node:stream";
 
@@ -17,6 +31,31 @@ const fileSize = (path: string): number => {
     return 0;
   }
 };
+
+/** Keeps only the newest maxBytes of a regular file larger than that. Errors leave the file as it was. */
+function trimToNewest(path: string, maxBytes: number): void {
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size <= maxBytes) return;
+    const tail = Buffer.alloc(maxBytes);
+    const fd = openSync(path, "r");
+    let read = 0;
+    try {
+      while (read < maxBytes) {
+        const n = readSync(fd, tail, read, maxBytes - read, stat.size - maxBytes + read);
+        if (n === 0) break;
+        read += n;
+      }
+    } finally {
+      closeSync(fd);
+    }
+    const temporary = `${path}.trim`;
+    writeFileSync(temporary, tail.subarray(0, read));
+    renameSync(temporary, path);
+  } catch {
+    // Leave it; the next rotation or start tries again.
+  }
+}
 
 export class RotatingLogFile extends Writable {
   readonly #path: string;
@@ -32,18 +71,27 @@ export class RotatingLogFile extends Writable {
     this.#path = path;
     this.#maxBytes = maxBytes;
     this.#maxFiles = options.maxFiles;
-    mkdirSync(dirname(path), { recursive: true });
-    this.#size = fileSize(path);
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+    } catch {
+      // Writes fail quietly below if the folder cannot exist.
+    }
     this.#pruneOverflowBackups();
+    trimToNewest(path, maxBytes);
+    for (let index = 1; index <= this.#maxFiles; index += 1) trimToNewest(this.#suffixed(index), maxBytes);
+    this.#size = fileSize(path);
   }
 
   /** Appends bytes, rotating before a write that would pass the cap and after one that did (v1). */
   writeBytes(chunk: Uint8Array): void {
     if (chunk.byteLength === 0) return;
+    const bytes = chunk.byteLength > this.#maxBytes ? chunk.subarray(chunk.byteLength - this.#maxBytes) : chunk;
     try {
-      if (this.#size > 0 && this.#size + chunk.byteLength > this.#maxBytes) this.#rotate();
-      appendFileSync(this.#path, chunk);
-      this.#size += chunk.byteLength;
+      if (this.#size > 0 && this.#size + bytes.byteLength > this.#maxBytes) this.#rotate();
+      // Rotation failed: the live file is full, so the line is dropped rather than passing the cap.
+      if (this.#size + bytes.byteLength > this.#maxBytes) return;
+      appendFileSync(this.#path, bytes);
+      this.#size += bytes.byteLength;
       if (this.#size > this.#maxBytes) this.#rotate();
     } catch {
       this.#size = fileSize(this.#path);
@@ -90,7 +138,11 @@ export class RotatingLogFile extends Writable {
       const suffixText = entry.slice(name.length + 1);
       const suffix = Number(suffixText);
       if (!Number.isInteger(suffix) || String(suffix) !== suffixText || suffix <= this.#maxFiles) continue;
-      rmSync(join(directory, entry), { force: true });
+      try {
+        rmSync(join(directory, entry), { force: true });
+      } catch {
+        // A backup that cannot be removed (a folder, no permission) is left; it is not ours to force.
+      }
     }
   }
 }
