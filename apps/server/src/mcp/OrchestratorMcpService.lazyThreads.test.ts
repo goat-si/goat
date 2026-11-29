@@ -1,3 +1,5 @@
+import { admissionSqlError, ReaderAdmissionOverloadError } from "@goat/shared/readerAdmission";
+import { fromFailure } from "@goat/contracts/agentSurface/envelope";
 import { layerNoFleetSync } from "../goatclaw/FleetSync.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -184,6 +186,39 @@ const layerFor = (threads: Partial<ThreadManagementService.ThreadManagementServi
   );
 
 describe("goat_thread_list lineage", () => {
+  it.effect.each([false, true] as const)(
+    "reader overload returns a retryable error with lineage=%s",
+    (lineage) =>
+      Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const input = lineage ? { launchedBy: "self" as const } : { projectId };
+        const error = yield* service.listThreads(scope, input).pipe(Effect.flip);
+        assert.equal(error.code, "capacity_exceeded");
+        const result = fromFailure(
+          { _tag: error._tag, code: error.code, message: error.message },
+          { effect: "read" },
+        );
+        assert.equal(result.status, "error");
+        if (result.status === "error") {
+          assert.equal(result.error.code, "resource_exhausted");
+          assert.isTrue(result.error.retryable);
+        }
+      }).pipe(
+        Effect.provide(
+          layerFor({
+            ...shellReads([]),
+            listMcpThreadPage: () =>
+              Effect.fail(
+                new Orchestrator.OrchestratorProjectionError({
+                  threadId: parentId,
+                  cause: admissionSqlError(new ReaderAdmissionOverloadError()),
+                }),
+              ),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+          }),
+        ),
+      ),
+  );
   it.effect("preserves the project-scoped error when listing fails", () =>
     Effect.gen(function* () {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;

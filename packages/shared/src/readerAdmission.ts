@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import { ReaderAdmissionOverloadError } from "./readerAdmissionOverload.ts";
+export { ReaderAdmissionOverloadError } from "./readerAdmissionOverload.ts";
 
 export class ReaderAdmissionClosedError extends Error {
   constructor() {

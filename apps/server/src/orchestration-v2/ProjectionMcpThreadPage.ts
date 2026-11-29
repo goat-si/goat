@@ -1,6 +1,6 @@
 import * as NodeBuffer from "node:buffer";
 import * as NodeSqliteClient from "@goat/shared/nodeSqliteClient";
-import * as Semaphore from "effect/Semaphore";
+import { makeFilteredScanAdmission } from "./filteredScanAdmission.ts";
 import {
   isSideChatThread,
   ThreadId,
@@ -184,7 +184,7 @@ export const memoryPage = (
   };
 };
 
-const filteredScans = Semaphore.makeUnsafe(2);
+const filteredScans = makeFilteredScanAdmission();
 
 export const selectPage = <E>(
   sql: SqlClient.SqlClient,
@@ -196,5 +196,5 @@ export const selectPage = <E>(
   const read = selectPageSnapshot(sql, readShells, input);
   return input.matchesShell === undefined
     ? read
-    : read.pipe(NodeSqliteClient.backgroundReads, filteredScans.withPermits(1));
+    : read.pipe(NodeSqliteClient.backgroundReads, filteredScans);
 };
