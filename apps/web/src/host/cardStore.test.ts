@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // Owner 2026-11-30 (perf.md #14, P5-N's find): cards apply into a private draft and publish once, so a 10,000-card
 // reset is linear, a card that did not change keeps its object, and the resume cursor moves only at cards_caught_up (the
 // host can send live cards out of cardSeq order, so a per-card cursor could skip one across a reconnect).
-import { HostClient } from "./client.ts";
+import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { blankCard } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
@@ -81,3 +81,90 @@ describe("cards apply into a draft and publish once (owner 2026-11-30)", () => {
     expect(resume).toMatchObject({ after: { epoch: "e2", cardSeq: 2 } });
   });
 });
+
+
+describe("copy on write and the hidden publish (owner 2026-11-30, P5-N hidden-window find)", () => {
+  it("a card map someone read never changes afterwards; cards written while nobody looks all reach the next read", () => {
+    const { transport, client, subId } = connected();
+    reset(transport, subId, [card(1, 1), card(2, 2)]);
+    const seen = client.getSnapshot().state.cards;
+    transport.emit({ type: "card_changed", subId, card: card(1, 3, "one") });
+    transport.emit({ type: "bot_changed", subId, bot: { botId: "b1" } } as unknown as HostFrame); // publishes, nobody reads
+    transport.emit({ type: "card_changed", subId, card: card(2, 4, "two") });
+    transport.emit({ type: "card_removed", subId, threadId: "t1", cardSeq: 5 });
+    transport.emit({ type: "bot_changed", subId, bot: { botId: "b2" } } as unknown as HostFrame);
+    expect(seen["t1"]!.title).toBe("Thread 1");
+    expect(seen["t2"]!.title).toBe("Thread 2");
+    const now = client.getSnapshot().state.cards;
+    expect(now).not.toBe(seen);
+    expect(now["t1"]).toBeUndefined();
+    expect(now["t2"]!.title).toBe("two");
+    transport.emit({ type: "card_changed", subId, card: card(2, 6, "three") });
+    expect(now["t2"]!.title).toBe("two");
+    expect(client.getSnapshot().state.cards["t2"]!.title).toBe("three");
+  });
+
+  it("a card at the same cardSeq replaces the held one (lane C C5-3 fenced republish) and leaves the cursor", () => {
+    const { transport, client, subId } = connected();
+    reset(transport, subId, [card(1, 1)]);
+    const fenced = { ...card(1, 1), fenced: { at: AT, reason: "log_write_failed" } } as ThreadCard;
+    transport.emit({ type: "card_changed", subId, card: fenced });
+    const s = client.getSnapshot().state;
+    expect(s.cards["t1"]).toBe(fenced);
+    expect(s.cardCursor).toEqual({ epoch: "e2", cardSeq: 1 });
+  });
+
+  it("while hidden, a thread's stream frames between card frames do not publish the cards early (review P1 on c35b7fb)", async () => {
+    const g = globalThis as { document?: unknown };
+    const had = "document" in g;
+    const before = g.document;
+    g.document = { visibilityState: "hidden" };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1)]);
+      client.getSnapshot();
+      const published = () => (client as unknown as { snapshot: { state: { cards: Record<string, ThreadCard> } } }).snapshot.state.cards["t1"]!.title;
+      for (let i = 0; i < 5; i++) {
+        transport.emit({ type: "card_changed", subId, card: card(1, 2 + i, "hidden " + i) });
+        transport.emit({ type: "text_append", subId: "nobody", threadId: "t1", itemId: "x", offset: 0, text: "…" } as HostFrame);
+        transport.emit({ type: "thread_usage", subId: "nobody", threadId: "t1", usage: {}, updatedAt: AT } as unknown as HostFrame);
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      expect(published()).toBe("Thread 1");
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_HIDDEN_MS);
+      expect(published()).toBe("hidden 4");
+      // A reader always sees the latest cards.
+      transport.emit({ type: "card_changed", subId, card: card(1, 9, "read now") });
+      expect(client.getSnapshot().state.cards["t1"]!.title).toBe("read now");
+    } finally {
+      vi.useRealTimers();
+      if (had) g.document = before; else delete g.document;
+    }
+  });
+
+  it("while the document is hidden, cards publish after 250 ms instead of 16 ms", async () => {
+    const g = globalThis as { document?: unknown };
+    const had = "document" in g;
+    const before = g.document;
+    g.document = { visibilityState: "hidden" };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1)]);
+      client.getSnapshot();
+      let heard = 0;
+      client.subscribe(() => { heard++; });
+      transport.emit({ type: "card_changed", subId, card: card(1, 2, "hidden") });
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_MS + 4);
+      expect(heard).toBe(0);
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_HIDDEN_MS);
+      expect(heard).toBe(1);
+      expect(client.getSnapshot().state.cards["t1"]!.title).toBe("hidden");
+    } finally {
+      vi.useRealTimers();
+      if (had) g.document = before; else delete g.document;
+    }
+  });
+});
+
