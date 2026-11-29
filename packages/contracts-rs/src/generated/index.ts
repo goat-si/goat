@@ -260,6 +260,8 @@ export type * from "./PullRequestReviewDecision.ts";
 export type * from "./PullRequestState.ts";
 export type * from "./PullRequestSummary.ts";
 export type * from "./QueuedInput.ts";
+export type * from "./RemoteCardCursor.ts";
+export type * from "./RemoteCardsTruncated.ts";
 export type * from "./RepositoryIdentity.ts";
 export type * from "./RepositoryIdentityLocator.ts";
 export type * from "./RepositoryLocatorSource.ts";

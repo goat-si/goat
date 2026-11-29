@@ -82,6 +82,7 @@ fn subscribe_without_cursor_is_full_with_no_reset() {
     assert_eq!(
         a.cursor,
         CardCursor {
+            remotes: Vec::new(),
             epoch: w.epoch().clone(),
             card_seq: 10_000
         }
@@ -133,6 +134,7 @@ fn only_an_epoch_change_or_a_bad_cursor_resets() {
     let mut w = world();
     let old = w.subscribe(None).cursor;
     let past_end = CardCursor {
+        remotes: Vec::new(),
         epoch: w.epoch().clone(),
         card_seq: w.card_seq() + 1,
     };
@@ -243,6 +245,7 @@ fn world_report() -> WorldReport {
 fn metrics_count_each_phase_window_and_each_connection() {
     let mut m = Metrics::default();
     let cursor = CardCursor {
+        remotes: Vec::new(),
         epoch: Epoch::new("e"),
         card_seq: 7,
     };
@@ -558,6 +561,7 @@ fn passing_inputs() -> (
     );
     m.record(1.0, Some(conn), EventKind::Connect);
     let mut delivered = CardCursor {
+        remotes: Vec::new(),
         epoch: epoch.clone(),
         card_seq: seq,
     };
@@ -568,6 +572,7 @@ fn passing_inputs() -> (
         t += 3000.0;
         m.mark_phase(name.into(), t, t);
         let now_cursor = |epoch: &Epoch, seq: u64| CardCursor {
+            remotes: Vec::new(),
             epoch: epoch.clone(),
             card_seq: seq,
         };
@@ -1128,6 +1133,7 @@ fn an_overflow_counts_as_answered_only_by_a_delivered_catch_up() {
         sub_id: sub.into(),
         after: None,
         cursor: CardCursor {
+            remotes: Vec::new(),
             epoch: Epoch::new("e"),
             card_seq: 3,
         },

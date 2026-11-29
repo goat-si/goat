@@ -2735,6 +2735,7 @@ impl Store {
 
     fn cards_after_locked(shared: &Shared, after: Option<&CardCursor>) -> CardsRead {
         let cursor = CardCursor {
+            remotes: Vec::new(),
             epoch: shared.epoch.clone(),
             card_seq: shared.max_card_seq(),
         };

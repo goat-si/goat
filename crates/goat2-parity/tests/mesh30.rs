@@ -80,7 +80,11 @@ fn until_caught_up(ws: &mut Ws, sub: &str) -> (Option<ResetReason>, usize, CardC
         match next(ws) {
             HostFrame::CardsReset { sub_id, reason, .. } if sub_id == sub => reset = Some(reason),
             HostFrame::CardChanged { sub_id, .. } if sub_id == sub => cards += 1,
-            HostFrame::CardsCaughtUp { sub_id, cursor } if sub_id == sub => {
+            HostFrame::CardsCaughtUp {
+                remotes_truncated: _,
+                sub_id,
+                cursor,
+            } if sub_id == sub => {
                 return (reset, cards, cursor);
             }
             HostFrame::CardChanged { .. } => {}
@@ -93,6 +97,7 @@ fn subscribe(ws: &mut Ws, sub: &str, after: Option<CardCursor>) {
     send(
         ws,
         &ClientFrame::SubscribeCards {
+            include_remote: None,
             sub_id: sub.into(),
             after,
         },

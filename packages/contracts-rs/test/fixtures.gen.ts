@@ -941,6 +941,28 @@ export const client_frame__subscribe_cards = {
   "type": "subscribe_cards"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_cards_remote = {
+  "after": {
+    "cardSeq": 1,
+    "epoch": "example",
+    "remotes": [
+      {
+        "cardSeq": 4,
+        "epoch": "epoch-a",
+        "nodeId": "machine-a"
+      },
+      {
+        "cardSeq": 2,
+        "epoch": "epoch-b",
+        "nodeId": "machine-b"
+      }
+    ]
+  },
+  "includeRemote": true,
+  "subId": "example",
+  "type": "subscribe_cards"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_fleet = {
   "subId": "fleet",
   "type": "subscribe_fleet"
@@ -1707,8 +1729,46 @@ export const host_frame__cards_caught_up = {
   "type": "cards_caught_up"
 } satisfies HostFrame;
 
+export const host_frame__cards_caught_up_remote = {
+  "cursor": {
+    "cardSeq": 1,
+    "epoch": "example",
+    "remotes": [
+      {
+        "cardSeq": 4,
+        "epoch": "epoch-a",
+        "nodeId": "machine-a"
+      },
+      {
+        "cardSeq": 2,
+        "epoch": "epoch-b",
+        "nodeId": "machine-b"
+      }
+    ]
+  },
+  "remotesTruncated": [
+    {
+      "nodeId": "machine-b",
+      "omittedCards": 12
+    }
+  ],
+  "subId": "example",
+  "type": "cards_caught_up"
+} satisfies HostFrame;
+
 export const host_frame__cards_reset = {
   "epoch": "example",
+  "reason": "epoch_changed",
+  "subId": "example",
+  "type": "cards_reset"
+} satisfies HostFrame;
+
+export const host_frame__cards_reset_machine = {
+  "epoch": "epoch-c",
+  "machine": {
+    "name": "Machine A",
+    "nodeId": "machine-a"
+  },
   "reason": "epoch_changed",
   "subId": "example",
   "type": "cards_reset"

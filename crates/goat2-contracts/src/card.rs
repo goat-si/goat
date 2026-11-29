@@ -571,7 +571,8 @@ pub struct ThreadCard {
     #[schemars(with = "u64")]
     pub applied_seq: u64,
     /// Card index global sequence, the `subscribeCards` cursor, at most
-    /// [crate::limits::MAX_SAFE_WIRE_INTEGER].
+    /// [crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that
+    /// machine's projection: it never moves the local cursor.
     #[serde(with = "crate::serde_util::safe_u64")]
     #[ts(as = "u64")]
     #[schemars(with = "u64")]

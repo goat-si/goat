@@ -554,7 +554,7 @@
       ]
     },
     "CardCursor": {
-      "description": "Position in the card index.",
+      "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
         "cardSeq": {
           "format": "uint64",
@@ -564,6 +564,15 @@
         },
         "epoch": {
           "$ref": "#/$defs/Epoch"
+        },
+        "remotes": {
+          "description": "Remote machines, sorted by `nodeId` with no repeats, at most [MAX_CURSOR_REMOTES]; absent when empty\n(null is invalid). The host writes the list; the client sends it back exactly as received, so equal\ncursors are byte-equal. A remote card never moves the local `epoch` / `cardSeq`, and a local card\nnever moves an entry. A host older than this ignores the field and serves local cards only.",
+          "items": {
+            "$ref": "#/$defs/RemoteCardCursor"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -5273,6 +5282,60 @@
       ],
       "type": "object"
     },
+    "RemoteCardCursor": {
+      "additionalProperties": false,
+      "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
+      "properties": {
+        "cardSeq": {
+          "description": "The host's seq in that machine's cards; a remote card's `cardSeq` on the wire is the same number.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The generation of the host's projection of that machine."
+        },
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`, the same rule).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "epoch",
+        "cardSeq"
+      ],
+      "type": "object"
+    },
+    "RemoteCardsTruncated": {
+      "additionalProperties": false,
+      "description": "A remote machine whose cards the host holds or sends only in part (R-D): its projection is capped, so the\nclient sees fewer of that machine's cards than the machine has.",
+      "properties": {
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "omittedCards": {
+          "description": "Cards of that machine the client does not get.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "nodeId",
+        "omittedCards"
+      ],
+      "type": "object"
+    },
     "RepositoryIdentity": {
       "description": "v1 RepositoryIdentity (environment.ts:414-425). The sidebar groups projects by\n`origin.canonicalKey ?? canonicalKey` (v1 repositoryGroupingKeyOf, environment.ts:428-430).",
       "properties": {
@@ -6596,7 +6659,7 @@
           ]
         },
         "cardSeq": {
-          "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that\nmachine's projection: it never moves the local cursor.",
           "format": "uint64",
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -9436,10 +9499,13 @@
       "type": "object"
     },
     {
-      "description": "Drop every card held for this subscription; fresh cards follow.",
+      "description": "Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that\nmachine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the\nnew one; a client that resubscribes before it sends none for that machine); the local cursor is\nuntouched. `epoch` is then the new generation of the host's projection of that machine. Sent only to a\nsubscription with `includeRemote`, never before its first `cards_caught_up`, and only when that\nmachine's entry cannot be served (another generation, ahead, or older than the host keeps). A machine\nthat left the mesh gets one such reset with no cards after it, and the next fleet frame no longer lists\nit; one that leaves before the first `cards_caught_up` is simply left out. A machine's own store\nchanging epoch is never a reset: the host sends the differences as card_changed / card_removed.",
       "properties": {
         "epoch": {
           "$ref": "#/$defs/Epoch"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
         },
         "reason": {
           "$ref": "#/$defs/ResetReason"
@@ -9461,7 +9527,7 @@
       "type": "object"
     },
     {
-      "description": "A changed (or, after a reset, current) card. `card.cardSeq` is the new cursor.",
+      "description": "A changed (or, after a reset, current) card. `card.cardSeq` is the new cursor for this host's cards; for a\ncard with `machine` set it is the host's seq in that machine's projection and never moves the local\ncursor (R-D).",
       "properties": {
         "card": {
           "$ref": "#/$defs/ThreadCard"
@@ -9485,6 +9551,7 @@
       "description": "A deleted thread.",
       "properties": {
         "cardSeq": {
+          "description": "As `CardChanged`: with `machine` set, the host's seq in that machine's projection (R-D).",
           "format": "uint64",
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -9514,9 +9581,19 @@
       "type": "object"
     },
     {
+      "description": "The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the\nclient keeps the latest one it got. Later frames on the same subscription are allowed (a slow machine\ncaught up): each carries the whole cursor and is never behind an earlier one on that subscription,\nmeaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch\n(a machine-scoped reset in between starts that machine over). The host batches them (never one per\ncard). For a cursorless subscription with `includeRemote`, the first one comes only after the local\nstore and every reachable machine have sent their cards (an unreachable machine counts as caught up with\nwhat the host holds for it, or nothing).",
       "properties": {
         "cursor": {
           "$ref": "#/$defs/CardCursor"
+        },
+        "remotesTruncated": {
+          "description": "Remote machines whose cards the client gets only in part (R-D; the host caps each machine's\nprojection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).",
+          "items": {
+            "$ref": "#/$defs/RemoteCardsTruncated"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
         },
         "subId": {
           "type": "string"

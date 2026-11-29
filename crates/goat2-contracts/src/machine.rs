@@ -147,14 +147,14 @@ fn write_text<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
     ser.serialize_str(s)
 }
 
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
         && s.bytes()
             .enumerate()
             .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-')))
 }
-fn read_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+pub(crate) fn read_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let s = String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid machine id"))?;
     if valid_id(&s) {
         Ok(s)
@@ -162,7 +162,7 @@ fn read_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         Err(serde::de::Error::custom("invalid machine id"))
     }
 }
-fn write_id<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn write_id<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
     if valid_id(s) {
         ser.serialize_str(s)
     } else {

@@ -139,7 +139,8 @@ epoch: Epoch,
 appliedSeq: number,
 /**
  * Card index global sequence, the `subscribeCards` cursor, at most
- * [crate::limits::MAX_SAFE_WIRE_INTEGER].
+ * [crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that
+ * machine's projection: it never moves the local cursor.
  */
 cardSeq: number,
 /**

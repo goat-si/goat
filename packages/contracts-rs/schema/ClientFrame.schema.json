@@ -52,7 +52,7 @@
       "type": "string"
     },
     "CardCursor": {
-      "description": "Position in the card index.",
+      "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
         "cardSeq": {
           "format": "uint64",
@@ -62,6 +62,15 @@
         },
         "epoch": {
           "$ref": "#/$defs/Epoch"
+        },
+        "remotes": {
+          "description": "Remote machines, sorted by `nodeId` with no repeats, at most [MAX_CURSOR_REMOTES]; absent when empty\n(null is invalid). The host writes the list; the client sends it back exactly as received, so equal\ncursors are byte-equal. A remote card never moves the local `epoch` / `cardSeq`, and a local card\nnever moves an entry. A host older than this ignores the field and serves local cards only.",
+          "items": {
+            "$ref": "#/$defs/RemoteCardCursor"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -510,6 +519,36 @@
         }
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "RemoteCardCursor": {
+      "additionalProperties": false,
+      "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
+      "properties": {
+        "cardSeq": {
+          "description": "The host's seq in that machine's cards; a remote card's `cardSeq` on the wire is the same number.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The generation of the host's projection of that machine."
+        },
+        "nodeId": {
+          "description": "The machine (`MachineRef.nodeId`, the same rule).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "epoch",
+        "cardSeq"
+      ],
+      "type": "object"
     },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
@@ -1869,6 +1908,10 @@
               "type": "null"
             }
           ]
+        },
+        "includeRemote": {
+          "description": "`true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local\ncards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and\n`after.remotes` is ignored.",
+          "type": "boolean"
         },
         "subId": {
           "maxLength": 256,

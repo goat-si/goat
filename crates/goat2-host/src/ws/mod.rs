@@ -364,7 +364,7 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
-                            ClientFrame::SubscribeCards { sub_id, after } => {
+                            ClientFrame::SubscribeCards { include_remote: _, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { cards(host,tx,id,after).await }); subs.insert(sub_id,(handle,None));
@@ -712,6 +712,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         send(
             &full,
             HostFrame::CardsReset {
+                machine: None,
                 sub_id: sub_id.clone(),
                 reason,
                 epoch: epoch.clone(),
@@ -741,8 +742,10 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
     send(
         &full,
         HostFrame::CardsCaughtUp {
+            remotes_truncated: Vec::new(),
             sub_id: sub_id.clone(),
             cursor: CardCursor {
+                remotes: Vec::new(),
                 epoch,
                 card_seq: seen.cursor,
             },
@@ -821,6 +824,7 @@ fn cards_reset(host: &Arc<dyn WsHost>, tx: &Tx, sub_id: &str) -> CardsSeen {
     send(
         &tx,
         HostFrame::CardsReset {
+            machine: None,
             sub_id: sub_id.clone(),
             reason: ResetReason::TooFarBehind,
             epoch: epoch.clone(),
@@ -849,8 +853,10 @@ fn cards_reset(host: &Arc<dyn WsHost>, tx: &Tx, sub_id: &str) -> CardsSeen {
     send(
         &tx,
         HostFrame::CardsCaughtUp {
+            remotes_truncated: Vec::new(),
             sub_id: sub_id.clone(),
             cursor: CardCursor {
+                remotes: Vec::new(),
                 epoch,
                 card_seq: seen.cursor,
             },
