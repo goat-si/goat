@@ -1920,6 +1920,7 @@ impl Store {
                 return invalid(format!("run {} is not the active run", e.run_id));
             }
             LogEvent::RequestOpened(e) => {
+                e.opened_at = None;
                 e.summary = clamp_chars(&e.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
                 if let Some(at) = e.expires_at.as_deref()
                     && !goat2_contracts::serde_util::is_rfc3339(at)

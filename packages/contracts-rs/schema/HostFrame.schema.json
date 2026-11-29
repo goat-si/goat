@@ -5180,7 +5180,7 @@
           ]
         },
         "needsYouAt": {
-          "description": "Oldest counted open ask or resend. An absent derived value is unknown when a card predates\nthese fields and has seen no relevant event since. Consumers must choose a conservative\nfallback, not infer no open request. P5-T keeps the request visible.",
+          "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
           "type": [
             "string",
             "null"

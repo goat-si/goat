@@ -54,9 +54,9 @@ pinnedAt?: string,
  */
 pinOrderKey?: string, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null,
 /**
- * Oldest counted open ask or resend. An absent derived value is unknown when a card predates
- * these fields and has seen no relevant event since. Consumers must choose a conservative
- * fallback, not infer no open request. P5-T keeps the request visible.
+ * Oldest counted open ask or resend, absent when any counted request has an unknown opening
+ * time. An absent derived value is unknown when a card predates these fields. Consumers must
+ * choose a conservative fallback, not infer no open request. P5-T keeps the request visible.
  */
 needsYouAt?: string | null,
 /**

@@ -462,17 +462,25 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
 /// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
 pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
     let before = (card.open_asks, card.open_resends, card.needs_you_at.clone());
-    card.needs_you_at = fold
+    let counted = fold
         .open_requests
         .iter()
-        .filter(|r| r.kind != RequestKind::UsageLimit)
-        .filter_map(|r| {
-            r.opened_at
-                .as_ref()
-                .and_then(|at| timestamp(at).map(|instant| (instant, at)))
-        })
-        .min_by_key(|(instant, _)| *instant)
-        .map(|(_, at)| at.clone());
+        .filter(|r| r.kind != RequestKind::UsageLimit);
+    card.needs_you_at = if counted
+        .clone()
+        .any(|r| r.opened_at.as_deref().and_then(timestamp).is_none())
+    {
+        None
+    } else {
+        counted
+            .filter_map(|r| {
+                r.opened_at
+                    .as_ref()
+                    .and_then(|at| timestamp(at).map(|instant| (instant, at)))
+            })
+            .min_by_key(|(instant, _)| *instant)
+            .map(|(_, at)| at.clone())
+    };
     card.open_asks = fold
         .open_requests
         .iter()

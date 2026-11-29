@@ -481,8 +481,13 @@ pub enum ClientFrame {
         req_id: String,
         client_request_id: String,
         thread_id: ThreadId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
         #[ts(optional)]
+        #[schemars(with = "RunId")]
         expected_latest_run_id: Option<RunId>,
     },
     UnsettleThread {

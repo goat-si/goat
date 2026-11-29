@@ -484,7 +484,7 @@ pub struct RequestOpened {
         skip_serializing_if = "Option::is_none",
         with = "crate::serde_util::rfc3339_opt"
     )]
-    #[ts(optional, as = "Option<String>")]
+    #[ts(optional = nullable, as = "Option<String>")]
     #[schemars(with = "Option<String>")]
     pub opened_at: Option<String>,
     pub request_id: RequestId,

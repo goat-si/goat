@@ -131,9 +131,9 @@ fn old_cached_requests_have_unknown_open_time() {
             request("new", None, RequestKind::Resend),
         ),
     );
-    assert_eq!(
-        serde_json::to_value(&card).unwrap()["needsYouAt"],
-        "2026-01-01T00:00:01Z"
+    assert!(
+        card.needs_you_at.is_none(),
+        "an older request has an unknown opening time"
     );
     fold::apply(
         &mut card,
@@ -159,6 +159,29 @@ fn old_cached_requests_have_unknown_open_time() {
     }
     let decoded: ThreadCard = serde_json::from_value(old_card).unwrap();
     assert_absent(&decoded);
+}
+
+#[test]
+fn request_opened_at_is_not_written_to_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("x", "/w"))
+        .unwrap();
+    let mut event = request("q", None, RequestKind::Question);
+    if let LogEvent::RequestOpened(ref mut e) = event {
+        e.opened_at = Some("2020-01-01T00:00:00Z".into());
+    }
+    store.append(&t, vec![event]).unwrap();
+    let raw = store.read_raw(&t, 1, 10).unwrap();
+    assert_eq!(raw.len(), 1);
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&raw[0])
+            .unwrap()
+            .get("openedAt")
+            .is_none()
+    );
 }
 
 fn assert_absent(card: &ThreadCard) {

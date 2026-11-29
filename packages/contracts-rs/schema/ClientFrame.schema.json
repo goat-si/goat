@@ -1872,14 +1872,7 @@
           "type": "string"
         },
         "expectedLatestRunId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RunId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/RunId"
         },
         "reqId": {
           "type": "string"

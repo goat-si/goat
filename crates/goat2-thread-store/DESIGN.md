@@ -191,6 +191,13 @@ request: `resend` puts the held inputs back at the front of the queue, `dropped`
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.
 
+The card's `needsYouAt` is the earliest `openedAt` of counted asks and resends; it is absent
+if any counted request has an unknown opening time. `lastActivityAt` is the latest user-source
+`input.accepted`, `run.started`, or `run.finished` time. `latestRunCompletedAt` is the last
+`run.finished` time; restart settlement uses restart time, not crash time. `lastSnoozeWakeAt` is
+host-written through `thread.changed`. Absence on cards and checkpoints cached before C5-2c means
+unknown; consumers use conservative fallbacks.
+
 ## Cursor contract
 
 | Call | Condition | Result |

@@ -2,6 +2,25 @@ use goat2_contracts::{ClientFrame, HostFrame};
 use serde_json::json;
 
 #[test]
+fn opened_at_typescript_accepts_the_null_serde_accepts() {
+    use ts_rs::TS;
+    let value = json!({"requestId":"r","runId":null,"itemId":null,"kind":"question","summary":"q","openedAt":null});
+    assert!(serde_json::from_value::<goat2_contracts::RequestOpened>(value).is_ok());
+    assert!(
+        goat2_contracts::RequestOpened::decl(&ts_rs::Config::default())
+            .contains("openedAt?: string | null")
+    );
+}
+
+#[test]
+fn settle_expected_run_rejects_null_in_serde_and_schema() {
+    let value = json!({"type":"settle_thread","reqId":"r","clientRequestId":"c","threadId":"t","expectedLatestRunId":null});
+    assert!(serde_json::from_value::<ClientFrame>(value.clone()).is_err());
+    let schema = serde_json::to_value(schemars::schema_for!(ClientFrame)).unwrap();
+    assert!(!jsonschema::validator_for(&schema).unwrap().is_valid(&value));
+}
+
+#[test]
 fn projects_and_thread_action_frames_round_trip() {
     for frame in [
         json!({"type":"subscribe_projects","subId":"s"}),
