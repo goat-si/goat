@@ -383,22 +383,104 @@ impl<'de> Deserialize<'de> for WorktreeMcpCleanupInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = organize_schema)]
-pub struct ThreadOrganizeInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[schemars(with = "ProjectText")]
-    pub thread_id: Option<ThreadId>,
-    pub action: ThreadOrganizeAction,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[schemars(with = "IsoDateTime")]
-    pub snoozed_until: Option<IsoDateTime>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    #[schemars(with = "KeyedClientRequestId")]
-    pub client_request_id: Option<KeyedClientRequestId>,
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ThreadOrganizeInput {
+    Pin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Unpin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Snooze {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        snoozed_until: IsoDateTime,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Unsnooze {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Settle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Unsettle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Archive {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    Unarchive {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
+    MarkUnread {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "KeyedClientRequestId")]
+        client_request_id: Option<KeyedClientRequestId>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -428,14 +510,50 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = ThreadOrganizeInputRaw::deserialize(d)
             .map_err(|_| de::Error::custom("invalid input"))?;
-        if raw.action == ThreadOrganizeAction::Snooze && raw.snoozed_until.is_none() {
+        let thread_id = raw.thread_id.map(|id| ThreadId::new(id.as_str()));
+        let client_request_id = raw.client_request_id;
+        let snoozed_until = raw.snoozed_until;
+        if raw.action != ThreadOrganizeAction::Snooze && snoozed_until.is_some() {
             return Err(de::Error::custom("invalid input"));
         }
-        Ok(Self {
-            thread_id: raw.thread_id.map(|id| ThreadId::new(id.as_str())),
-            action: raw.action,
-            snoozed_until: raw.snoozed_until,
-            client_request_id: raw.client_request_id,
+        Ok(match raw.action {
+            ThreadOrganizeAction::Pin => Self::Pin {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Unpin => Self::Unpin {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Snooze => Self::Snooze {
+                thread_id,
+                snoozed_until: snoozed_until.ok_or_else(|| de::Error::custom("invalid input"))?,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Unsnooze => Self::Unsnooze {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Settle => Self::Settle {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Unsettle => Self::Unsettle {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Archive => Self::Archive {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::Unarchive => Self::Unarchive {
+                thread_id,
+                client_request_id,
+            },
+            ThreadOrganizeAction::MarkUnread => Self::MarkUnread {
+                thread_id,
+                client_request_id,
+            },
         })
     }
 }
@@ -583,141 +701,257 @@ impl<'de> Deserialize<'de> for OrchestratorMcpThreadSearchInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(transform = setup_schema)]
-pub struct WorktreeMcpSetupScriptStatus {
-    pub status: WorktreeSetupStatus,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "ProjectText")]
-    pub script_name: Option<ProjectText>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "ProjectText")]
-    pub terminal_id: Option<ProjectText>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "String")]
-    pub detail: Option<String>,
+#[serde(untagged)]
+pub enum WorktreeMcpSetupScriptStatus {
+    Known(WorktreeMcpSetupScriptStatusKnown),
+    Unknown(WorktreeMcpSetupScriptStatusUnknown),
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeMcpSetupScriptStatusRaw {
-    status: WorktreeSetupStatus,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    script_name: Option<ProjectText>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    terminal_id: Option<ProjectText>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    detail: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "status",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum WorktreeMcpSetupScriptStatusKnown {
+    Started {
+        script_name: ProjectText,
+        terminal_id: ProjectText,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        detail: Option<String>,
+    },
+    NoScript {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        script_name: Option<ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        terminal_id: Option<ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        detail: Option<String>,
+    },
+    Skipped {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        script_name: Option<ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        terminal_id: Option<ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        detail: Option<String>,
+    },
+    Failed {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        script_name: Option<ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        terminal_id: Option<ProjectText>,
+        detail: String,
+    },
 }
-impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatus {
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[schemars(transform = setupscript_unknown_schema)]
+pub struct WorktreeMcpSetupScriptStatusUnknown {
+    #[ts(type = "string & { readonly __unknownSetupScriptStatus: unique symbol }")]
+    status: String,
+    #[serde(flatten)]
+    fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatusUnknown {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = WorktreeMcpSetupScriptStatusRaw::deserialize(d)
-            .map_err(|_| de::Error::custom("invalid input"))?;
-        match raw.status {
-            WorktreeSetupStatus::Started
-                if raw.script_name.is_none() || raw.terminal_id.is_none() =>
-            {
-                return Err(de::Error::custom("invalid setup status"));
-            }
-            WorktreeSetupStatus::Failed if raw.detail.is_none() => {
-                return Err(de::Error::custom("invalid setup status"));
-            }
-            _ => {}
+        let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        let status = value
+            .remove("status")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| de::Error::custom("invalid input"))?;
+        if matches!(
+            status.as_str(),
+            "started" | "no-script" | "skipped" | "failed"
+        ) {
+            return Err(de::Error::custom("invalid input"));
         }
         Ok(Self {
-            status: raw.status,
-            script_name: raw.script_name,
-            terminal_id: raw.terminal_id,
-            detail: raw.detail,
+            status,
+            fields: value.into_iter().collect(),
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[schemars(transform = continuation_schema)]
-pub struct WorktreeMcpContinuationStatus {
-    pub status: WorktreeContinuationState,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "WorktreeContinuationDelivery")]
-    pub delivery: Option<WorktreeContinuationDelivery>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "String")]
-    pub detail: Option<String>,
+fn setupscript_unknown_schema(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        properties.insert("status".into(), serde_json::json!({"type":"string", "not":{"enum":["started", "no-script", "skipped", "failed"]}}));
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeMcpContinuationStatusRaw {
-    status: WorktreeContinuationState,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    delivery: Option<WorktreeContinuationDelivery>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    detail: Option<String>,
-}
-impl<'de> Deserialize<'de> for WorktreeMcpContinuationStatus {
+impl<'de> Deserialize<'de> for WorktreeMcpSetupScriptStatus {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = WorktreeMcpContinuationStatusRaw::deserialize(d)
-            .map_err(|_| de::Error::custom("invalid input"))?;
-        match raw.status {
-            WorktreeContinuationState::Scheduled if raw.delivery.is_none() => {
-                return Err(de::Error::custom("invalid continuation status"));
-            }
-            WorktreeContinuationState::Failed if raw.detail.is_none() => {
-                return Err(de::Error::custom("invalid continuation status"));
-            }
-            _ => {}
+        let value =
+            serde_json::Value::deserialize(d).map_err(|_| de::Error::custom("invalid input"))?;
+        match value.get("status").and_then(|s| s.as_str()) {
+            Some("started" | "no-script" | "skipped" | "failed") => serde_json::from_value(value)
+                .map(Self::Known)
+                .map_err(|_| de::Error::custom("invalid input")),
+            Some(_) => serde_json::from_value(value)
+                .map(Self::Unknown)
+                .map_err(|_| de::Error::custom("invalid input")),
+            None => Err(de::Error::custom("invalid input")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(untagged)]
+pub enum WorktreeMcpContinuationStatus {
+    Known(WorktreeMcpContinuationStatusKnown),
+    Unknown(WorktreeMcpContinuationStatusUnknown),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "status",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum WorktreeMcpContinuationStatusKnown {
+    Scheduled {
+        delivery: WorktreeContinuationDelivery,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        detail: Option<String>,
+    },
+    Skipped {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "WorktreeContinuationDelivery")]
+        delivery: Option<WorktreeContinuationDelivery>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        detail: Option<String>,
+    },
+    Failed {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "WorktreeContinuationDelivery")]
+        delivery: Option<WorktreeContinuationDelivery>,
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[schemars(transform = continuation_unknown_schema)]
+pub struct WorktreeMcpContinuationStatusUnknown {
+    #[ts(type = "string & { readonly __unknownContinuationStatus: unique symbol }")]
+    status: String,
+    #[serde(flatten)]
+    fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+impl<'de> Deserialize<'de> for WorktreeMcpContinuationStatusUnknown {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        let status = value
+            .remove("status")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| de::Error::custom("invalid input"))?;
+        if matches!(status.as_str(), "scheduled" | "skipped" | "failed") {
+            return Err(de::Error::custom("invalid input"));
         }
         Ok(Self {
-            status: raw.status,
-            delivery: raw.delivery,
-            detail: raw.detail,
+            status,
+            fields: value.into_iter().collect(),
         })
+    }
+}
+
+fn continuation_unknown_schema(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        properties.insert(
+            "status".into(),
+            serde_json::json!({"type":"string", "not":{"enum":["scheduled", "skipped", "failed"]}}),
+        );
+    }
+}
+
+impl<'de> Deserialize<'de> for WorktreeMcpContinuationStatus {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value =
+            serde_json::Value::deserialize(d).map_err(|_| de::Error::custom("invalid input"))?;
+        match value.get("status").and_then(|s| s.as_str()) {
+            Some("scheduled" | "skipped" | "failed") => serde_json::from_value(value)
+                .map(Self::Known)
+                .map_err(|_| de::Error::custom("invalid input")),
+            Some(_) => serde_json::from_value(value)
+                .map(Self::Unknown)
+                .map_err(|_| de::Error::custom("invalid input")),
+            None => Err(de::Error::custom("invalid input")),
+        }
     }
 }
 
@@ -967,31 +1201,6 @@ impl From<TrueLiteral> for bool {
     fn from(_: TrueLiteral) -> Self {
         true
     }
-}
-
-fn conditional(s: &mut schemars::Schema, discriminator: &str, variants: &[(&str, &[&str])]) {
-    let all: Vec<_> = variants.iter().map(|(value, fields)| serde_json::json!({"if":{"properties":{discriminator:{"const":value}},"required":[discriminator]},"then":{"required":fields}})).collect();
-    s.insert("allOf".into(), serde_json::json!(all));
-}
-fn organize_schema(s: &mut schemars::Schema) {
-    conditional(s, "action", &[("snooze", &["snoozedUntil"])]);
-}
-fn setup_schema(s: &mut schemars::Schema) {
-    conditional(
-        s,
-        "status",
-        &[
-            ("started", &["scriptName", "terminalId"]),
-            ("failed", &["detail"]),
-        ],
-    );
-}
-fn continuation_schema(s: &mut schemars::Schema) {
-    conditional(
-        s,
-        "status",
-        &[("scheduled", &["delivery"]), ("failed", &["detail"])],
-    );
 }
 
 fn read_thread_id<'de, D: Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {

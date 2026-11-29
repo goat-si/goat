@@ -21,67 +21,88 @@
         }
       ]
     },
-    "WorktreeContinuationState": {
+    "WorktreeMcpContinuationStatus": {
       "anyOf": [
         {
-          "enum": [
-            "scheduled",
-            "skipped",
-            "failed"
-          ],
-          "type": "string"
+          "$ref": "#/$defs/WorktreeMcpContinuationStatusKnown"
         },
         {
-          "type": "string"
+          "$ref": "#/$defs/WorktreeMcpContinuationStatusUnknown"
         }
       ]
     },
-    "WorktreeMcpContinuationStatus": {
-      "allOf": [
+    "WorktreeMcpContinuationStatusKnown": {
+      "oneOf": [
         {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "scheduled"
-              }
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
             },
-            "required": [
-              "status"
-            ]
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "scheduled",
+              "type": "string"
+            }
           },
-          "then": {
-            "required": [
-              "delivery"
-            ]
-          }
+          "required": [
+            "status",
+            "delivery"
+          ],
+          "type": "object"
         },
         {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "failed"
-              }
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
             },
-            "required": [
-              "status"
-            ]
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            }
           },
-          "then": {
-            "required": [
-              "detail"
-            ]
-          }
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
         }
-      ],
+      ]
+    },
+    "WorktreeMcpContinuationStatusUnknown": {
+      "additionalProperties": true,
       "properties": {
-        "delivery": {
-          "$ref": "#/$defs/WorktreeContinuationDelivery"
-        },
-        "detail": {
-          "type": "string"
-        },
         "status": {
-          "$ref": "#/$defs/WorktreeContinuationState"
+          "not": {
+            "enum": [
+              "scheduled",
+              "skipped",
+              "failed"
+            ]
+          },
+          "type": "string"
         }
       },
       "required": [
@@ -90,58 +111,134 @@
       "type": "object"
     },
     "WorktreeMcpSetupScriptStatus": {
-      "allOf": [
+      "anyOf": [
         {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "started"
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          "then": {
-            "required": [
-              "scriptName",
-              "terminalId"
-            ]
-          }
+          "$ref": "#/$defs/WorktreeMcpSetupScriptStatusKnown"
         },
         {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "failed"
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          "then": {
-            "required": [
-              "detail"
-            ]
-          }
+          "$ref": "#/$defs/WorktreeMcpSetupScriptStatusUnknown"
         }
-      ],
+      ]
+    },
+    "WorktreeMcpSetupScriptStatusKnown": {
+      "oneOf": [
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "started",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName",
+            "terminalId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "no-script",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeMcpSetupScriptStatusUnknown": {
+      "additionalProperties": true,
       "properties": {
-        "detail": {
-          "type": "string"
-        },
-        "scriptName": {
-          "minLength": 1,
-          "pattern": "\\S",
-          "type": "string"
-        },
         "status": {
-          "$ref": "#/$defs/WorktreeSetupStatus"
-        },
-        "terminalId": {
-          "minLength": 1,
-          "pattern": "\\S",
+          "not": {
+            "enum": [
+              "started",
+              "no-script",
+              "skipped",
+              "failed"
+            ]
+          },
           "type": "string"
         }
       },
@@ -149,22 +246,6 @@
         "status"
       ],
       "type": "object"
-    },
-    "WorktreeSetupStatus": {
-      "anyOf": [
-        {
-          "enum": [
-            "started",
-            "no-script",
-            "skipped",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -971,3 +971,8 @@ Project input model selections adapt v1 `packages/contracts/src/project.ts:194-2
 - `crates/goat2-contracts/src/subscribe.rs` `subscribe_projects` / `projects`: adapted from v1 `packages/contracts/src/orchestrationProject.ts:8-28` and `apps/web/src/sidebarProjectGrouping.ts:1-43` @ 916b5ccc1b2. The GOAT 2 host sends its ordered live projects without a host field.
 - `ClientFrame` settle, unsettle, snooze, unsnooze and auto-settle commands: adapted from v1 `packages/contracts/src/orchestrationV2.ts:2955-2993` @ 916b5ccc1b2. `stale_run` identifies the stale admission from `apps/server/src/orchestration-v2/Orchestrator.ts:2801-2806` and `apps/server/src/orchestration-v2/goat/ThreadSettlementAdmission.ts:27` @ 916b5ccc1b2.
 - `ThreadCard.needsYouAt`, `latestRunCompletedAt`, `lastActivityAt` and `lastSnoozeWakeAt`, with `ThreadChanged.lastSnoozeWakeAt` and the store fold: adapted from v1 `apps/server/src/orchestration-v2/ThreadSettlementService.ts:199-252,263-267`, `apps/server/src/orchestration-v2/Orchestrator.ts:3114,3138,3167-3178`, and `packages/client-runtime/src/state/threadSettled.ts:81-106` @ 916b5ccc1b2. Older cached cards may leave these derived fields unknown; consumers use conservative fallbacks.
+
+## C5-2b conditional result shapes
+
+- `ThreadOrganizeInput` in `crates/goat2-contracts/src/mcp_ops.rs`: adapted from v1 `packages/contracts/src/agentSurface/entries/thread.ts:893` @ 916b5ccc1b2, with a closed discriminated input.
+- `WorktreeMcpSetupScriptStatus` and `WorktreeMcpContinuationStatus` in `crates/goat2-contracts/src/mcp_ops.rs`: adapted from v1 `packages/contracts/src/worktreeMcp.ts:35-64` @ 916b5ccc1b2; known tags carry their required payloads, while future result tags preserve their full objects.

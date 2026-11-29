@@ -1,81 +1,141 @@
 {
   "$defs": {
-    "WorktreeSetupStatus": {
-      "anyOf": [
+    "WorktreeMcpSetupScriptStatusKnown": {
+      "oneOf": [
         {
-          "enum": [
-            "started",
-            "no-script",
-            "skipped",
-            "failed"
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "started",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName",
+            "terminalId"
           ],
-          "type": "string"
+          "type": "object"
         },
         {
-          "type": "string"
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "no-script",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "WorktreeMcpSetupScriptStatusUnknown": {
+      "additionalProperties": true,
+      "properties": {
+        "status": {
+          "not": {
+            "enum": [
+              "started",
+              "no-script",
+              "skipped",
+              "failed"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "allOf": [
+  "anyOf": [
     {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "started"
-          }
-        },
-        "required": [
-          "status"
-        ]
-      },
-      "then": {
-        "required": [
-          "scriptName",
-          "terminalId"
-        ]
-      }
+      "$ref": "#/$defs/WorktreeMcpSetupScriptStatusKnown"
     },
     {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "failed"
-          }
-        },
-        "required": [
-          "status"
-        ]
-      },
-      "then": {
-        "required": [
-          "detail"
-        ]
-      }
+      "$ref": "#/$defs/WorktreeMcpSetupScriptStatusUnknown"
     }
   ],
-  "properties": {
-    "detail": {
-      "type": "string"
-    },
-    "scriptName": {
-      "minLength": 1,
-      "pattern": "\\S",
-      "type": "string"
-    },
-    "status": {
-      "$ref": "#/$defs/WorktreeSetupStatus"
-    },
-    "terminalId": {
-      "minLength": 1,
-      "pattern": "\\S",
-      "type": "string"
-    }
-  },
-  "required": [
-    "status"
-  ],
-  "title": "WorktreeMcpSetupScriptStatus",
-  "type": "object"
+  "title": "WorktreeMcpSetupScriptStatus"
 }

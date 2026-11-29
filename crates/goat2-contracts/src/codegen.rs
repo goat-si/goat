@@ -206,6 +206,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<WorktreesDirectoryStatus>(&cfg)?;
         export::<WorktreeMcpHandoffInput>(&cfg)?;
         export::<WorktreeMcpHandoffResult>(&cfg)?;
+        // Preserve previously exported enum names even though the tagged unions no longer use
+        // them directly.
+        export::<ThreadOrganizeAction>(&cfg)?;
+        export::<WorktreeSetupStatus>(&cfg)?;
+        export::<WorktreeContinuationState>(&cfg)?;
         export::<WorktreeMcpSetupScriptStatus>(&cfg)?;
         export::<WorktreeMcpContinuationStatus>(&cfg)?;
         export::<WorktreeMcpStatusResult>(&cfg)?;
