@@ -1,0 +1,30 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "input": {
+      "path": "html/report.html"
+    },
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "toolName": "goat_call",
+    "type": "dynamic_tool",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "outputOmitted": true,
+    "outputMeta": []
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+}

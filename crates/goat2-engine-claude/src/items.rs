@@ -179,6 +179,7 @@ pub fn tool_body(
             output: None,
             output_omitted: Some(true),
             tool_summary: None,
+            output_meta: None,
         },
     }
 }

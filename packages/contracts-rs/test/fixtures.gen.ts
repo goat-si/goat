@@ -3307,6 +3307,85 @@ export const log_event__item_dynamic_tool_null = {
   "type": "item.completed"
 } satisfies LogEvent;
 
+export const log_event__item_dynamic_tool_output_meta = {
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "input": {
+      "path": "html/report.html"
+    },
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "outputMeta": {
+      "goatMcpApp": {
+        "attachmentId": "att-app-1",
+        "csp": {
+          "connectDomains": [
+            "https://api.example.com"
+          ],
+          "resourceDomains": [
+            "https://cdn.example.com"
+          ]
+        },
+        "permissions": {
+          "clipboardWrite": {}
+        },
+        "prefersBorder": false,
+        "resourceUri": "ui://charts/draw",
+        "server": "charts",
+        "tool": "draw"
+      },
+      "htmlRender": {
+        "attachmentId": "att-html-1",
+        "height": 480,
+        "heights": [
+          [
+            640,
+            520
+          ],
+          [
+            1024,
+            480
+          ]
+        ],
+        "title": "Report"
+      },
+      "isError": true,
+      "linkedCount": 2,
+      "settle": {
+        "outcome": "settled",
+        "reason": "AXMoved"
+      },
+      "status": "rolled_back",
+      "threadId": "thread-1",
+      "threads": [
+        {
+          "threadId": "thread-2"
+        },
+        {
+          "status": "rolled_back"
+        }
+      ],
+      "unlinkedCount": 0
+    },
+    "outputOmitted": true,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "toolName": "goat_call",
+    "type": "dynamic_tool",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
 export const log_event__item_error = {
   "engineLocator": null,
   "item": {
@@ -4559,6 +4638,88 @@ export const log_line__item_dynamic_tool_null = {
     "threadId": "example",
     "title": null,
     "toolName": null,
+    "type": "dynamic_tool",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_dynamic_tool_output_meta = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "completedAt": null,
+    "id": "example",
+    "input": {
+      "path": "html/report.html"
+    },
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "outputMeta": {
+      "goatMcpApp": {
+        "attachmentId": "att-app-1",
+        "csp": {
+          "connectDomains": [
+            "https://api.example.com"
+          ],
+          "resourceDomains": [
+            "https://cdn.example.com"
+          ]
+        },
+        "permissions": {
+          "clipboardWrite": {}
+        },
+        "prefersBorder": false,
+        "resourceUri": "ui://charts/draw",
+        "server": "charts",
+        "tool": "draw"
+      },
+      "htmlRender": {
+        "attachmentId": "att-html-1",
+        "height": 480,
+        "heights": [
+          [
+            640,
+            520
+          ],
+          [
+            1024,
+            480
+          ]
+        ],
+        "title": "Report"
+      },
+      "isError": true,
+      "linkedCount": 2,
+      "settle": {
+        "outcome": "settled",
+        "reason": "AXMoved"
+      },
+      "status": "rolled_back",
+      "threadId": "thread-1",
+      "threads": [
+        {
+          "threadId": "thread-2"
+        },
+        {
+          "status": "rolled_back"
+        }
+      ],
+      "unlinkedCount": 0
+    },
+    "outputOmitted": true,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "threadId": "example",
+    "title": null,
+    "toolName": "goat_call",
     "type": "dynamic_tool",
     "updatedAt": "2026-11-28T10:00:00Z"
   },
@@ -8085,6 +8246,80 @@ export const turn_item__item_dynamic_tool_null = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_dynamic_tool_output_meta = {
+  "completedAt": null,
+  "id": "example",
+  "input": {
+    "path": "html/report.html"
+  },
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "outputMeta": {
+    "goatMcpApp": {
+      "attachmentId": "att-app-1",
+      "csp": {
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "resourceDomains": [
+          "https://cdn.example.com"
+        ]
+      },
+      "permissions": {
+        "clipboardWrite": {}
+      },
+      "prefersBorder": false,
+      "resourceUri": "ui://charts/draw",
+      "server": "charts",
+      "tool": "draw"
+    },
+    "htmlRender": {
+      "attachmentId": "att-html-1",
+      "height": 480,
+      "heights": [
+        [
+          640,
+          520
+        ],
+        [
+          1024,
+          480
+        ]
+      ],
+      "title": "Report"
+    },
+    "isError": true,
+    "linkedCount": 2,
+    "settle": {
+      "outcome": "settled",
+      "reason": "AXMoved"
+    },
+    "status": "rolled_back",
+    "threadId": "thread-1",
+    "threads": [
+      {
+        "threadId": "thread-2"
+      },
+      {
+        "status": "rolled_back"
+      }
+    ],
+    "unlinkedCount": 0
+  },
+  "outputOmitted": true,
+  "parentItemId": null,
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "runId": null,
+  "startedAt": null,
+  "status": "completed",
+  "threadId": "example",
+  "title": null,
+  "toolName": "goat_call",
+  "type": "dynamic_tool",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies TurnItem;
+
 export const turn_item__item_error = {
   "completedAt": null,
   "failure": {
@@ -8496,6 +8731,67 @@ export const turn_item_body__item_dynamic_tool_null = {
   "input": null,
   "output": null,
   "toolName": null,
+  "type": "dynamic_tool"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_dynamic_tool_output_meta = {
+  "input": {
+    "path": "html/report.html"
+  },
+  "outputMeta": {
+    "goatMcpApp": {
+      "attachmentId": "att-app-1",
+      "csp": {
+        "connectDomains": [
+          "https://api.example.com"
+        ],
+        "resourceDomains": [
+          "https://cdn.example.com"
+        ]
+      },
+      "permissions": {
+        "clipboardWrite": {}
+      },
+      "prefersBorder": false,
+      "resourceUri": "ui://charts/draw",
+      "server": "charts",
+      "tool": "draw"
+    },
+    "htmlRender": {
+      "attachmentId": "att-html-1",
+      "height": 480,
+      "heights": [
+        [
+          640,
+          520
+        ],
+        [
+          1024,
+          480
+        ]
+      ],
+      "title": "Report"
+    },
+    "isError": true,
+    "linkedCount": 2,
+    "settle": {
+      "outcome": "settled",
+      "reason": "AXMoved"
+    },
+    "status": "rolled_back",
+    "threadId": "thread-1",
+    "threads": [
+      {
+        "threadId": "thread-2"
+      },
+      {
+        "status": "rolled_back"
+      }
+    ],
+    "unlinkedCount": 0
+  },
+  "outputOmitted": true,
+  "toolName": "goat_call",
   "type": "dynamic_tool"
 } satisfies TurnItemBody;
 

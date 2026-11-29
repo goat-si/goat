@@ -79,6 +79,25 @@ fn item(item: &TurnItem) -> Option<&'static str> {
         } => require_known!(v, "item.severity"),
         TurnItemBody::Error { failure, .. } => require_known!(failure.class, "item.failure.class"),
         TurnItemBody::Subagent { origin, .. } => require_known!(origin, "item.origin"),
+        TurnItemBody::DynamicTool {
+            output_meta: Some(meta),
+            ..
+        } => {
+            // The same bound serde checks on write, named here before anything is serialized.
+            if goat2_contracts::compact_tool_output_bytes(meta)
+                > goat2_contracts::COMPACT_TOOL_OUTPUT_MAX_BYTES
+            {
+                return Some("item.outputMeta");
+            }
+            if let Some(status) = &meta.status {
+                require_known!(status, "item.outputMeta.status");
+            }
+            for entry in meta.threads.iter().flatten() {
+                if let Some(status) = &entry.status {
+                    require_known!(status, "item.outputMeta.threads.status");
+                }
+            }
+        }
         TurnItemBody::ScreenCell {
             cell_status,
             action,

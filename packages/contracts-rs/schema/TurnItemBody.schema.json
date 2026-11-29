@@ -303,6 +303,99 @@
         }
       ]
     },
+    "CompactThreadEntry": {
+      "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/CompactToolStatus"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "CompactThreadRef": {
+      "description": "v1 `CompactToolOutput.thread`.",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "CompactToolOutput": {
+      "additionalProperties": true,
+      "description": "v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of\n`compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.",
+      "properties": {
+        "goatMcpApp": {
+          "$ref": "#/$defs/McpAppReference",
+          "description": "v1 `MCP_APP_OUTPUT_KEY` (`goatMcpApp`, legacyT3Names.ts:182)."
+        },
+        "htmlRender": {
+          "$ref": "#/$defs/HtmlRenderReference"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "linkedCount": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "settle": {
+          "$ref": "#/$defs/ToolOutputSettle"
+        },
+        "status": {
+          "$ref": "#/$defs/CompactToolStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/CompactThreadRef"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/CompactThreadEntry"
+          },
+          "type": "array"
+        },
+        "unlinkedCount": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "CompactToolStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "CreationSource": {
       "anyOf": [
         {
@@ -387,6 +480,135 @@
       },
       "required": [
         "fileName"
+      ],
+      "type": "object"
+    },
+    "HtmlRenderReference": {
+      "additionalProperties": true,
+      "description": "v1 `HtmlRenderReference`: an html-render frame stored as a thread attachment.",
+      "properties": {
+        "attachmentId": {
+          "description": "The id `create_asset_url` takes.",
+          "type": "string"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "heights": {
+          "description": "Measured heights as `[width, height]` pairs.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "title",
+        "height"
+      ],
+      "type": "object"
+    },
+    "McpAppCsp": {
+      "description": "v1 `McpAppCsp`: origins the app frame may reach.",
+      "properties": {
+        "baseUriDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "connectDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "frameDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resourceDomains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "McpAppPermissions": {
+      "description": "v1 `McpAppPermissions`: each granted permission is an empty object.",
+      "properties": {
+        "camera": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "clipboardWrite": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "geolocation": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "microphone": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "McpAppReference": {
+      "additionalProperties": true,
+      "description": "v1 `McpAppReference`: an MCP App's resource, stored as a thread attachment.",
+      "properties": {
+        "attachmentId": {
+          "description": "The id `create_asset_url` takes.",
+          "type": "string"
+        },
+        "csp": {
+          "$ref": "#/$defs/McpAppCsp"
+        },
+        "permissions": {
+          "$ref": "#/$defs/McpAppPermissions"
+        },
+        "prefersBorder": {
+          "type": "boolean"
+        },
+        "resourceUri": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "server",
+        "tool",
+        "resourceUri"
       ],
       "type": "object"
     },
@@ -709,6 +931,22 @@
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
+    },
+    "ToolOutputSettle": {
+      "description": "v1 `ToolOutputSettle`.",
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "reason"
+      ],
+      "type": "object"
     },
     "TurnItemBodyUnknown": {
       "additionalProperties": true,
@@ -1358,6 +1596,10 @@
         "input": true,
         "output": {
           "description": "Absent when there is no output; an explicit `null` output is kept as `null`."
+        },
+        "outputMeta": {
+          "$ref": "#/$defs/CompactToolOutput",
+          "description": "Compact metadata from the output (v1 `CompactToolOutput`): kept when the output itself is\nomitted, so html-render and McpApp rows survive. Never the output, arguments or secrets.\nAbsent or an object of at most 8192 bytes as compact JSON (serde, on read and write; JSON\nSchema cannot count bytes, so the schema does not carry that bound)."
         },
         "outputOmitted": {
           "type": [

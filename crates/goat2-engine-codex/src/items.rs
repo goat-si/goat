@@ -150,6 +150,7 @@ fn dynamic(name: String, summary: Option<String>, completed: bool) -> TurnItemBo
         output: None,
         output_omitted: completed.then_some(true),
         tool_summary: summary,
+        output_meta: None,
     }
 }
 
