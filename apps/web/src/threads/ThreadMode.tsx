@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadComposer, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
@@ -161,7 +161,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
-      main={<ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={(id) => open(id)} />} />
+      main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+        <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />
+        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+      </div>} />
   );
 }
 
@@ -298,7 +301,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : send;
   return (
-    <div data-thread-main="" style={{ backgroundColor: "#FFFFFF", boxSizing: "border-box", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+    <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
       {card && view ? (

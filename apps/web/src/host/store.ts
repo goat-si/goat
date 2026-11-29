@@ -149,8 +149,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, usage: { usage: frame.usage, updatedAt: frame.updatedAt } })));
     }
+    case "terminal_output":
+    case "terminal_exited":
     case "providers":
-      // Provider instances belong to the providers UI (goat2_providers_ui); the thread store ignores them.
+      // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };

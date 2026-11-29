@@ -229,8 +229,68 @@ describe("cold start from the cache against the real host", () => {
     onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
     open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
     emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    close() {}
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
+
+  it("resumes a terminal with the last opaque cursor and grid and ignores stale output", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    const stop = client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    transport.open();
+    const first = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(first).toMatchObject({ terminalId: "t1", cols: 120, rows: 30 });
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first!.subId, terminalId: "t1", cursor, data: "é" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    transport.close();
+    transport.open();
+    const resumed = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(resumed).toMatchObject({ terminalId: "t1", after: cursor, cols: 90, rows: 40 });
+    expect(resumed!.subId).not.toBe(first!.subId);
+    transport.emit(output);
+    transport.emit({ ...output, subId: resumed!.subId, terminalId: "t2" });
+    const reset = { ...output, subId: resumed!.subId, cursor: { epoch: 56, position: 3 }, data: "new", reset: true, gap: true };
+    transport.emit(reset);
+    stop();
+    transport.emit(reset);
+    expect(frames).toEqual([output, reset]);
+    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: resumed!.subId });
+  });
+
+  it("replaces only the affected subscription after input overflow and never replays dropped input", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    client.watchTerminal("t10", { cols: 80, rows: 24 }, () => {});
+    transport.open();
+    const first = transport.sent.find((f) => f.type === "subscribe_terminal" && f.terminalId === "t1")!;
+    if (first.type !== "subscribe_terminal") throw new Error("Expected a terminal subscription");
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first.subId, terminalId: "t1", cursor, data: "echo" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    const paste = client.writeTerminal("t1", "a".repeat(300_000));
+    const interrupted = paste.catch((error: unknown) => error);
+    await Promise.resolve();
+    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input stopped: the terminal core is not keeping up; open the terminal view again" };
+    transport.emit(overflow);
+    transport.emit({ ...overflow, message: "t1: input stopped after an overflow; open the terminal view again" });
+    const subs = transport.sent.filter((f) => f.type === "subscribe_terminal");
+    expect(subs.map((f) => f.terminalId)).toEqual(["t1", "t10", "t1"]);
+    const resumed = subs[2]!;
+    expect(resumed).toMatchObject({ after: cursor, cols: 90, rows: 40 });
+    expect(resumed.subId).not.toBe(first.subId);
+    expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: first.subId });
+    transport.emit(output);
+    expect(frames).toEqual([output, overflow]);
+    expect(await interrupted).toMatchObject({ message: "Terminal input was interrupted." });
+    expect(transport.sent.filter((f) => f.type === "terminal_input").map((f) => f.data.length)).toEqual(Array(8).fill(32768));
+    await client.writeTerminal("t1", "new input");
+    expect(transport.sent.at(-1)).toEqual({ type: "terminal_input", terminalId: "t1", data: "new input" });
+  });
 
   it("the host's current cards replace cached ones with a higher cardSeq, and cards it no longer has are dropped", () => {
     const world = demoWorld();

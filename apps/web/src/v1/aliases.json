@@ -135,6 +135,7 @@
   "@goat/shared/serverSettings": "apps/web/src/v1/packages/shared/src/serverSettings.ts",
   "@goat/shared/sourceControl": "apps/web/src/v1/packages/shared/src/sourceControl.ts",
   "@goat/shared/standingInstructions": "apps/web/src/v1/packages/shared/src/standingInstructions.ts",
+  "@goat/shared/terminalLabels": "apps/web/src/v1/packages/shared/src/terminalLabels.ts",
   "@goat/shared/terminalOutput": "apps/web/src/v1/packages/shared/src/terminalOutput.ts",
   "@goat/shared/textDirection": "apps/web/src/v1/packages/shared/src/textDirection.ts",
   "@goat/shared/threadFindText": "apps/web/src/v1/packages/shared/src/threadFindText.ts",
