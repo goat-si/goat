@@ -184,6 +184,14 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   `juns-macbook-pro-origin`, `mac-studio`, `macbookpro2` and `lidge` by those ssh names (Pen).
 - **Model mix (owner 2026-11-30):** lanes on the token-free machines run on Kimi K3.1 Pro at effort `max`
   (`kimi/k3.1-pro`) and send implementation, research and review subagents to `gpt-6.1-terra`.
+- **Stacked start (owner 2026-11-30):** a lane whose gate lane has not merged may start from the gate's branch
+  head (worktree baseRef = the gate branch). Build on it; when `squash of <gate branch>` lands on origin/goat2,
+  rebase onto origin/goat2 (dropping the gate's commits) and continue. Never merge before the gate merges; if the
+  gate branch moves, rebase onto its new head. Lanes on token-free machines: keep planning, integration, review
+  decisions and merges on the lead model, send implementation/research/tests/reviews to `gpt-6.1-terra` subagents
+  with disjoint file sets; talk to other lanes with goat `thread.send` (hosts `juns-macbook-pro-origin`,
+  `mac-studio`, `macbookpro2`, `lidge`); owner questions and structure/ rows go to lane G (host
+  `juns-macbook-pro-origin`, `mcp:c355676a-7fca-48ea-80ed-c6263699fd34`) to relay.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
   `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
