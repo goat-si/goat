@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "ProjectEntry": {
+      "properties": {
+        "ignored": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectEntryKind"
+        },
+        "path": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ProjectEntryKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "file",
+            "directory"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/ProjectEntry"
+      },
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "entries",
+    "truncated"
+  ],
+  "title": "ProjectSearchEntriesResult",
+  "type": "object"
+}

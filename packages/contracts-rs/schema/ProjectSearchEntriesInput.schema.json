@@ -1,0 +1,43 @@
+{
+  "$defs": {
+    "ProjectEntryKindKnown": {
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cwd": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "imageOnly": {
+      "type": "boolean"
+    },
+    "kind": {
+      "$ref": "#/$defs/ProjectEntryKindKnown"
+    },
+    "limit": {
+      "format": "uint64",
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "query": {
+      "maxLength": 256,
+      "type": "string"
+    }
+  },
+  "required": [
+    "cwd",
+    "query",
+    "limit"
+  ],
+  "title": "ProjectSearchEntriesInput",
+  "type": "object"
+}

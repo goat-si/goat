@@ -165,3 +165,11 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 - v1 run status includes `interrupted` and `cancelled` (`packages/contracts/src/orchestrationV2RunStatus.ts:3-14`); its notification cursor skips all interrupted and cancelled runs (`apps/server/src/orchestration-v2/ProjectionRunNotification.ts:109-119`).
 - A v1 Stop uses `run.interrupt.holdQueue` (`packages/contracts/src/orchestrationV2.ts:3232-3242`) and is recorded as `run_interrupt_request.holdsQueue` (`apps/server/src/orchestration-v2/Orchestrator.ts:9639-9691`; item shape `packages/contracts/src/orchestrationV2.ts:1590-1597`).
 - GOAT 2 adds `run.finished.stoppedBy` to record a person's Stop explicitly and folds `ThreadCard.latestRunOutcome` to `stopped_by_person`. The person, host, and engine values and the card outcome are GOAT 2 additions, not v1 enum names. An absent card value is unknown, including in older caches and checkpoints; old logs without `stoppedBy` remain readable.
+
+### Project search (v1 `916b5ccc1b2`)
+
+- `project_search.rs` `ProjectEntryKind`: `packages/contracts/src/project.ts:252-253`; `ProjectEntriesFailure` codes: :345-354.
+- `ProjectSearchEntriesInput`: cwd :256, query :257, limit :258 (maximum :19), kind :259, imageOnly :260.
+- `ProjectEntry`: path :265, kind :266, ignored :267; `ProjectSearchEntriesResult`: entries :272, truncated :273.
+- `ProjectSearchContentsInput`: cwd :278, query :279-283 (maximum :21, whitespace preserved), limit :284 (maximum :20), caseSensitive :285, wholeWord :286, useRegex :287.
+- `ProjectContentMatchRange`: start :292, end :293; `ProjectContentMatch`: path :298, lineNumber :299, lineContent :300, matchRanges :301; `ProjectSearchContentsResult`: matches :306, truncated :307, regexFallbackError :308.
