@@ -249,7 +249,13 @@ impl PhaseState {
             return Some(state);
         }
         if state.ref_generation != r.generation {
+            // GOAT 2: keep the published generation rising. Re-enabling (set_enabled) and A -> B -> A
+            // can put the owner above the ref's own generation; a newer ref must not publish below
+            // what surfaces already hold, or they would drop its show and a later hide
+            // (CursorStateOrdering.ts:21-38). v1 rebuilt the state at the ref's generation.
+            let floor = state.owner.generation + 1;
             *state = fresh(r, false);
+            state.owner.generation = state.owner.generation.max(floor);
         }
         Some(state)
     }
@@ -1089,5 +1095,60 @@ mod tests {
             ]
         );
         assert!(p.view("other").enabled);
+    }
+    /// The surfaces' acceptance rule (packages/agent-cursor ordering.ts = v1 CursorStateOrdering.ts:16-39).
+    fn surface_accepts(previous: Option<&AgentCursorSnapshot>, next: &AgentCursorSnapshot) -> bool {
+        let gone = |s: &AgentCursorSnapshot| {
+            matches!(
+                s.phase,
+                AgentCursorPhase::Hidden | AgentCursorPhase::Yielded
+            )
+        };
+        let Some(previous) = previous else {
+            return true;
+        };
+        let (a, b) = (&previous.identity, &next.identity);
+        let same = a.environment_id == b.environment_id
+            && a.run_id == b.run_id
+            && a.turn_id == b.turn_id
+            && a.target_id == b.target_id
+            && a.generation == b.generation;
+        if same {
+            b.sequence > a.sequence && (!gone(previous) || gone(next))
+        } else {
+            gone(previous) || b.generation > a.generation
+        }
+    }
+
+    #[test]
+    fn after_toggles_a_newer_ref_still_publishes_above_what_surfaces_hold_and_off_still_hides() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let first = target("target", 1);
+        p.host_call_started(&first, 1.into());
+        for _ in 0..2 {
+            p.set_enabled("run", false);
+            p.set_enabled("run", true); // shows again at generation 2, then 3
+        }
+        p.host_call_started(&target("target", 2), 2.into()); // a newer ref for the same target
+        p.set_enabled("run", false);
+        // Replay everything through the surface rule: every event is accepted and the cursor ends hidden.
+        let mut held: Option<AgentCursorSnapshot> = None;
+        for event in events.lock().unwrap().iter() {
+            assert!(
+                surface_accepts(held.as_ref(), &event.snapshot),
+                "surface dropped {:?}",
+                event.snapshot
+            );
+            held = Some(event.snapshot.clone());
+        }
+        let last = held.unwrap();
+        assert_eq!(last.phase, AgentCursorPhase::Hidden);
+        assert!(
+            last.identity.generation > 3,
+            "generation {}",
+            last.identity.generation
+        );
     }
 }
