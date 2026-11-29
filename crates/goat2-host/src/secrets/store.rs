@@ -10,11 +10,16 @@
 //! Not carried: v1's directory watch and revision counter (:196-217) feed v1's settings cache,
 //! which GOAT 2 does not have; v1's Windows rename retry (:19-22) waits for Windows work.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use rand::RngCore;
+
+/// v1 `emptySecretRepair` (:224): one repair of an empty value at a time.
+static EMPTY_SECRET_REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A store failure. The text never names the secret: callers log [StoreError::kind] alone, since
 /// a request value's store name is derived from its ref.
@@ -59,12 +64,32 @@ pub trait SecretStore: Send + Sync {
     /// Fails with an `AlreadyExists` [StoreError::Persist] when the name is taken.
     fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
     fn remove(&self, name: &str) -> Result<(), StoreError>;
+    /// Removes `name` and says whether it was there: a one-use value counts as used only by the
+    /// caller whose removal took it. Must be atomic: of two concurrent callers, at most one sees
+    /// `true`.
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError>;
+    /// The lock every service using this store holds around its store calls (v1 `consumeLock`),
+    /// so services sharing a store, with or without a directory, never hand one ref out twice.
+    fn consume_lock(&self) -> Arc<Mutex<()>>;
+    /// Removes temporary copies an interrupted or failed write left behind, older than
+    /// [STALE_TEMPORARY_MS] at `now_ms`; returns how many. A store without files has none.
+    fn remove_stale_temporaries(&self, _now_ms: i64) -> usize {
+        0
+    }
     /// Every stored name (without `.bin`), for the expiry sweep.
     fn names(&self) -> Result<Vec<String>, StoreError>;
 
     /// v1 `getOrCreateRandom` (:332-382): an empty stored value is replaced; a create that loses
-    /// to a concurrent create reads the winner's bytes.
+    /// to a concurrent create reads the winner's bytes. Repair of an empty value is serialized and
+    /// rechecked (v1 `emptySecretRepair`, :224, :334-343), so one caller never removes another's
+    /// fresh replacement.
     fn get_or_create_random(&self, name: &str, bytes: usize) -> Result<Vec<u8>, StoreError> {
+        if let Some(existing) = self.get(name)?.filter(|v| !v.is_empty()) {
+            return Ok(existing);
+        }
+        let _repair = EMPTY_SECRET_REPAIR
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match self.get(name)? {
             Some(existing) if !existing.is_empty() => return Ok(existing),
             Some(_) => self.remove(name)?,
@@ -88,6 +113,7 @@ pub trait SecretStore: Send + Sync {
 #[derive(Debug)]
 pub struct FileSecretStore {
     dir: PathBuf,
+    lock: Arc<Mutex<()>>,
 }
 
 impl FileSecretStore {
@@ -96,7 +122,8 @@ impl FileSecretStore {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(StoreError::Secure)?;
         set_mode(&dir, 0o700).map_err(StoreError::Secure)?;
-        Ok(Self { dir })
+        let lock = lock_for_dir(&dir);
+        Ok(Self { dir, lock })
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, StoreError> {
@@ -129,9 +156,9 @@ impl SecretStore for FileSecretStore {
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
         let path = self.path(name)?;
         let temp = Self::temp_path(&path);
-        let result = write_exclusive(&temp, value, false)
-            .and_then(|()| fs::rename(&temp, &path))
-            .and_then(|()| set_mode(&path, 0o600));
+        // The temp file is created 0600, so the rename is the last step: `set` either fails with
+        // the old value in place or succeeds (no failure after the new value is published).
+        let result = write_exclusive(&temp, value, false).and_then(|()| fs::rename(&temp, &path));
         result.map_err(|e| {
             let _ = fs::remove_file(&temp);
             StoreError::Persist(e)
@@ -152,6 +179,37 @@ impl SecretStore for FileSecretStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(StoreError::Remove(e)),
         }
+    }
+
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
+        match fs::remove_file(self.path(name)?) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::Remove(e)),
+        }
+    }
+
+    fn consume_lock(&self) -> Arc<Mutex<()>> {
+        self.lock.clone()
+    }
+
+    fn remove_stale_temporaries(&self, now_ms: i64) -> usize {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            // `<name>.bin.<uuid>.tmp` from set / create (see temp_path).
+            if !(name.ends_with(".tmp") && name.contains(".bin.")) {
+                continue;
+            }
+            if is_stale(&entry, now_ms) && fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn names(&self) -> Result<Vec<String>, StoreError> {
@@ -198,4 +256,35 @@ pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
+}
+
+/// A temporary copy older than this is from a write that ended (no write takes a minute): the
+/// sweep removes it, so a crash or a failed unlink never leaves a secret behind for long.
+pub const STALE_TEMPORARY_MS: i64 = 60 * 1000;
+
+/// Whether `entry` was last modified more than [STALE_TEMPORARY_MS] before `now_ms`; an entry
+/// whose time cannot be read counts as stale.
+pub(crate) fn is_stale(entry: &fs::DirEntry, now_ms: i64) -> bool {
+    let modified = entry
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+    modified.is_none_or(|mtime| now_ms - mtime > STALE_TEMPORARY_MS)
+}
+
+/// One lock per store directory in this process (one GOAT server per machine and data dir,
+/// docs/DECISIONS.md), shared by every [FileSecretStore] opened on it.
+fn lock_for_dir(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(key)
+        .or_default()
+        .clone()
 }

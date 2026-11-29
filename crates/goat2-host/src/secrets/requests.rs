@@ -208,10 +208,19 @@ impl std::fmt::Display for SecretRequestError {
 impl std::error::Error for SecretRequestError {}
 
 /// A failure of [SecretRequests::use_login] and its siblings: the request's own, or the fill's.
-#[derive(Debug)]
+/// `Debug` never shows the fill's error, which may carry the value it was given.
 pub enum UseError<E> {
     Secret(SecretRequestError),
     Fill(E),
+}
+
+impl<E> std::fmt::Debug for UseError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Secret(error) => f.debug_tuple("Secret").field(error).finish(),
+            Self::Fill(_) => f.write_str("Fill(<redacted>)"),
+        }
+    }
 }
 
 impl<E> From<SecretRequestError> for UseError<E> {
@@ -304,14 +313,25 @@ impl ReadAdmission {
                     self.waiting.fetch_sub(1, Ordering::SeqCst);
                     return Err(());
                 }
+                // Counted out on drop too, so an answer cancelled while it waits frees its place
+                // (v1 removes an aborted waiter, secretResolver.ts:22-27).
+                let waiting = Waiting(&self.waiting);
                 let permit = self.active.acquire().await;
-                self.waiting.fetch_sub(1, Ordering::SeqCst);
+                drop(waiting);
                 permit.map_err(|_| ())?
             }
         };
         let value = reader.read(reference).await;
         drop(permit);
         value
+    }
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -372,8 +392,9 @@ pub struct SecretRequests {
     files_dir: Option<PathBuf>,
     /// v1 `consumeLock` (:345-346). Held only around store calls, never across an await or a
     /// fill, so a held login fill never blocks another ref (v1 test "a held login fill does not
-    /// block an unrelated secret").
-    consume_lock: Mutex<()>,
+    /// block an unrelated secret"). The store's own lock ([SecretStore::consume_lock]), so every
+    /// service sharing a store shares it and two instances never hand one ref out twice.
+    consume_lock: Arc<Mutex<()>>,
     now: Clock,
 }
 
@@ -420,7 +441,9 @@ impl SecretRequests {
         let salt = store.get_or_create_random(SALT_NAME, 32)?;
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         // Beside the store's own files so the same owner-only directory rules apply (v1 :150-151).
-        let files_dir = store.directory().map(|dir| dir.join("files"));
+        let store_dir = store.directory().map(Path::to_path_buf);
+        let consume_lock = store.consume_lock();
+        let files_dir = store_dir.as_ref().map(|dir| dir.join("files"));
         let service = Self {
             store,
             ledger,
@@ -428,7 +451,7 @@ impl SecretRequests {
             admission: ReadAdmission::new(),
             salt,
             files_dir,
-            consume_lock: Mutex::new(()),
+            consume_lock,
             now,
         };
         service.sweep();
@@ -470,6 +493,22 @@ impl SecretRequests {
                     "Could not delete a secret request value"
                 );
                 false
+            }
+        }
+    }
+
+    /// One use: removes the stored copy and succeeds only for the caller whose removal took it.
+    /// Gone already (another caller used it) reads as unavailable; a failed removal hands nothing out.
+    fn remove_used(&self, name: &str) -> Result<(), SecretRequestError> {
+        match self.store.remove_present(name) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Reason::RefUnavailable.into()),
+            Err(error) => {
+                tracing::warn!(
+                    error_tag = error.kind(),
+                    "Could not delete a secret request value"
+                );
+                Err(Reason::ConsumeFailed.into())
             }
         }
     }
@@ -764,9 +803,7 @@ impl SecretRequests {
         }
         // One use: if the stored copy cannot be deleted, the value is not handed out.
         let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
-        if !self.remove_logged(&name) {
-            return Err(Reason::ConsumeFailed.into());
-        }
+        self.remove_used(&name)?;
         Ok(SecretValue(stored.value))
     }
 
@@ -900,7 +937,12 @@ impl SecretRequests {
             let item = decode(&stored).ok_or(SecretRequestError::new(Reason::ReadFailed))?;
             let mut in_flight = stored.clone();
             in_flight.login_in_flight = Some(true);
-            self.write_ref(&name, &in_flight)?;
+            // A reservation that may or may not have been written is not left behind: the item
+            // is removed (fail closed; the person is asked again) rather than stuck in flight.
+            if let Err(error) = self.write_ref(&name, &in_flight) {
+                self.remove_logged(&name);
+                return Err(error.into());
+            }
             (stored, item)
         };
         let mut reservation = Reservation {
@@ -915,10 +957,27 @@ impl SecretRequests {
                 return Err(UseError::Fill(error));
             }
         };
-        reservation.armed = false;
         let _guard = self.lock();
+        let settled = self.settle_fill(&name, kind, &stored, delivery);
+        // The fill used the value; a failed update must not leave it on disk in flight, so the
+        // ref is removed then (still under the lock, so the guard below has nothing to do).
+        if settled.is_err() {
+            self.remove_logged(&name);
+        }
+        reservation.armed = false;
+        settled.map_err(UseError::Secret)
+    }
+
+    /// The store update after a fill (v1 :492-526). Call under the lock.
+    fn settle_fill(
+        &self,
+        name: &str,
+        kind: Reserved,
+        stored: &StoredSecret,
+        delivery: LoginDelivery,
+    ) -> Result<LoginDelivery, SecretRequestError> {
         if delivery == LoginDelivery::None {
-            self.write_ref(&name, &stored)?;
+            self.write_ref(name, stored)?;
             return Ok(delivery);
         }
         if kind == Reserved::Login && stored.code_setup.is_some() {
@@ -926,7 +985,7 @@ impl SecretRequests {
             spent.value = String::new();
             spent.login_consumed = Some(true);
             spent.code_expires_at = Some((self.now)() + CODE_AFTER_LOGIN_MS);
-            self.write_ref(&name, &spent)?;
+            self.write_ref(name, &spent)?;
             return Ok(delivery);
         }
         if kind == Reserved::Code
@@ -935,7 +994,7 @@ impl SecretRequests {
         {
             let mut counted = stored.clone();
             counted.code_fills = Some(stored.code_fills.unwrap_or(0) + 1);
-            self.write_ref(&name, &counted)?;
+            self.write_ref(name, &counted)?;
             return Ok(delivery);
         }
         if kind == Reserved::Code && stored.login_consumed != Some(true) {
@@ -943,12 +1002,10 @@ impl SecretRequests {
             login.code_setup = None;
             login.code_fills = None;
             login.code_expires_at = None;
-            self.write_ref(&name, &login)?;
+            self.write_ref(name, &login)?;
             return Ok(delivery);
         }
-        if !self.remove_logged(&name) {
-            return Err(SecretRequestError::new(Reason::ConsumeFailed).into());
-        }
+        self.remove_used(name)?;
         Ok(delivery)
     }
 
@@ -994,7 +1051,8 @@ impl SecretRequests {
                 Err(SecretRequestError::new(Reason::ConsumeFailed))
             }
         };
-        if file.exists() {
+        // Only a regular file the first call wrote counts (never a link or a directory there).
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
             return remove_stored(file);
         }
         // The stored value goes only after the file is complete, so a failed write can retry.
@@ -1048,6 +1106,8 @@ impl SecretRequests {
                 "Could not sweep expired secret refs"
             ),
         }
+        // Temporary copies a crashed or failed write left behind (final review 2).
+        removed += self.store.remove_stale_temporaries(now);
         let files_removed = self
             .files_dir
             .as_deref()
@@ -1101,8 +1161,14 @@ fn write_value_file(dir: &Path, file: &Path, value: &[u8]) -> std::io::Result<()
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    write_exclusive(&partial, value, false)?;
-    std::fs::rename(&partial, file)
+    // A write, mode or rename failure removes the partial copy at once: nothing of the value
+    // stays outside the store (v1 left it to the retry or the sweep).
+    let written =
+        write_exclusive(&partial, value, false).and_then(|()| std::fs::rename(&partial, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
 }
 
 /// v1 `sweepExpiredFiles` (:625-641): files (and partials) older than the TTL by mtime.
@@ -1114,17 +1180,24 @@ fn sweep_files(dir: &Path, now: i64) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
+        let partial = name.ends_with(".partial");
         let hex = name.strip_suffix(".partial").unwrap_or(name);
         if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             continue;
         }
+        // A partial copy is left only by a write that ended badly: gone after a minute, not a day.
+        let keep_for = if partial {
+            super::store::STALE_TEMPORARY_MS
+        } else {
+            SECRET_REF_TTL_MS
+        };
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
-        if modified.is_some_and(|mtime| now - mtime <= SECRET_REF_TTL_MS) {
+        if modified.is_some_and(|mtime| now - mtime <= keep_for) {
             continue;
         }
         if std::fs::remove_file(entry.path()).is_ok() {
@@ -1132,4 +1205,52 @@ fn sweep_files(dir: &Path, now: i64) -> usize {
         }
     }
     removed
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    struct Forever;
+
+    #[async_trait]
+    impl ReferenceReader for Forever {
+        async fn read(&self, _reference: &SecretReference) -> Result<SecretValue, ()> {
+            std::future::pending().await
+        }
+    }
+
+    fn reference() -> SecretReference {
+        serde_json::from_value(serde_json::json!({"provider": "vault", "reference": "op://v/i/f"}))
+            .unwrap()
+    }
+
+    // Review r1: an answer cancelled while it waits for a read slot frees its waiting place.
+    #[tokio::test]
+    async fn cancelled_waiters_free_their_places() {
+        let admission = Arc::new(ReadAdmission::new());
+        let reference = reference();
+        let mut busy = Vec::new();
+        for _ in 0..MAX_ACTIVE_READS {
+            let (admission, reference) = (admission.clone(), reference.clone());
+            busy.push(tokio::spawn(async move {
+                let _ = admission.read(&Forever, &reference).await;
+            }));
+        }
+        while admission.active.available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..(MAX_WAITING_READS + 10) {
+            let waited = tokio::time::timeout(
+                std::time::Duration::from_millis(1),
+                admission.read(&Forever, &reference),
+            )
+            .await;
+            assert!(waited.is_err(), "queued until cancelled, never refused");
+        }
+        assert_eq!(admission.waiting.load(Ordering::SeqCst), 0);
+        for task in busy {
+            task.abort();
+        }
+    }
 }

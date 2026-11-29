@@ -313,13 +313,27 @@ async fn canary_values_never_reach_the_thread_logs_errors_or_disk() {
             Err(error) => seen.push(format!("{error:?}")),
         }
     }
+    recorded.extend(ledger.recorded.lock().unwrap().clone());
+    drop(service);
+
+    // A fill that fails with the value itself as its error (review finding): reached before the
+    // item is spent, and its Debug must not show it.
+    let (service, ledger) = run(SecretRequestKind::Login, Some(ORIGIN), None, None);
+    service
+        .answer(input(login(MARKERS[1], MARKERS[2], None)))
+        .await
+        .unwrap();
+    let secret_ref = service.saved_ref(&me, &request_id()).unwrap();
+    let mut reached = false;
     let failed = service
-        .use_login(target(&secret_ref, &me, ORIGIN), |_| async {
-            Err::<LoginDelivery, _>(())
+        .use_login(target(&secret_ref, &me, ORIGIN), |item| {
+            reached = true;
+            async move { Err::<LoginDelivery, _>(format!("{}{}", item.username, item.password)) }
         })
         .await
         .unwrap_err();
-    seen.push(format!("{failed:?}"));
+    assert!(reached, "the failing fill ran");
+    seen.push(format!("{failed:?} {failed:#?}"));
     recorded.extend(ledger.recorded.lock().unwrap().clone());
     drop(service);
 
