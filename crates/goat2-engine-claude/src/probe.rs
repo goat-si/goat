@@ -188,6 +188,7 @@ pub async fn probe(options: &LaunchOptions) -> ProviderProbeResult {
         Ok((true, stdout)) => parse_version(&stdout),
         _ => {
             return ProviderProbeResult {
+                program: None,
                 installed: false,
                 version: None,
                 installed_version: None,
@@ -223,6 +224,7 @@ pub async fn probe(options: &LaunchOptions) -> ProviderProbeResult {
         ),
     };
     ProviderProbeResult {
+        program: None,
         installed: true,
         models: manifest_models(version.as_deref()),
         version,

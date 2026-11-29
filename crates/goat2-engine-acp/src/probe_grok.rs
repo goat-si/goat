@@ -371,6 +371,7 @@ impl Snapshot {
         models: Option<Vec<ServerProviderModel>>,
     ) -> ProviderProbeResult {
         ProviderProbeResult {
+            program: None,
             installed,
             version,
             installed_version: None,

@@ -186,6 +186,7 @@ pub async fn check_fx_provider_status(
                     message: Option<String>,
                     default_model: Option<&str>,
                     listed: &[String]| ProviderProbeResult {
+        program: None,
         installed,
         version,
         installed_version: None,

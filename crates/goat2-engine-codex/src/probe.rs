@@ -810,6 +810,7 @@ fn from_snapshot(
         (Some(_), None) => (status, None),
     };
     ProviderProbeResult {
+        program: None,
         installed: true,
         version: snapshot.version,
         installed_version: None,
@@ -1626,6 +1627,7 @@ fn failed(
     message: String,
 ) -> ProviderProbeResult {
     ProviderProbeResult {
+        program: None,
         installed,
         version,
         installed_version: None,

@@ -1324,6 +1324,10 @@ impl Providers {
                 });
             }
             out.push(ServerProviderEntry {
+                compatibility_advisory: None,
+                version_advisory: None,
+                update_state: None,
+                running_programs: None,
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: instance.display_name.clone(),
@@ -1382,6 +1386,7 @@ async fn probe(
 /// row does not know (v1 shows these as "needs attention").
 fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResult {
     ProviderProbeResult {
+        program: None,
         installed: true,
         version: None,
         installed_version: None,
@@ -2082,6 +2087,10 @@ mod model_elsewhere_tests {
             .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
             .collect();
         ServerProviderEntry {
+            compatibility_advisory: None,
+            version_advisory: None,
+            update_state: None,
+            running_programs: None,
             instance_id: id.into(),
             driver: driver.into(),
             display_name: None,
