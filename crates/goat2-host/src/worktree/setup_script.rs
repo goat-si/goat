@@ -84,7 +84,9 @@ pub fn default_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
-/// v1 `stripTerminalControl` + `OUTPUT_LINE_MAX_LENGTH` (`ProjectSetupScriptRunner.ts:142-160`).
+/// v1 `stripTerminalControl` (`ProjectSetupScriptRunner.ts:154-160`). The line is not cut here: the
+/// preparation log redacts it whole (so a PEM opening anywhere in it is seen) and then cuts it
+/// for display.
 fn clean_line(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars().peekable();
@@ -104,9 +106,6 @@ fn clean_line(raw: &str) -> String {
             continue;
         }
         out.push(c);
-    }
-    if out.chars().count() > 400 {
-        out = out.chars().take(400).collect();
     }
     out
 }
