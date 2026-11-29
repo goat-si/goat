@@ -90,6 +90,9 @@ pub struct HostOptions {
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
+    /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
+    /// still busy in its current message by then counts as not stopped and skips the ask.
+    pub restart_stale_deadline: Duration,
 }
 
 impl HostOptions {
@@ -125,6 +128,7 @@ impl HostOptions {
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
+            restart_stale_deadline: Duration::from_secs(5),
         }
     }
 }
@@ -1501,6 +1505,62 @@ impl Host {
     /// Wakes when admission changes or a pressure reading arrives.
     pub fn watch_admission(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.sched.watch()
+    }
+
+    /// PRD providers P9 (`restart_provider_sessions`): stop every live engine session of
+    /// `instance_id` whose thread is idle (no run, no start in flight) and whose program changed
+    /// since it started ([crate::engine::EngineSession::program_status] Stale), under the idle
+    /// stop's conditions (no open runless request or session sign-in, no running engine
+    /// subagent, no queued engine continuation). Each thread's actor decides on its own state; a
+    /// busy thread is skipped and restarts before its next turn instead. Each actor has
+    /// [HostOptions::restart_stale_deadline] to answer, so one actor stuck in its current
+    /// message cannot hold the answer for every thread: a late answer counts as not stopped,
+    /// and an actor that reads the ask after the deadline leaves its session alone. The next
+    /// turn of a stopped thread starts a new process that resumes the engine thread. Returns how
+    /// many sessions were stopped.
+    pub async fn restart_stale_sessions(&self, instance_id: &str) -> usize {
+        let live: Vec<ThreadId> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .keys()
+            .cloned()
+            .collect();
+        // A thread's provider instance is fixed once it has an input, so the card names the
+        // instance its session runs on.
+        let threads = live.into_iter().filter(|id| {
+            self.inner
+                .store
+                .card(id)
+                .is_some_and(|c| c.engine.provider_instance_id.as_str() == instance_id)
+        });
+        let deadline = tokio::time::Instant::now() + self.inner.opts.restart_stale_deadline;
+        let mut asks = tokio::task::JoinSet::new();
+        for id in threads {
+            let (tx, rx) = oneshot::channel();
+            if self.send_if_live(&id, Msg::RestartIfStale(tx)) {
+                // At the deadline the receiver drops, which tells the actor nobody waits.
+                asks.spawn(tokio::time::timeout_at(deadline, rx));
+            }
+        }
+        let (mut stopped, mut timed_out) = (0, 0);
+        while let Some(answer) = asks.join_next().await {
+            match answer {
+                Ok(Ok(Ok(Ok(true)))) => stopped += 1,
+                Ok(Err(_elapsed)) => timed_out += 1,
+                _ => {}
+            }
+        }
+        if timed_out > 0 {
+            tracing::warn!(
+                instance = instance_id,
+                timed_out,
+                stopped,
+                "restarting stale engine sessions: some threads were busy past the deadline and were not stopped"
+            );
+        }
+        stopped
     }
 
     /// Sample every live engine group once (idle-stopped processes have no session).

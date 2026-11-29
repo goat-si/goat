@@ -42,8 +42,8 @@ impl Drop for SettleStart {
     }
 }
 use crate::engine::{
-    EngineError, EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec,
-    SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineHandle, EngineSession, McpEndpoint, ProgramStatus,
+    RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use crate::terminal::TerminalInfo;
 use crate::util::new_id;
@@ -149,6 +149,10 @@ pub enum Msg {
     },
     Tick,
     IdleCheck(u64),
+    /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
+    /// no start in flight) and runs a program that changed since it started, under the idle
+    /// stop's conditions (see [Actor::stale_session_restartable]). Answers whether it stopped.
+    RestartIfStale(Reply<bool>),
     /// The auto-settle sweep settled this thread: stop its idle engine session as a settle does
     /// (v1 dispatches `thread.settle` for an automatic settlement, which detaches the provider
     /// sessions, ThreadSettlementService.ts:505, Orchestrator.ts:2884-2888).
@@ -178,6 +182,7 @@ impl std::fmt::Debug for Msg {
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
             Msg::IdleCheck(_) => "idle_check",
+            Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
@@ -822,6 +827,20 @@ impl Actor {
                         self.arm_idle();
                     }
                 }
+            }
+            Msg::RestartIfStale(reply) => {
+                // Busy threads are skipped: the check in on_permit catches them before their
+                // next turn. An ask read after its deadline (the asker gave up and counted it
+                // as not stopped) is skipped too.
+                let stop = !reply.is_closed()
+                    && matches!(self.phase, Phase::Idle)
+                    && self.pending_starts == 0
+                    && self.stale_session_restartable();
+                if stop {
+                    tracing::info!(thread = %self.id, "the provider program changed: stopping the idle engine session");
+                    self.stop_session("the provider program changed").await;
+                }
+                let _ = reply.send(Ok(stop));
             }
             Msg::MemoryLimit { pgen, bytes } => {
                 if pgen == self.pgen && self.session.is_some() {
@@ -1553,8 +1572,16 @@ impl Actor {
             return;
         }
         if self.session.is_some() {
-            self.begin_run(permit, None).await;
-            return;
+            if !self.stale_session_restartable() {
+                self.begin_run(permit, None).await;
+                return;
+            }
+            // PRD providers P9: the reused session runs a program that changed since it started
+            // (the terminal's program was updated or replaced). Stop it as the idle stop does
+            // and start a new process below (resume, new process_generation, current provider
+            // settings) before this turn; the permit stays held.
+            tracing::info!(thread = %self.id, "the provider program changed: restarting the engine session before the next turn");
+            self.stop_session("the provider program changed").await;
         }
         let Some(card) = self.host.inner.store.card(&self.id) else {
             self.phase = Phase::Idle;
@@ -3572,6 +3599,28 @@ impl Actor {
             self.host.engine_groups_changed();
         }
         self.host.revoke_tokens(&self.id);
+    }
+
+    /// PRD providers P9: the live session runs a program that changed since it started
+    /// ([EngineSession::program_status] is Stale) and may stop now under the idle stop's
+    /// conditions: no open runless request (the person may still answer it through this
+    /// session) and no engine subagent still running or delivering. An open session-level
+    /// sign-in keeps it for the same reason as a runless request: the person may still be
+    /// finishing that login, and stopping would decline it. A queued engine continuation also
+    /// keeps the session: only this session can run it, and stopping would drop it. Callers
+    /// check the phase; a running turn is never stopped for this.
+    fn stale_session_restartable(&mut self) -> bool {
+        let Some(s) = &self.session else {
+            return false;
+        };
+        if s.session.program_status() != ProgramStatus::Stale {
+            return false;
+        }
+        self.prune_ended_subagents();
+        self.session_requests.is_empty()
+            && !self.session_signins.iter().any(|id| self.is_open(id))
+            && self.live_subagents.is_empty()
+            && self.continuations.is_empty()
     }
 
     async fn stop_session(&mut self, why: &str) {

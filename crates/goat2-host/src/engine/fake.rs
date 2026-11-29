@@ -18,7 +18,8 @@ use tokio::sync::mpsc;
 
 use super::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    ProgramStatus, RequestAnswer, RunningProgram, SessionSpec, SteerResult, TurnOutcome,
+    TurnSettings, TurnStartResult,
 };
 use crate::util::{new_id, now_rfc3339};
 
@@ -123,6 +124,10 @@ struct Shared {
     active_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
     pgids: HashMap<ThreadId, i32>,
+    /// What a thread's live session reports from program_status / running_program (defaults
+    /// Unknown / None). A new process start clears both: it runs the current program.
+    program_status: HashMap<ThreadId, ProgramStatus>,
+    running_program: HashMap<ThreadId, RunningProgram>,
     /// Threads whose session shutdown never finishes (an engine that ignores the stop).
     hang_shutdown: std::collections::HashSet<ThreadId>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
@@ -240,6 +245,26 @@ impl FakeEngine {
             .expect("fake")
             .rss
             .insert(thread_id.clone(), bytes);
+    }
+
+    /// What this thread's live session answers from program_status until its next process
+    /// start (default Unknown).
+    pub fn set_program_status(&self, thread_id: &ThreadId, status: ProgramStatus) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .program_status
+            .insert(thread_id.clone(), status);
+    }
+
+    /// What this thread's live session answers from running_program until its next process
+    /// start (default None).
+    pub fn set_running_program(&self, thread_id: &ThreadId, program: RunningProgram) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .running_program
+            .insert(thread_id.clone(), program);
     }
 
     /// What the next probes answer.
@@ -721,6 +746,8 @@ impl EngineFactory for FakeEngine {
                 mcp_token: spec.mcp.bearer_token.clone(),
             });
             shared.senders.insert(spec.thread_id.clone(), tx.clone());
+            shared.program_status.remove(&spec.thread_id);
+            shared.running_program.remove(&spec.thread_id);
         }
         Ok(EngineHandle {
             session: Box::new(FakeSession {
@@ -977,6 +1004,27 @@ impl EngineSession for FakeSession {
             .rss
             .get(&self.thread_id)
             .copied()
+    }
+
+    fn running_program(&self) -> Option<RunningProgram> {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .running_program
+            .get(&self.thread_id)
+            .cloned()
+    }
+
+    fn program_status(&self) -> ProgramStatus {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .program_status
+            .get(&self.thread_id)
+            .copied()
+            .unwrap_or(ProgramStatus::Unknown)
     }
 
     async fn shutdown(&self) {
