@@ -517,7 +517,15 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
 /// section 1) and `openResends` (open `resend` holds, absent when 0). Returns true when a count
 /// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
 pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
-    let before = (card.open_asks, card.open_resends, card.needs_you_at.clone());
+    let before = (
+        card.open_asks,
+        card.open_resends,
+        card.needs_you_at.clone(),
+        card.active_run_id.clone(),
+    );
+    // C5-9: the card names the active run (absent when none), from the fold like the counts, so a
+    // card cached by an older build is corrected wherever it is loaded.
+    card.active_run_id = fold.active_run_id.clone();
     let counted = fold
         .open_requests
         .iter()
@@ -548,5 +556,11 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
         .filter(|r| r.kind == RequestKind::Resend)
         .count() as u32;
     card.open_resends = (resends > 0).then_some(resends);
-    before != (card.open_asks, card.open_resends, card.needs_you_at.clone())
+    before
+        != (
+            card.open_asks,
+            card.open_resends,
+            card.needs_you_at.clone(),
+            card.active_run_id.clone(),
+        )
 }
