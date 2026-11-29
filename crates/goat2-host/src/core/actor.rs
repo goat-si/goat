@@ -1686,13 +1686,14 @@ impl Actor {
         }
         match result {
             Ok(handle) => {
-                let before = self
+                // Durable: a brief whose turn never ran is sent again, also after a restart.
+                if self
                     .host
                     .inner
                     .store
                     .card(&self.id)
-                    .and_then(|c| c.engine_ref);
-                if before.as_ref() != Some(&handle.engine_ref) {
+                    .is_some_and(|c| crate::bot::brief_needed(&self.host, &c, &handle.engine_ref))
+                {
                     self.brief_due = Some(handle.engine_ref.clone());
                 }
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);

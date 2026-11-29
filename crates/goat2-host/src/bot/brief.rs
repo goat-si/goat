@@ -16,8 +16,11 @@
 //! Adapted: v1 records the frozen prefix with the session row in SQLite; GOAT 2 keeps it in
 //! `bots/<botId>/session.json` next to the bot's notes.
 
+use std::collections::HashMap;
+
 use goat2_contracts::{
-    BotProfile, EngineRef, InputSource, LogEvent, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
+    BotId, BotProfile, EngineRef, InputSource, LogEvent, ThreadCard, ThreadId, ThreadKind,
+    ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -169,22 +172,94 @@ fn record_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
     bot_dir(&host.options().data_dir, &bot.bot_id).join("session.json")
 }
 
-pub fn read_record(host: &Host, bot: &BotProfile) -> Option<SessionRecord> {
-    let bytes = std::fs::read(record_path(host, bot)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+/// Briefs the engine accepted while this host runs. A record whose file could not be written
+/// still counts here, so a failed write never makes a healthy live session look unbriefed (after
+/// a restart the file decides, and a stale file rotates once, the safe side).
+#[derive(Debug, Default)]
+pub struct Briefed {
+    bots: HashMap<BotId, SessionRecord>,
+    workers: HashMap<ThreadId, EngineRef>,
 }
 
-pub fn write_record(host: &Host, bot: &BotProfile, record: &SessionRecord) -> std::io::Result<()> {
-    let path = record_path(host, bot);
+fn worker_record_path(host: &Host, bot: &BotProfile, worker: &ThreadId) -> std::path::PathBuf {
+    bot_dir(&host.options().data_dir, &bot.bot_id)
+        .join("workers")
+        .join(format!("{worker}.json"))
+}
+
+fn write_json(path: &std::path::Path, value: &impl Serialize) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(
         &tmp,
-        serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?,
+        serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?,
     )?;
     std::fs::rename(tmp, path)
+}
+
+pub fn read_record(host: &Host, bot: &BotProfile) -> Option<SessionRecord> {
+    if let Some(record) = host
+        .inner
+        .bot
+        .briefed
+        .lock()
+        .expect("briefed")
+        .bots
+        .get(&bot.bot_id)
+    {
+        return Some(record.clone());
+    }
+    let bytes = std::fs::read(record_path(host, bot)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Keep the brief the engine accepted (memory first, then \`bots/<botId>/session.json\`).
+pub fn write_record(host: &Host, bot: &BotProfile, record: &SessionRecord) -> std::io::Result<()> {
+    host.inner
+        .bot
+        .briefed
+        .lock()
+        .expect("briefed")
+        .bots
+        .insert(bot.bot_id.clone(), record.clone());
+    write_json(&record_path(host, bot), record)
+}
+
+/// The engine session a bot's worker got its worker brief in, if any.
+pub fn worker_briefed(host: &Host, bot: &BotProfile, worker: &ThreadId) -> Option<EngineRef> {
+    if let Some(engine_ref) = host
+        .inner
+        .bot
+        .briefed
+        .lock()
+        .expect("briefed")
+        .workers
+        .get(worker)
+    {
+        return Some(engine_ref.clone());
+    }
+    let bytes = std::fs::read(worker_record_path(host, bot, worker)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Keep that a worker's engine session took its worker brief
+/// (\`bots/<botId>/workers/<threadId>.json\`).
+pub fn write_worker_record(
+    host: &Host,
+    bot: &BotProfile,
+    worker: &ThreadId,
+    engine_ref: &EngineRef,
+) -> std::io::Result<()> {
+    host.inner
+        .bot
+        .briefed
+        .lock()
+        .expect("briefed")
+        .workers
+        .insert(worker.clone(), engine_ref.clone());
+    write_json(&worker_record_path(host, bot, worker), engine_ref)
 }
 
 /// The standing notes a new brief would carry now; None when the notes cannot be read (a
@@ -255,15 +330,12 @@ fn children(host: &Host, bot_thread: &ThreadId) -> Vec<ThreadCard> {
     cards
 }
 
-/// v1 journalFor over the bot's finished worker threads, newest first.
+/// v1 journalFor over the bot's worker threads, newest first, whatever their status (open work
+/// also has its own section).
 pub fn journal(cards: &[ThreadCard]) -> String {
     let mut lines = Vec::new();
     let mut used = 0;
-    for c in cards
-        .iter()
-        .filter(|c| matches!(c.status, ThreadStatus::Idle | ThreadStatus::Failed))
-        .take(JOURNAL_ENTRIES)
-    {
+    for c in cards.iter().take(JOURNAL_ENTRIES) {
         let at: String = c
             .updated_at
             .chars()
@@ -307,35 +379,41 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
     let Some(last) = store.last_seq(thread) else {
         return Vec::new();
     };
-    let Ok((lines, _)) = store.read_page(thread, last + 1, TAIL_SCAN_LINES) else {
-        return Vec::new();
-    };
-    let mut said: Vec<Said> = lines
-        .into_iter()
-        .filter_map(|l| match l.event {
-            LogEvent::InputAccepted(i)
-                if matches!(i.from, InputSource::User) && !exclude.contains(&i.input_id) =>
-            {
-                Some(Said::Person(i.text))
-            }
-            LogEvent::UserNotified(n) => Some(Said::Bot(n.text)),
-            _ => None,
-        })
-        .collect();
+    // Newest first, page by page backward until the budget is spent or the log starts (other
+    // events between messages never push an exchange out of the tail).
+    let mut newest_first: Vec<Said> = Vec::new();
     let mut bytes = 0;
-    let mut keep = 0;
-    for s in said.iter().rev() {
-        let len = match s {
-            Said::Person(t) | Said::Bot(t) => t.len(),
-        };
-        if keep == TAIL_MESSAGES || bytes + len > TAIL_BYTES {
+    let mut before = last + 1;
+    'pages: while before > 1 {
+        let Ok((lines, _)) = store.read_page(thread, before, TAIL_SCAN_LINES) else {
             break;
+        };
+        let Some(first) = lines.first() else {
+            break;
+        };
+        before = first.seq;
+        for line in lines.into_iter().rev() {
+            let said = match line.event {
+                LogEvent::InputAccepted(i)
+                    if matches!(i.from, InputSource::User) && !exclude.contains(&i.input_id) =>
+                {
+                    Said::Person(i.text)
+                }
+                LogEvent::UserNotified(n) => Said::Bot(n.text),
+                _ => continue,
+            };
+            let len = match &said {
+                Said::Person(t) | Said::Bot(t) => t.len(),
+            };
+            if newest_first.len() == TAIL_MESSAGES || bytes + len > TAIL_BYTES {
+                break 'pages;
+            }
+            bytes += len;
+            newest_first.push(said);
         }
-        bytes += len;
-        keep += 1;
     }
-    said.drain(..said.len() - keep);
-    said
+    newest_first.reverse();
+    newest_first
 }
 
 /// The first message of a new session for `message` (the person's text of the run's first

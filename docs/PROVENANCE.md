@@ -1632,7 +1632,7 @@ Perf note: nothing in v1 Pen's hot paths changes; the PRD's Pen hazards (10-minu
 | GOAT 2 path | Source path (goat origin/dev 916b5ccc1b2) | How |
 |---|---|---|
 | crates/goat2-host/src/bot/registry.rs | apps/server/src/channels/ChannelBotProfiles.ts, ChannelBotHome.ts | ported to Rust: profile file per bot, update keeps fields not given, one main bot (moved unchanged from core/commands.rs) |
-| crates/goat2-host/src/bot/brief.rs SESSION_PREFIX_HEADINGS, section(), frozen_prefix(), identity_section() | apps/server/src/channels/channelBotSessionBrief.ts | ported to Rust, same headings, order and escaping; identity without v1 instructions until BotProfile.instructions lands |
+| crates/goat2-host/src/bot/brief.rs SESSION_PREFIX_HEADINGS, section(), frozen_prefix(), identity_section() | apps/server/src/channels/channelBotSessionBrief.ts | ported to Rust, same headings, order and escaping; identity carries the v1 standing bot instructions line (BotProfile.instructions) |
 | crates/goat2-host/src/bot/brief.rs SESSION_RULES | channelBotSessionBrief.ts GOAT_BOT_SESSION_RULES | adapted: first line and result through goat_send_to_user (PRD bot-reply.md decision 2), long work to goat_thread_start, choices through goat_ask, notes through goat_bot_notes_change |
 | crates/goat2-host/src/bot/brief.rs PERSONAL_DATA_RULE | apps/server/src/channels/channelWorkerBrief.ts:95 | verbatim |
 | crates/goat2-host/src/bot/brief.rs rotation_reason() | apps/server/src/channels/channelBotSessionRotation.ts | ported: profile, then notes; v1 cache/context-budget reasons not carried (GOAT 2 records no token usage yet); frozen record in bots/<botId>/session.json instead of SQLite |

@@ -9,10 +9,18 @@ pub mod models;
 pub mod notes;
 pub mod registry;
 
-use goat2_contracts::{BotProfile, EngineRef, InputId, ThreadCard, ThreadKind};
+use std::sync::Mutex;
+
+use goat2_contracts::{BotProfile, EngineRef, InputId, ThreadCard, ThreadId, ThreadKind};
 
 use crate::core::Host;
 use crate::engine::EngineInput;
+
+/// Bot state the host keeps in memory.
+#[derive(Debug, Default)]
+pub struct BotState {
+    pub(crate) briefed: Mutex<brief::Briefed>,
+}
 
 /// Hook (host start): background work of the bot module.
 pub(crate) fn start(host: &Host) {
@@ -33,11 +41,35 @@ pub(crate) fn rotation_due(
     brief::rotation_reason(host, &bot, session_ref)
 }
 
-/// A brief waiting for the first turn of a new bot session.
+/// Hook (an engine session started for the thread): whether its first turn must carry the brief.
+/// Decided from the durable records of accepted briefs, so a brief whose turn was declined
+/// (or whose host restarted before a turn ran) is sent again on the same engine session.
+pub(crate) fn brief_needed(host: &Host, card: &ThreadCard, engine_ref: &EngineRef) -> bool {
+    match card.kind {
+        ThreadKind::Bot => registry::bot_of_thread(host, &card.id).is_some_and(|bot| {
+            brief::read_record(host, &bot)
+                .and_then(|r| r.engine_ref)
+                .as_ref()
+                != Some(engine_ref)
+        }),
+        ThreadKind::Worker => card
+            .parent
+            .as_ref()
+            .and_then(|p| registry::bot_of_thread(host, &p.thread_id))
+            .is_some_and(|bot| {
+                brief::worker_briefed(host, &bot, &card.id).as_ref() != Some(engine_ref)
+            }),
+        ThreadKind::User | ThreadKind::Unknown(_) => false,
+    }
+}
+
+/// A brief waiting for the first turn of a new bot or worker session.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingBrief {
     bot: BotProfile,
     record: Option<brief::SessionRecord>,
+    /// A worker's brief: the worker and the engine session that takes it.
+    worker: Option<(ThreadId, EngineRef)>,
 }
 
 /// Hook (first turn of a new engine session): a bot thread's first message carries the frozen
@@ -61,6 +93,7 @@ pub(crate) fn apply_brief(
             Some(PendingBrief {
                 bot,
                 record: Some(record),
+                worker: None,
             })
         }
         ThreadKind::Worker => {
@@ -68,17 +101,28 @@ pub(crate) fn apply_brief(
             let bot = registry::bot_of_thread(host, &parent.thread_id)?;
             let first = inputs.first_mut()?;
             first.text = brief::worker_prefix(host, &bot, &first.text, &card.id);
-            Some(PendingBrief { bot, record: None })
+            Some(PendingBrief {
+                bot,
+                record: None,
+                worker: Some((card.id.clone(), engine_ref.clone())),
+            })
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
     }
 }
 
 /// Hook: the engine accepted the briefed turn; later starts resume this session.
+/// The record is kept in memory even when its file cannot be written (the live session stays
+/// briefed; after a restart a missing file rotates once).
 pub(crate) fn brief_taken(host: &Host, pending: PendingBrief) {
     if let Some(record) = &pending.record
         && let Err(err) = brief::write_record(host, &pending.bot, record)
     {
         tracing::warn!(bot = %pending.bot.bot_id, %err, "bot session record not written");
+    }
+    if let Some((worker, engine_ref)) = &pending.worker
+        && let Err(err) = brief::write_worker_record(host, &pending.bot, worker, engine_ref)
+    {
+        tracing::warn!(bot = %pending.bot.bot_id, %worker, %err, "worker brief record not written");
     }
 }

@@ -106,6 +106,8 @@ struct Shared {
     script: FakeScript,
     calls: Vec<FakeCall>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
+    /// Answers for the next turn starts of any thread with nothing queued for itself.
+    next_turn_results: VecDeque<TurnStartResult>,
     steer_results: HashMap<ThreadId, VecDeque<SteerResult>>,
     /// When set, start_continuation answers Declined (the engine no longer holds the key).
     decline_continuations: bool,
@@ -205,6 +207,16 @@ impl FakeEngine {
             .turn_results
             .entry(thread_id.clone())
             .or_default()
+            .push_back(result);
+    }
+
+    /// Answer the next turn start of any thread (one without its own queued answer) with this,
+    /// for a thread whose id is not known yet.
+    pub fn push_next_turn_result(&self, result: TurnStartResult) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .next_turn_results
             .push_back(result);
     }
 
@@ -772,6 +784,7 @@ impl EngineSession for FakeSession {
                 .turn_results
                 .get_mut(&self.thread_id)
                 .and_then(VecDeque::pop_front)
+                .or_else(|| shared.next_turn_results.pop_front())
                 .unwrap_or_else(|| TurnStartResult::Accepted {
                     turn_id: new_id("turn"),
                 });

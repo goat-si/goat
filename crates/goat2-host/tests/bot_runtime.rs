@@ -651,6 +651,141 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
 }
 
 #[tokio::test]
+async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "wd-1", "fix the tests").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    // The worker's first turn is declined: its brief never reached the engine.
+    t.fake
+        .push_next_turn_result(goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        });
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartArgs {
+                task: "Fix the failing tests in /tmp/repo".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    let resend = |t: &T| {
+        t.host
+            .store()
+            .fold(&worker)
+            .unwrap()
+            .open_requests
+            .iter()
+            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+            .map(|r| r.request_id.clone())
+    };
+    eventually("resend offered", || resend(&t).is_some()).await;
+    assert!(t.fake.turn_texts(&worker).is_empty());
+    t.fake.finish_turn(&id, "Started a worker.");
+    eventually("bot idle", || !running(&t, &id)).await;
+    let t = reopen(t).await;
+    let request_id = resend(&t).expect("the resend survives the restart");
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "wd-resend".into(),
+            thread_id: worker.clone(),
+            request_id,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("worker running", || running(&t, &worker)).await;
+    let first = t.fake.turn_texts(&worker).remove(0);
+    assert!(
+        first.contains("This work came in through GOAT from GOAT"),
+        "the resent first turn carries the worker brief: {first}"
+    );
+}
+
+#[tokio::test]
+async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    say(&t, &id, "tl-1", "who am I?").await;
+    eventually("running", || running(&t, &id)).await;
+    reply(&t, &id, "You are Jun.").await;
+    let me = caller(&t, &id).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartArgs {
+                task: "Watch the deploy".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(started.is_ok(), "{started:?}");
+    t.fake.finish_turn(&id, "You are Jun.");
+    eventually("idle", || !running(&t, &id)).await;
+    // More than one scan page of other events after the exchange.
+    for i in 0..410 {
+        command(
+            &t,
+            serde_json::json!({
+                "type": "rename_thread", "reqId": "r", "clientRequestId": format!("rn-{i}"),
+                "threadId": id, "title": format!("GOAT {i}"),
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    let path = notes::notes_path(t.dir.path(), b.bot_id.as_str());
+    notes::append(&path, "Jun likes tea", "2026-11-30", None, None).unwrap();
+    say(&t, &id, "tl-2", "hello again").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    let brief = &t.fake.turn_texts(&id)[1];
+    assert!(
+        brief.contains("## Recent conversation\nPerson: who am I?\nGOAT Bot: You are Jun."),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("[running] Watch the deploy") || brief.contains("[queued] Watch the deploy"),
+        "the journal keeps work still going: {brief}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_record_that_cannot_be_written_never_rotates_the_live_session() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    // A folder where the record file goes: every write of it fails.
+    std::fs::create_dir_all(
+        t.dir
+            .path()
+            .join("bots")
+            .join(b.bot_id.as_str())
+            .join("session.json"),
+    )
+    .unwrap();
+    say(&t, &id, "rw-1", "hello").await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Hi.");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    say(&t, &id, "rw-2", "again").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(t.fake.turn_texts(&id)[1], "again");
+    assert_eq!(starts(&t, &id).len(), 1, "the live session keeps its brief");
+}
+
+#[tokio::test]
 async fn a_correction_without_a_request_key_still_replaces_the_note() {
     let t = setup().await;
     let (_, id) = bot(&t);
