@@ -15,7 +15,7 @@ byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
 ## Commands (ClientFrame, answered by command_result)
 | GOAT 2 frame | v1 method | payload | result value |
 |---|---|---|---|
-| refresh_providers | server.refreshProviders | {instanceId?, refreshModels?} | none (subscription carries the list) |
+| refresh_providers | server.refreshProviders | {instanceId?, refreshModels?} | none; the refreshed list reaches every providers subscription of the connection before this command_result (at most 10 s; a check still running then shows "The status check timed out." and updates later) |
 | provider_install_start | providerInstall.start | {instanceId} | ProviderInstallState |
 | provider_install_cancel | providerInstall.cancel | {instanceId, operationId} | ProviderInstallState |
 | provider_auth_start | providerAuth.start | {instanceId, methodId?} | ProviderAuthState (authorizationUrl = the AuthRequired url) |

@@ -1285,6 +1285,10 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn current_providers(&self) -> crate::providers::ProviderList {
+        self.inner.providers.current()
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }

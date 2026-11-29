@@ -574,9 +574,11 @@ impl Providers {
         while tokio::time::Instant::now() < deadline && !task.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let late: Vec<String> = pending.lock().expect("pending").iter().cloned().collect();
-        if !late.is_empty() {
+        {
+            // State first, then pending (the order probe_targets takes them): an id is still
+            // pending only if its result has not been written, so the marker never replaces one.
             let mut state = self.state.lock().expect("providers");
+            let late = pending.lock().expect("pending").clone();
             for (id, generation) in &generations {
                 if late.contains(id) && state.gens.get(id) == Some(generation) {
                     state.probes.insert(

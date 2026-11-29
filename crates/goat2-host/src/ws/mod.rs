@@ -173,7 +173,7 @@ async fn connection(socket: WebSocket, app: App) {
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.lock().expect("providers subs").clone());
                             tokio::spawn(async move { match host.command(frame).await {
                                 Ok(value) => {
-                                    if let Some(subs) = refresh && let Some(list) = host.watch_providers().borrow().clone() {
+                                    if let Some(subs) = refresh.filter(|s| !s.is_empty()) && let Some(list) = host.current_providers() {
                                         for sub_id in subs { send(&tx,HostFrame::Providers { sub_id, providers: list.clone() }); }
                                     }
                                     send(&tx,HostFrame::command_ok(req_id,value))
