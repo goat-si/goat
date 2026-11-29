@@ -15,10 +15,21 @@ import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
-import { ReadVisits, isThreadUnread, type ReadPosition } from "./readState.ts";
+import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+
+// A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
+// (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
+const unreadCopies = new WeakMap<ThreadCard, ThreadCard>();
+function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
+  const hit = unreadCopies.get(card);
+  if (hit && (hit.unread ?? false) === unread) return hit;
+  const copy = { ...card, unread };
+  unreadCopies.set(card, copy);
+  return copy;
+}
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -75,9 +86,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     });
   const markRead = async (id: string): Promise<boolean> => {
     const card = snap.cards[id];
-    setUi((s) => ({ readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
     if (!card) return true;
-    const position: ReadPosition = { seq: card.appliedSeq, excerpt: card.latestAnswerExcerpt };
+    const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
     const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
     setPosition(id, position);
     const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
@@ -87,6 +97,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
     const next = visits.settle(id, gen, confirmed, position);
     if (next.restore) setPosition(id, next.position);
+    // A confirmed read keeps a position for this thread from now on (ReadVisits), so its first-seen answer is not needed.
+    if (confirmed && uiRef.current.firstSeenAnswers?.[id] !== undefined)
+      setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
     return confirmed;
   };
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
@@ -108,7 +121,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     for (const c of Object.values(snap.cards)) {
       if (c.kind === "bot" || c.archivedAt) continue;
       const unread = isThreadUnread(c, ui.threadId, { positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-      out[c.id] = unread === (c.unread ?? false) ? c : { ...c, unread };
+      out[c.id] = unread === (c.unread ?? false) ? c : withUnread(c, unread);
     }
     return out;
   }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
@@ -130,12 +143,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
         <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           onOpenThread={open}
-          onPin={(threadId, orderKey) => {
-            if (orderKey !== null) { command({ type: "pin_thread", threadId, orderKey }, "Could not pin"); return; }
-            // No order key can follow the last pin's: pinned without one (lane C: the key is optional), shown first.
-            command({ type: "pin_thread", threadId }, "Could not pin");
-            setSidebarError("Pinned without an order: the pin order is full.");
-          }}
+          onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
           onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
           onMarkRead={markRead} />

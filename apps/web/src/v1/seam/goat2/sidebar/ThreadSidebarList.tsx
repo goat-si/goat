@@ -21,11 +21,9 @@ import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-ru
 import {
   foldLaunchedThreads,
   foldedUnseenUnder,
-  launchAncestorKeys,
   launchRootKey,
   liftedChildAttention,
   liftedPriorityRank,
-  shownLaunchChildren,
 } from "@goat/client-runtime/state/launch-fold";
 import {
   holdThreadPriorityRank,
@@ -40,6 +38,8 @@ import {
 } from "@goat/client-runtime/state/thread-list-priority";
 import { SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
+import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
+import { pinOrderKeyBetween, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
@@ -62,7 +62,7 @@ export interface ThreadSidebarListProps {
   readonly foldOpen: boolean;
   readonly onFoldOpenChange: (open: boolean) => void;
   readonly onOpenThread: (threadId: string) => void;
-  /** orderKey null: no key can follow the last pin's (the key space is full). */
+  /** orderKey null: pin without a key (v1 topOfPinnedRunOrderKey gives none when existing keys are not v1 keys). */
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
@@ -122,33 +122,18 @@ function projectOf(card: Goat2SidebarCard): EnvironmentProject {
   return project;
 }
 
-/** Pin order: keys compare by code unit (as the host stores them), then pin time. */
-export function comparePinOrder(
-  a: Pick<EnvironmentThreadShell, "pinOrderKey" | "pinnedAt">,
-  b: Pick<EnvironmentThreadShell, "pinOrderKey" | "pinnedAt">,
-): number {
-  const ka = a.pinOrderKey ?? "";
-  const kb = b.pinOrderKey ?? "";
-  if (ka !== kb) return ka < kb ? -1 : 1;
-  const ta = a.pinnedAt ?? "";
-  const tb = b.pinnedAt ?? "";
-  return ta < tb ? -1 : ta > tb ? 1 : 0;
-}
-
-const PIN_KEY = /^p[0-9a-z]{10}$/;
 /**
- * A pin order key after every existing one, bounded (the host takes keys up to 128 characters): "p" + a 10-digit base-36
- * counter; a key written by another client that sorts later is extended by one character; null when that key is already
- * 128 characters long (no key can follow it).
+ * v1 topOfPinnedRunOrderKey (hooks/threadPinOrder.ts:4-11, goat 916b5ccc1b2) over the shown pins: a new pin goes above
+ * the first keyed pin, with v1's key alphabet (threadSort.ts pinOrderKeyBetween); null when an existing key is not a v1
+ * key (v1 then pins without a key, which sorts after the keyed pins, newest first: sortPinnedThreadsByOrderKey).
  */
-export function pinKeyAfter(keys: ReadonlyArray<string | null>): string | null {
-  const max = keys.reduce<string>((m, k) => (k !== null && k > m ? k : m), "");
-  if (PIN_KEY.test(max)) {
-    const next = (parseInt(max.slice(1), 36) + 1).toString(36);
-    if (next.length <= 10) return "p" + next.padStart(10, "0");
+export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undefined>): string | null {
+  let firstKey: string | null = null;
+  for (const key of keys) {
+    if (key == null) continue;
+    if (firstKey === null || key < firstKey) firstKey = key;
   }
-  if (max < "p0000000001") return "p0000000001";
-  return max.length < 128 ? max + "1" : null;
+  return pinOrderKeyBetween(null, firstKey);
 }
 
 const noop = () => {};
@@ -170,8 +155,6 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   const fold = foldLaunchedThreads({ visible: shells, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
 
-  // The open thread's launch path: its root keeps a place in the list and every group on the way stays open.
-  const activeAncestors = activeKey ? launchAncestorKeys(fold, activeKey) : [];
   const activeRootKey = launchRootKey(fold, activeKey);
   // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
   // release rows (v1 markPriorityRead); a released row that ranks again can be held again.
@@ -198,7 +181,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     else threads.push(thread);
   }
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
-  pinned.sort(comparePinOrder);
+  const pinnedRows = sortPinnedThreadsByOrderKey(pinned);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
@@ -215,20 +198,18 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   });
   const hiddenCount = props.foldOpen ? Math.max(0, shelf.listed.length - shelf.visible.length) : 0;
 
-  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
-  const [fullGroups, setFullGroups] = useState<ReadonlySet<string>>(() => new Set());
+  // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
+  // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
+  const groups = useLaunchGroups(fold, activeKey);
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
-  const routeKeys = new Set(activeKey ? [activeKey, ...activeAncestors] : []);
-  const toggle = (set: (f: (s: ReadonlySet<string>) => ReadonlySet<string>) => void, key: string) =>
-    set((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
 
   const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string): ReactNode => {
     const key = keyOf(thread);
     const card = cardByKey.get(key)!;
     const children = fold.childrenByParentKey.get(key);
-    const expanded = expandedGroups.has(key) || activeAncestors.includes(key);
+    const expanded = groups.isExpanded(key);
     return (
       <SortableThreadRow
         key={key}
@@ -247,10 +228,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
               parentKey={key}
               threads={children}
               stateByKey={fold.stateByKey}
-              shownChildren={shownLaunchChildren(children, { expanded, showAll: fullGroups.has(key), routeKeys })}
+              shownChildren={groups.shownChildren(key)}
               expanded={expanded}
-              onToggle={(k) => toggle(setExpandedGroups, k)}
-              onShowAll={(k) => setFullGroups((s) => new Set(s).add(k))}
+              onToggle={groups.toggle}
+              onShowAll={groups.showAll}
               renderRow={(child) => renderRow(child, section, key)}
             />
           )
@@ -307,7 +288,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     );
   };
 
-  const itemsKey = [...pinned, ...priorityRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
+  const itemsKey = [...pinnedRows, ...priorityRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
   const attachList = useCallback((node: HTMLUListElement | null) => {
@@ -377,12 +358,12 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       <SortableContext items={[]}>
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
-          {pinned.length > 0 ? (
+          {pinnedRows.length > 0 ? (
             <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
               <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
             </li>
           ) : null}
-          {pinned.map((thread) => renderRow(thread, "pinned"))}
+          {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader
               key="priority-header"
@@ -428,7 +409,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
           onPick={() => {
             setMenu(null);
             if (menuThread.pinnedAt != null) props.onUnpin(menuThread.id as string);
-            else props.onPin(menuThread.id as string, pinKeyAfter(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
+            else props.onPin(menuThread.id as string, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
           }}
         />
       ) : null}

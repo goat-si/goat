@@ -9,15 +9,49 @@
 //   seen with the answer they had (history is not news); a thread first seen later is seen with no answer, so the answer
 //   it arrives with is unread (ThreadMode records these baselines). Renames, pins and other card updates never make a thread
 //   unread. Limit of this fallback: a new answer with the same excerpt as the last one is not noticed.
-// The open thread is read.
+// The open thread is read. Answers are remembered as excerptKey (a short hash), so ui-state stays small; ids the host no
+// longer sends are pruned after each full card sync, and a thread's first-seen answer goes once a read of it is confirmed
+// (threads/useReadBaselines.ts, ThreadMode).
 export interface ReadPosition {
   readonly seq: number;
+  /** excerptKey of the card's latestAnswerExcerpt (older builds stored the excerpt itself). */
   readonly excerpt: string;
 }
 
+/** A short stand-in for an answer excerpt: its length and FNV-1a 32-bit hash; no answer stays "". */
+export function excerptKey(excerpt: string): string {
+  if (excerpt === "") return "";
+  let h = 0x811c9dc5;
+  for (let i = 0; i < excerpt.length; i++) h = Math.imul(h ^ excerpt.charCodeAt(i), 0x01000193) >>> 0;
+  return "#" + excerpt.length.toString(36) + "." + h.toString(36);
+}
+/** Stored read state, as ui-state keeps it. */
+export interface StoredReadState {
+  readonly readPositions?: Record<string, ReadPosition> | undefined;
+  readonly firstSeenAnswers?: Record<string, string> | undefined;
+  readonly readMarks?: Record<string, string> | undefined;
+}
+/**
+ * After a full card sync: the stored read state without threads the host no longer sends, and without the old readMarks
+ * map (nothing reads it); null when nothing changes.
+ */
+export function prunedReadState(st: StoredReadState, known: (id: string) => boolean): Required<StoredReadState> | null {
+  const gone = [st.readPositions, st.firstSeenAnswers].flatMap((m) => (m ? Object.keys(m).filter((id) => !known(id)) : []));
+  if (gone.length === 0 && Object.keys(st.readMarks ?? {}).length === 0) return null;
+  const without = <V,>(map: Record<string, V> | undefined): Record<string, V> => {
+    const out = { ...map };
+    for (const id of gone) delete out[id];
+    return out;
+  };
+  return { readPositions: without(st.readPositions), firstSeenAnswers: without(st.firstSeenAnswers), readMarks: {} };
+}
+
+/** A remembered answer matches the card's: its key, or the excerpt itself as older builds stored it. */
+const sameAnswer = (stored: string, excerpt: string) => stored === excerptKey(excerpt) || stored === excerpt;
+
 export interface ReadMarks {
   readonly positions: Readonly<Record<string, ReadPosition>>;
-  /** Answer when first seen here (fallback only). */
+  /** Answer (excerptKey) when first seen here (fallback only). */
   readonly firstSeen: Readonly<Record<string, string>>;
   readonly hostReadState: boolean;
 }
@@ -31,7 +65,7 @@ export function isThreadUnread(
   const read = marks.positions[card.id];
   if (marks.hostReadState) return card.unread === true && (read === undefined || card.appliedSeq > read.seq);
   const baseline = read?.excerpt ?? marks.firstSeen[card.id];
-  return baseline !== undefined && baseline !== card.latestAnswerExcerpt;
+  return baseline !== undefined && !sameAnswer(baseline, card.latestAnswerExcerpt);
 }
 
 /**

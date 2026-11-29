@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ReadVisits, isThreadUnread } from "./readState.ts";
+import { ReadVisits, excerptKey, isThreadUnread, prunedReadState } from "./readState.ts";
 
 const card = (patch: { id?: string; appliedSeq?: number; latestAnswerExcerpt?: string; unread?: boolean | undefined } = {}) => ({ id: "t", appliedSeq: 10, latestAnswerExcerpt: "Done.", ...patch });
 const pos = { t: { seq: 10, excerpt: "Done." } };
@@ -77,5 +77,27 @@ describe("overlapping reads", () => {
     expect(v.settle("t", c, false, 9)).toEqual({ restore: true, position: 1 });
     expect(v.settle("t", b, true, 7)).toEqual({ restore: true, position: 7 });
     expect(v.settle("t", a, false, 5)).toEqual({ restore: true, position: 7 });
+  });
+});
+
+describe("remembered answers are short keys", () => {
+  it("excerptKey is small and stable, and both keys and older raw excerpts compare", () => {
+    const long = "x".repeat(280);
+    expect(excerptKey(long).length).toBeLessThan(16);
+    expect(excerptKey(long)).toBe(excerptKey("x".repeat(280)));
+    expect(excerptKey("Done.")).not.toBe(excerptKey("Done!"));
+    expect(excerptKey("")).toBe("");
+    expect(isThreadUnread(card(), null, marks({ positions: { t: { seq: 10, excerpt: excerptKey("Done.") } } }))).toBe(false);
+    expect(isThreadUnread(card({ latestAnswerExcerpt: "New." }), null, marks({ firstSeen: { t: excerptKey("Done.") } }))).toBe(true);
+    expect(isThreadUnread(card(), null, marks({ firstSeen: { t: "Done." } }))).toBe(false); // stored by an older build
+  });
+});
+
+describe("stored read state is pruned after a full card sync", () => {
+  it("drops threads the host no longer sends and the old readMarks map", () => {
+    const st = { readPositions: { a: { seq: 1, excerpt: "" }, gone: { seq: 2, excerpt: "" } }, firstSeenAnswers: { b: "", gone2: "" }, readMarks: { a: "2026" } };
+    const known = (id: string) => id === "a" || id === "b";
+    expect(prunedReadState(st, known)).toEqual({ readPositions: { a: { seq: 1, excerpt: "" } }, firstSeenAnswers: { b: "" }, readMarks: {} });
+    expect(prunedReadState({ readPositions: { a: { seq: 1, excerpt: "" } }, firstSeenAnswers: { b: "" }, readMarks: {} }, known)).toBeNull();
   });
 });

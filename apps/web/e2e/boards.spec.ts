@@ -864,3 +864,44 @@ test("a slow host still gets one start_thread and one resolve_request per action
   await expect(drawer(page)).toHaveCount(0, { timeout: 10000 });
   expect(await count("resolve_request")).toBe(1);
 });
+
+test("launch groups follow v1 useLaunchGroups: a group on the open thread's path collapses; expansion is remembered", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { parent: { threadId: "t-copy", byItemId: "it-launch" } });
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const groupToggle = page.locator('[data-launch-group="goat2-local:t-copy"]').getByRole("button", { name: /Launched threads/ });
+  const child = page.locator('[data-sidebar-row="goat2-local:t-child"]');
+  await groupToggle.click();
+  await child.click();
+  // On the open child's path the chevron still collapses the group (held until the route changes).
+  await groupToggle.click();
+  await expect(groupToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(child).toHaveCount(0);
+  await groupToggle.click();
+  await expect(groupToggle).toHaveAttribute("aria-expanded", "true");
+  // Leaving thread mode and coming back keeps the group open (v1 stores expansion across sessions).
+  await page.getByRole("button", { name: "GOAT", exact: true }).first().click();
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await expect(groupToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(child).toBeVisible();
+});
+
+test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrderKey)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  for (const id of ["t-copy", "t-cron"]) {
+    await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await expect.poll(async () => (await received(page, "pin_thread")).map((f) => f.threadId)).toContain(id);
+    await expect.poll(() => page.evaluate((i) => Boolean((window as unknown as { __goat2Fake: { world: { threads: Record<string, { card: { pinnedAt?: string } }> } } }).__goat2Fake.world.threads[i]?.card.pinnedAt), id)).toBe(true);
+    await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+  }
+  const keys = (await received(page, "pin_thread")).map((f) => f.orderKey);
+  expect(keys).toHaveLength(2);
+  for (const k of keys) expect(k).toMatch(/^[a-z]+$/);
+  expect(String(keys[1]) < String(keys[0])).toBe(true);
+  await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+  const order = await page.locator('[data-testid=sidebar-pinned-header], [data-sidebar-row][data-testid=sidebar-row-card]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
+  const at = order.indexOf("sidebar-pinned-header");
+  expect(order.slice(at + 1, at + 3)).toEqual(["goat2-local:t-cron", "goat2-local:t-copy"]);
+});

@@ -14,6 +14,7 @@ export interface UiState {
   pinned: string[];
   /** Bots added to the rail from "…" (the main bot is always there). */
   railBots: string[];
+  /** No longer written (read state is readPositions); pruned to {} after a full card sync. */
   readMarks: Record<string, string>;
   /** Where this client last read each thread: its card's appliedSeq and latestAnswerExcerpt (threads/readState.ts). */
   readPositions?: Record<string, { seq: number; excerpt: string }>;

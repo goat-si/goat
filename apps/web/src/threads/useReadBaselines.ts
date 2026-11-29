@@ -6,6 +6,7 @@
 import { useEffect } from "react";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
+import { excerptKey, prunedReadState } from "./readState.ts";
 
 export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache }));
@@ -20,7 +21,15 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
     if (fresh.length === 0 && !firstSync) return;
     setUi((st) => ({
       readBaselineDone: true,
-      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, firstSync ? c.latestAnswerExcerpt : ""])) },
+      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, firstSync ? excerptKey(c.latestAnswerExcerpt) : ""])) },
     }));
   }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, setUi]);
+  // After a full card sync, read state of threads the host no longer sends is dropped (and the old readMarks map, which
+  // nothing reads), so ui-state does not grow with every thread ever seen.
+  useEffect(() => {
+    if (!snap.cardsCaughtUp || snap.fromCache) return;
+    const known = (id: string) => snap.cards[id] !== undefined;
+    if (prunedReadState(ui, known) === null) return;
+    setUi((st) => prunedReadState(st, known) ?? {});
+  }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.readPositions, ui.firstSeenAnswers, ui.readMarks, setUi]);
 }
