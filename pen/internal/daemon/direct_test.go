@@ -1,0 +1,199 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
+	"github.com/goat-si/goat/apps/pen/internal/relaytest"
+	"github.com/goat-si/goat/apps/pen/internal/stream"
+	"github.com/goat-si/goat/apps/pen/internal/wire"
+)
+
+// directFounder founds a mesh on a node whose direct listener runs on loopback.
+func directFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, name string) *node {
+	t.Helper()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, name)
+	if _, err := mesh.Found(st, id, name, 1); err != nil {
+		t.Fatal(err)
+	}
+	n := startWith(t, ctx, rs, st, func(o *Options) { o.DirectListen = "127.0.0.1:0" })
+	if n.d.DirectAddr() == "" {
+		t.Fatal("the direct listener did not start")
+	}
+	return n
+}
+
+func directURL(n *node) string { return "ws://" + n.d.DirectAddr() }
+
+// A member reaches a node's direct listener with the same handshake and streams as through a relay, and the node
+// counts those bytes under "direct", never under a relay.
+func TestDirectListenerCarriesAMemberSessionAndCountsItAsDirect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+
+	sec, used, err := OpenTCPVia(ctx, []string{directURL(a)}, b.id, memberNamed(t, b, "a"), echoServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != directURL(a) {
+		t.Fatalf("session went over %q, want the direct listener", used)
+	}
+	src := make([]byte, 1<<20)
+	rand.Read(src)
+	var got bytes.Buffer
+	if err := stream.Splice(ctx, sec, bytes.NewReader(src), &got, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Bytes(), src) {
+		t.Fatal("echoed bytes differ")
+	}
+	var tr *MemberTraffic
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for _, m := range a.ls(t).Members {
+			if m.Name == "b" && m.Traffic24h != nil && m.Traffic24h.In == uint64(len(src)) && m.Traffic24h.Out == uint64(len(src)) {
+				tr = m.Traffic24h
+			}
+		}
+		if tr != nil {
+			break
+		}
+	}
+	if tr == nil {
+		t.Fatalf("a never counted b's %d bytes each way", len(src))
+	}
+	if len(tr.Relays) != 1 || tr.Relays[0].URL != relay.DirectLabel {
+		t.Fatalf("a counted b's bytes under %+v, want only %q", tr.Relays, relay.DirectLabel)
+	}
+}
+
+// Admission is the Noise layer's, as on a relay: a key that is not a member is closed 4401 before message 2.
+func TestDirectListenerClosesANonMember4401(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	stranger, _ := ident.Generate(nil)
+	_, err := OpenTCP(ctx, []string{directURL(a)}, stranger, a.ls(t).Members[0].Member, 22)
+	if relay.CodeOf(err) != wire.CodeNotAdmitted {
+		t.Fatalf("got %v, want 4401", err)
+	}
+}
+
+// The listener serves this node's client path only, answers pings, and holds a client to the relay's rule before the
+// node answers: one first message of at most 4096 bytes (a larger one passes the read limit: 1009).
+func TestDirectListenerServesOnlyThisNodeAndKeepsTheRelaysFirstMessageRule(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	other, _ := ident.Generate(nil)
+	res, err := http.Get("http://" + a.d.DirectAddr() + "/v1/client/" + other.NodeID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("another node's path answered %d, want 404", res.StatusCode)
+	}
+
+	dial := func() *websocket.Conn {
+		t.Helper()
+		ws, _, err := websocket.Dial(ctx, directURL(a)+"/v1/client/"+a.d.NodeID(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	ws := dial()
+	if err := ws.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if typ, p, err := ws.Read(ctx); err != nil || typ != websocket.MessageText || string(p) != "pong" {
+		t.Fatalf("ping answered %v %q %v, want pong", typ, p, err)
+	}
+	if err := ws.Write(ctx, websocket.MessageBinary, make([]byte, relay.DirectFirstMessage+1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+		t.Fatalf("an oversized first message got %v, want close 1009", err)
+	}
+}
+
+// At most DirectMaxPending sockets wait for the node's answer; one more is refused before the upgrade, and a slot
+// comes back when a pending socket closes.
+func TestDirectListenerCapsPendingSockets(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	url := directURL(a) + "/v1/client/" + a.d.NodeID()
+	var held []*websocket.Conn
+	for range relay.DirectMaxPending {
+		ws, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, ws)
+	}
+	if _, res, err := websocket.Dial(ctx, url, nil); err == nil || res == nil || res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("socket %d: %v (%v), want HTTP 429", relay.DirectMaxPending+1, err, res)
+	}
+	held[0].Close(websocket.StatusNormalClosure, "")
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var ws *websocket.Conn
+		if ws, _, err = websocket.Dial(ctx, url, nil); err == nil {
+			ws.Close(websocket.StatusNormalClosure, "")
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("no slot came back after a pending socket closed: %v", err)
+	}
+	for _, ws := range held[1:] {
+		ws.Close(websocket.StatusNormalClosure, "")
+	}
+}
+
+// Stopping the node closes a connection that is still sending its HTTP request.
+func TestDirectListenerClosesAHalfSentRequestWhenTheNodeStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	c, err := net.Dial("tcp", a.d.DirectAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("GET /v1/client/" + a.d.NodeID() + " HTTP/1.1\r\nHost: x\r\n"))
+	time.Sleep(50 * time.Millisecond)
+	a.d.Stop()
+	err = <-a.done
+	a.done <- err // the cleanup waits for it too
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = c.Read(make([]byte, 1))
+	var ne net.Error
+	if err == nil || errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("the half-sent request's connection is still open after the node stopped (read %v)", err)
+	}
+}

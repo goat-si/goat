@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +22,10 @@ import (
 // A goat2-pen pipe ended that way still sends its last traffic report, so a session shorter than the report interval
 // counts on the dialing machine (owner must-fix 2026-11-29, docs/measure/pen-relay.md Limits).
 func TestPipeEndedBySIGHUPReportsItsBytes(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		// The child would inherit the ignore (go test run under nohup) and rightly keep running.
+		t.Skip("this test process ignores SIGHUP (nohup), so its child would too")
+	}
 	pipeChildReportsAfter(t, false, syscall.SIGHUP)
 }
 
@@ -146,6 +152,10 @@ func pipeChildReportsAfter(t *testing.T, nohup bool, sigs ...syscall.Signal) {
 	}
 	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		t.Fatalf("pipe was killed by %v instead of ending its session; stderr %q", ws.Signal(), errOut.String())
+	}
+	// A stopped pipe exits 255 with its reason; a child built with -race reports races on stderr and must have none.
+	if strings.Contains(errOut.String(), "WARNING: DATA RACE") {
+		t.Fatalf("the pipe child reported a data race; stderr %q", errOut.String())
 	}
 	wantTraffic(t, "b's count for a after the pipe stopped", trafficOf(t, b, "a"), len(greeting), sent)
 	wantTraffic(t, "a's count for b (accepted session)", trafficOf(t, a, "b"), sent, len(greeting))

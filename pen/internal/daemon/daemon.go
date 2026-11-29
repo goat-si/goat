@@ -103,6 +103,9 @@ type Options struct {
 	ClientsWaiting func(handshakes int)
 	// PhoneSlots, when set, is told the node-wide count of held phone slots after every change, in order (tests).
 	PhoneSlots func(total int)
+	// DirectListen, when set, is the address of this node's direct listener (contract "Direct listener", v1.4), for
+	// example ":47021"; "" runs none. A listener that cannot start is logged and the node runs on its relays.
+	DirectListen string
 }
 
 // Daemon is one running node.
@@ -119,6 +122,8 @@ type Daemon struct {
 	// cfgSave and versionsSave hold one save of config.json or versions.json from snapshot to file.
 	cfgSave, versionsSave sync.Mutex
 	cfg                   state.Config
+
+	direct directState
 
 	meshMu  sync.RWMutex
 	store   *mesh.Store
@@ -396,6 +401,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.startUplinks()
 	d.spawn(func() { d.serveControl(ctx, ln) })
 	d.spawn(func() { d.acceptLoop(ctx) })
+	d.startDirect(ctx)
 	d.spawn(func() { d.every(ctx, d.opt.SyncEvery, func() { d.pushAll(ctx) }) })
 	d.spawn(func() {
 		d.every(ctx, logCapEvery, func() {

@@ -374,6 +374,37 @@ A node may use several relays at once. Each runs the contract in "Relay" on its 
   in its `TRAFFIC_NODES` secret, written at most once a minute. Neither keeps an address, a header or anything from a
   session.
 
+## Direct listener (v1.4)
+
+GOAT 2 Pen 2 (lane R-A, PRD mesh-design "LAN 직접"). A node may also serve its sessions on a TCP port of its own, so
+members on the same network or tailnet reach it without a relay. Nothing after the socket changes: a direct session
+runs the same kinds, Noise handshakes, admission, record layer and streams as a relay session, and a stream never
+learns which path it took.
+
+- Path: the listener serves the client path of "Relay" for its own node only: `GET /v1/client/<nodeId>` (WebSocket,
+  binary messages, no permessage-deflate) where nodeId is the listener's node; any other path is HTTP 404, and a
+  non-upgrade request to the client path is 426. `GET /healthz` answers `{"direct":true,"ok":true}`. Plain `ws://`:
+  the Noise layer authenticates and encrypts, as it does across a relay. Each socket is one session; there is no mux
+  header, and the first binary message is the session's first message ("Sessions").
+- Text: `ping` is answered `pong`; `a:<n>` acks are accepted and ignored (TCP paces a direct socket); any other text
+  closes 1003. So a client dials a direct listener with the code it dials a relay with, and the handshake race of
+  "Several relays" may hold a direct URL beside relay URLs.
+- Caps, the relay's for one node: at most 64 TCP connections, 40 from one IP address (an IPv6 /64, zone dropped),
+  counted from accept before any request is read; one past a cap is closed at once. HTTP requests have 10 s to arrive
+  and 10 s to be answered, and connections are not kept alive. Before the node sends its first message on a session,
+  the client may send one message of at most 4096 bytes: a larger one passes the WebSocket read limit (close 1009),
+  a second one closes 4408, and a session the node has not answered within 10 s closes 4408. At most 8 sessions wait
+  for the node's answer (one more is refused with HTTP 429 before the upgrade) and at most 32 are answered (a node
+  answer past that closes 4429). An empty binary message closes 4400 (no Noise message is empty). After the answer
+  messages are at most 1 MiB, as on a relay. A socket that sends nothing for 90 s (clients ping every 30 s) closes
+  4408, and one whose write stalls for 10 s is closed. The node's close sends its code and cuts a client that does not
+  finish the close handshake within 2 s; stopping the node closes every direct socket.
+- Counting: the node counts a direct session's stream bytes under the path `direct`, beside its relays (`goat2-pen ls`
+  `traffic24h.relays[].url`); a traffic report naming `direct` is counted there too.
+- Running it: `GOAT2_PEN_DIRECT` (Dev: `GOAT2_DEV_PEN_DIRECT`) names the listen address, for example `:47021`; unset, no
+  listener runs (until discovery and the path race land, nothing dials one). A listener that cannot start is logged
+  and the node runs on its relays.
+
 ## Accounts (v1.1)
 
 A login service lets a person add machines to their own mesh by signing in with Google instead of passing an invite token.
@@ -1128,3 +1159,5 @@ v1.2 member-only reader refuses both valid new forms.
   `goat2-pen relay serve --metered-cap-mib` meters other sessions per account (a node id until account rooms) per UTC
   month, with a free control allowance, and past the cap closes only metered sessions, with the new code 4430. Off by
   default; a relay that does not meter ignores the member.
+- v1.4 (2026-11-30, Pen 2): "Direct listener": a node may serve its own client path on a TCP port with the relay's caps
+  for one node; its sessions count under the path `direct`. Additive: relays, clients and every stream are unchanged.
