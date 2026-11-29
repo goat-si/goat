@@ -1,4 +1,5 @@
 //! Durable approval intents. Call these blocking methods from a blocking worker.
+//! Draft storage only: router key admission/settlement is not coupled to this domain.
 use crate::mcp::keys::{KEY_LIFETIME_MS, KeyDomain, KeyStore};
 use goat2_contracts::ThreadId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -236,7 +237,7 @@ fn get(db: &Connection, domain: &str) -> rusqlite::Result<Option<Record>> {
     .transpose()
 }
 fn write(db: &Connection, r: &Record) -> rusqlite::Result<()> {
-    db.execute(
+    let changed = db.execute(
         "UPDATE approval_intents SET state=?2,boot=?3,terminal_at=?4,record=?5 WHERE domain_key=?1",
         params![
             r.domain_key,
@@ -250,11 +251,21 @@ fn write(db: &Connection, r: &Record) -> rusqlite::Result<()> {
             encode(r)?
         ],
     )?;
-    Ok(())
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::QueryReturnedNoRows)
+    }
 }
 fn recover(db: &Connection, r: &mut Record, boot: &str, now: i64) -> rusqlite::Result<()> {
-    if r.state == State::Executing && r.boot != boot {
-        r.state = State::Unknown;
+    if r.boot != boot && matches!(r.state, State::Pending | State::Approved | State::Executing) {
+        // Pending requests need a fresh snapshot; old approvals cannot authorize this boot.
+        r.state = match r.state {
+            State::Pending => State::Pending,
+            State::Approved => State::Expired,
+            State::Executing => State::Unknown,
+            _ => unreachable!(),
+        };
         r.updated_at = now;
         r.version += 1;
         r.boot = boot.to_owned();
@@ -394,6 +405,7 @@ pub(in crate::mcp) fn enumerate(store: &KeyStore, now: i64) -> Result<Vec<Record
             for r in &mut rows {
                 recover(&tx, r, store.boot(), now)?;
             }
+            rows.retain(|r| !r.state.terminal());
             tx.commit()?;
             Ok(rows)
         })
@@ -535,6 +547,71 @@ mod tests {
             assert_ne!(fresh.generation, done.generation);
             assert_eq!(fresh.state, State::Pending);
         }
+    }
+    #[test]
+    fn restart_withdraws_approval_and_refreshes_pending_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let pending = admit_one(&store, "caller", "pending", 1, 0).unwrap();
+        let approved = admit_one(&store, "caller", "approved", 1, 0).unwrap();
+        let approved = transition(&store, &approved, State::Approved, None, 1).unwrap();
+        let enumerated = admit_one(&store, "caller", "enumerated", 1, 0).unwrap();
+        let enumerated = transition(&store, &enumerated, State::Approved, None, 1).unwrap();
+        drop(store);
+
+        let store = KeyStore::open(dir.path(), 2).unwrap();
+        assert!(matches!(
+            transition(&store, &approved, State::Executing, None, 2),
+            Err(Error::Stale)
+        ));
+        let withdrawn = lookup(&store, &approved.domain_key, 2).unwrap();
+        assert_eq!(withdrawn.state, State::Expired);
+        assert!(matches!(
+            transition(&store, &withdrawn, State::Executing, None, 2),
+            Err(Error::InvalidTransition)
+        ));
+        assert_eq!(
+            admit_one(&store, "caller", "approved", 1, 2).unwrap(),
+            withdrawn
+        );
+
+        assert!(matches!(
+            transition(&store, &pending, State::Approved, None, 2),
+            Err(Error::Stale)
+        ));
+        let rows = enumerate(&store, 2).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            lookup(&store, &enumerated.domain_key, 2).unwrap().state,
+            State::Expired
+        );
+        let fresh = &rows[0];
+        assert_eq!(fresh.state, State::Pending);
+        assert_eq!(fresh.request_id, pending.request_id);
+        assert_ne!(fresh.boot, pending.boot);
+        assert!(matches!(
+            transition(&store, fresh, State::Executing, None, 3),
+            Err(Error::InvalidTransition)
+        ));
+        let freshly_approved = transition(&store, fresh, State::Approved, None, 3).unwrap();
+        assert_eq!(
+            transition(&store, &freshly_approved, State::Executing, None, 4)
+                .unwrap()
+                .state,
+            State::Executing
+        );
+    }
+    #[test]
+    fn ignored_update_is_a_storage_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let pending = admit_one(&store, "caller", "key", 1, 0).unwrap();
+        store.with_db(|db| db.execute_batch("CREATE TRIGGER ignore_update BEFORE UPDATE ON approval_intents BEGIN SELECT RAISE(IGNORE); END;")).unwrap();
+        assert!(matches!(
+            transition(&store, &pending, State::Approved, None, 1),
+            Err(Error::Storage(_))
+        ));
+        assert_eq!(lookup(&store, &pending.domain_key, 1).unwrap(), pending);
     }
     #[test]
     fn bounds_leave_no_partial_row() {
