@@ -1,6 +1,7 @@
 [
   {
     "path": "surface.describe",
+    "listing": "core",
     "name": "goat_describe",
     "summary": "Find GOAT capabilities and whether this caller can use them",
     "description": "Find GOAT capabilities and how to call them. query takes words or a tool name: exact names first, then paths with every word, then paths sharing some. total, truncated and nextCursor say what else matched; a short result never means nothing else exists. path takes a resource or a path or tool name for its arguments; Example: goat_describe {query:\"send a message to a thread\"}",
@@ -48,10 +49,13 @@
   },
   {
     "path": "surface.call",
+    "listing": "core",
     "name": "goat_call",
     "summary": "Call any GOAT capability by path and get one result shape",
     "description": "Call one GOAT capability by path or tool name, with args exactly as that tool takes them; it runs the same checks as a direct call and adds no permission. Returns status ok with value, error with code, reason and retryable, or needs_human with a handoff a person must finish, so do not retry. Example: goat_call {path:\"thread.read\", args:{threadId:\"t1\"}}",
     "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "Runs target tools through their existing checks; the dispatcher has no separate profile capability.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -89,6 +93,7 @@
     "summary": "Delegate a child task",
     "description": "Delegate a child task; it stays this thread's subagent. Completion wakes this thread; don't poll. A worker cannot start children; a parent may run at most four.",
     "effect": "write",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -155,6 +160,7 @@
     "summary": "Send to a GOAT thread",
     "description": "Send a message to your child thread, starting or steering a turn.",
     "effect": "write",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -329,6 +335,7 @@
     "summary": "Interrupt a GOAT thread",
     "description": "Interrupt a child thread’s running turn.",
     "effect": "destructive",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -367,6 +374,8 @@
     "summary": "Report this thread's result",
     "description": "Record or replace the structured result of this worker thread’s current run for its parent. Recording a result does not end the run.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Reports this thread's own result.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -417,6 +426,8 @@
     "summary": "user send",
     "description": "Send a user notification once per run per kind.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Sends a message from the current run to its user; no profile capability covers this GOAT 2 path.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -456,6 +467,8 @@
     "summary": "Request a durable decision",
     "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Opens a question, approval, or decision from the current run; no profile capability covers this GOAT 2 path.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
