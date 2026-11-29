@@ -65,8 +65,34 @@ it("keeps the moving face's eye animation running across re-renders with the sam
     expect(first, String(main)).toBeDefined();
     for (let i = 0; i < 3; i++) draw(main);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(eyes().getAnimations(), String(main)).toEqual([first]);
+    expect(eyes().getAnimations(), String(main)).toHaveLength(1);
+    expect(eyes().getAnimations()[0], String(main)).toBe(first);
     expect(first!.playState, String(main)).toBe("running");
+  }
+  root.unmount();
+  host.remove();
+});
+
+it("keeps the page's one moving face on the same bot while running cards log new lines", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const card = (id: string, at: number) => ({ ...base(), id, status: "running", updatedAt: new Date(at).toISOString() }) as Goat2SidebarCard;
+  const t0 = Date.now() - 10_000;
+  const draw = (a: number, b: number) => flushSync(() => root.render(<>
+    <span data-bot="a"><V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={false} size={40} place="list" card={card("a", a)} workers={[]} waitingCount={0} /></span>
+    <span data-bot="b"><V1BotFaceForCards face={{ shape: "bean", color: "clay" }} main={false} size={40} place="list" card={card("b", b)} workers={[]} waitingCount={0} /></span>
+  </>));
+  const moving = () => ["a", "b"].filter((id) => host.querySelector<HTMLElement>(`[data-bot=${id}] [data-face-eyes]`)!.getAnimations().length > 0);
+  // b's run started last, so b moves (v1 FaceMotionArbiter: the newest start wins).
+  draw(t0, t0 + 1_000);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(moving()).toEqual(["b"]);
+  // a logs new lines: its card time moves past b's, but its run did not start again.
+  for (let i = 1; i <= 3; i++) {
+    draw(t0 + 2_000 * i, t0 + 1_000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(moving(), String(i)).toEqual(["b"]);
   }
   root.unmount();
   host.remove();

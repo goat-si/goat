@@ -84,10 +84,10 @@ interface FaceLook {
   readonly title?: string | undefined;
 }
 
-export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; readonly readingSince?: number | null; readonly runSince?: number | null }) {
+export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; readonly readingSince?: number | null; readonly workSince?: number | null }) {
   const state = useGoatBotFaceState(props.input);
   // Which work started last decides which of several working faces moves (v1 useGoatBotFace.ts:96-103).
-  const since = state === "reading" && props.readingSince != null ? props.readingSince : (props.input.tasks?.activeSince ?? props.runSince ?? null);
+  const since = state === "reading" && props.readingSince != null ? props.readingSince : (props.workSince ?? null);
   return <BotFaceDrawing shape={props.shape} color={props.color} main={props.main} size={props.size} place={props.place} title={props.title} state={state} since={since} />;
 }
 
@@ -125,7 +125,15 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
 // GOAT 2 bot faces from v1's face engine (lane F; owner FACE FINAL): the bot's session card, its workers and what waits on
 // the person become v1's face input (face/faceShell.ts). A queued card is the person's message waiting for the bot, which
 // v1 shows as reading until GOAT_BOT_READING_LIMIT_MS (v1 goatBotRowFaceSignals, face.ts:94-120); the card's time stands in
-// for the message time and for a run's start (the card carries neither).
+// for the message time. v1 ranks working faces by the run's start, which never changes during the run; a card carries no
+// start, and its time moves with every log line, so the face holds the first time it saw while the work goes on.
+function useHeldSince(active: boolean, at: number | null): number | null {
+  const [held, setHeld] = useState<number | null>(null);
+  if (active && held === null && at !== null) setHeld(at);
+  if (!active && held !== null) setHeld(null);
+  return active ? (held ?? at) : null;
+}
+
 export function V1BotFaceForCards(props: {
   readonly face: { readonly shape: string; readonly color: string };
   readonly main: boolean;
@@ -144,6 +152,7 @@ export function V1BotFaceForCards(props: {
   const queuedReading = readingUntil !== null && !readingEnded;
   const input = botFaceInput(props.card, props.workers, props.waitingCount, (props.reading ?? false) || queuedReading);
   const readingSince = queuedReading && Number.isFinite(cardAt) ? cardAt : null;
-  const runSince = props.card?.status === "running" && Number.isFinite(cardAt) ? cardAt : null;
-  return <BotFaceV1 shape={props.face.shape} color={props.face.color} main={props.main} size={props.size} place={props.place} input={input} title={props.title} readingSince={readingSince} runSince={runSince} />;
+  const runSince = useHeldSince(props.card?.status === "running", Number.isFinite(cardAt) ? cardAt : null);
+  const taskSince = useHeldSince((input.tasks?.active ?? 0) > 0, input.tasks?.activeSince ?? null);
+  return <BotFaceV1 shape={props.face.shape} color={props.face.color} main={props.main} size={props.size} place={props.place} input={input} title={props.title} readingSince={readingSince} workSince={taskSince ?? runSince} />;
 }
