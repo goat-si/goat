@@ -427,6 +427,30 @@ pub trait EngineFactory: Send + Sync + 'static {
         self.probe_instance(target).await
     }
 
+    /// One-shot structured text generation with a provider instance (v1 `ProviderInstance
+    /// .textGeneration`, apps/server/src/textGeneration/*): the model answers `request.prompt` with
+    /// one JSON value matching `request.output_schema`, outside any thread and without tools that
+    /// act. The host uses it for thread titles (P5-T). A driver without it answers
+    /// [EngineError::Unsupported].
+    ///
+    /// Rules for every driver:
+    /// - The driver returns the parsed JSON value. The host validates it against
+    ///   `output_schema` before using it (v1 decodes with the schema); a driver that also
+    ///   validates may say so, but the host never relies on it.
+    /// - An error never quotes the prompt, the model's raw output or `cwd`: it is fixed text;
+    ///   provider stderr (which can echo the prompt) goes, scrubbed, only to the host's local
+    ///   diagnostics log, which the error may name by id.
+    /// - Dropping the returned future ends the work: the provider process (group) is killed and
+    ///   any temporary files are removed.
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let _ = (target, request);
+        Err(EngineError::Unsupported("generate_text".into()))
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the
@@ -535,6 +559,39 @@ pub struct ProviderTarget {
     pub launch: Option<LaunchSpec>,
     pub home: Option<PathBuf>,
     pub shared_home: Option<PathBuf>,
+}
+
+/// One [EngineFactory::generate_text] call (v1 `TextGenerationOperations.Request`).
+#[derive(Clone)]
+pub struct TextGenerationRequest {
+    /// The provider's model id (v1 `modelSelection.model`).
+    pub model: String,
+    /// v1 `reasoningEffort` option; `None` lets the driver use v1's text-generation default.
+    pub reasoning_effort: Option<String>,
+    pub prompt: String,
+    /// A strict JSON Schema object for the answer (every property required, no additional
+    /// properties), as v1 `toStrictJsonSchemaObject` produces.
+    pub output_schema: serde_json::Value,
+    /// The working directory the model runs in (v1 passes the thread's folder for titles).
+    pub cwd: PathBuf,
+    /// The whole call's deadline (v1 Codex: 180 s).
+    pub timeout: std::time::Duration,
+}
+
+impl std::fmt::Debug for TextGenerationRequest {
+    /// The prompt (a person's message) and the folder are never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextGenerationRequest")
+            .field("model", &self.model)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field(
+                "prompt",
+                &format_args!("<{} chars>", self.prompt.chars().count()),
+            )
+            .field("cwd", &"<redacted>")
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for ProviderTarget {

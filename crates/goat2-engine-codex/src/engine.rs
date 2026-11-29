@@ -198,6 +198,15 @@ impl EngineFactory for CodexEngineFactory {
         crate::capabilities::codex_capabilities()
     }
 
+    /// v1 `CodexTextGeneration` (src/text_generation.rs): one `codex exec` per call.
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        crate::text_generation::generate(&self.options, target, request).await
+    }
+
     /// v1 `checkCodexProviderStatus` (src/probe.rs): install, version, sign-in and Codex's own
     /// model catalog, from a short-lived app-server.
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
@@ -812,7 +821,7 @@ const DIAGNOSTIC_BYTES: usize = 8000;
 
 /// Hand Codex's stderr (scrubbed) to the diagnostics sink; returns the "; details: diag <id>"
 /// suffix for the reason, or nothing when there is no sink or no stderr.
-fn diagnostic_ref(
+pub(crate) fn diagnostic_ref(
     options: &CodexEngineOptions,
     redact: &Redactor,
     thread_id: &str,

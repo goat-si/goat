@@ -260,6 +260,20 @@ impl ChildProcess {
             .unwrap_or_default()
     }
 
+    /// Wait for the leader to exit on its own (a one-shot command such as `codex exec`); its
+    /// stderr reader is given a bounded moment to finish so [Self::stderr_tail] holds the last
+    /// lines. `None` if the exit status could not be read. The group is still ended by
+    /// [Self::terminate_group] or Drop.
+    pub async fn wait(&mut self) -> Option<ExitStatus> {
+        if self.reaped.is_none() {
+            self.reaped = self.child.wait().await.ok();
+        }
+        if let Some(reader) = self.stderr_reader.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(1), reader).await;
+        }
+        self.reaped
+    }
+
     /// Ordinary stop: close stdin, then always signal the group (the leader exiting does not
     /// prove its descendants did), TERM then KILL. One `kill_grace` deadline covers the whole
     /// stop, as v1 forces a kill 5 s after asking the process to stop; TERM always gets at least
