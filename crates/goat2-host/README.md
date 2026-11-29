@@ -33,10 +33,10 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
 - `host.json` (0600) = pid, pgid, port, generation, token (per server start), instance (random per
   start), owner, version, engine groups. `/health` answers `{ok, generation, pid, instance, owner,
   version}` so a client checks it reached that server.
-- `goat2-host service install|status|uninstall|restart [--data-dir D] [--port P] [--no-start]`:
-  launchd (`si.goat.goat2`), systemd user unit (`goat2.service`) or Task Scheduler logon task,
-  running `serve --wait`; other data dirs get a hash suffix. Uninstall keeps the data dir.
-  Headless machines: `scripts/install-goat2-server.sh` (Linux, macOS) and `.ps1` (Windows).
+- Quit (PRD /lifecycle "앱을 끌 때"): `GET /lifecycle` (UI token) answers `{busyThreads, detached}`;
+  `POST /lifecycle/detach` keeps the host running without the app (stdin EOF ignored, `host.json`
+  owner becomes `service`, so the next app attaches and never stops it); `POST /lifecycle/stop`
+  shuts it down. `goat2-host stop` does the last with the token from `host.json`.
 
 ## Launch contract (lane G)
 

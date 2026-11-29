@@ -618,20 +618,70 @@ app.on("window-all-closed", () => {
 });
 
 // Quitting ends this machine's work when the app started the host: hold the quit until the host and
-// its whole process group are gone. An attached host is only disconnected (supervisor.stop() sends
-// it nothing). Also kill a login-shell probe still running (its deadline timer would die with the app).
+// its whole process group are gone. If that host still runs work, ask first (PRD /lifecycle "앱을 끌
+// 때"): keep it running in the background (it detaches and becomes owner "service"; the next app
+// start attaches to it), quit and stop it, or cancel. An attached host is only disconnected
+// (supervisor.stop() sends it nothing). Also kill a login-shell probe still running (its deadline
+// timer would die with the app).
 let hostStopped = false;
+let quitting = false;
+/** A quit from a signal (terminal closed) cannot wait for an answer: it does not ask. */
+let askBeforeQuit = true;
+
+async function confirmQuit(): Promise<"stop" | "keep" | "cancel"> {
+  if (!askBeforeQuit || supervisor.state.mode !== "owned") return "stop";
+  const work = await supervisor.workStatus();
+  if (work === null || work.busyThreads === 0) return "stop";
+  const n = work.busyThreads;
+  const options = {
+    type: "question" as const,
+    message: `${n} ${n === 1 ? "thread" : "threads"} running on this Mac will stop`,
+    detail: "Keep GOAT 2 running in the background to let them finish, or quit and stop them.",
+    buttons: ["Keep Running in Background", "Quit and Stop", "Cancel"],
+    defaultId: 0,
+    cancelId: 2,
+  };
+  const win = mainWindow();
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  return response === 0 ? "keep" : response === 1 ? "stop" : "cancel";
+}
+
 app.on("before-quit", (event) => {
   if (hostStopped) return;
   event.preventDefault();
-  if (supervisor.state.phase === "stopping") return;
-  log(supervisor.state.mode === "attached" ? "quit: disconnecting from the attached host" : "quit: stopping host group");
-  void Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]).finally(() => {
+  if (quitting || supervisor.state.phase === "stopping") return;
+  quitting = true;
+  void (async () => {
+    const answer = await confirmQuit();
+    if (answer === "cancel") {
+      log("quit: cancelled, work keeps running");
+      quitting = false;
+      return;
+    }
+    if (answer === "keep" && !(await supervisor.detachAndRelease())) {
+      log("quit: the host did not detach; nothing stopped");
+      const win = mainWindow();
+      const failed = {
+        type: "warning" as const,
+        message: "GOAT 2 could not keep running in the background",
+        detail: "Nothing was stopped. Quit again to stop the work, or keep the app open.",
+        buttons: ["OK"],
+      };
+      await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
+      quitting = false;
+      return;
+    }
+    log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
+    await Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]);
     hostStopped = true;
-    log("quit: host stopped");
+    log("quit: host stopped or disconnected");
     app.quit();
-  });
+  })();
 });
 // A terminal that launched the app closing (SIGHUP) quits it the same way. Only SIGKILL skips this;
 // then the host sees stdin close and exits on its own (host contract).
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => app.quit());
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  process.on(signal, () => {
+    askBeforeQuit = false;
+    app.quit();
+  });

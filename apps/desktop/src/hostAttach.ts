@@ -22,7 +22,8 @@ export interface HostRecord {
   readonly generation: number;
   readonly token: string | null;
   readonly instance: string;
-  readonly owner: HostOwner;
+  /** Only an explicit owner counts; a missing or unknown one is null (never treated as "app"). */
+  readonly owner: HostOwner | null;
   readonly version: string;
   /** `ps -o lstart= -o comm=` of the host's group leader when it started (unix). */
   readonly identity: string | null;
@@ -54,8 +55,7 @@ export function parseHostRecord(text: string): HostRecord | null {
     generation,
     token: typeof value.token === "string" && value.token !== "" ? value.token : null,
     instance: legacy ? "" : (value.instance as string),
-    // Older hosts were only ever started by the app.
-    owner: !legacy && value.owner === "service" ? "service" : "app",
+    owner: !legacy && (value.owner === "app" || value.owner === "service") ? value.owner : null,
     version: typeof value.version === "string" ? value.version : "",
     identity: typeof value.identity === "string" && value.identity !== "" ? value.identity : null,
     legacy,
@@ -90,7 +90,12 @@ export function processAlive(pid: number): boolean {
  * it: talking to it would mean the wrong threads or a 401 for our token.
  */
 export async function answersAs(record: HostRecord, timeoutMs = 2_000): Promise<boolean> {
-  if (record.legacy) return false;
+  return (await healthOf(record, timeoutMs)) !== null;
+}
+
+/** The /health body when it is exactly this record's server (same pid and instance), else null. */
+export async function healthOf(record: HostRecord, timeoutMs = 2_000): Promise<Record<string, unknown> | null> {
+  if (record.legacy) return null;
   try {
     const response = await fetch(`http://127.0.0.1:${record.port}/health`, {
       redirect: "manual",
@@ -98,12 +103,12 @@ export async function answersAs(record: HostRecord, timeoutMs = 2_000): Promise<
     });
     if (response.status !== 200) {
       await response.body?.cancel();
-      return false;
+      return null;
     }
     const body = (await response.json()) as Record<string, unknown>;
-    return body.instance === record.instance && body.pid === record.pid;
+    return body.instance === record.instance && body.pid === record.pid ? body : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -131,10 +136,15 @@ export async function probeHost(
 }
 
 /**
- * Whether this record's process may be ended by the app: a current record that still answers
- * /health as itself. An older (legacy) record never proves it: a goat2-host from before
- * instance/owner may have been started by hand, so it is never signalled.
+ * Whether this record's process may be ended by the app: a current record with an explicit
+ * `owner: "app"`, whose group is the host's own (pgid = pid: goat2-host calls setpgid(0, 0)),
+ * answering /health as itself with `owner: "app"`. An older (legacy) record never proves it: a
+ * goat2-host from before instance/owner may have been started by hand, so it is never signalled.
  */
 export async function provenHost(record: HostRecord): Promise<boolean> {
-  return !record.legacy && answersAs(record);
+  if (record.legacy || record.owner !== "app" || record.pgid !== record.pid) return false;
+  // The running server must say so too: an explicit "app" owner in /health (a detached or
+  // service host answers "service").
+  const health = await healthOf(record);
+  return health !== null && health.owner === "app";
 }

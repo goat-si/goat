@@ -3,7 +3,7 @@
 
 use std::io::Read;
 
-use goat2_host::config::{Command, ServiceAction};
+use goat2_host::config::Command;
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
 fn main() {
@@ -21,36 +21,16 @@ fn main() {
             println!("{status}");
             std::process::exit(if status["running"] == true { 0 } else { 1 });
         }
-        Ok(Command::Service {
-            action,
-            data_dir,
-            port,
-            start,
-        }) => {
-            use goat2_host::service;
-            let result = match action {
-                ServiceAction::Status => Ok(service::status(&data_dir)),
-                ServiceAction::Uninstall => service::uninstall(&data_dir),
-                ServiceAction::Restart => service::restart(&data_dir),
-                ServiceAction::Install => service::this_exe().and_then(|exe| {
-                    let spec = service::Spec {
-                        exe,
-                        data_dir: data_dir.clone(),
-                        port,
-                        path_env: std::env::var("PATH").unwrap_or_default(),
-                    };
-                    service::install(&spec, start)
-                }),
-            };
-            match result {
-                Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
-                Err(err) => {
-                    eprintln!("goat2-host service: {err}");
-                    std::process::exit(1);
-                }
+        Ok(Command::Stop { data_dir }) => match goat2_host::server::request_stop(&data_dir) {
+            Ok(report) => {
+                println!("{report}");
+                return;
             }
-            return;
-        }
+            Err(err) => {
+                eprintln!("goat2-host stop: {err}");
+                std::process::exit(1);
+            }
+        },
         Err(err) => {
             eprintln!("goat2-host: {err}");
             std::process::exit(2);
@@ -107,11 +87,23 @@ fn main() {
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
         if exit_on_stdin_close {
             let tx = stop_tx.clone();
+            let lifecycle = running.lifecycle.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 256];
                 let mut stdin = std::io::stdin();
                 while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
-                let _ = tx.send("stdin closed");
+                // Detached ("keep running in the background"): the app quitting no longer ends it.
+                if !lifecycle.detached() {
+                    let _ = tx.send("stdin closed");
+                }
+            });
+        }
+        {
+            let tx = stop_tx.clone();
+            let lifecycle = running.lifecycle.clone();
+            tokio::spawn(async move {
+                lifecycle.stopped().await;
+                let _ = tx.send("stop requested");
             });
         }
         {

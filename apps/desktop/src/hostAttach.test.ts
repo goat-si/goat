@@ -91,7 +91,7 @@ async function supervised(dataDir: string, extra: Partial<ConstructorParameters<
 test("host.json without an instance is a legacy record; pgid 0 (Windows) is no group", () => {
   const legacy = parseHostRecord(JSON.stringify({ pid: 10, pgid: 10, port: 3873, generation: 1, identity: "x" }))!;
   assert.equal(legacy.legacy, true);
-  assert.equal(legacy.owner, "app");
+  assert.equal(legacy.owner, null, "no explicit owner: never taken for app");
   assert.equal(parseHostRecord(JSON.stringify({ pid: 10, pgid: 0, port: 1, generation: 1, instance: "i" }))!.pgid, null);
   assert.equal(parseHostRecord("not json"), null);
   assert.deepEqual(parseHostRecord(JSON.stringify({ pid: 10, pgid: 10, port: 3873, generation: 2, token: "t", instance: "i", owner: "service", version: "0.0.0" })), {
@@ -322,4 +322,113 @@ test("an owned host is not ready when /health names another instance or host.jso
     assert.equal(supervisor.state.token, null);
     await supervisor.stop();
   }
+});
+// Quit asks when this machine still runs work (PRD /lifecycle): the owned host reports its busy
+// threads, and "keep running in the background" leaves it running as a service-owned host that
+// the next app start attaches to.
+test("quit: an owned host reports busy threads; detaching leaves it running for the next app", async () => {
+  const dir = tempDir();
+  const { supervisor, spawned } = await supervised(dir, {}, { FAKE_HOST_BUSY: "2" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.deepEqual(await supervisor.workStatus(), { busyThreads: 2 });
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  assert.equal(await supervisor.detachAndRelease(), true);
+  assert.equal(await supervisor.workStatus(), null, "no longer this app's work");
+  await supervisor.stop();
+  assert.equal(alive(pid), true, "quitting after detach leaves the host running");
+  assert.equal(readHostRecord(dir)!.owner, "service");
+  const next = await supervised(dir);
+  next.supervisor.start();
+  await until(() => next.supervisor.state.phase === "ready");
+  assert.equal(next.supervisor.state.mode, "attached");
+  assert.equal(next.supervisor.state.pid, pid);
+  assert.equal(spawned(), 1, "one host in total (both supervisors share the pids file)");
+});
+
+test("quit: an attached host reports no work of this app's and cannot be detached", async () => {
+  const dir = tempDir();
+  await outsideHost(dir, { FAKE_HOST_BUSY: "3" });
+  const { supervisor } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal(await supervisor.workStatus(), null);
+  assert.equal(await supervisor.detachAndRelease(), false);
+});
+// Final review finding 1: a restart while a replacement is ending the old group must not start a
+// host beside that group, even if the kill reports success while an agent of the group lives.
+test("restart during a replacement waits for the old group to be empty", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_MODE: "grandchild", FAKE_HOST_PIDS: join(dir, "old-pids") });
+  const agent = () => Number(readFileSync(join(dir, "old-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
+  await until(() => existsSync(join(dir, "old-pids")) && readFileSync(join(dir, "old-pids"), "utf8").includes("agent "));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  const { supervisor, spawned } = await supervised(
+    dir,
+    {
+      expectedVersion: "0.0.0+new",
+      stuckRetryMs: 100,
+      // For the old group: ends only the leader and reports success while its agent lives on.
+      // Any other group (the new host, at stop) is ended for real.
+      killGroup: async (pgid, grace, wait) => {
+        if (pgid !== old.pid) return killGroup(pgid, grace, wait);
+        try {
+          process.kill(old.pid!, "SIGKILL");
+        } catch {}
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return true;
+      },
+    },
+    { FAKE_HOST_VERSION: "0.0.0+new" },
+  );
+  supervisor.start();
+  await until(() => !alive(old.pid!));
+  void supervisor.restart();
+  await pause(300);
+  assert.equal(spawned(), 0, "restart does not start beside the old group");
+  release();
+  await pause(400);
+  assert.equal(spawned(), 0, "a kill that reported success with the group alive still holds");
+  assert.equal(supervisor.state.phase, "stuck");
+  process.kill(agent(), "SIGKILL");
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(spawned(), 1);
+});
+
+// Final review finding 2: only an explicit app owner, in host.json and in /health, makes a host
+// replaceable; a record without owner whose server says "service" is never signalled.
+test("a host without an explicit app owner is never signalled, even on a version mismatch", async () => {
+  const dir = tempDir();
+  const host = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", FAKE_HOST_NO_OWNER: "1", FAKE_HOST_HEALTH_OWNER: "service" });
+  let signalled = 0;
+  const { supervisor, spawned } = await supervised(dir, {
+    expectedVersion: "0.0.0+new",
+    killGroup: async () => {
+      signalled += 1;
+      return true;
+    },
+  });
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal(signalled, 0);
+  assert.equal(supervisor.state.mode, "attached");
+  assert.equal(supervisor.state.updateNeeded, true);
+  assert.equal(spawned(), 0);
+  assert.equal(alive(host.pid!), true);
+  // An explicit app owner in host.json but "service" in /health (a detached host) is not enough either.
+  const dir2 = tempDir();
+  await outsideHost(dir2, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_HEALTH_OWNER: "service" });
+  const second = await supervised(dir2, { expectedVersion: "0.0.0+new", killGroup: async () => ((signalled += 1), true) });
+  second.supervisor.start();
+  await until(() => second.supervisor.state.phase === "blocked" || second.supervisor.state.phase === "ready");
+  await pause(200);
+  assert.equal(signalled, 0);
 });

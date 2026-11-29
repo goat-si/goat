@@ -53,21 +53,8 @@ pub enum Command {
     Version,
     /// Print whether a live server answers for the data dir (exit 0) or not (exit 1).
     Status { data_dir: PathBuf },
-    /// `service install|status|uninstall|restart [--data-dir D] [--port P] [--no-start]`.
-    Service {
-        action: ServiceAction,
-        data_dir: PathBuf,
-        port: u16,
-        start: bool,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServiceAction {
-    Install,
-    Status,
-    Uninstall,
-    Restart,
+    /// Ask the data dir's running server to stop (token from `host.json`).
+    Stop { data_dir: PathBuf },
 }
 
 #[derive(Debug, Clone)]
@@ -98,7 +85,7 @@ impl Command {
     pub fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args: Vec<String> = args.into_iter().collect();
         let verb = match args.first().map(String::as_str) {
-            Some(v @ ("serve" | "status" | "version" | "service")) => {
+            Some(v @ ("serve" | "status" | "version" | "stop")) => {
                 let v = v.to_owned();
                 args.remove(0);
                 Some(v)
@@ -111,24 +98,9 @@ impl Command {
             Some("status") => Ok(Self::Status {
                 data_dir: HostConfig::from_env_and_args(args)?.data_dir,
             }),
-            Some("service") => {
-                let start = !take_flag(&mut args, "--no-start");
-                let action = match args.first().map(String::as_str) {
-                    Some("install") => ServiceAction::Install,
-                    Some("status") => ServiceAction::Status,
-                    Some("uninstall") => ServiceAction::Uninstall,
-                    Some("restart") => ServiceAction::Restart,
-                    _ => return Err("service needs install, status, uninstall or restart".into()),
-                };
-                args.remove(0);
-                let cfg = HostConfig::from_env_and_args(args)?;
-                Ok(Self::Service {
-                    action,
-                    data_dir: cfg.data_dir,
-                    port: cfg.port,
-                    start,
-                })
-            }
+            Some("stop") => Ok(Self::Stop {
+                data_dir: HostConfig::from_env_and_args(args)?.data_dir,
+            }),
             Some("serve") => {
                 let wait = take_flag(&mut args, "--wait");
                 let mut cfg = HostConfig::from_env_and_args(args)?;
@@ -284,20 +256,8 @@ mod tests {
         ));
         assert!(Command::from_env_and_args(args(&["version", "--port", "1"])).is_err());
         assert!(matches!(
-            Command::from_env_and_args(args(&[
-                "service",
-                "install",
-                "--no-start",
-                "--data-dir",
-                "/tmp/x"
-            ]))
-            .unwrap(),
-            Command::Service {
-                action: super::ServiceAction::Install,
-                start: false,
-                ..
-            }
+            Command::from_env_and_args(args(&["stop", "--data-dir", "/tmp/x"])).unwrap(),
+            Command::Stop { .. }
         ));
-        assert!(Command::from_env_and_args(args(&["service"])).is_err());
     }
 }

@@ -121,6 +121,22 @@ impl HostJsonSnapshots {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+
+    /// Rewrite `owner` (detach: the app no longer stops this host). Refused after [Self::close].
+    pub fn set_owner(&self, owner: HostOwner) -> Result<(), String> {
+        let mut guard = self.state.lock().expect("host.json");
+        let (json, _, closed) = &mut *guard;
+        if *closed {
+            return Err("the host is shutting down".into());
+        }
+        let next = HostJson {
+            owner,
+            ..json.clone()
+        };
+        write_host_json(&self.path, &next).map_err(|e| format!("host.json: {e}"))?;
+        *json = next;
+        Ok(())
+    }
 }
 
 /// The ready line printed to stdout once.
@@ -295,6 +311,8 @@ pub struct Running {
     ticker: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
+    /// Detach / stop requests from the app (`/lifecycle`).
+    pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
 }
 
 impl Running {
@@ -337,6 +355,21 @@ fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
             .open(&tmp)?;
         // The umask can only narrow the mode; set it exactly before any byte is written.
         f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        // macOS ACLs sit beside the mode: a data dir with an inheritable "everyone allow read"
+        // entry would hand it to this file. Remove every ACL entry before the token is written.
+        // (Linux default ACLs are masked by the 0600 group bits.)
+        #[cfg(target_os = "macos")]
+        {
+            let stripped = std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(&tmp)
+                .status()?;
+            if !stripped.success() {
+                drop(f);
+                let _ = std::fs::remove_file(&tmp);
+                return Err(std::io::Error::other("chmod -N on host.json failed"));
+            }
+        }
         f.write_all(&body)?;
     }
     #[cfg(not(unix))]
@@ -544,24 +577,31 @@ pub async fn start_with_engine(
         .await
         .map_err(|e| format!("startup: {e}"))?;
 
+    let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
         "ok": true,
         "generation": generation,
         "pid": std::process::id(),
         "instance": instance,
-        "owner": cfg.owner,
         "version": version(),
     });
+    let health_lifecycle = lifecycle.clone();
     let app = Router::new()
         .route(
             "/health",
             get(move || {
-                let health = health.clone();
+                let mut health = health.clone();
+                health["owner"] = json!(if health_lifecycle.detached() {
+                    HostOwner::Service
+                } else {
+                    HostOwner::App
+                });
                 async move { axum::Json(health) }
             }),
         )
         .merge(crate::ws::router(Arc::new(host.clone())))
-        .merge(crate::mcp::router(Arc::new(host.clone())));
+        .merge(crate::mcp::router(Arc::new(host.clone())))
+        .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()));
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
@@ -582,25 +622,93 @@ pub async fn start_with_engine(
         ticker,
         port_guard,
         snapshots,
+        lifecycle,
     })
 }
 
-/// `GET http://127.0.0.1:<port>/health` body when it answers 200 (std only, 2 s timeouts).
-fn get_health(port: u16) -> Option<serde_json::Value> {
+/// One HTTP/1.0 request to 127.0.0.1 (std only, 2 s timeouts): status code and JSON body.
+fn local_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Option<(u16, serde_json::Value)> {
     use std::io::{Read, Write};
-    let timeout = std::time::Duration::from_secs(2);
+    // One deadline for the whole exchange (a per-read timeout lets a slow server stretch it).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let left = || deadline.checked_duration_since(std::time::Instant::now());
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
-    stream.set_read_timeout(Some(timeout)).ok()?;
-    stream
-        .write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
-        .ok()?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, left()?).ok()?;
+    stream.set_write_timeout(Some(left()?)).ok()?;
+    let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+    let request =
+        format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{auth}Content-Length: 0\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
     let mut response = Vec::new();
-    stream.take(64 * 1024).read_to_end(&mut response).ok()?;
+    let mut buf = [0u8; 4096];
+    loop {
+        stream.set_read_timeout(Some(left()?)).ok()?;
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                response.extend_from_slice(&buf[..n]);
+                if response.len() > 64 * 1024 {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
     let text = String::from_utf8_lossy(&response);
     let (head, body) = text.split_once("\r\n\r\n")?;
-    let status = head.lines().next()?.split_whitespace().nth(1)?;
-    (status == "200").then(|| serde_json::from_str(body).ok())?
+    let status = head
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some((
+        status,
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    ))
+}
+
+/// `GET /health` body when it answers 200.
+fn get_health(port: u16) -> Option<serde_json::Value> {
+    match local_request(port, "GET", "/health", None)? {
+        (200, body) => Some(body),
+        _ => None,
+    }
+}
+
+/// `goat2-host stop`: ask the data dir's server (the one `host.json` names and that answers as
+/// itself) to stop, with the token from `host.json`, and wait until it is gone (15 s).
+pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
+    let st = status(data_dir);
+    if st["running"] != true {
+        return Ok(
+            json!({ "stopped": false, "reason": "no running server for this data dir", "status": st }),
+        );
+    }
+    let record = read_host_json(&data_dir.join("host.json")).ok_or("host.json disappeared")?;
+    let token = record.token.as_deref().ok_or("host.json has no token")?;
+    match local_request(record.port, "POST", "/lifecycle/stop", Some(token)) {
+        Some((200, _)) => {}
+        Some((code, _)) => return Err(format!("the server refused to stop (HTTP {code})")),
+        None => return Err("the server did not answer the stop request".into()),
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if status(data_dir)["running"] != true {
+            return Ok(json!({ "stopped": true, "pid": record.pid }));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err(format!(
+        "pid {} was asked to stop but still answers after 15 s",
+        record.pid
+    ))
 }
 
 /// What `goat2-host status` prints: the server `host.json` names and whether it answers as
@@ -1037,6 +1145,71 @@ mod tests {
         running.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn lifecycle_needs_the_token_detach_becomes_service_and_stop_is_signalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", running.ready.port);
+        let client = reqwest::Client::new();
+        let anon = client
+            .get(format!("{base}/lifecycle"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anon.status(), 401);
+        let wrong = client
+            .post(format!("{base}/lifecycle/stop"))
+            .bearer_auth("nope")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 401);
+        let st: serde_json::Value = client
+            .get(format!("{base}/lifecycle"))
+            .bearer_auth(&running.ui_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st, json!({ "busyThreads": 0, "detached": false }));
+        let detach = client
+            .post(format!("{base}/lifecycle/detach"))
+            .bearer_auth(&running.ui_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(detach.status(), 200);
+        assert!(running.lifecycle.detached());
+        let record = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(record.owner, HostOwner::Service);
+        assert_eq!(record.instance, running.instance, "same server, new owner");
+        let health: serde_json::Value = client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["owner"], "service");
+        let stop = client
+            .post(format!("{base}/lifecycle/stop"))
+            .bearer_auth(&running.ui_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stop.status(), 200);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            running.lifecycle.stopped(),
+        )
+        .await
+        .expect("stop is signalled");
+        running.shutdown().await;
+    }
+
     // Review r1 finding 2: a planted host.json.tmp with mode 0644 must not carry the token out.
     #[cfg(unix)]
     #[test]
@@ -1058,6 +1231,62 @@ mod tests {
             read_host_json(&path).unwrap().token.as_deref(),
             Some("secret")
         );
+    }
+
+    // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files
+    // readable by everyone must still give host.json no ACL entry at all.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_json_drops_inherited_acl_entries_on_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow read,file_inherit"])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let acl = |p: &Path| {
+            let out = std::process::Command::new("/bin/ls")
+                .arg("-le")
+                .arg(p)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // The setup works: a plain new file inherits the entry.
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, b"x").unwrap();
+        assert!(acl(&plain).contains("everyone"), "{}", acl(&plain));
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        write_host_json(&path, &record).unwrap();
+        assert!(!acl(&path).contains("everyone"), "{}", acl(&path));
+    }
+
+    // Final review finding 9: a server that trickles its answer cannot stretch the 2 s budget.
+    #[test]
+    fn a_local_request_has_one_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            // One byte every 500 ms: every read is fast, the whole answer is slow.
+            for b in b"HTTP/1.0 200 OK\r\n\r\n{}" {
+                if s.write_all(&[*b]).is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(local_request(port, "GET", "/health", None).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_millis(2_600));
     }
 
     // Review r1 finding 5: an engine-group snapshot finishing after shutdown must not recreate

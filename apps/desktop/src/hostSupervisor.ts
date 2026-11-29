@@ -345,17 +345,22 @@ export class HostSupervisor {
       return;
     }
     if (lookup !== this.#lookup || this.#stopping) return;
-    const ended = await this.#endRecordedHost(record);
+    // Recorded before the first signal and cleared only once the group is seen empty, so no start
+    // path (restart, a later look-up, crash recovery) can run beside a group still alive.
+    const group = record.pgid ?? record.pid;
+    this.#pendingGroup = group;
+    await this.#endRecordedHost(record);
+    if (!groupAlive(group)) {
+      this.#pendingGroup = null;
+      this.#set({ stuckGroup: null });
+    }
     if (lookup !== this.#lookup || this.#stopping) return;
     this.#looking = false;
-    if (!ended) {
-      // Remembered even if its leader exits: agents left in the group still own the data dir's work.
-      this.#pendingGroup = record.pgid ?? record.pid;
+    if (this.#pendingGroup !== null) {
       this.#log(`host pid=${record.pid} did not exit; holding the next host until its group is gone`);
       this.#holdForPendingGroup();
       return;
     }
-    this.#set({ stuckGroup: null });
     this.#attachOrSpawn();
   }
 
@@ -479,6 +484,56 @@ export class HostSupervisor {
       this.#set({ phase: "stopped", pid: null, mode: null });
     })();
     return this.#stopPromise;
+  }
+
+  /**
+   * Work on this machine that quitting would stop: busy threads of a host this app owns (GET
+   * /lifecycle with the token). null when the host is not owned, not ready or does not answer.
+   */
+  async workStatus(timeoutMs = 1_500): Promise<{ readonly busyThreads: number } | null> {
+    const { mode, phase, token, announce } = this.#state;
+    if (mode !== "owned" || phase !== "ready" || token === null || announce?.port == null) return null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${announce.port}/lifecycle`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return null;
+      }
+      const body = (await response.json()) as { busyThreads?: unknown };
+      return typeof body.busyThreads === "number" ? { busyThreads: body.busyThreads } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * "Keep running in the background": the owned host detaches (ignores the app's stdin closing,
+   * becomes owner "service" in host.json) and this supervisor lets go of it, so stop() and quitting
+   * send it nothing. A later app start attaches to it. False when the host refused or did not answer.
+   */
+  async detachAndRelease(timeoutMs = 3_000): Promise<boolean> {
+    const { mode, token, announce } = this.#state;
+    if (mode !== "owned" || token === null || announce?.port == null || this.#child === null) return false;
+    try {
+      const response = await fetch(`http://127.0.0.1:${announce.port}/lifecycle/detach`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      await response.body?.cancel();
+      if (response.status !== 200) return false;
+    } catch {
+      return false;
+    }
+    // Its exit is no longer ours to handle (no crash recovery, no kill on stop).
+    this.#generation += 1;
+    this.#child = null;
+    this.#log("host detached: it keeps running after the app quits");
+    this.#set({ mode: "attached", owner: "service" });
+    return true;
   }
 
   #restartInProgress: Promise<void> | null = null;

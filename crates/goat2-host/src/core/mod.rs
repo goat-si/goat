@@ -297,6 +297,17 @@ impl Host {
         &self.inner.store
     }
 
+    /// Threads with a run active or inputs queued: the work that stops when this host stops.
+    pub fn busy_threads(&self) -> usize {
+        self.inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .values()
+            .filter(|rt| rt.busy || rt.active_run.is_some())
+            .count()
+    }
+
     pub fn options(&self) -> &HostOptions {
         &self.inner.opts
     }

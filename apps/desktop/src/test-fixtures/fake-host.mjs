@@ -20,7 +20,11 @@
 //                           version) with pgid and the leader identity from ps
 //                           (FAKE_HOST_NO_IDENTITY=1 leaves the identity out)
 //   FAKE_HOST_NO_TOKEN=1    host.json without a token
+//   FAKE_HOST_NO_OWNER=1    host.json without an owner
+//   FAKE_HOST_HEALTH_OWNER  owner /health answers (default: host.json's current owner, else app)
 //   mode health-other-instance   /health names another instance than host.json
+//   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
+//                           POST /lifecycle/detach rewrites host.json owner to service
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -72,6 +76,20 @@ const healthDelay = Number(process.env.FAKE_HOST_HEALTH_DELAY_MS ?? 0);
 const healthUntil = Number(process.env.FAKE_HOST_HEALTH_UNTIL_MS ?? Infinity);
 const server = createServer((req, res) => {
   if (req.url === "/ok") return void res.writeHead(200).end();
+  if (req.url?.startsWith("/lifecycle") && hostJson) {
+    const record = JSON.parse(readFileSync(hostJson, "utf8"));
+    if (req.headers.authorization !== `Bearer ${record.token}`) return void res.writeHead(401).end();
+    if (req.method === "GET" && req.url === "/lifecycle") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return void res.end(JSON.stringify({ busyThreads: Number(process.env.FAKE_HOST_BUSY ?? 0), detached: record.owner === "service" }));
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/detach") {
+      writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+      res.writeHead(200, { "content-type": "application/json" });
+      return void res.end(JSON.stringify({ detached: true, owner: "service" }));
+    }
+    return void res.writeHead(404).end();
+  }
   if (req.url !== "/health") return void res.writeHead(404).end();
   if (modes.has("health-redirect")) return void res.writeHead(302, { location: "/ok" }).end();
   const age = Date.now() - startedAt;
@@ -79,7 +97,15 @@ const server = createServer((req, res) => {
   if (status === 200 && hostJson) {
     res.writeHead(200, { "content-type": "application/json" });
     const answered = modes.has("health-other-instance") ? "someone-else" : instance;
-    return void res.end(JSON.stringify({ ok: true, pid: process.pid, instance: answered, generation }));
+    let owner = process.env.FAKE_HOST_HEALTH_OWNER;
+    if (owner === undefined) {
+      try {
+        owner = JSON.parse(readFileSync(hostJson, "utf8")).owner ?? "app";
+      } catch {
+        owner = "app";
+      }
+    }
+    return void res.end(JSON.stringify({ ok: true, pid: process.pid, instance: answered, generation, owner }));
   }
   res.writeHead(status).end();
 });
@@ -95,9 +121,9 @@ server.listen(port, "127.0.0.1", () => {
     } else {
       Object.assign(record, {
         instance,
-        owner: process.env.GOAT2_HOST_OWNER ?? "app",
         version: process.env.FAKE_HOST_VERSION ?? "0.0.0",
       });
+      if (process.env.FAKE_HOST_NO_OWNER !== "1") record.owner = process.env.GOAT2_HOST_OWNER ?? "app";
     }
     writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
   }
