@@ -24,3 +24,8 @@ const api: Goat2LocalApi = {
 export function ensureLocalApi(): Goat2LocalApi {
   return api;
 }
+
+/** wp7 (markdown links): GOAT 2 opens system-browser links with window.open (the Dev app hands them to the OS). */
+export function readLocalApi(): { readonly shell: { readonly openExternal: (url: string) => Promise<void> } } {
+  return { shell: { openExternal: async (url: string) => { window.open(url, "_blank", "noopener,noreferrer"); } } };
+}

@@ -107,7 +107,9 @@ export class FakeHost implements Transport {
     switch (frame.type) {
       case "subscribe_cards": {
         this.cardSubs.add(frame.subId);
-        this.emit({ type: "cards_reset", subId: frame.subId, reason: "epoch_changed", epoch: this.world.epoch });
+        // As the real host (subscribe.rs): no cursor means every current card from the start, without cards_reset; a
+        // cursor from another epoch gets cards_reset first.
+        if (frame.after && frame.after.epoch !== this.world.epoch) this.emit({ type: "cards_reset", subId: frame.subId, reason: "epoch_changed", epoch: this.world.epoch });
         for (const b of this.world.bots) this.emit({ type: "bot_changed", subId: frame.subId, bot: b });
         let max = 0;
         for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
