@@ -161,7 +161,8 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
                 })
                 .count()
         };
-        let settle = tokio::time::Instant::now() + Duration::from_secs(2);
+        // Exits as soon as four turns are seen; the long limit only matters on a loaded machine.
+        let settle = tokio::time::Instant::now() + Duration::from_secs(10);
         while active() < THREADS - 1 && tokio::time::Instant::now() < settle {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -448,9 +448,9 @@ impl Scheduler {
             if state.waiters.len() == before {
                 return;
             }
-            // Someone it held back may be admissible now.
-            self.admit(&mut state);
         }
+        // Nothing to admit: whether a waiter is admissible depends only on running and the
+        // level, which a withdrawal does not change.
         self.changed();
     }
 
