@@ -278,3 +278,4 @@ A `thread.changed` may carry `providerInstanceId` only with `modelSelection` and
 `fold.counters.inputs == 0`, `fold.counters.runs == 0`, and `card.engine_ref` is absent.
 An accepted input counts even while queued. The fold applies the instance to the card;
 replay and checkpoints use the same rule. The host derives the driver from the instance.
+The instance must equal `modelSelection.instanceId` in the same event.

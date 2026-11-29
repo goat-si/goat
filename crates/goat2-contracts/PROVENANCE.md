@@ -146,5 +146,5 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 
 - G9 owner gap: `ThreadChanged.providerInstanceId` persists a pre-start instance change
   together with model selection. The no-switch-after-start behavior follows v1
-  `apps/web/src/components/ChatView.logic.ts:910-936` at `916b5ccc1b2`:
+  `apps/web/src/components/ChatView.logic.ts:910-935` at `916b5ccc1b2`:
   `deriveLockedProvider` leaves the provider unlocked until the thread has started.
