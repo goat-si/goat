@@ -314,8 +314,21 @@ pub(crate) async fn run_command(
         // Windows: the direct child only, as kill_on_drop.
         #[cfg(unix)]
         cmd.process_group(0);
-        if let Some(env) = options.env {
-            cmd.env_clear().envs(env);
+        // Never GOAT's own identity (the host's UI token, thread ids): npm and uv run package
+        // lifecycle scripts, which are the registry package's code (review of bc1835a62c, 1).
+        let identity = crate::probe::support::is_host_identity;
+        match options.env {
+            Some(env) => {
+                cmd.env_clear()
+                    .envs(env.iter().filter(|(name, _)| !identity(name)));
+            }
+            None => {
+                for (name, _) in std::env::vars_os() {
+                    if name.to_str().is_some_and(identity) {
+                        cmd.env_remove(name);
+                    }
+                }
+            }
         }
         let mut child = cmd.spawn().map_err(|_| could_not_run())?;
         let mut group = crate::probe::support::GroupGuard { pgid: child.id() };

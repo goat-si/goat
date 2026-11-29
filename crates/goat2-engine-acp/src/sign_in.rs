@@ -1,0 +1,792 @@
+//! Provider sign-in for ACP registry agents, ported from GOAT v1 (goat-si/goat 916b5ccc1b2):
+//! - `packages/provider-acp-registry/src/server/auth.ts`: method discovery on `initialize`
+//!   (:135-187), sign-in on a fresh agent process (:234-335: `authenticate` for agent methods,
+//!   never for env_var ones, then a session check), URL sign-in as a browser interaction with
+//!   consent (:251-276), sign-out (:336-363) and failure details (:32-40).
+//! - `packages/provider-core/src/server/providerAuthFlow.ts`: the flow rules (a new flow id per
+//!   start, `starting` -> `waiting` -> `verifying` -> `succeeded`/`failed`/`cancelled`, a
+//!   five-minute expiry, the user-facing messages, refusals of stale flows and interactions).
+//!
+//! GOAT 2 differences (lane P2-B fix round, owner wire): an env_var method asks for its variables
+//! in a `credentials` interaction (v1 asked the person to set them in provider settings,
+//! driverSnapshots.ts:165); the values reach the agent only through its environment and the host
+//! stores them as the instance's environment variables, where v1 keeps them. GOAT 2 has no login
+//! terminal (v1 `PtyAdapter`), so terminal methods are left out as v1 does without one
+//! (auth.ts:168).
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use goat2_contracts::{
+    ProviderAuthInteraction, ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthPhase,
+    ProviderAuthResponse, ProviderAuthState, ProviderCredentialField, ProviderInstanceId,
+};
+use goat2_engine_api::{EngineError, ProviderTarget};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::engine::{AcpEngineFactory, UrlAuthHandler};
+use crate::probe::registry::ProbeAuthMethod;
+
+/// v1 providerAuthFlow.ts:80 `timeoutMs` default.
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+/// v1 auth.ts:182-186: method discovery (v1 30 s). Shorter here so it ends, with v1's message,
+/// before the GOAT 2 host's 30 s bound on a provider status check (`providers::PROBE_DEADLINE`)
+/// that lists the methods of an idle sign-in.
+pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(25);
+/// v1 auth.ts:355-359: sign-out (v1 60 s). Shorter here so it ends, with v1's message, before the
+/// GOAT 2 host's 30 s bound on a driver call a command waits on (`providers::DRIVER_CALL_DEADLINE`),
+/// leaving time to forget the sign-in afterwards.
+pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(25);
+
+const NOT_ACTIVE: &str = "This sign-in is no longer active in this client.";
+const INTERACTION_GONE: &str = "This sign-in interaction is no longer available.";
+const RESPONSE_IN_PROGRESS: &str = "A sign-in response is already in progress.";
+const ENTER_VALUES: &str = "Enter a value for every field.";
+const STARTING: &str = "Starting sign-in.";
+const WAITING: &str = "Complete sign-in to continue.";
+const VERIFYING: &str = "Checking provider sign-in.";
+const SUCCEEDED: &str = "Sign-in complete.";
+const CANCELLED: &str = "Sign-in cancelled.";
+const EXPIRED: &str = "Sign-in expired. Start again.";
+const START_FAILED: &str = "Could not start the selected ACP agent.";
+const UNSETTABLE_NAME: &str =
+    "This sign-in method asks for an environment variable GOAT 2 cannot set.";
+
+/// What one agent process does right after `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInAction {
+    /// Read the advertised sign-in methods and stop (v1 `discoverMethods`).
+    Discover,
+    /// Sign in with this method, then open a session to check it (v1 `authenticate`).
+    Authenticate { method_id: String },
+    /// ACP `logout` (v1 `logout`).
+    Logout,
+}
+
+/// What a run that stops after `initialize` found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignInOutcome {
+    /// The raw `initialize` result.
+    Discovered(Value),
+    SignedOut,
+    /// The agent does not advertise ACP `logout` (v1 AcpSessionRuntime.ts:1970-1979): nothing
+    /// was asked of it.
+    LogoutUnsupported,
+}
+
+/// One sign-in step on an agent process, handed to the engine with
+/// [AcpEngineFactory::with_sign_in]. The engine records a v1 failure detail or an outcome here.
+pub struct SignInRun {
+    action: SignInAction,
+    on_verifying: Box<dyn Fn() + Send + Sync>,
+    result: Mutex<Option<Result<SignInOutcome, String>>>,
+}
+
+impl SignInRun {
+    pub fn new(action: SignInAction) -> Self {
+        Self {
+            action,
+            on_verifying: Box::new(|| {}),
+            result: Mutex::new(None),
+        }
+    }
+
+    /// Called once sign-in is done and the session check starts (v1 `context.verifying`).
+    pub fn on_verifying(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_verifying = Box::new(f);
+        self
+    }
+
+    pub fn action(&self) -> &SignInAction {
+        &self.action
+    }
+
+    /// v1's detail for an `initialize` that failed in this run.
+    pub(crate) fn initialize_failure(&self) -> &'static str {
+        match self.action {
+            SignInAction::Discover => "Could not discover this agent's sign-in methods.",
+            SignInAction::Authenticate { .. } => "Could not initialize the selected ACP agent.",
+            SignInAction::Logout => {
+                "This ACP agent could not sign out. It may not advertise logout support."
+            }
+        }
+    }
+
+    pub(crate) fn verifying(&self) {
+        (self.on_verifying)();
+    }
+
+    /// Record a failure (the first one wins) and end the start with it.
+    pub(crate) fn fail(&self, detail: String) -> EngineError {
+        let mut result = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        if result.is_none() {
+            *result = Some(Err(detail.clone()));
+        }
+        EngineError::StartFailed(detail)
+    }
+
+    /// Record what the run found and end the start (nothing else runs on this process).
+    pub(crate) fn finish(&self, outcome: SignInOutcome) -> EngineError {
+        *self.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(outcome));
+        EngineError::StartFailed("sign-in step finished".into())
+    }
+
+    fn take(&self) -> Option<Result<SignInOutcome, String>> {
+        self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// v1 `formatFailureDetail` (auth.ts:32-40): the agent's own error message after the detail,
+/// trimmed and cut at 500 characters.
+pub fn failure_detail(detail: &str, message: Option<&str>) -> String {
+    let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) else {
+        return detail.to_owned();
+    };
+    let message = if message.chars().count() > 500 {
+        format!(
+            "{}…",
+            message.chars().take(500).collect::<String>().trim_end()
+        )
+    } else {
+        message.to_owned()
+    };
+    let base = detail.trim_end();
+    let sep = if base.ends_with('.') { " " } else { ". " };
+    format!("{base}{sep}{message}")
+}
+
+/// v1 auth.ts:166-176: the advertised methods as sign-in methods: ids of at most 128
+/// characters, no terminal method without a login terminal, at most 32, env_var as credentials.
+pub fn provider_auth_methods(methods: &[ProbeAuthMethod]) -> Vec<ProviderAuthMethod> {
+    methods
+        .iter()
+        .filter(|m| m.id.chars().count() <= 128 && m.kind != "terminal")
+        .take(32)
+        .map(|m| ProviderAuthMethod {
+            id: m.id.clone(),
+            account_email: None,
+            can_remove: None,
+            name: m.name.clone(),
+            description: m.description.clone(),
+            r#type: match m.kind.as_str() {
+                "env_var" => ProviderAuthMethodType::Credentials,
+                "terminal" => ProviderAuthMethodType::Terminal,
+                _ => ProviderAuthMethodType::Agent,
+            },
+        })
+        .collect()
+}
+
+/// Run `run` on a fresh agent process started the way a session starts (v1 auth.ts
+/// `makeRuntime`: the catalog's runtime spawn) for `target`, with `extra_env` added to its
+/// environment only (never its arguments). `Ok(None)`: a sign-in whose session check passed.
+pub async fn run_on_agent(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    cwd: &Path,
+    extra_env: &BTreeMap<String, String>,
+    run: Arc<SignInRun>,
+    url_auth: Option<UrlAuthHandler>,
+) -> Result<Option<SignInOutcome>, String> {
+    let mut target = target.clone();
+    if !extra_env.is_empty() {
+        let launch = target.launch.get_or_insert_with(Default::default);
+        launch
+            .env
+            .extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let mut factory = factory
+        .for_target(Some(&target))
+        .map_err(|_| START_FAILED.to_owned())?
+        .into_owned()
+        .for_probe()
+        .with_sign_in(Arc::clone(&run));
+    if let Some(handler) = url_auth {
+        factory = factory.with_url_auth(handler);
+    }
+    let mut spec = crate::probe::probe_spec(cwd, None);
+    spec.instance = Some(target);
+    let opened = match factory.start_inner(spec).await {
+        Ok(started) => {
+            crate::probe::AcpProbeSession {
+                session: started.session,
+                events: started.events,
+            }
+            .close()
+            .await;
+            true
+        }
+        Err(_) => false,
+    };
+    match run.take() {
+        Some(Ok(outcome)) => Ok(Some(outcome)),
+        Some(Err(detail)) => Err(detail),
+        None if opened => Ok(None),
+        None => Err(START_FAILED.to_owned()),
+    }
+}
+
+/// v1 auth.ts:135-180: the agent's sign-in methods from `initialize` on a fresh process.
+pub async fn discover_methods(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    cwd: &Path,
+) -> Result<Vec<ProbeAuthMethod>, String> {
+    let run = Arc::new(SignInRun::new(SignInAction::Discover));
+    let found = tokio::time::timeout(
+        DISCOVERY_TIMEOUT,
+        run_on_agent(factory, target, cwd, &BTreeMap::new(), run, None),
+    )
+    .await
+    .map_err(|_| "The ACP agent did not advertise sign-in methods in time.".to_owned())??;
+    match found {
+        Some(SignInOutcome::Discovered(raw)) => Ok(crate::probe::registry::normalize_auth_methods(
+            Some(&raw),
+            None,
+        )),
+        _ => Err("Could not discover this agent's sign-in methods.".to_owned()),
+    }
+}
+
+/// v1 auth.ts:336-360: ACP `logout` on a fresh process. `Ok(false)`: the agent does not
+/// advertise it (the caller still forgets what GOAT kept for the sign-in).
+pub async fn sign_out(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    cwd: &Path,
+) -> Result<bool, String> {
+    let run = Arc::new(SignInRun::new(SignInAction::Logout));
+    let outcome = tokio::time::timeout(
+        SIGN_OUT_TIMEOUT,
+        run_on_agent(factory, target, cwd, &BTreeMap::new(), run, None),
+    )
+    .await
+    .map_err(|_| "The ACP agent did not finish signing out in time.".to_owned())??;
+    Ok(!matches!(outcome, Some(SignInOutcome::LogoutUnsupported)))
+}
+
+/// Names a credentials step may ask for: well formed (the wire's environment variable name,
+/// at most 128 characters), never a name the host sets itself (`PATH`, `CODEX_HOME`,
+/// `CLAUDE_CONFIG_DIR`, `GOAT2_*`: goat2-host providers/settings.rs `reserved`) and never GOAT's
+/// own identity ([crate::probe::support::is_host_identity]). An agent's answer for any other
+/// name could never be kept, so such a step is never shown.
+pub fn settable_credential_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let well_formed = name.len() <= 128
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    well_formed
+        && !name.starts_with("GOAT2_")
+        && !name.starts_with("GOAT_")
+        && !name.eq_ignore_ascii_case("PATH")
+        && !matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR")
+        && !crate::probe::support::is_host_identity(name)
+}
+
+/// The credentials step's fields: the agent's names once each, in its order; Err (a fixed
+/// message) when one of them cannot be set.
+pub fn credential_names(names: &[String]) -> Result<Vec<String>, String> {
+    let mut fields: Vec<String> = Vec::new();
+    for name in names {
+        if !settable_credential_name(name) {
+            return Err(UNSETTABLE_NAME.to_owned());
+        }
+        if !fields.contains(name) {
+            fields.push(name.clone());
+        }
+    }
+    Ok(fields)
+}
+
+/// v1 auth.ts:234-330 for one method. An env_var method first asks the person for its variables
+/// (a `credentials` interaction) and checks them on the agent without `authenticate`; the
+/// values come back for the caller to store. An agent method runs `authenticate`, a URL sign-in
+/// the agent asks for meanwhile becomes a browser interaction. Either way a session must open.
+pub async fn sign_in(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    cwd: &Path,
+    method: &ProbeAuthMethod,
+    flow: &FlowHandle,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut values = BTreeMap::new();
+    let mut url_auth = None;
+    if method.kind == "env_var" {
+        let names = credential_names(&method.env_var_names)?;
+        if !names.is_empty() {
+            values = flow.ask_credentials(&names).await?;
+        }
+    } else {
+        url_auth = Some(flow.url_auth());
+    }
+    let verifying = flow.clone();
+    let run = Arc::new(
+        SignInRun::new(SignInAction::Authenticate {
+            method_id: method.id.clone(),
+        })
+        .on_verifying(move || verifying.verifying()),
+    );
+    run_on_agent(factory, target, cwd, &values, run, url_auth).await?;
+    Ok(values)
+}
+
+/// What a running sign-in waits for from the person.
+enum Waiting {
+    Browser {
+        id: String,
+        answer: oneshot::Sender<bool>,
+    },
+    Credentials {
+        id: String,
+        fields: Vec<String>,
+        answer: oneshot::Sender<BTreeMap<String, String>>,
+    },
+}
+
+struct Flow {
+    id: String,
+    state: ProviderAuthState,
+    updates: mpsc::UnboundedSender<ProviderAuthState>,
+    task: Option<tokio::task::AbortHandle>,
+    waiting: Option<Waiting>,
+    /// Values the person gave: never in a state or message (replaced if an agent echoes one).
+    secrets: Vec<String>,
+}
+
+/// The sign-in flows of one driver's instances (v1 `ProviderAuthFlow`, one per instance). Kept
+/// on the factory, so a flow outlives the command that started it.
+#[derive(Default)]
+pub struct SignInFlows {
+    flows: Mutex<HashMap<String, Flow>>,
+}
+
+/// A running flow, as its work sees it: interactions and phase changes for that flow only.
+#[derive(Clone)]
+pub struct FlowHandle {
+    flows: Arc<SignInFlows>,
+    instance_id: String,
+    flow_id: String,
+}
+
+impl SignInFlows {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Flow>> {
+        self.flows.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The instance's running flow, if any.
+    pub fn current(&self, instance_id: &str) -> Option<ProviderAuthState> {
+        self.lock().get(instance_id).map(|f| f.state.clone())
+    }
+
+    /// v1 `start` (providerAuthFlow.ts:264-396): a new flow for the instance (a running one ends
+    /// cancelled first), `starting` returned, the rest on `updates` until a terminal phase, which
+    /// drops the sender. `work` runs within [SIGN_IN_TIMEOUT].
+    pub fn start<F, Fut>(
+        self: &Arc<Self>,
+        instance_id: &ProviderInstanceId,
+        methods: Vec<ProviderAuthMethod>,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+        work: F,
+    ) -> ProviderAuthState
+    where
+        F: FnOnce(FlowHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let flow_id = uuid::Uuid::new_v4().to_string();
+        let expires = crate::items::rfc3339_ms(
+            crate::items::now_ms() + i64::try_from(SIGN_IN_TIMEOUT.as_millis()).unwrap_or(0),
+        );
+        let state = ProviderAuthState {
+            instance_id: instance_id.clone(),
+            phase: ProviderAuthPhase::Starting,
+            flow_id: Some(flow_id.clone()),
+            authorization_url: None,
+            expires_at: Some(expires),
+            message: Some(STARTING.into()),
+            methods: Some(methods),
+            interaction: Some(None),
+            credential_owner: None,
+        };
+        let key = instance_id.as_str().to_owned();
+        self.end(&key);
+        let handle = FlowHandle {
+            flows: Arc::clone(self),
+            instance_id: key.clone(),
+            flow_id: flow_id.clone(),
+        };
+        // Registered before the work starts, so its first update finds the flow.
+        let mut flows = self.lock();
+        flows.insert(
+            key.clone(),
+            Flow {
+                id: flow_id,
+                state: state.clone(),
+                updates,
+                task: None,
+                waiting: None,
+                secrets: Vec::new(),
+            },
+        );
+        let finishing = handle.clone();
+        let task = tokio::spawn(async move {
+            let result = match tokio::time::timeout(SIGN_IN_TIMEOUT, work(handle)).await {
+                Ok(result) => result,
+                Err(_) => Err(EXPIRED.to_owned()),
+            };
+            finishing.finish(result);
+        });
+        if let Some(flow) = flows.get_mut(&key) {
+            flow.task = Some(task.abort_handle());
+        }
+        state
+    }
+
+    /// v1 `respond` (providerAuthFlow.ts:398-446): answer the interaction the flow waits for. A
+    /// stale flow, another interaction or an incomplete answer is refused; the flow keeps waiting.
+    pub fn respond(
+        &self,
+        instance_id: &str,
+        flow_id: &str,
+        interaction_id: &str,
+        response: ProviderAuthResponse,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let refuse = |m: &str| Err(EngineError::Unavailable(m.into()));
+        let mut flows = self.lock();
+        let Some(flow) = flows.get_mut(instance_id).filter(|f| f.id == flow_id) else {
+            return refuse(NOT_ACTIVE);
+        };
+        match (flow.waiting.take(), response) {
+            (Some(Waiting::Browser { id, answer }), ProviderAuthResponse::Browser { action })
+                if id == interaction_id =>
+            {
+                let _ = answer.send(action == goat2_contracts::ProviderAuthBrowserAction::Accept);
+                Ok(flow.state.clone())
+            }
+            (
+                Some(Waiting::Credentials { id, fields, answer }),
+                ProviderAuthResponse::Credentials { values },
+            ) if id == interaction_id => {
+                let complete = values.len() == fields.len()
+                    && fields.iter().all(|name| {
+                        values.get(name).is_some_and(|v| {
+                            !v.trim().is_empty() && v.encode_utf16().count() <= 16384
+                        })
+                    });
+                if !complete {
+                    flow.waiting = Some(Waiting::Credentials { id, fields, answer });
+                    return refuse(ENTER_VALUES);
+                }
+                flow.secrets.extend(values.values().cloned());
+                if answer.send(values).is_err() {
+                    return refuse(NOT_ACTIVE);
+                }
+                flow.state = ProviderAuthState {
+                    phase: ProviderAuthPhase::Verifying,
+                    authorization_url: None,
+                    message: Some(VERIFYING.into()),
+                    interaction: Some(None),
+                    ..flow.state.clone()
+                };
+                let _ = flow.updates.send(flow.state.clone());
+                Ok(flow.state.clone())
+            }
+            (Some(waiting), _) => {
+                flow.waiting = Some(waiting);
+                refuse(INTERACTION_GONE)
+            }
+            (None, _) => refuse(if flow.state.phase == ProviderAuthPhase::Verifying {
+                RESPONSE_IN_PROGRESS
+            } else {
+                INTERACTION_GONE
+            }),
+        }
+    }
+
+    /// v1 `cancel` (providerAuthFlow.ts:467-487): the flow stops and its stream ends cancelled.
+    pub fn cancel(
+        &self,
+        instance_id: &str,
+        flow_id: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let flow = {
+            let mut flows = self.lock();
+            if flows.get(instance_id).is_none_or(|f| f.id != flow_id) {
+                return Err(EngineError::Unavailable(NOT_ACTIVE.into()));
+            }
+            flows.remove(instance_id).expect("checked")
+        };
+        if let Some(task) = flow.task {
+            task.abort();
+        }
+        let state = cancelled(&flow.state);
+        let _ = flow.updates.send(state.clone());
+        Ok(state)
+    }
+
+    /// End the instance's running flow, cancelled (v1 logout, providerAuthFlow.ts:488-505).
+    pub fn end(&self, instance_id: &str) {
+        let flow = self.lock().remove(instance_id);
+        if let Some(flow) = flow {
+            if let Some(task) = flow.task {
+                task.abort();
+            }
+            let _ = flow.updates.send(cancelled(&flow.state));
+        }
+    }
+}
+
+fn cancelled(state: &ProviderAuthState) -> ProviderAuthState {
+    ProviderAuthState {
+        phase: ProviderAuthPhase::Cancelled,
+        authorization_url: None,
+        expires_at: None,
+        message: Some(CANCELLED.into()),
+        interaction: Some(None),
+        ..state.clone()
+    }
+}
+
+/// `text` with every given secret replaced.
+fn redact(mut text: String, secrets: &[String]) -> String {
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        text = text.replace(secret.as_str(), "<redacted>");
+    }
+    text
+}
+
+impl FlowHandle {
+    /// Change the flow's state if it is still the instance's flow, and send it.
+    fn publish(&self, change: impl FnOnce(&mut Flow)) -> bool {
+        let mut flows = self.flows.lock();
+        let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id)
+        else {
+            return false;
+        };
+        change(flow);
+        let _ = flow.updates.send(flow.state.clone());
+        true
+    }
+
+    /// v1 providerAuthFlow.ts:301-302: the methods the agent advertised, read by the flow's work.
+    pub fn methods(&self, methods: Vec<ProviderAuthMethod>) {
+        self.publish(|flow| flow.state.methods = Some(methods));
+    }
+
+    /// v1 `context.verifying` (providerAuthFlow.ts:335-344). Sent once.
+    pub fn verifying(&self) {
+        let mut flows = self.flows.lock();
+        if let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id && f.state.phase != ProviderAuthPhase::Verifying)
+        {
+            flow.waiting = None;
+            flow.state = ProviderAuthState {
+                phase: ProviderAuthPhase::Verifying,
+                authorization_url: None,
+                message: Some(VERIFYING.into()),
+                interaction: Some(None),
+                ..flow.state.clone()
+            };
+            let _ = flow.updates.send(flow.state.clone());
+        }
+    }
+
+    /// v1 `setInteraction` (providerAuthFlow.ts:318-331) for a URL sign-in (auth.ts:251-276):
+    /// `waiting` with a browser interaction that needs the person's consent; the agent hears it.
+    pub fn url_auth(&self) -> UrlAuthHandler {
+        let handle = self.clone();
+        Arc::new(move |action| {
+            let (tx, rx) = oneshot::channel();
+            let shown = handle.publish(|flow| {
+                flow.waiting = Some(Waiting::Browser {
+                    id: action.elicitation_id.clone(),
+                    answer: tx,
+                });
+                flow.state = ProviderAuthState {
+                    phase: ProviderAuthPhase::Waiting,
+                    authorization_url: Some(action.url.clone()),
+                    message: Some(WAITING.into()),
+                    interaction: Some(Some(ProviderAuthInteraction::Browser {
+                        id: action.elicitation_id.clone(),
+                        url: action.url.clone(),
+                        requires_consent: true,
+                        accepts_callback: None,
+                    })),
+                    ..flow.state.clone()
+                };
+            });
+            Box::pin(async move { shown && rx.await.unwrap_or(false) })
+        })
+    }
+
+    /// `waiting` with a credentials interaction for `names` (secret fields); the answer arrives
+    /// through [SignInFlows::respond].
+    pub async fn ask_credentials(
+        &self,
+        names: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let (tx, rx) = oneshot::channel();
+        let id = format!("{}:credentials", self.flow_id);
+        let shown = self.publish(|flow| {
+            flow.waiting = Some(Waiting::Credentials {
+                id: id.clone(),
+                fields: names.to_vec(),
+                answer: tx,
+            });
+            flow.state = ProviderAuthState {
+                phase: ProviderAuthPhase::Waiting,
+                authorization_url: None,
+                message: Some(WAITING.into()),
+                interaction: Some(Some(ProviderAuthInteraction::Credentials {
+                    id: id.clone(),
+                    fields: names
+                        .iter()
+                        .map(|name| ProviderCredentialField {
+                            name: name.clone(),
+                            label: name.clone(),
+                            secret: true,
+                        })
+                        .collect(),
+                })),
+                ..flow.state.clone()
+            };
+        });
+        if !shown {
+            return Err(NOT_ACTIVE.to_owned());
+        }
+        rx.await.map_err(|_| NOT_ACTIVE.to_owned())
+    }
+
+    /// The flow's last state: succeeded, or failed with the detail (secrets replaced). The flow
+    /// is removed, so its sender drops (v1 providerAuthFlow.ts:360-391).
+    fn finish(&self, result: Result<(), String>) {
+        let flow = {
+            let mut flows = self.flows.lock();
+            if flows
+                .get(&self.instance_id)
+                .is_none_or(|f| f.id != self.flow_id)
+            {
+                return;
+            }
+            flows.remove(&self.instance_id).expect("checked")
+        };
+        let (phase, message) = match result {
+            Ok(()) => (ProviderAuthPhase::Succeeded, SUCCEEDED.to_owned()),
+            Err(detail) => (ProviderAuthPhase::Failed, redact(detail, &flow.secrets)),
+        };
+        let _ = flow.updates.send(ProviderAuthState {
+            phase,
+            authorization_url: None,
+            expires_at: None,
+            message: Some(message),
+            interaction: Some(None),
+            ..flow.state.clone()
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_details_match_v1() {
+        assert_eq!(
+            failure_detail("Could not sign in.", None),
+            "Could not sign in."
+        );
+        assert_eq!(
+            failure_detail("Could not sign in.", Some("  bad key  ")),
+            "Could not sign in. bad key"
+        );
+        assert_eq!(
+            failure_detail("Could not sign in", Some("x")),
+            "Could not sign in. x"
+        );
+        let long = "y".repeat(600);
+        let detail = failure_detail("D.", Some(&long));
+        assert!(detail.ends_with('…') && detail.chars().count() == 3 + 500 + 1);
+    }
+
+    #[test]
+    fn methods_map_as_v1_lists_them() {
+        let method = |id: &str, kind: &str| ProbeAuthMethod {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            kind: kind.into(),
+            command: None,
+            env_var_names: Vec::new(),
+            link: None,
+        };
+        let listed = provider_auth_methods(&[
+            method("a", "agent"),
+            method("k", "env_var"),
+            method("t", "terminal"),
+            method(&"x".repeat(129), "agent"),
+        ]);
+        let ids: Vec<_> = listed
+            .iter()
+            .map(|m| (m.id.as_str(), m.r#type.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("a", ProviderAuthMethodType::Agent),
+                ("k", ProviderAuthMethodType::Credentials)
+            ]
+        );
+    }
+
+    #[test]
+    fn secrets_are_replaced_in_messages() {
+        assert_eq!(
+            redact("bad key sk-1 here".into(), &["sk-1".into()]),
+            "bad key <redacted> here"
+        );
+    }
+
+    /// Final review of c36434a8a6, finding 4: a credentials step lists each name once and is
+    /// never built for a name the host could not keep or an agent could not get.
+    #[test]
+    fn credential_steps_ask_only_for_names_that_can_be_set() {
+        let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            credential_names(&names(&["MOCK_API_KEY", "_B2", "MOCK_API_KEY"])),
+            Ok(names(&["MOCK_API_KEY", "_B2"]))
+        );
+        for bad in [
+            "PATH",
+            "Path",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_DATA_DIR",
+            "GOAT_AGENT",
+            "T3CODE_X",
+            "CODEX_THREAD_ID",
+            "",
+            "1KEY",
+            "MY-KEY",
+            "KEY NAME",
+            " KEY",
+            "KÉY",
+            &"K".repeat(129),
+        ] {
+            assert_eq!(
+                credential_names(&names(&["OK_KEY", bad])),
+                Err(UNSETTABLE_NAME.to_owned()),
+                "{bad:?}"
+            );
+        }
+        assert!(settable_credential_name(&"K".repeat(128)));
+    }
+}
