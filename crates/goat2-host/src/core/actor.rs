@@ -1230,6 +1230,7 @@ impl Actor {
             return;
         };
         let settings = TurnSettings {
+            run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode,
         };
@@ -1606,6 +1607,9 @@ impl Actor {
                     self.finish_run(outcome, reason).await;
                 }
             }
+            // Lane E binds the agent's GOAT calls to this run from its event-forwarding task
+            // (EngineSession::reports_turn_started); nothing for the actor itself yet.
+            EngineEvent::TurnStarted { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
                     && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)

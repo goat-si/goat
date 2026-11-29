@@ -129,6 +129,7 @@ async fn turn(
         .start_turn(
             inputs,
             &TurnSettings {
+                run_id: None,
                 model_selection: model.clone(),
                 runtime_mode: mode,
             },
@@ -225,6 +226,7 @@ async fn first_mode_write_goes_out_even_when_reported() {
     run.handle
         .session
         .set_config(&TurnSettings {
+            run_id: None,
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,
         })
