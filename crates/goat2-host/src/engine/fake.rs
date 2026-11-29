@@ -58,12 +58,14 @@ pub enum FakeCall {
         thread_id: ThreadId,
         turn_id: String,
         input_ids: Vec<String>,
+        texts: Vec<String>,
         model: String,
     },
     Steer {
         thread_id: ThreadId,
         turn_id: String,
         input_ids: Vec<String>,
+        texts: Vec<String>,
     },
     Interrupt {
         thread_id: ThreadId,
@@ -654,6 +656,7 @@ impl EngineSession for FakeSession {
                     thread_id: self.thread_id.clone(),
                     turn_id: turn_id.clone(),
                     input_ids: ids(&inputs),
+                    texts: inputs.iter().map(|input| input.text.clone()).collect(),
                     model: settings.model_selection.model.clone(),
                 });
                 shared
@@ -751,6 +754,7 @@ impl EngineSession for FakeSession {
             thread_id: self.thread_id.clone(),
             turn_id: turn_id.to_owned(),
             input_ids: ids(&inputs),
+            texts: inputs.into_iter().map(|input| input.text).collect(),
         });
         result
     }

@@ -220,6 +220,10 @@ pub struct ThreadCard {
     pub project_id: Option<ProjectId>,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    /// The main thread for a side chat (v1 `sideChatOf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
     pub engine_ref: Option<EngineRef>,
     pub status: ThreadStatus,

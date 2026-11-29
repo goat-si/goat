@@ -1410,7 +1410,15 @@
           ]
         },
         "modelSelection": {
-          "$ref": "#/$defs/ModelSelection"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required for ordinary threads. A side chat can inherit its parent's selection."
         },
         "parent": {
           "anyOf": [
@@ -1429,6 +1437,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RuntimeModeKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sideChatOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
             },
             {
               "type": "null"
@@ -1456,8 +1474,7 @@
         "type",
         "reqId",
         "clientRequestId",
-        "kind",
-        "modelSelection"
+        "kind"
       ],
       "type": "object"
     },

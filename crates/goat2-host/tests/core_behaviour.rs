@@ -1,6 +1,9 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "core_behaviour/side_chat.rs"]
+mod side_chat;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -192,7 +195,8 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             title: Some(key.into()),
             bot_id: None,
             parent: None,
-            model_selection: selection(),
+            side_chat_of: None,
+            model_selection: Some(selection()),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: text.map(str::to_owned),
@@ -1390,6 +1394,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 title: "half".into(),
                 project_id: None,
                 bot_id: parent_card.bot_id.clone(),
+                side_chat_of: None,
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: bot.clone(),
                     by_item_id: "mcp:old:thread.start:half-key".into(),
@@ -3072,11 +3077,12 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             title: Some(key.into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: instance.into(),
                 model: "test-model".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
@@ -3390,11 +3396,12 @@ async fn each_provider_instance_runs_with_its_own_home() {
             title: Some("second account".into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: "codex-2".into(),
                 model: "test-model".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
@@ -3478,11 +3485,12 @@ async fn a_linked_provider_home_is_never_used() {
             title: Some("linked".into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: "codex-2".into(),
                 model: "test-model".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
@@ -4254,6 +4262,13 @@ impl goat2_host::store::ThreadStore for FlakyStore {
         limit: usize,
     ) -> goat2_host::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool)> {
         self.inner.read_page(id, before, limit)
+    }
+    fn read_blob(
+        &self,
+        id: &ThreadId,
+        blob: &goat2_contracts::BlobRef,
+    ) -> goat2_host::store::StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
     }
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
@@ -6017,7 +6032,8 @@ fn start_frame(
         title: Some(key.into()),
         bot_id: bot_id.map(goat2_contracts::BotId::new),
         parent: parent.cloned(),
-        model_selection: selection(),
+        side_chat_of: None,
+        model_selection: Some(selection()),
         runtime_mode: None,
         cwd: Some("/tmp".into()),
         text: None,
