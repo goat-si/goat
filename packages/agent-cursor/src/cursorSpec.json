@@ -47,7 +47,7 @@
   },
   "humanInput": {
     "browser": { "visible": true, "opacity": 0.18, "holdMs": 750 },
-    "native": { "visible": false, "opacity": 0, "holdMs": 0 }
+    "native": { "visible": false, "opacity": 0 }
   },
   "reducedMotion": { "fadeMs": 100, "ripple": false, "breathe": false },
   "windowBorder": { "color": "#0D0D0D", "widthPx": 2, "activeOpacity": 0.35, "restingOpacity": 0.15, "needsYouColor": "#0169CC" },

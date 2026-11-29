@@ -3,7 +3,7 @@
 // goat-cu motion, so every surface draws the same path for the same report.
 import type { AgentCursorPoint, AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { planMove, type MotionParams, type Pt, type Rect, type Trajectory } from "./motion/index.ts";
-import { cursorMotion } from "./spec.ts";
+import { cursorMotion, phaseLook } from "./spec.ts";
 
 export interface TargetSize {
   readonly width: number;
@@ -18,7 +18,7 @@ export function pointToPixels(point: AgentCursorPoint, size: TargetSize): Pt | n
 
 /** Same owner, same report, same motion: the seed the motion's random choices draw from. */
 export const snapshotSeed = (s: AgentCursorSnapshot): string =>
-  `${s.identity.environmentId}|${s.identity.runId}|${s.identity.targetId}|${s.identity.generation}|${s.identity.sequence}`;
+  `${s.identity.environmentId}|${s.identity.runId}|${s.identity.turnId}|${s.identity.targetId}|${s.identity.generation}|${s.identity.sequence}`;
 
 export interface SnapshotMoveOptions {
   /** Where the hotspot is drawn now, in this surface's pixels. */
@@ -32,14 +32,14 @@ export interface SnapshotMoveOptions {
 
 /**
  * The glide to the snapshot's point, or null when nothing should move (no point, no size, or a
- * phase that draws nothing).
+ * phase that draws nothing, including a phase this build does not know).
  */
 export function planSnapshotMove(
   snapshot: AgentCursorSnapshot,
   size: TargetSize,
   options: SnapshotMoveOptions,
 ): Trajectory | null {
-  if (snapshot.phase === "hidden" || snapshot.phase === "yielded" || snapshot.point === undefined) return null;
+  if (!phaseLook(snapshot.phase).visible || snapshot.point === undefined) return null;
   const to = pointToPixels(snapshot.point, size);
   if (to === null) return null;
   return planMove(
