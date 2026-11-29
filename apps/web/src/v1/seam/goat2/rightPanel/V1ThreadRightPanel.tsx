@@ -175,7 +175,8 @@ function PresentRightPanel(
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
     container: props.container,
-    widthStorageKey: `goat:preview-panel-width:${scopedThreadKey(ref)}`,
+    // One width for every thread (PRD part3/side-chat.md section 3: "스레드 상관없이 마지막 폭 기억"): v1's default key
+    // goat:preview-panel-width, where v1 ChatView.tsx:4119 keeps one per thread.
   });
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
@@ -203,7 +204,9 @@ function PresentRightPanel(
   const previewRuntimeTabId = useStableCallback((tabId: string) => goat2RuntimeTabId(ref, tabId));
   const getShortcutContext = useStableCallback(
     (): ShortcutMatchContext => ({
-      terminalFocus: getTerminalFocusOwner() === "right-panel",
+      // v1 ChatView.tsx:2741 (terminalFocus: getTerminalFocusOwner() !== null): any focused terminal, drawer or panel tab,
+      // keeps mod+t ("rightPanel.new" only when !terminalFocus, keybindings.ts:181).
+      terminalFocus: getTerminalFocusOwner() !== null,
       terminalOpen: terminalDrawer.open,
       previewFocus: false,
       previewOpen: activeSurface?.kind === "preview",
