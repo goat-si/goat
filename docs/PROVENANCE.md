@@ -785,3 +785,10 @@ Perf audit (lift): v1 `answer` loads the thread's turn items and runs twice per 
 
 Perf audit (lift): v1 ran `reconcileRecords` every 15 s and once a second after each event-stream restart, reading every open request's record and its asking turn (`PreviewHandoffs.ts:467-487, :575-596`), and polled computer use leases on every control change (:386-405); GOAT 2 does no periodic work while nothing is owed, and one timer per earliest deadline.
 
+
+## goat2-host secrets: external vault delegation fallback (lane P3-V, owner decision 2026-11-29)
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| crates/goat2-host/src/secrets/vault_delegation.rs | written new (PRD `part3/engines.md` section 9 and `part3/stack.md` row C: `aside exec` only for the Vault sign-in path, 60 s timeout, fall back to stage 0) | a `VaultDelegate` trait (the `aside exec` runner implements it; dropping the future ends its process) is tried once within `VAULT_DELEGATION_TIMEOUT` (60 s); a timeout or a failure opens a stage 0 hand-off on that tab at once, with no retry loop, and the reason (fixed copy per value-free `DelegationError` kind, never the delegate's text) is the request's reason and in the agent's message. v1 had no delegation path (it filled from its own refs). Tests in `handoff_tests.rs` (mod vault): success at 59 s asks nobody; a call still running at 60 s falls back; each failure kind falls back without waiting for the timeout; one call each. |
+

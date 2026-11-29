@@ -714,3 +714,112 @@ fn target_keys_match_v1_session_ids() {
     );
     assert_eq!(desktop().key(&thread_id), "desktop:control:1");
 }
+
+// Vault delegation (owner 2026-11-29): 60 s timeout, then stage 0 at once, no retry.
+
+mod vault {
+    use super::*;
+    use crate::secrets::vault_delegation::*;
+    use std::time::Duration;
+
+    struct Delegate {
+        calls: AtomicUsize,
+        outcome: Option<Result<(), DelegationError>>,
+        after: Duration,
+    }
+
+    #[async_trait]
+    impl VaultDelegate for Delegate {
+        async fn sign_in(
+            &self,
+            _thread_id: &ThreadId,
+            _origin: &str,
+        ) -> Result<(), DelegationError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.after).await;
+            match self.outcome {
+                Some(outcome) => outcome,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    fn delegate(outcome: Option<Result<(), DelegationError>>, after_secs: u64) -> Delegate {
+        Delegate {
+            calls: AtomicUsize::new(0),
+            outcome,
+            after: Duration::from_secs(after_secs),
+        }
+    }
+
+    async fn delegate_once(w: &World, d: &Delegate) -> Delegated {
+        sign_in_or_hand_off(
+            d,
+            &w.handoffs,
+            &thread(),
+            Some(&run()),
+            "https://example.com",
+            "tab-1",
+            VAULT_DELEGATION_TIMEOUT,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delegated_sign_in_that_finishes_in_time_asks_nobody() {
+        let w = World::new();
+        let d = delegate(Some(Ok(())), 59);
+        assert!(matches!(delegate_once(&w, &d).await, Delegated::SignedIn));
+        assert_eq!(d.calls.load(Ordering::SeqCst), 1);
+        assert!(w.ledger.records.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delegated_sign_in_that_takes_60_seconds_falls_back_to_the_person() {
+        let w = World::new();
+        let d = delegate(None, 0);
+        let Delegated::HandedOff { reason, request } = delegate_once(&w, &d).await else {
+            panic!("expected a fallback");
+        };
+        assert_eq!(reason, FallbackReason::TimedOut);
+        assert_eq!(d.calls.load(Ordering::SeqCst), 1, "no retry");
+        // The person is asked on that tab, with the reason.
+        assert!(w.target.held(&tab()));
+        assert!(
+            request.message.contains("did not finish within 60 seconds"),
+            "{}",
+            request.message
+        );
+        assert_eq!(w.ledger.state(&request.request_id).0, HandoffState::Pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delegated_sign_in_that_fails_falls_back_at_once_with_its_reason() {
+        for (error, text) in [
+            (DelegationError::Locked, "is locked"),
+            (DelegationError::NoLogin, "no login for this site"),
+            (DelegationError::Unavailable, "not available"),
+            (DelegationError::Failed, "could not sign in"),
+        ] {
+            let w = World::new();
+            let d = delegate(Some(Err(error)), 1);
+            let started = tokio::time::Instant::now();
+            let Delegated::HandedOff { reason, request } = delegate_once(&w, &d).await else {
+                panic!("expected a fallback");
+            };
+            assert!(
+                started.elapsed() < VAULT_DELEGATION_TIMEOUT,
+                "no waiting for the timeout"
+            );
+            assert_eq!(reason, FallbackReason::Failed(error));
+            assert!(request.message.contains(text), "{}", request.message);
+            assert!(
+                request
+                    .message
+                    .contains("Sign in to https://example.com on this tab yourself")
+            );
+            assert_eq!(d.calls.load(Ordering::SeqCst), 1, "no retry");
+        }
+    }
+}

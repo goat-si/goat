@@ -14,6 +14,7 @@ pub mod authenticator;
 pub mod handoff;
 pub mod requests;
 pub mod store;
+pub mod vault_delegation;
 
 #[cfg(test)]
 mod tests;
