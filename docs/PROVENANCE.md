@@ -1,5 +1,9 @@
 # Provenance
 
+| GOAT 2 path | v1 source | How |
+|---|---|---|
+| `crates/goat2-contracts/src/card.rs` `ThreadFence`, `ThreadCard.fenced` | none | GOAT 2-only wire contract for the in-memory write fence; v1 had no thread write fence. The host's fence originates at `crates/goat2-host/src/core/actor.rs` `trip_fence` (base `4c5452e446a`). Publishing the field is lane E's follow-up. |
+
 All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece6965b056be2345277` (2026-11-28), read with
 `git show origin/dev:<path>`. GOAT is MIT, forked from T3 Code; see `LICENSE` / `NOTICE`.
 

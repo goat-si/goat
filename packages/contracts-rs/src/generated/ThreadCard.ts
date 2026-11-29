@@ -12,6 +12,7 @@ import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
+import type { ThreadFence } from "./ThreadFence.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadStatus } from "./ThreadStatus.ts";
@@ -26,7 +27,25 @@ export type ThreadCard = {
 /**
  * Wire-only origin set by a forwarding host; absent means this host. Never stored.
  */
-machine?: MachineRef, id: ThreadId, kind: ThreadKind,
+machine?: MachineRef,
+/**
+ * Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the
+ * store strips it). This field is the contract for the host and the UI; at this version
+ * the host doesn't publish it yet (lane E wires it to the thread actor's fence after a
+ * failed log write), so clients don't receive it today.
+ *
+ * Contract for the host: set it only when the thread actor trips its fence after a failed
+ * log write. The fence lives in memory, so a host restart clears it. Tripping writes
+ * nothing, so cardSeq does not move: republish the card at the same cardSeq (like the
+ * read-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot
+ * until restart.
+ *
+ * Contract for clients: replace a card that arrives at the same cardSeq; the cards resume
+ * cursor stays at the last written cardSeq. While fenced is present, show the thread as
+ * stopped and drop its live run, queue and starting rows. The card's other fields reflect
+ * the last written state.
+ */
+fenced?: ThreadFence, id: ThreadId, kind: ThreadKind,
 /**
  * At most [CARD_TITLE_MAX_CHARS] characters.
  */

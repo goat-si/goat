@@ -6869,6 +6869,78 @@ export const thread_card__example = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies ThreadCard;
 
+export const thread_card__fenced = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "fenced": {
+    "at": "2026-11-29T00:00:00Z",
+    "reason": "log_write_failed"
+  },
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__fenced_unknown = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "fenced": {
+    "at": "2026-11-29T00:00:00Z",
+    "reason": "future_reason"
+  },
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
 export const thread_card__full_decision = {
   "appliedSeq": 1,
   "archivedAt": "2026-11-28T12:00:00Z",

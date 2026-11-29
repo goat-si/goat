@@ -257,6 +257,21 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Reason the thread actor stopped writing.
+    pub enum FenceReason {
+        LogWriteFailed => "log_write_failed",
+    }
+}
+
+/// In-memory thread write fence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadFence {
+    pub at: crate::IsoDateTime,
+    pub reason: FenceReason,
+}
+
 /// One row per thread. Every text field is bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -270,6 +285,29 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "crate::MachineRef")]
     pub machine: Option<crate::MachineRef>,
+    /// Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the
+    /// store strips it). This field is the contract for the host and the UI; at this version
+    /// the host doesn't publish it yet (lane E wires it to the thread actor's fence after a
+    /// failed log write), so clients don't receive it today.
+    ///
+    /// Contract for the host: set it only when the thread actor trips its fence after a failed
+    /// log write. The fence lives in memory, so a host restart clears it. Tripping writes
+    /// nothing, so cardSeq does not move: republish the card at the same cardSeq (like the
+    /// read-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot
+    /// until restart.
+    ///
+    /// Contract for clients: replace a card that arrives at the same cardSeq; the cards resume
+    /// cursor stays at the last written cardSeq. While fenced is present, show the thread as
+    /// stopped and drop its live run, queue and starting rows. The card's other fields reflect
+    /// the last written state.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadFence")]
+    pub fenced: Option<ThreadFence>,
     pub id: ThreadId,
     pub kind: ThreadKind,
     /// At most [CARD_TITLE_MAX_CHARS] characters.

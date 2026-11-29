@@ -589,6 +589,19 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "FenceReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "log_write_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "FileChangeDetail": {
       "description": "v1 `OrchestrationV2FileChangeDetail`.",
       "properties": {
@@ -1140,6 +1153,10 @@
         "runId"
       ],
       "type": "object"
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
     },
     "ItemCompleted": {
       "description": "`item.completed`: a finished item. User messages and final assistant text are copied;\ntool calls keep name, summary and engine locator only.",
@@ -2198,6 +2215,10 @@
           "$ref": "#/$defs/Epoch",
           "description": "Generation of this thread's `goat.jsonl`."
         },
+        "fenced": {
+          "$ref": "#/$defs/ThreadFence",
+          "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). This field is the contract for the host and the UI; at this version\nthe host doesn't publish it yet (lane E wires it to the thread actor's fence after a\nfailed log write), so clients don't receive it today.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
+        },
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"
         },
@@ -2671,6 +2692,22 @@
           "type": "string"
         }
       ]
+    },
+    "ThreadFence": {
+      "description": "In-memory thread write fence.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "reason": {
+          "$ref": "#/$defs/FenceReason"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",

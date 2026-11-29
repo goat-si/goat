@@ -515,9 +515,14 @@ fn repair_text(repair: &Repair) -> String {
     }
 }
 
+fn strip_wire_only(card: &mut ThreadCard) {
+    card.machine = None;
+    card.fenced = None;
+}
+
 fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
     let mut card = card.clone();
-    card.machine = None;
+    strip_wire_only(&mut card);
     Ok(serde_json::to_string(&CardFile::new(card, fold.clone()))?)
 }
 
@@ -821,7 +826,7 @@ impl Store {
     }
 
     fn new_slot(&self, id: ThreadId, mut card: ThreadCard, fold: Fold, health: Health) -> Slot {
-        card.machine = None;
+        strip_wire_only(&mut card);
         Slot {
             dir: self.thread_dir(&id),
             id,
@@ -1184,7 +1189,7 @@ impl Store {
                     LogEvent::Checkpoint(cp) if line::checkpoint_is_complete(bytes) => {
                         // A checkpoint from an older build can lack a derived count.
                         let (mut card, fold) = (cp.card.clone(), cp.fold.clone());
-                        card.machine = None;
+                        strip_wire_only(&mut card);
                         fold::refresh_counts(&mut card, &fold);
                         state = Some((card, fold));
                         Ok(true)
@@ -1390,7 +1395,7 @@ impl Store {
             let slot = &mut *slot;
             let card_seq = slot.card.card_seq;
             slot.card = file.card;
-            slot.card.machine = None;
+            strip_wire_only(&mut slot.card);
             slot.card.card_seq = card_seq;
             slot.fold = file.fold;
             fold::refresh_counts(&mut slot.card, &slot.fold);
@@ -1532,7 +1537,7 @@ impl Store {
             if let LogEvent::Checkpoint(cp) = &line.event {
                 let card_seq = slot.card.card_seq;
                 slot.card = cp.card.clone();
-                slot.card.machine = None;
+                strip_wire_only(&mut slot.card);
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();
                 fold::refresh_counts(&mut slot.card, &slot.fold);
@@ -2240,7 +2245,7 @@ impl Store {
             if is_finish && WRITE_CHECKPOINTS {
                 let seq = card.applied_seq + 1;
                 let mut snapshot = card.clone();
-                snapshot.machine = None;
+                strip_wire_only(&mut snapshot);
                 snapshot.applied_seq = seq;
                 snapshot.updated_at = at.clone();
                 let line = LogLine::new(
@@ -2627,7 +2632,7 @@ impl Store {
         let snapshot = checkpoint.map(|(seq, cp)| {
             // A checkpoint from an older build can lack a derived count (step 3h-2 openResends).
             let mut card = cp.card;
-            card.machine = None;
+            strip_wire_only(&mut card);
             fold::refresh_counts(&mut card, &cp.fold);
             Snapshot {
                 seq,
