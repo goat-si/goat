@@ -549,6 +549,11 @@ pub struct RequestOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub secret: Option<crate::RequestSecret>,
+    /// Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop
+    /// held and what the person does there. Resolution outcomes: see [crate::handoff_request].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<crate::RequestHandoff>,
 }
 
 /// One choice of a `decision` request.

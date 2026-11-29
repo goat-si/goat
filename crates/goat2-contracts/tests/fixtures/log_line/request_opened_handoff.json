@@ -1,0 +1,21 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "itemId": null,
+  "requestId": "example",
+  "runId": "run-1",
+  "seq": 1,
+  "summary": "Finish a step in Sign in",
+  "type": "request.opened",
+  "v": 1,
+  "kind": "handoff",
+  "origin": "agent",
+  "expiresAt": "2026-11-28T10:30:00Z",
+  "handoff": {
+    "target": {
+      "kind": "browser",
+      "tabId": "tab-1"
+    },
+    "title": "Finish a step in Sign in",
+    "location": "The agent's browser tab on this environment. Open it from the agent screens, take control, finish the step, then hand it back."
+  }
+}
