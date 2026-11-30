@@ -263,6 +263,9 @@ impl Phones {
         let dir = data_dir.join("mesh");
         let path = dir.join("phones.json");
         let gen_path = dir.join("phones.gen");
+        // a list written by an older build may be 0644: the phones' keys are owner-only from here on
+        owner_only(&path);
+        owner_only(&gen_path);
         let (list, store) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<PhonesFile>(&bytes) {
                 Ok(file)
@@ -280,6 +283,7 @@ impl Phones {
                     let aside = path.with_file_name(format!("phones.json.unreadable-{}", now_ms()));
                     match std::fs::rename(&path, &aside) {
                         Ok(()) => {
+                            owner_only(&aside);
                             tracing::warn!(aside = %aside.display(), "the phone list did not parse; moved aside, starting with no phones");
                             (
                                 Vec::new(),
@@ -837,20 +841,36 @@ impl Phones {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
+    use crate::secrets::store::{set_mode, write_exclusive};
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    // one temp name per file (phones.json.tmp, phones.gen.tmp), synced before and after the rename: an add relies
-    // on the write being durable
+    set_mode(dir, 0o700)?;
+    // owner-only like the secret store (secrets/store.rs set): the temp is created exclusively with mode 0600 (never
+    // following or reusing a path), synced, then renamed over the name and the folder synced; an add relies on the
+    // write being durable. One temp name per file (phones.json.tmp, phones.gen.tmp); one left by a crash goes first
+    // (removing a link removes the link, not what it points at), or every later write would fail.
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(".tmp");
     let tmp = path.with_file_name(name);
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    if let Err(e) = write_exclusive(&tmp, bytes, true).and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     std::fs::File::open(dir)?.sync_all()
+}
+
+/// An existing file of the phone store made owner-only (0600); a missing one is fine.
+fn owner_only(path: &Path) {
+    match crate::secrets::store::set_mode(path, 0o600) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(%e, path = %path.display(), "a phone store file could not be made owner-only");
+        }
+        _ => {}
+    }
 }
 
 /// A stored phone the node would take (service.clients' rules): a refused entry would stop every list send.

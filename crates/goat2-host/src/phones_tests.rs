@@ -452,3 +452,35 @@ async fn replaced_declined_unsaved_and_full() {
         Err(InviteError::Full)
     ));
 }
+
+/// Owner audit (P1): phones.json holds the phones' Noise keys, so the store is owner-only like the secret store: both
+/// files 0600, the folder 0700, an older 0644 list tightened at load, and a temp left by a crash does not block saves.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_phone_store_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let list = dir.path().join("mesh/phones.json");
+    std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert_eq!(
+        mode(&list),
+        0o600,
+        "an older 0644 list is tightened at load"
+    );
+    // a temp left by a crash, world-readable
+    let tmp = dir.path().join("mesh/phones.json.tmp");
+    std::fs::write(&tmp, b"stale").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.remove(&[A.into()]).await.unwrap();
+    assert_eq!(mode(&list), 0o600);
+    assert_eq!(mode(&dir.path().join("mesh/phones.gen")), 0o600);
+    assert_eq!(mode(&dir.path().join("mesh")), 0o700);
+    assert!(!tmp.exists());
+    assert_eq!(Phones::load(dir.path()).rows().len(), 1, "saved");
+}
