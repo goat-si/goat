@@ -22,6 +22,7 @@ import { SidebarProvider } from "../../../components/ui/sidebar";
 import { SidebarMenuButton } from "../../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { openCommandPalette } from "../../../commandPaletteBus";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
 
 interface SidebarSearchState {
@@ -117,7 +118,9 @@ export function ThreadSidebarHeader(props: {
     </Tooltip>
   ) : (
     <SidebarProjectScope
-      onAddProject={() => setNotice("Adding a project from the app is not available yet.")}
+      // v1 Sidebar.tsx:879-882: Add project opens the command palette's add-project mode; GOAT 2's thread mode answers
+      // that request (seam goat2/addProject.ts, gap G4).
+      onAddProject={() => openCommandPalette({ open: "add-project" })}
       projectGroups={groups}
       scopedProjectGroups={scoped}
       projectScopeKeys={search.scopeKeys}

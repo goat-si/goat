@@ -8,7 +8,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useAddProjectRequests, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -270,6 +270,20 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   }, []);
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
+  // Add project (gap G4, lane P5-U): v1's sidebar and hero ask through the command palette bus; the seam picks a folder,
+  // sends open_project_folder and opens the project's latest open thread or a new thread in it.
+  const addProjectCards = useRef(snap.cards);
+  addProjectCards.current = snap.cards;
+  useAddProjectRequests({
+    openProjectFolder: async (workspaceRoot) => {
+      const r = await client.command({ type: "open_project_folder", workspaceRoot });
+      const opened = r.ok ? r.value?.projectOpened : undefined;
+      return opened ?? { error: r.error?.message ?? "The host did not take this." };
+    },
+    cards: () => addProjectCards.current,
+    openThread: (threadId) => setUi({ threadId }),
+    openNewThread: () => setUi({ threadId: null }),
+  });
   // v1's project lists (the new thread's project picker) read the host's projects.
   usePublishHostProjects(hostProjects.projects, hostProjects.unavailable);
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).

@@ -1192,11 +1192,11 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   await expect(filter).toBeVisible();
   // The folder button itself is v1's disabled state; the reason shows on hover.
   await expect(filter.locator("button")).toBeDisabled();
-  // The new thread's Add project gives the same reason.
+  // The new thread's Add project: in a browser without GOAT 2's desktop folder picker it says so in v1's toast (P5-U G4).
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await page.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "Add project" }).click();
-  await expect(page.locator("[data-new-thread-notice]")).toHaveText("Projects are not available yet: the projects module is not on this host yet");
+  await expect(page.getByText("Choosing a folder needs the GOAT 2 app.", { exact: false })).toBeVisible();
   await filter.hover();
   await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
 });
@@ -1247,11 +1247,12 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
   expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/web-dashboard", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } });
-  // "Add project" (v1 opens its command palette) answers with the reason: GOAT 2 has no client add-project command yet.
+  // "Add project" (v1 opens its command palette): in a browser without GOAT 2's desktop folder picker, v1's toast says so
+  // (e2e/add-project.spec.ts drives the picker).
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await hero.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "Add project" }).click();
-  await expect(hero.locator("[data-new-thread-notice]")).toHaveText("Adding a project from the app is not available yet.");
+  await expect(page.getByText("Choosing a folder needs the GOAT 2 app.", { exact: false })).toBeVisible();
   // "or start without a project" returns to the no-project draft: no cwd.
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await hero.getByRole("button", { name: "or start without a project" }).click();

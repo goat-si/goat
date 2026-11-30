@@ -80,6 +80,14 @@ export declare const ThreadSidebarList: ComponentType<{
 }>;
 /** The new thread's hero: v1's draft hero (DraftHeroHeadline) with its project picker (owner new-thread brief part 1). */
 export declare const NewThreadHero: ComponentType;
+/** Thread mode's handler for v1's Add project (gap G4): folder picker, open_project_folder, then the project's latest open
+ * thread or a new thread in it, with v1's toasts (seam goat2/addProject.ts). */
+export declare function useAddProjectRequests(deps: {
+  readonly openProjectFolder: (workspaceRoot: string) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
+  readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly openThread: (threadId: string) => void;
+  readonly openNewThread: () => void;
+}): void;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
 export declare const NewThreadToolbar: ComponentType;
 /** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
