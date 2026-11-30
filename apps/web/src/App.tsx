@@ -13,6 +13,7 @@ import { bindUiHistory } from "./ui-state/history.ts";
 import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds } from "./ui-state/shortcuts.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
+import { botChatRows } from "./bot-home/botChatRows.ts";
 import { Face } from "./bot-home/Face.tsx";
 import { cardNeedsYouCount } from "./requests/needsYouCount.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
@@ -579,11 +580,6 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     setDraft((d) => (d.trim() === text ? "" : d));
   };
 
-  const childEntries = useMemo(
-    () => thread.entries.filter((e): e is Extract<typeof e, { kind: "child" }> => e.kind === "child"),
-    [thread.entries],
-  );
-
   // Fallback Paper transcript only when the bot has no thread/view yet (e.g. cold offline before first bot thread).
   const fallbackTranscript = () => {
     const items: ReactNode[] = [];
@@ -612,19 +608,10 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     return <P.Transcript root={{ "data-transcript": "" }}>{items}</P.Transcript>;
   };
 
+  // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
   const timelineFooter =
-    childEntries.length > 0 || outbox.length > 0 ? (
+    outbox.length > 0 ? (
       <div className="mx-auto flex w-full max-w-[43.75rem] flex-col gap-1.5 px-6 pb-3">
-        {childEntries.map((e) => {
-          const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
-          return (
-            <P.ChildRow
-              key={e.key}
-              text={`${e.task}${worked}`}
-              root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })}
-            />
-          );
-        })}
         {outbox.map((o) => {
           const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
           return (
@@ -664,6 +651,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
           pending={pending}
           starting={!fenced && thread.starting.length > 0}
           footer={timelineFooter}
+          rowsFilter={botChatRows}
         />
       </V1Boundary>
     ) : (

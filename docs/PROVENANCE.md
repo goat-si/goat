@@ -275,6 +275,12 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   timeline_render.txt, with a test that no prop gives exactly v1's rows and that the created-threads summary stays.
   Why it can't live in the seam: the rows are derived inside that file, and filtering items before it would lose the
   work-group summary ("... and created N threads"). Anything wider in that file is refused.
+  Second user of the same prop, no file change (lane F, owner 2026-11-30): the bot chat
+  (apps/web/src/bot-home/botChatRows.ts) passes a filter that keeps messages and decision items only: messages, the
+  answer meta, the live working line, bot-made pages (html-render, mcp-app), v1's standalone events except subagent and
+  fork cards (a stopped run's "Run interrupted", errors), and the single-entry work rows v1 emits for the person (system
+  notices such as routine runs and "Asked:", notifications, errors). Worker threads are in the right panel's Tasks; tool
+  work, thinking, folds and thread cards stay in the thread view.
 
 GOAT 2 differences that live in a seam module (for example \`packages/shared/src/markdownPipeline.ts\`, gap G13 line
 breaks) are not exceptions: they are rows in the bridge table below.

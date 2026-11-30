@@ -241,7 +241,7 @@ test("bot chat shows a streaming answer growing with each delta (no new log line
   await expect(page.getByText("Checking the fallback now.")).toBeVisible();
 });
 
-test("bot chat answers render v1 markdown in the gray bubble (gap G8): bold, list, inline code, table", async ({ page }) => {
+test("bot chat answers render v1 markdown in the bot timeline (gap G8): bold, list, inline code, table", async ({ page }) => {
   await open(page, "2R-1");
   const text = "- **확실한 것:** `goat2` 빌드는 통과\n- 남은 것: 리뷰\n\n| # | 항목 |\n|---|---|\n| 1 | 빌드 |\n";
   await page.evaluate((t) => {
@@ -249,7 +249,7 @@ test("bot chat answers render v1 markdown in the gray bubble (gap G8): bold, lis
     const subId = [...fake.threadSubs].find(([, id]) => id === "t-reviewer")![0];
     fake.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-md", offset: 0, text: t });
   }, text);
-  const answer = page.locator("[data-bot-markdown]").last();
+  const answer = page.locator("[data-bot-timeline] .chat-markdown").last();
   await expect(answer.locator("li")).toHaveCount(2);
   await expect(answer.locator("strong")).toHaveText("확실한 것:");
   await expect(answer.locator("code").first()).toHaveText("goat2");
@@ -257,8 +257,6 @@ test("bot chat answers render v1 markdown in the gray bubble (gap G8): bold, lis
   // No raw markdown left in the bubble.
   await expect(answer).not.toContainText("**");
   await expect(answer).not.toContainText("|---|");
-  // The answer stays in the board's gray bubble.
-  expect(await answer.evaluate((el) => getComputedStyle(el.parentElement!.parentElement!).backgroundColor)).toBe("rgb(240, 240, 240)");
   await answer.screenshot({ path: "e2e/out/G8-bot-markdown.png" });
 });
 
@@ -1385,7 +1383,7 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
     const card = { ...fake.world.threads[threadId!]!.card, fenced: { at: new Date().toISOString(), reason: "log_write_failed" } };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   }, id);
-  await expect(page.locator("[data-thread-fenced]")).toHaveText("This thread stopped writing. Restart GOAT to continue.");
+  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread stopped writing. Restart GOAT to continue.");
   await expect(page.getByLabel("Stop")).toHaveCount(0);
   await expect(page.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
   await expect(page.getByText("Also add a regression test for the sidebar key change")).toHaveCount(0);
@@ -1431,6 +1429,38 @@ test("a failed workspace preparation shows no Working row and no Stop while its 
   await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(1);
 });
 
+test("the bot chat shows messages and decision items only: tool work stays out and worker threads are in the right panel (owner 2026-11-30)", async ({ page }) => {
+  await open(page, "2R-1");
+  const chat = page.locator("[data-bot-timeline]");
+  await expect(chat).toContainText("Finished reviewing opencodex #7712");
+  await expect(chat).toContainText("Asked: Merge PR #7712 into main?");
+  await expect(chat).toContainText("Routine On PR opened ran");
+  // The bot ran a command: the thread view shows it, the bot chat does not.
+  await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
+    item: item("t-reviewer", "run-r9", "it-bot-cmd", T0, { type: "command_execution", input: "pnpm test --filter picker", exitCode: 0 }) });
+  await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
+    item: item("t-reviewer", "run-r9", "it-bot-after", T0, { type: "assistant_message", messageId: "m-bot-after", text: "Tests pass.", streaming: false }) });
+  await expect(chat).toContainText("Tests pass.");
+  // Its work rows are the two quiet system lines only (routine run, ask): no tool group, fold or thinking row.
+  await expect(chat.locator('[data-timeline-row-kind="work"]')).toHaveCount(2);
+  await expect(chat.locator('[data-timeline-row-kind="turn-fold"], [data-timeline-row-kind="thinking"], [data-timeline-row-kind="work-toggle"]')).toHaveCount(0);
+  await expect(chat).not.toContainText("pnpm test --filter picker");
+  // Worker threads: listed in the panel's Tasks, never as rows in the chat.
+  await expect(page.locator("[data-child-row]")).toHaveCount(0);
+  await expect(page.getByText("Review #7712").first()).toBeVisible();
+});
+
+test("a bot run that fails or is stopped shows its end and reason in the bot chat (cc-03 P1 on the bot chat filter)", async ({ page }) => {
+  await open(page, "2R-1");
+  const chat = page.locator("[data-bot-timeline]");
+  await fakeAppend(page, "t-reviewer", { type: "run.started", runId: "run-fail", inputIds: [], generation: 9, engineRef: null });
+  await fakeAppend(page, "t-reviewer", { type: "run.finished", runId: "run-fail", outcome: "failed", reason: "The usage limit was reached." });
+  await expect(chat).toContainText("The usage limit was reached.");
+  await fakeAppend(page, "t-reviewer", { type: "run.started", runId: "run-stop", inputIds: [], generation: 10, engineRef: null });
+  await fakeAppend(page, "t-reviewer", { type: "run.finished", runId: "run-stop", outcome: "interrupted", reason: "Stopped by you." });
+  await expect(chat).toContainText("Stopped by you.");
+});
+
 test("a fenced bot thread takes nothing from bot home: the draft stays with the notice (lane C C5-3)", async ({ page }) => {
   await open(page, "2R-1");
   await page.evaluate(() => {
@@ -1438,7 +1468,7 @@ test("a fenced bot thread takes nothing from bot home: the draft stays with the 
     const card = { ...fake.world.threads["t-reviewer"]!.card, fenced: { at: new Date().toISOString(), reason: "log_write_failed" } };
     for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
   });
-  await expect(page.locator("[data-thread-fenced]")).toHaveText("This thread stopped writing. Restart GOAT to continue.");
+  await expect(page.locator("[data-thread-fenced]")).toContainText("This thread stopped writing. Restart GOAT to continue.");
   const input = page.getByLabel("Message Reviewer");
   await input.fill("still there?");
   await input.press("Enter");
@@ -1566,7 +1596,7 @@ test("an answer's single newlines render as line breaks, in the thread view and 
   await open(page, "2R-1");
   await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
     item: item("t-reviewer", "run-r9", "it-bot-lines", T0, { type: "assistant_message", messageId: "m-bot-lines", text: "one\ntwo\nthree", streaming: false }) });
-  await expect(page.locator("[data-bot-markdown] p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
+  await expect(page.locator("[data-bot-timeline] .chat-markdown p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
 });
 
 test("an answer's single tildes stay literal, ~~double~~ still strikes, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's GFM default)", async ({ page }) => {
@@ -1586,7 +1616,7 @@ test("an answer's single tildes stay literal, ~~double~~ still strikes, in the t
   await open(page, "2R-1");
   await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
     item: item("t-reviewer", "run-r9", "it-bot-tilde", T0, { type: "assistant_message", messageId: "m-bot-tilde", text: "~12월이면 ~12일", streaming: false }) });
-  const bot = page.locator("[data-bot-markdown] p", { hasText: "~12월이면 ~12일" }).last();
+  const bot = page.locator("[data-bot-timeline] .chat-markdown p", { hasText: "~12월이면 ~12일" }).last();
   await expect(bot).toBeVisible();
   await expect(bot.locator("del")).toHaveCount(0);
 });
