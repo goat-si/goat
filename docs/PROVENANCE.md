@@ -2642,3 +2642,17 @@ The lane brief names `916b5ccc1b2`; the owner pinned the forge lift to the newer
 | `apps/forge-helper/src/drivers/{gitcafe,cursor-origin}.ts`; adapted `GitCafeCredentials.ts`, `GitCafePullRequestProvider.ts`, `OriginCli.ts`, `OriginPullRequestProvider.ts`, `OriginSourceControlProvider.ts` | v1 `GitCafeCredentials.ts:145,162-201`, `OriginCli.ts:268-455`, `OriginPullRequestProvider.ts:411-468,536-715`, `OriginSourceControlProvider.ts:28-70` | snapshot-only credentials; Origin's CLI viewer and avatar reads and shared read state removed (docs/parity/forge.md F3) |
 | `apps/forge-helper/src/{protocol,validation,server}.ts`, `PROTOCOL.md` | v1 `packages/contracts/src/pullRequest.ts:87-122,339-346,645-689`, `sourceControl.ts:115-166` | new private wire: credential snapshots per request, `forge.providers`, `pr.detail`, fixed errors including `payload_too_large` and `origin_viewer_unavailable`, refusal of any successful result containing an admitted credential |
 | `crates/goat2-host/src/forge/{credentials,protocol}.rs`, `forge/{mod,helper}.rs` changes | v1 `packages/source-control-github/src/server/GitHubCredentials.ts:23-39,200-276` (identity and fingerprint idea); P3-V `secrets::{FileSecretStore, read_reference, SecretValue}` | new: forge credential store with permanent ids, generations and tombstones; cache and flight keys carry the credential identity; credentialed frames are prepared under the credential fence and rechecked at the pipe write; host-private DTOs validate the helper's raw output |
+
+### M-A S1: Pen native bridge (new)
+
+`apps/mobile/modules/goat-pen/` is new: Go Pen/WebSocket and pairing HTTP bridge, Expo native adapters, TypeScript wrapper, tests and build script. Expo module layout follows the existing GOAT 1 module conventions in `apps/mobile/modules/goat-terminal/GoatTerminalNative.podspec` and `expo-module.config.json` at `916b5ccc1b2` (not a copy of a Pen client). The pairing HTTP endpoints follow `packages/pen-protocol/src/client/pairingFlow.ts:62-90` at `916b5ccc1b2` (lifted as `packages/v1/pen-protocol`); cryptography stays in Pen 2.
+
+New files (all paths relative to `apps/mobile/modules/goat-pen/`; v1 source: **new**, except the layout/pattern references above):
+
+- `go/go.mod`, `go/go.sum`: Go module and dependency pins.
+- `go/identity.go`, `go/pairing.go`, `go/socket.go`: identity boundary and stream transports.
+- `go/pairing_test.go`, `go/socket_test.go`: in-memory transport tests.
+- `ios/GoatPenModule.swift`, `android/src/main/java/expo/modules/goatpen/GoatPenModule.kt`: platform bindings.
+- `android/src/main/AndroidManifest.xml`, `android/build.gradle`, `GoatPenNative.podspec`, `expo-module.config.json`, `package.json`: native build and autolinking metadata.
+- `index.ts`, `index.test.ts`: typed JS bridge and tests.
+- `scripts/build-pen-mobile.sh`, `.gitignore`, `README.md`: artifact build, exclusions, and builder instructions.

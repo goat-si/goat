@@ -554,6 +554,9 @@ importers:
       '@goat/mobile-highlights-native':
         specifier: file:./modules/goat-highlights
         version: file:apps/mobile/modules/goat-highlights
+      '@goat/mobile-pen-native':
+        specifier: file:./modules/goat-pen
+        version: file:apps/mobile/modules/goat-pen
       '@goat/mobile-review-diff-native':
         specifier: file:./modules/goat-review-diff
         version: file:apps/mobile/modules/goat-review-diff
@@ -3229,6 +3232,9 @@ packages:
 
   '@goat/mobile-highlights-native@file:apps/mobile/modules/goat-highlights':
     resolution: {directory: apps/mobile/modules/goat-highlights, type: directory}
+
+  '@goat/mobile-pen-native@file:apps/mobile/modules/goat-pen':
+    resolution: {directory: apps/mobile/modules/goat-pen, type: directory}
 
   '@goat/mobile-review-diff-native@file:apps/mobile/modules/goat-review-diff':
     resolution: {directory: apps/mobile/modules/goat-review-diff, type: directory}
@@ -9846,6 +9852,8 @@ snapshots:
       generaltranslation: 9.5.9
 
   '@goat/mobile-highlights-native@file:apps/mobile/modules/goat-highlights': {}
+
+  '@goat/mobile-pen-native@file:apps/mobile/modules/goat-pen': {}
 
   '@goat/mobile-review-diff-native@file:apps/mobile/modules/goat-review-diff': {}
 
