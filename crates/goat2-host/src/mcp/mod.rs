@@ -606,16 +606,20 @@ impl Service {
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
             }
-            "project.list" if args.get("host").is_none() => {
+            // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
+            "project.list" | "project.read" if args.get("host").is_some() => {
+                return invalid(
+                    e,
+                    "host is not supported: projects are read on this machine".into(),
+                );
+            }
+            "project.list" => {
                 serde_json::from_value::<goat2_contracts::ProjectListInput>(args.clone())
                     .map(|_| ())
             }
-            "project.read" if args.get("host").is_none() => {
+            "project.read" => {
                 serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone())
                     .map(|_| ())
-            }
-            "project.list" | "project.read" => {
-                serde_json::from_value::<()>(args.clone()).map(|_| ())
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
