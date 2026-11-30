@@ -324,6 +324,112 @@ pub fn read(
     }
 }
 
+/// Reads `relative` under the workspace `root` for an agent that already checked the path (MCP
+/// `workspace.read`, lane P5-M), with no window between check and open on Unix: the root is held
+/// ([super::anchored::hold_root]) and the file opened one name at a time without following links,
+/// so a link swapped in on the file or any folder on the way fails instead of leading outside the
+/// workspace or into `.git`. Then the same decoding as [read] (whole file, or one page with
+/// `range`). `relative` holds plain names only (no `..`, `.`, absolute path, or `.git` part).
+/// Refusals: a bad name or the host's own data folder (by identity on Unix, whatever the spelling)
+/// `WorkspacePathOutsideRoot`; a link, or a
+/// non-folder, on the way `ResolvedPathOutsideRoot`; a missing file or folder `DeletedOnDisk`; not
+/// a regular file `PathNotFile`. Other platforms open the named path after the same name checks
+/// (the Windows residual of [super::anchored]).
+pub fn read_anchored(
+    root: &Path,
+    relative: &str,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
+    let parts: Vec<&str> = relative.split('/').collect();
+    if relative.is_empty()
+        || Path::new(relative).is_absolute()
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || is_git_metadata_name(p))
+        || (cfg!(windows) && relative.contains(['\\', ':']))
+    {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    let internal = internal.and_then(|d| fs::canonicalize(d).ok());
+    // Unix: the host data folder is refused by identity (device and inode), never by spelling: a
+    // case- or normalization-insensitive volume opens it under another spelling of its name (review
+    // on c9ac0aeee). Every folder opened on the way, the held root included, is compared with it.
+    #[cfg(unix)]
+    let mut file = {
+        use super::anchored::{hold_root, identity_of, open_dir_at, open_file_at};
+        let refuse = |e: io::Error| match e.raw_os_error() {
+            Some(libc::ENOENT) => FileFailure::DeletedOnDisk,
+            Some(libc::ELOOP | libc::ENOTDIR) => FileFailure::ResolvedPathOutsideRoot,
+            _ => FileFailure::OperationFailed,
+        };
+        let (real_root, held) = hold_root(root).map_err(|e| {
+            if not_found(&e) {
+                FileFailure::DeletedOnDisk
+            } else {
+                FileFailure::OperationFailed
+            }
+        })?;
+        let avoid = match &internal {
+            Some(internal) if inside(internal, &real_root) => {
+                return Err(FileFailure::WorkspacePathOutsideRoot);
+            }
+            Some(internal) => {
+                use std::os::unix::fs::MetadataExt;
+                fs::metadata(internal).ok().map(|m| (m.dev(), m.ino()))
+            }
+            None => None,
+        };
+        let mut dir = held;
+        for segment in &parts[..parts.len() - 1] {
+            dir = open_dir_at(&dir, std::ffi::OsStr::new(segment)).map_err(refuse)?;
+            if avoid.is_some() && identity_of(&dir).ok() == avoid {
+                return Err(FileFailure::WorkspacePathOutsideRoot);
+            }
+        }
+        let last = parts[parts.len() - 1];
+        open_file_at(&dir, std::ffi::OsStr::new(last)).map_err(refuse)?
+    };
+    #[cfg(not(unix))]
+    let mut file = {
+        let real_root = fs::canonicalize(root).or_else(|e| {
+            if not_found(&e) {
+                Err(FileFailure::DeletedOnDisk)
+            } else {
+                failed(e)
+            }
+        })?;
+        let real = fs::canonicalize(real_root.join(Path::new(relative))).map_err(|e| {
+            if not_found(&e) {
+                FileFailure::DeletedOnDisk
+            } else {
+                FileFailure::OperationFailed
+            }
+        })?;
+        if !inside(&real_root, &real) || in_git_folder(&real) {
+            return Err(FileFailure::ResolvedPathOutsideRoot);
+        }
+        // Windows canonical paths carry the names' real case, so this compares like for like.
+        if internal
+            .as_ref()
+            .is_some_and(|internal| inside(internal, &real))
+        {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
+        open_read(&real).or_else(failed)?
+    };
+    let before = file.metadata().or_else(failed)?;
+    if !before.is_file() {
+        return Err(FileFailure::PathNotFile);
+    }
+    let shown = relative.to_owned();
+    match range {
+        None => read_whole(&mut file, before.len(), shown, escaped_budget),
+        Some(range) => read_page(&mut file, &before, range, shown, escaped_budget),
+    }
+}
+
 fn read_up_to(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {

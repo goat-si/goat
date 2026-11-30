@@ -1976,4 +1976,98 @@ mod file_io_tests {
         assert_eq!(names_in(&moved), vec!["keep.txt", "x.txt"]);
         assert_eq!(std::fs::read_to_string(moved.join("x.txt")).unwrap(), "old");
     }
+
+    /// P5-M workspace.read: the anchored read decodes like [file_io::read] and refuses a link on the
+    /// file or any folder on the way, `.git`, escapes, missing files and the host's data folder.
+    #[cfg(unix)]
+    #[test]
+    fn an_anchored_read_never_follows_a_link_and_tells_failures_apart() {
+        let (_d, cwd) = ws();
+        let root = Path::new(&cwd);
+        put(&cwd, "src/a.rs", b"fn a() {}\n");
+        put(&cwd, ".git/config", b"[core]");
+        put(&cwd, "data/state.json", b"{}");
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("src")).unwrap();
+        std::fs::write(outside.path().join("src/a.rs"), "secret").unwrap();
+        let read = |rel: &str| file_io::read_anchored(root, rel, None, Some(&root.join("data")), B);
+        let file = read("src/a.rs").unwrap();
+        assert_eq!(
+            (file.relative_path.as_str(), file.contents.as_str()),
+            ("src/a.rs", "fn a() {}\n")
+        );
+        let page = file_io::read_anchored(
+            root,
+            "src/a.rs",
+            Some(WorkspaceFileRange {
+                offset: 3,
+                length: 2,
+            }),
+            None,
+            B,
+        )
+        .unwrap();
+        assert_eq!(page.contents, "a(");
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "src/../src/a.rs",
+            "./src/a.rs",
+            ".git/config",
+            "src//a.rs",
+        ] {
+            assert_eq!(
+                read(bad).unwrap_err(),
+                FileFailure::WorkspacePathOutsideRoot,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            read("data/state.json").unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        // Review on c9ac0aeee: the data folder is refused by identity, so another spelling that a
+        // case-insensitive volume (macOS default) opens is refused too; a case-sensitive volume has
+        // no such folder, and the read is missing.
+        let other_case = root.join("DATA").exists();
+        assert_eq!(
+            read("DATA/state.json").unwrap_err(),
+            if other_case {
+                FileFailure::WorkspacePathOutsideRoot
+            } else {
+                FileFailure::DeletedOnDisk
+            },
+            "case-insensitive volume: {other_case}"
+        );
+        let data = root.join("data");
+        assert_eq!(
+            file_io::read_anchored(&data, "state.json", None, Some(&data), B).unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+        assert_eq!(read("src/none.rs").unwrap_err(), FileFailure::DeletedOnDisk);
+        assert_eq!(read("none/a.rs").unwrap_err(), FileFailure::DeletedOnDisk);
+        assert_eq!(read("src").unwrap_err(), FileFailure::PathNotFile);
+        std::os::unix::fs::symlink(outside.path().join("src/a.rs"), root.join("link.rs")).unwrap();
+        std::os::unix::fs::symlink(root.join(".git"), root.join("g")).unwrap();
+        assert_eq!(
+            read("link.rs").unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        assert_eq!(
+            read("g/config").unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        // An ancestor swapped for a link to an outside folder after the caller's check.
+        std::fs::rename(root.join("src"), root.join("src.old")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("src"), root.join("src")).unwrap();
+        assert_eq!(
+            read("src/a.rs").unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        assert_eq!(
+            file_io::read_anchored(&root.join("missing"), "a", None, None, B).unwrap_err(),
+            FileFailure::DeletedOnDisk
+        );
+    }
 }

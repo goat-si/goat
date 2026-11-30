@@ -90,15 +90,19 @@ pub fn open_dir_under(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
     open_dir_in(&open_root(root)?, relative)
 }
 
-/// The file at `relative` under the held `root` opened for reading, with no link on the way
-/// (non-blocking open: a FIFO swapped in cannot hang the caller; the caller checks the kind).
+/// The file at `relative` under the held `root` opened for reading, with no link on the way.
 pub fn open_file_in(root: &OwnedFd, relative: &Path) -> io::Result<File> {
     let parent = relative.parent().unwrap_or(Path::new(""));
     let file = relative
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let dir = open_dir_in(root, parent)?;
-    let segment = name(file)?;
+    open_file_at(&open_dir_in(root, parent)?, file)
+}
+
+/// The file `segment` inside `dir` opened for reading, never through a link (non-blocking open: a
+/// FIFO swapped in cannot hang the caller; the caller checks the kind).
+pub fn open_file_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<File> {
+    let segment = name(segment)?;
     // SAFETY: valid descriptor and NUL-terminated name.
     let fd = owned(unsafe {
         libc::openat(
@@ -108,6 +112,14 @@ pub fn open_file_in(root: &OwnedFd, relative: &Path) -> io::Result<File> {
         )
     })?;
     Ok(File::from(fd))
+}
+
+/// `(dev, inode)` of a held descriptor.
+pub fn identity_of(fd: &OwnedFd) -> io::Result<(u64, u64)> {
+    // SAFETY: zeroed `stat` is a valid out-parameter; the descriptor is valid.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    check(unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) })?;
+    Ok((stat.st_dev as u64, stat.st_ino as u64))
 }
 
 /// `mkdir` of `segment` inside `dir` (an existing entry is the caller's to check).
@@ -183,13 +195,7 @@ pub fn unlink_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<()> {
 }
 /// `a` and `b` are the same folder (same device and inode).
 pub fn same_folder(a: &OwnedFd, b: &OwnedFd) -> io::Result<bool> {
-    let id = |fd: &OwnedFd| -> io::Result<(u64, u64)> {
-        // SAFETY: zeroed `stat` is a valid out-parameter; the descriptor is valid.
-        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        check(unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) })?;
-        Ok((stat.st_dev as u64, stat.st_ino as u64))
-    };
-    Ok(id(a)? == id(b)?)
+    Ok(identity_of(a)? == identity_of(b)?)
 }
 /// Swaps the entries `a` and `b` inside `dir` in one step (Linux `renameat2(RENAME_EXCHANGE)`,
 /// macOS `renameatx_np(RENAME_SWAP)`). `Unsupported` elsewhere or when the filesystem cannot.
