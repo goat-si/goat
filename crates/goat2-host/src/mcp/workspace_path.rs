@@ -91,6 +91,73 @@ pub(crate) fn agent_workspace_path(
     }
 }
 
+/// The host's own data folder, which agents never see, except its worktrees/ folder (managed
+/// worktrees live there and are ordinary workspaces). On Unix the two folders are recognised by
+/// identity (device and inode), so another spelling or a case-insensitive file system cannot
+/// slip past; elsewhere by their canonical paths.
+pub(crate) struct PrivateData {
+    #[cfg(not(unix))]
+    data: PathBuf,
+    #[cfg(not(unix))]
+    worktrees: PathBuf,
+    #[cfg(unix)]
+    ids: ((u64, u64), Option<(u64, u64)>),
+}
+
+#[cfg(unix)]
+fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+impl PrivateData {
+    /// Resolves the data folder; an error means the check cannot be made, so callers refuse.
+    pub(crate) fn new(data_dir: &Path) -> std::io::Result<Self> {
+        let data = std::fs::canonicalize(data_dir)?;
+        let worktrees = data.join("worktrees");
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                ids: (identity(&data)?, identity(&worktrees).ok()),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self { data, worktrees })
+        }
+    }
+
+    /// True when the canonical path real is the data folder or inside it, outside worktrees/.
+    pub(crate) fn contains(&self, real: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            let (data, worktrees) = self.ids;
+            for ancestor in real.ancestors() {
+                let Ok(id) = identity(ancestor) else {
+                    continue;
+                };
+                if Some(id) == worktrees {
+                    return false;
+                }
+                if id == data {
+                    return true;
+                }
+            }
+            false
+        }
+        #[cfg(not(unix))]
+        {
+            let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+            let (real, data, worktrees) = (fold(real), fold(&self.data), fold(&self.worktrees));
+            let under = |base: &str| {
+                real == base || real.starts_with(&format!("{}{}", base, std::path::MAIN_SEPARATOR))
+            };
+            under(&data) && !under(&worktrees)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +180,28 @@ mod tests {
         assert!(valid_agent_relative_path("", true));
         assert!(valid_agent_relative_path("a/./b", false));
     }
+    #[cfg(unix)]
+    #[test]
+    fn private_data_is_recognised_by_identity_except_worktrees() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let data = home.join(".goat2");
+        std::fs::create_dir_all(data.join("worktrees/p/w")).unwrap();
+        std::fs::create_dir_all(data.join("threads")).unwrap();
+        std::fs::create_dir_all(home.join("src")).unwrap();
+        // Another spelling of the data folder: a link to it from inside the workspace.
+        std::os::unix::fs::symlink(&data, home.join("alias")).unwrap();
+        let private = PrivateData::new(&data).unwrap();
+        let real = |p: &str| std::fs::canonicalize(home.join(p)).unwrap();
+        assert!(private.contains(&real(".goat2")));
+        assert!(private.contains(&real(".goat2/threads")));
+        assert!(private.contains(&real("alias/threads")));
+        assert!(!private.contains(&real(".goat2/worktrees/p/w")));
+        assert!(!private.contains(&real("src")));
+        assert!(!private.contains(&real("")));
+        assert!(PrivateData::new(&home.join("missing")).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn resolves_and_rejects_links() {
