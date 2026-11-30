@@ -95,7 +95,9 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
     // The row's meta line shows the thread's branch (owner 2026-11-30 three-line rows); the worktree path stays unset, so v1
-    // runs no git lookups for it.
+    // runs no git lookups for it. Whoever wires live git status into the row (useSidebarBranch) must also set worktreePath
+    // for worktree cards, or v1 compares a worktree's branch with the project checkout and warns of a mismatch
+    // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
     branch: card.workspace?.branch ?? null,
     worktreePath: null,
     lineage: { parentThreadId: card.parent?.threadId ?? null, relationshipToParent: null, rootThreadId: rootOf(card, cards) },
@@ -193,6 +195,26 @@ export function prepareThreadShells(cards: Readonly<Record<string, Goat2SidebarC
 /** A thread row's second line (owner 2026-11-30, three-line rows like v1 mobile ThreadListV2): what the thread waits on, else
  * the first line of its latest answer; null when it has neither. From the card only (no thread body is read). */
 export function rowPreviewOf(card: Pick<Goat2SidebarCard, "needsYou" | "latestAnswerExcerpt">): string | null {
-  const text = card.needsYou?.summary.trim() || card.latestAnswerExcerpt.split("\n").map((l) => l.trim()).find((l) => l.length > 0) || "";
-  return text.length > 0 ? text : null;
+  const asked = card.needsYou?.summary.trim();
+  if (asked) return asked;
+  for (const line of card.latestAnswerExcerpt.split(NEWLINE)) {
+    const text = plainLine(line);
+    if (text.length > 0) return text;
+  }
+  return null;
+}
+
+const NEWLINE = "\n";
+const FENCE = "```";
+
+/** One line of an answer as plain text: a code fence line is skipped (empty), and heading, quote and list markers,
+ * bold and emphasis stars, inline code marks and link targets are dropped (single underscores stay: snake_case names), so a preview never shows markdown (cc-03 P3 on 91f31085). */
+function plainLine(line: string): string {
+  const trimmed = line.trim();
+  if (trimmed.startsWith(FENCE) || trimmed.startsWith("~~~")) return "";
+  return trimmed
+    .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|\*|`)/g, "")
+    .trim();
 }

@@ -116,5 +116,13 @@ describe("rowPreviewOf (owner 2026-11-30 three-line rows)", () => {
     expect(rowPreviewOf({ needsYou: { kind: "approval", summary: "Run pnpm install?" }, latestAnswerExcerpt: "Done." })).toBe("Run pnpm install?");
     expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "  " + String.fromCharCode(10) + "First line" + String.fromCharCode(10) + "second" })).toBe("First line");
     expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "" })).toBeNull();
+    // Markdown never shows: heading, list, quote and numbered markers, bold, inline code and link targets are dropped, a
+    // code fence line is skipped, and snake_case names keep their underscores (cc-03 P3 on 91f31085).
+    const nlc = String.fromCharCode(10);
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "# Summary" })).toBe("Summary");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "- **Done:** ran `pnpm test`" })).toBe("Done: ran pnpm test");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "> quoted [the docs](https://x.y/z)" })).toBe("quoted the docs");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "1. first step" })).toBe("first step");
+    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "```ts" + nlc + "const run_tests = 1;" })).toBe("const run_tests = 1;");
   });
 });
