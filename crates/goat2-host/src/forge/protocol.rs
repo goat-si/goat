@@ -381,4 +381,57 @@ mod public_conversion_tests {
         let public: goat2_contracts::ForgeProviderStatus = private.into();
         assert_eq!(serde_json::to_value(public).unwrap(), provider);
     }
+
+    #[test]
+    fn conversion_keeps_absent_optionals_absent_and_unknown_statuses_raw() {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        let object = detail.as_object_mut().unwrap();
+        for key in ["body", "headSha", "reviewers", "mergeCapabilities"] {
+            object.remove(key);
+        }
+        let checks = object["checks"].as_array_mut().unwrap();
+        checks.truncate(1);
+        checks[0]["status"] = Value::from("queued-by-a-newer-forge");
+        let private: PullRequestDetail = serde_json::from_value(detail.clone()).unwrap();
+        let public: goat2_contracts::PullRequestDetail = private.into();
+        assert!(matches!(
+            &public.checks.as_ref().unwrap()[0].status,
+            goat2_contracts::PullRequestCheckStatus::Unknown(raw) if raw == "queued-by-a-newer-forge"
+        ));
+        assert_eq!(serde_json::to_value(public).unwrap(), detail);
+
+        let mut provider: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/forge_provider_status/full.json"
+        ))
+        .unwrap();
+        provider["status"] = Value::from("sideloaded");
+        provider["auth"]["status"] = Value::from("expired-soon");
+        let private: ForgeProviderStatus = serde_json::from_value(provider.clone()).unwrap();
+        let public: goat2_contracts::ForgeProviderStatus = private.into();
+        assert!(
+            matches!(&public.status, goat2_contracts::ForgeDiscoveryStatus::Unknown(raw) if raw == "sideloaded")
+        );
+        assert!(
+            matches!(&public.auth.status, goat2_contracts::ForgeAuthStatus::Unknown(raw) if raw == "expired-soon")
+        );
+        assert_eq!(serde_json::to_value(public).unwrap(), provider);
+    }
+
+    #[test]
+    fn public_pull_request_ref_drops_the_host_local_cwd() {
+        let private = PullRequestRef {
+            cwd: "/private/checkout".into(),
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        let public: goat2_contracts::PullRequestRef = private.into();
+        assert_eq!(
+            serde_json::to_value(public).unwrap(),
+            serde_json::json!({"host": "github.com", "repository": "owner/repo", "number": 7})
+        );
+    }
 }
