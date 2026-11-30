@@ -252,6 +252,14 @@ fn next_id() -> Result<u64, ForgeError> {
         .map_err(|_| ForgeError::Transport)
 }
 
+/// A wire id for a test to use by hand. Tests must never invent literal ids:
+/// NEXT_WIRE_ID is shared by every test in the binary, so a literal can equal
+/// an id that a call or cancellation in the same generation is handed.
+#[cfg(test)]
+fn test_wire_id() -> u64 {
+    next_id().expect("forge test wire id")
+}
+
 type Spawned = (
     Arc<Generation>,
     Child,
@@ -1906,11 +1914,12 @@ mod tests {
     async fn full_cancel_queue_and_late_limit_retire_generation() {
         for late_full in [false, true] {
             let (generation, _receiver) = generation();
+            let (cancelled_id, other_id) = (test_wire_id(), test_wire_id());
             if late_full {
                 let mut pending = generation.pending.lock().unwrap();
-                for id in 100..100 + MAX_LATE as u64 {
+                for _ in 0..MAX_LATE {
                     pending.late.insert(
-                        id,
+                        test_wire_id(),
                         Late {
                             dispatched: true,
                             expires: tokio::time::Instant::now() + Duration::from_secs(1),
@@ -1919,12 +1928,12 @@ mod tests {
                     );
                 }
             } else {
-                for id in 100..100 + QUEUE_CAPACITY as u64 {
+                for _ in 0..QUEUE_CAPACITY {
                     let (_slot, _bytes) = generation.try_reserve(0).unwrap();
                     generation
                         .writer
                         .try_send(Frame {
-                            id,
+                            id: test_wire_id(),
                             bytes: vec![],
                             cancellation: false,
                             fence: None,
@@ -1937,7 +1946,7 @@ mod tests {
             }
             let (answer, receiver) = oneshot::channel();
             generation.pending.lock().unwrap().calls.insert(
-                1,
+                cancelled_id,
                 Pending {
                     answer,
                     dispatched: true,
@@ -1947,7 +1956,7 @@ mod tests {
             );
             let (other, other_receiver) = oneshot::channel();
             generation.pending.lock().unwrap().calls.insert(
-                2,
+                other_id,
                 Pending {
                     answer: other,
                     dispatched: true,
@@ -1955,7 +1964,7 @@ mod tests {
                     identity: None,
                 },
             );
-            generation.cancel(1);
+            generation.cancel(cancelled_id);
             assert!(generation.retired.load(Ordering::SeqCst));
             assert!(receiver.await.is_err());
             assert_eq!(other_receiver.await.unwrap(), Err(ForgeError::Transport));
@@ -1970,9 +1979,10 @@ mod tests {
         let (generation, receiver) = generation();
         let (writer, _unread) = tokio::io::duplex(8);
         let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+        let id = test_wire_id();
         let (answer, result) = oneshot::channel();
         generation.pending.lock().unwrap().calls.insert(
-            1,
+            id,
             Pending {
                 answer,
                 dispatched: false,
@@ -1984,7 +1994,7 @@ mod tests {
         generation
             .writer
             .send(Frame {
-                id: 1,
+                id,
                 bytes: vec![b'x'; 4096],
                 cancellation: false,
                 fence: None,
@@ -2012,7 +2022,7 @@ mod tests {
         let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
         let (answer, other) = oneshot::channel();
         generation.pending.lock().unwrap().calls.insert(
-            100,
+            test_wire_id(),
             Pending {
                 answer,
                 dispatched: true,
@@ -2040,12 +2050,13 @@ mod tests {
     async fn expired_queued_request_is_skipped_without_retiring_writer() {
         let (generation, receiver) = generation();
         let (writer, mut peer) = tokio::io::duplex(128);
+        let (expired_id, live_id) = (test_wire_id(), test_wire_id());
         let (expired_answer, expired_result) = oneshot::channel();
         let (live_answer, live_result) = oneshot::channel();
         {
             let mut pending = generation.pending.lock().unwrap();
             pending.calls.insert(
-                1,
+                expired_id,
                 Pending {
                     answer: expired_answer,
                     dispatched: false,
@@ -2054,7 +2065,7 @@ mod tests {
                 },
             );
             pending.calls.insert(
-                2,
+                live_id,
                 Pending {
                     answer: live_answer,
                     dispatched: false,
@@ -2064,9 +2075,13 @@ mod tests {
             );
         }
         for (id, bytes, deadline) in [
-            (1, b"expired\n".to_vec(), tokio::time::Instant::now()),
             (
-                2,
+                expired_id,
+                b"expired\n".to_vec(),
+                tokio::time::Instant::now(),
+            ),
+            (
+                live_id,
                 b"live\n".to_vec(),
                 tokio::time::Instant::now() + Duration::from_secs(5),
             ),
@@ -2094,7 +2109,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&bytes, b"live\n");
-        assert!(receive_frame(&generation, br#"{"id":2,"result":{}}"#));
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(&json!({"id": live_id, "result": {}})).unwrap()
+        ));
         assert_eq!(live_result.await.unwrap(), Ok(json!({})));
         assert!(!generation.retired.load(Ordering::SeqCst));
         generation.retire(ForgeError::Transport);
@@ -2252,7 +2270,7 @@ mod tests {
         let (generation, _request_id, cancel_id) = cancelled_call().await;
         let (answer, result) = oneshot::channel();
         generation.pending.lock().unwrap().calls.insert(
-            100,
+            test_wire_id(),
             Pending {
                 answer,
                 dispatched: true,
@@ -2304,9 +2322,10 @@ mod tests {
     #[tokio::test]
     async fn valid_cancel_ack_and_late_get_leave_generation_ready() {
         let (generation, request_id, cancel_id) = cancelled_call().await;
+        let other_id = test_wire_id();
         let (answer, result) = oneshot::channel();
         generation.pending.lock().unwrap().calls.insert(
-            100,
+            other_id,
             Pending {
                 answer,
                 dispatched: true,
@@ -2319,7 +2338,7 @@ mod tests {
         for frame in [
             json!({"id": request_id, "result": {"old": "read"}}),
             json!({"id": cancel_id, "result": {}}),
-            json!({"id": 100, "result": "still usable"}),
+            json!({"id": other_id, "result": "still usable"}),
         ] {
             let mut bytes = serde_json::to_vec(&frame).unwrap();
             bytes.push(b'\n');
@@ -2342,9 +2361,10 @@ mod tests {
             let (reader, mut peer) = tokio::io::duplex(8192);
             let task = tokio::spawn(reader_task(generation.clone(), reader));
             if !invalid {
+                let id = test_wire_id();
                 let (answer, result) = oneshot::channel();
                 generation.pending.lock().unwrap().calls.insert(
-                    1,
+                    id,
                     Pending {
                         answer,
                         dispatched: true,
@@ -2352,9 +2372,9 @@ mod tests {
                         identity: None,
                     },
                 );
-                let prefix = b"{\"id\":1,\"result\":\"";
+                let prefix = format!("{{\"id\":{id},\"result\":\"").into_bytes();
                 let suffix = b"\"}";
-                let mut frame = prefix.to_vec();
+                let mut frame = prefix;
                 frame.resize(FRAME_MAX - suffix.len(), b'x');
                 frame.extend_from_slice(suffix);
                 assert_eq!(frame.len(), FRAME_MAX);
@@ -2377,9 +2397,10 @@ mod tests {
     #[tokio::test]
     async fn helper_error_message_is_never_exposed() {
         let (generation, _receiver) = generation();
+        let id = test_wire_id();
         let (answer, result) = oneshot::channel();
         generation.pending.lock().unwrap().calls.insert(
-            1,
+            id,
             Pending {
                 answer,
                 dispatched: true,
@@ -2388,7 +2409,7 @@ mod tests {
             },
         );
         let frame = serde_json::to_vec(
-            &json!({"id":1,"error":{"code":"transport","message":"credential-canary"}}),
+            &json!({"id":id,"error":{"code":"transport","message":"credential-canary"}}),
         )
         .unwrap();
         assert!(receive_frame(&generation, &frame));
@@ -2845,10 +2866,12 @@ mod credential_writer_tests {
                 &serde_json::to_vec(&json!({"id":id, "result":{}, "pauses":pauses})).unwrap(),
             )
         };
-        pending(1);
-        assert!(receive(1, json!([update(long)])));
-        pending(2);
-        assert!(receive(2, json!([update(short)])));
+        let id = test_wire_id();
+        pending(id);
+        assert!(receive(id, json!([update(long)])));
+        let id = test_wire_id();
+        pending(id);
+        assert!(receive(id, json!([update(short)])));
         assert_eq!(
             backend
                 .inner
@@ -2858,32 +2881,22 @@ mod credential_writer_tests {
                 .get(&(identity.clone(), PauseMechanism::RateLimitBackoff)),
             Some(&long)
         );
-        for (id, malformed) in [
-            (3, json!([update(long), update(long)])),
-            (4, json!([update(long), update(long), update(long)])),
-            (
-                5,
-                json!([{"identity":wire_identity(&identity),"mechanism":"unknown","until":long}]),
-            ),
-            (
-                6,
-                json!([{"identity":wire_identity(&identity),"mechanism":"rate-limit-backoff","until":-1}]),
-            ),
-            (
-                7,
-                json!([{"identity":{"provider":"forged"},"mechanism":"rate-limit-backoff","until":long}]),
-            ),
-            (
-                8,
-                json!([{"identity":wire_identity(&identity),"mechanism":"rate-limit-backoff","until":long,"value":"CANARY-pause-secret"}]),
-            ),
+        for malformed in [
+            json!([update(long), update(long)]),
+            json!([update(long), update(long), update(long)]),
+            json!([{"identity":wire_identity(&identity),"mechanism":"unknown","until":long}]),
+            json!([{"identity":wire_identity(&identity),"mechanism":"rate-limit-backoff","until":-1}]),
+            json!([{"identity":{"provider":"forged"},"mechanism":"rate-limit-backoff","until":long}]),
+            json!([{"identity":wire_identity(&identity),"mechanism":"rate-limit-backoff","until":long,"value":"CANARY-pause-secret"}]),
         ] {
+            let id = test_wire_id();
             pending(id);
             assert!(!receive(id, malformed));
         }
         generation.retired.store(true, Ordering::SeqCst);
-        pending(9);
-        assert!(!receive(9, json!([update(short)])));
+        let id = test_wire_id();
+        pending(id);
+        assert!(!receive(id, json!([update(short)])));
         assert_eq!(
             backend
                 .inner
