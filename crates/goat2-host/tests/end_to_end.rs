@@ -14,7 +14,7 @@ async fn next_json(
     ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
 ) -> Value {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
             .expect("frame in time")
             .expect("open")
@@ -389,7 +389,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         match goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone()))).await {
             Ok(running) => break running,
             Err(goat2_host::server::StartError::AlreadyRunning { .. })
-                if started.elapsed() < Duration::from_secs(5) =>
+                if started.elapsed() < Duration::from_secs(30) =>
             {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }

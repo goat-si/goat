@@ -328,7 +328,7 @@ async fn an_interrupt_never_stops_wait_mode_children() {
     assert_eq!(out.status, InterruptStatus::Interrupted);
     assert!(out.children_stopped.is_empty());
     eventually("bot run ended", || finished(&t, &bot, &run).is_some()).await;
-    tokio::time::timeout(Duration::from_secs(5), wait_call)
+    tokio::time::timeout(WAIT, wait_call)
         .await
         .expect("the wait ended with the run")
         .unwrap();

@@ -20,8 +20,28 @@ use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadStartArgs, UserSendA
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{ProgramStatus, SteerResult, TurnStartResult};
+use goat2_host::pressure::{Sample, Sampler};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+/// How long a test waits for something before it fails. Only a real failure waits this long; a
+/// loaded gate machine (eight fake runs behind the two-start cap at load ~26) took more than 5 s.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// A machine that always reads quiet, so admission never depends on the machine running the
+/// tests. Dynamic admission under pressure is tests/admission.rs.
+#[derive(Debug)]
+struct QuietMachine;
+
+impl Sampler for QuietMachine {
+    fn sample(&self) -> Sample {
+        Sample {
+            load_per_core: Some(0.2),
+            memory_free_ratio: Some(0.5),
+            ..Sample::default()
+        }
+    }
+}
 
 struct T {
     host: Host,
@@ -40,6 +60,7 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         // These tests pin the old fixed cap (the GOAT2_MAX_RUNS override); dynamic admission is
         // tests/admission.rs.
         max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
+        pressure_sampler: Some(Arc::new(QuietMachine)),
         ..HostOptions::new(
             dir.to_path_buf(),
             generation,
@@ -162,10 +183,7 @@ fn manual() -> FakeScript {
 async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "timed out waiting for: {what}"
-        );
+        assert!(start.elapsed() < WAIT, "timed out waiting for: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -287,7 +305,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
     loop {
         match t.host.caller(&grant).await {
             Ok(caller) => return caller,
-            Err(err) if start.elapsed() < Duration::from_secs(5) => {
+            Err(err) if start.elapsed() < WAIT => {
                 let _ = err;
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -785,7 +803,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
 
     assert!(t.fake.finish_turn(&children[0], "done"));
     // Resent until the finished child no longer counts; every refusal meanwhile is the budget.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     let fifth = loop {
         match t.host.command(start("child-5")).await {
             Ok(value) => break value,
@@ -1023,10 +1041,7 @@ async fn restart_settles_runs_and_wakes_parents() {
         {
             break;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "bot not woken: {bot_ev:?}"
-        );
+        assert!(start.elapsed() < WAIT, "bot not woken: {bot_ev:?}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // Nothing is re-sent automatically for the unknown run; resend sends the same input.
@@ -1058,7 +1073,7 @@ async fn restart_settles_runs_and_wakes_parents() {
     .unwrap();
     let start = Instant::now();
     while !fake.calls().iter().any(|c| matches!(c, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &unknown_thread && input_ids == &vec![held_input.to_string()])) {
-        assert!(start.elapsed() < Duration::from_secs(5), "resend not sent");
+        assert!(start.elapsed() < WAIT, "resend not sent");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -3319,11 +3334,7 @@ async fn a_targeted_refresh_during_the_first_probes_still_yields_the_list() {
         if second.probe.version.as_deref() == Some("0.169.0") {
             break;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            second.probe
-        );
+        assert!(start.elapsed() < WAIT, "{:?}", second.probe);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -3980,7 +3991,7 @@ async fn usage_is_live_and_only_finished_snapshot_is_durable() {
             usage: usage(27_182_818),
         },
     );
-    let live = tokio::time::timeout(Duration::from_secs(5), async {
+    let live = tokio::time::timeout(WAIT, async {
         loop {
             if let goat2_host::api::ThreadLive::Usage { usage, updated_at } =
                 rx.recv().await.unwrap()
@@ -7888,7 +7899,7 @@ async fn running_items_are_live_scoped_and_removed_on_completion_and_run_end() {
             item: Box::new(item.clone())
         }
     ));
-    let started = tokio::time::timeout(Duration::from_secs(5), async {
+    let started = tokio::time::timeout(WAIT, async {
         loop {
             if let ThreadLive::ItemStarted(item) = live.recv().await.unwrap() {
                 break item;

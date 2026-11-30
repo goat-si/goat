@@ -62,7 +62,7 @@ async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
         .unwrap()
         .thread_id
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while fake.active_turn(&thread).is_none() {
         assert!(Instant::now() < deadline, "the engine never ran");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -82,7 +82,7 @@ async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
     unsafe {
         libc::kill(libc::getpid(), libc::SIGTERM);
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !fake
         .calls()
         .iter()

@@ -16,7 +16,7 @@ async fn until(
     pred: impl Fn(&Value) -> bool,
 ) -> Value {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
             .expect("frame in time")
             .expect("open")

@@ -331,7 +331,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(30),
             "timed out waiting for: {what}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -811,11 +811,11 @@ fn race_write(host: &Host, id: &ThreadId, key: &str, done: &Worker, via_actor: b
     })
 }
 
-/// The next `n` live lines of a thread, each within 5 s.
+/// The next `n` live lines of a thread, each within 30 s.
 async fn live_seqs(rx: &mut LiveRx, n: usize) -> Vec<u64> {
     let mut seqs = Vec::new();
     while seqs.len() < n {
-        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+        match tokio::time::timeout(Duration::from_secs(30), rx.recv()).await {
             Ok(Ok(goat2_host::api::ThreadLive::Line(line))) => seqs.push(line.seq),
             Ok(Ok(_)) => {}
             other => panic!(
@@ -1788,7 +1788,7 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
                 },
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while card(&t, &id).status != ThreadStatus::Idle || running(&t, &id) {
             assert!(Instant::now() < deadline, "{key}: turns did not finish");
             if running(&t, &id) {
@@ -1957,7 +1957,7 @@ async fn an_expired_snooze_wakes_on_the_host_timer_and_reaches_card_subscribers(
     let until = snooze_for(&t, &id, 300).await;
     // A live card subscriber gets the wake: snoozedUntil cleared, lastSnoozeWakeAt = the expired
     // snoozedUntil (v1 mark-unread retirement, Orchestrator.ts:3166-3180).
-    let woke = tokio::time::timeout(Duration::from_secs(5), async {
+    let woke = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(goat2_host::api::CardUpdate::Changed(card)) = rx.recv().await
                 && card.id == id
@@ -2143,7 +2143,7 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
     eventually("running", || running(&t, &id)).await;
     let mut rx = t.host.watch_cards();
     t.host.delete_thread(&id).await.unwrap();
-    let removed = tokio::time::timeout(Duration::from_secs(5), async {
+    let removed = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(goat2_host::api::CardUpdate::Removed {
                 thread_id,

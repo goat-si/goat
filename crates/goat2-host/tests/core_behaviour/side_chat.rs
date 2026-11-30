@@ -22,7 +22,7 @@ async fn start_side(t: &T, parent: &ThreadId, key: &str) -> CommandReply {
 }
 
 async fn line(rx: &mut tokio::sync::broadcast::Receiver<ThreadLive>, tag: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             if let ThreadLive::Line(line) = rx.recv().await.unwrap()
                 && line.event.type_tag() == tag
