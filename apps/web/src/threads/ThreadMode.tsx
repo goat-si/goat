@@ -29,9 +29,7 @@ import { useProviderLock } from "../providers/lock.ts";
 import { followUpModeOf } from "../host/followUpMode.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
 import { useAgents } from "../agents/useAgents.ts";
-import { AgentTimelineSection } from "../agents/AgentTimelineSection.tsx";
 import { AgentRunningChip } from "../agents/AgentRunningChip.tsx";
-import { createAgentRowsFilter } from "../agents/rowsFilter.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
@@ -559,13 +557,9 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const thread = useThread(card?.id ?? null);
   const view = useThreadView(card?.id ?? null);
   const agents = useAgents(client, card?.id ?? null);
-  const summaryStopAgents = useMemo(() => card ? createStopAgentsPort(client, card.id) : undefined, [client, card?.id]);
   const agentPanel = useThreadRightPanel(card?.id ?? null);
-  const rowsFilter = useMemo(() => createAgentRowsFilter(agents.entries), [agents.entries]);
   const parentCard = useHostSelector((s) => card?.parent ? s.state.cards[card.parent.threadId] ?? null : null);
   const bot = useHostSelector((s) => card?.botId ? s.state.bots[card.botId] ?? null : null);
-  const [expandedThread, setExpandedThread] = useState<string | null>(null);
-  const agentSectionRef = useRef<HTMLDivElement | null>(null);
   // A side chat's draft outlives its tab (only the active tab is mounted): kept per side thread (sideChatDrafts.ts).
   // Main & new-thread drafts persist in localStorage alongside large-paste chips, prompt history, and Prompt Stash (W5-S1).
   const [sideDraft, setSideDraft] = sideChat.useSideChatDraft(sideChatOf && card ? card.id : null);
@@ -889,7 +883,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
           <div className="relative flex min-h-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: card.parent.threadId, title: parentCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted} rowsFilter={rowsFilter}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: card.parent.threadId, title: parentCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}
@@ -897,7 +891,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
             onRetryWorkspacePreparation={retryPreparation}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
-            footer={<div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3"><div ref={agentSectionRef}><AgentTimelineSection key={card.id} projection={agents} providers={providerEntries ?? []} bot={bot} {...(summaryStopAgents ? { stopAgents: summaryStopAgents } : {})} expanded={expandedThread === card.id} onExpandedChange={(expanded) => setExpandedThread(expanded ? card.id : null)} onViewAll={() => agentPanel.openAgents()} onOpen={(agent) => { if (agent.origin === "app_owned" && agent.childThreadId && agent.canOpen) onStarted(agent.childThreadId); else if (agent.canOpenDetail) agentPanel.openAgents(agent.key); }} /></div>{outbox.map((o) => (
+            footer={<div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
               // One line at any width (P3-T, right panel open): the message and the status give way (truncated, full text on
               // hover); Resend and Delete never wrap.
               <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
@@ -936,7 +930,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           variant="thread"
           prompt={editing !== null ? editingDraft : draft}
           forceExpanded={editing !== null || composer.largePastes.length > 0 || reviewComments.length > 0}
-          banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}
+          banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => agentPanel.openAgents()} />}</>} drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}

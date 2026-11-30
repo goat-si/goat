@@ -13,6 +13,23 @@ import type { Transport } from '../../../../host/transport'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
 
+async function openAgentsFromDetails(host: HTMLElement) {
+  const toggle = await vi.waitFor(() => {
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')
+    expect(button).not.toBeNull()
+    return button!
+  })
+  toggle.click()
+  const previous = await vi.waitFor(() => {
+    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
+    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
+    expect(button).toBeDefined()
+    return button!
+  })
+  previous.click()
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
+}
+
 it('opens the Agents tab from thread details in the real thread frame', async () => {
   await page.viewport(1440, 900)
   const world = demoWorld()
@@ -46,7 +63,7 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
   } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
 })
 
-it('opens the real Agents panel from View all in ThreadMode', async () => {
+it('opens the real Agents panel from thread details in ThreadMode', async () => {
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!
   for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
@@ -71,8 +88,7 @@ it('opens the real Agents panel from View all in ThreadMode', async () => {
       return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
     }
     root.render(<App />)
-    await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(button => button.textContent?.includes('View all 4'))).toBe(true))
-    ;[...host.querySelectorAll('button')].find(button => button.textContent?.includes('View all 4'))!.click()
+    await openAgentsFromDetails(host)
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 4"]')).not.toBeNull())
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Panel agent'))
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Details for Panel agent 0"]')).not.toBeNull())
@@ -101,8 +117,13 @@ it('opens native detail without a child and reads progress and result separately
   const ref = rightPanelThreadRef(parent.card.id)
   try {
     root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
-    await vi.waitFor(() => expect(host.querySelector('[aria-label="Open agent"]')).not.toBeNull())
-    host.querySelector<HTMLButtonElement>('[aria-label="Open agent"]')!.click()
+    await openAgentsFromDetails(host)
+    const nativeRow = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('[aria-label="Agents"] [aria-label^="Details for"]')
+      expect(button).not.toBeNull()
+      return button!
+    })
+    nativeRow.click()
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Reading files'))
     expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Review complete')
   } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }

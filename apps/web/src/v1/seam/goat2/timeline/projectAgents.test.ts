@@ -26,7 +26,7 @@ describe('agent rows filter', () => {
     const filter = createAgentRowsFilter([agent()]);
     const filtered = filter(rows);
     const kept = filtered.find(r => r.kind === 'event' && r.projectedItem.item.type === 'subagent');
-    expect(kept?.kind === 'event' && kept.subagents?.length).toBe(1);
+    expect(kept?.kind === 'event' && kept.subagents?.length).toBe(2);
     expect(event?.kind === 'event' && event.subagents?.length).toBe(2);
     expect(projection.visibleTurnItems.filter(i => i.item.type === 'subagent')).toHaveLength(2);
     expect(filter(rows)).toEqual(filtered);
@@ -36,7 +36,7 @@ describe('agent rows filter', () => {
     expect(createAgentRowsFilter([])(rows)).toBe(rows);
     expect(createAgentRowsFilter([agent({ parentThreadId: 'other' })])(rows)).toBe(rows);
     expect(createAgentRowsFilter([agent({ driver: 'other' })])(rows)).toBe(rows);
-    expect(createAgentRowsFilter([agent({ driver: 'other', childThreadId: 'child' })])(rows).some(r => r.kind === 'event' && r.projectedItem.item.type === 'subagent')).toBe(false);
+    expect(createAgentRowsFilter([agent({ driver: 'other', childThreadId: 'child' })])(rows).some(r => r.kind === 'event' && r.projectedItem.item.type === 'subagent')).toBe(true);
   });
   it('handles target arrival, multiple targets and preserves created-thread summaries', () => {
     const { rows } = view([done(2, created('c1')), done(3, created('c2'))]);

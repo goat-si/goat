@@ -34,8 +34,14 @@ async function fixture() {
   const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
   const root = createRoot(host)
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
-  await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(button => button.textContent?.includes('View all 256'))).toBe(true))
-  ;[...host.querySelectorAll('button')].find(button => button.textContent?.includes('View all 256'))!.click()
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
+  ;host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
+  const previous = await vi.waitFor(() => {
+    const button = [...document.querySelectorAll('button')].find(node => node.textContent?.includes('Previous agents'))
+    expect(button).toBeDefined()
+    return button!
+  })
+  previous.click()
   await vi.waitFor(() => expect(requests).toHaveLength(1))
   const answer = (index: number, start: number, end: number, hasMore: boolean) => deliver({ type: 'page', reqId: requests[index]!.reqId, threadId: id, lines: records.slice(start - 1, end), hasMore })
   const fail = (index: number) => deliver({ type: 'error', reqId: requests[index]!.reqId, code: 'not_available', message: 'temporary' })

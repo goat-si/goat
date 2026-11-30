@@ -18,6 +18,23 @@ const lines = [
 ]
 const hostContext = createHostFromLocation()
 
+async function openAgentsFromDetails(host: HTMLElement) {
+  const toggle = await vi.waitFor(() => {
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')
+    expect(button).not.toBeNull()
+    return button!
+  })
+  toggle.click()
+  const previous = await vi.waitFor(() => {
+    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
+    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
+    expect(button).toBeDefined()
+    return button!
+  })
+  previous.click()
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
+}
+
 it('renders a child transcript and sends its composer text to the child', async () => {
   await page.viewport(900, 700)
   const el = document.createElement('div'); document.body.append(el)
@@ -80,9 +97,7 @@ it('opens a GOAT child in the main thread view with the normal composer', async 
   try {
     await page.viewport(1200, 1000)
     flushSync(() => root.render(<App />))
-    await vi.waitFor(() => expect(el.textContent).toContain('Navigation child'))
-    const viewAll = [...el.querySelectorAll('button')].find(button => button.textContent?.includes('View all'))!
-    viewAll.click()
+    await openAgentsFromDetails(el)
     const row = await vi.waitFor(() => { const found = document.querySelector<HTMLButtonElement>('[aria-label="Details for Navigation child"]'); expect(found).not.toBeNull(); return found! })
     row.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Review complete'))
@@ -109,8 +124,7 @@ it('opens a native agent in the main column and returns to its parent', async ()
   try {
     await page.viewport(1200, 1000)
     flushSync(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>))
-    const viewAll = await vi.waitFor(() => { const found = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('View all')); expect(found).toBeDefined(); return found! })
-    viewAll.click()
+    await openAgentsFromDetails(el)
     const button = await vi.waitFor(() => { const found = document.querySelector<HTMLButtonElement>('[aria-label^="Details for"]'); expect(found).not.toBeNull(); return found! })
     button.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Native review complete'))

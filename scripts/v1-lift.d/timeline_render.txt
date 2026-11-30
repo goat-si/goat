@@ -15,3 +15,6 @@ apps/web/src/components/chat/HtmlRenderFrame.tsx
 apps/web/src/components/chat/HtmlRenderDialog.tsx
 apps/web/src/components/files/BrowserDocumentFrame.tsx
 apps/web/src/components/files/fileSurfaceChrome.tsx
+
+# GOAT 2: v1 agentSpawnSummary wording on the inline subagent group.
+adapted:apps/web/src/components/chat/TimelineV2EventRow.tsx 1ea36286255df340b91fdb221659d997437c791d7c9f450db59097b35ae061a9

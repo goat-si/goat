@@ -248,7 +248,8 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
     };
   });
   const summary = subagentGroupSummary(agents);
-  const label = `${members.length} ${members.length === 1 ? "subagent" : "subagents"}`;
+  // GOAT 2: apply v1 agentSpawnSummary.ts:34-38 wording to this inline group (916b5ccc1b2).
+  const label = `${summary.active ? "Kicked off" : "Ran"} ${members.length} ${members.length === 1 ? "agent" : "agents"}`;
   const statusSummary = summarizeSubagentStatuses(agents.map(({ status }) => status));
   const toggleExpanded = (open: boolean) => {
     ctx.onToggleWorkEntry(row.id, expanded);

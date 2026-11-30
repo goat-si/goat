@@ -15,6 +15,7 @@ import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from '../rightPanel/V1ThreadRightPanel'
 
 async function mount(count: number, full = false, mixed = false) {
+  useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer'))
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!
   for (const [id, thread] of Object.entries(world.threads)) {
@@ -25,7 +26,7 @@ async function mount(count: number, full = false, mixed = false) {
     const id = `integration-agent-${i}`
     const card = blankCard(id, 'worker', `Integration agent ${i}`, parent.card.updatedAt,
       { botId: 'reviewer', parent: { threadId: parent.card.id, byItemId: `item-${i}` }, model: 'test', cwd: '/demo' })
-    world.threads[id] = { card: { ...card, status: i === 0 ? 'needs_you' : 'running', activeRunId: `run-${i}`,
+    world.threads[id] = { card: { ...card, status: count === 5 && i >= 2 ? 'idle' : i === 0 ? 'needs_you' : 'running', activeRunId: count === 5 && i >= 2 ? null : `run-${i}`, ...(count === 5 && i >= 2 ? { latestRunOutcome: 'completed' as const } : {}),
       ...(i === 0 ? { needsYou: { kind: 'approval', summary: 'Needs attention' } } : {}) }, lines: [
       line(1, parent.card.updatedAt, { type: 'thread.created', kind: card.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, engine: card.engine, followUpMode: card.followUpMode }),
       line(2, parent.card.updatedAt, { type: 'run.started', runId: `run-${i}`, inputIds: [], generation: 1, engineRef: null }),
@@ -42,6 +43,15 @@ async function mount(count: number, full = false, mixed = false) {
     const added = parent.lines.splice(-2)
     const finish = parent.lines.findIndex(event => event.type === 'run.finished')
     parent.lines.splice(finish, 0, ...added)
+    parent.lines = parent.lines.map((event, index) => ({ ...event, seq: index + 1 }))
+    parent.card = { ...parent.card, appliedSeq: parent.lines.length }
+  }
+  if (count === 5) {
+    const at = parent.card.updatedAt
+    const items = Array.from({ length: 5 }, (_, i) => line(i + 1, at, { type: 'item.completed', runId: 'run-r1', engineLocator: null,
+      item: item(parent.card.id, 'run-r1', `native-shot-${i}`, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: `shot-${i}`, providerInstanceId: 'codex', childThreadId: `integration-agent-${i}`, prompt: `Review task ${i}`, result: i >= 2 ? 'Done' : null } as never) }))
+    const finish = parent.lines.findIndex(event => event.type === 'run.finished')
+    parent.lines.splice(finish, 0, ...items)
     parent.lines = parent.lines.map((event, index) => ({ ...event, seq: index + 1 }))
     parent.card = { ...parent.card, appliedSeq: parent.lines.length }
   }
@@ -68,49 +78,60 @@ async function mount(count: number, full = false, mixed = false) {
   return { host, root, client, open }
 }
 
+async function openAgentsFromDetails(host: HTMLElement) {
+  const toggle = await vi.waitFor(() => {
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')
+    expect(button).not.toBeNull()
+    return button!
+  })
+  toggle.click()
+  const previous = await vi.waitFor(() => {
+    const dialog = document.querySelector('[role="dialog"][aria-label="Thread details"]')
+    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
+    expect(button).toBeDefined()
+    return button!
+  })
+  previous.click()
+  return await vi.waitFor(() => {
+    const panel = document.querySelector<HTMLElement>('[aria-label="Agents"]')
+    expect(panel).not.toBeNull()
+    return panel!
+  })
+}
+
 it.each([0, 1, 3, 30])('integrates %i agents with the real thread column', async count => {
   const { host, root, client } = await mount(count)
   try {
     await vi.waitFor(() => expect(host.querySelector('[data-goat2-dock]')?.textContent).toContain('Merge PR #7712'))
-    if (count) await vi.waitFor(() => expect(host.textContent).toContain(count >= 4 ? `${count} subagents` : 'Integration agent 0'))
-    expect(host.querySelectorAll('[data-testid="agent-summary"]')).toHaveLength(count >= 4 ? 1 : 0)
+    expect(host.querySelector('[data-testid="agent-summary"]')).toBeNull()
     expect(host.querySelectorAll('[data-goat2-composer] [data-agent-row]')).toHaveLength(0)
-    if (count) expect(host.querySelector('[data-needs-you-dot]')).not.toBeNull()
-    else expect(host.querySelector('[data-testid="agent-running-chip"]')).toBeNull()
-    if (count >= 4) expect(host.querySelector('[aria-label="Stop all"]')).not.toBeNull()
-    if (count >= 4) expect(host.textContent).toContain(`View all ${count}`)
-    else expect(host.textContent).not.toContain('View all')
-    expect(host.querySelector('[data-goat2-dock]')?.textContent).toContain('Merge PR #7712')
     if (count >= 4) {
+      await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-running-chip"]')).not.toBeNull())
+      expect(host.textContent).not.toContain('View all')
+    }
+    if (count === 30) {
       const work = await vi.waitFor(() => {
-        const button = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Worked for'))
+        const button = [...host.querySelectorAll('button')].find(node => node.textContent?.includes('Worked for'))
         expect(button).toBeDefined()
         return button!
-      }).catch(error => {
-        console.error('DOM while waiting for Worked for:', host.innerHTML)
-        throw error
       })
       work.click()
+      // The footer is gone, so v1's own inline subagent row (no longer filtered out) shows the spawned agent.
       await vi.waitFor(() => expect(host.textContent).toContain('Created thread'))
-      expect(host.textContent).not.toContain('Duplicate agent')
-      const chip = host.querySelector<HTMLButtonElement>('[data-testid="agent-running-chip"]')!
-      expect(chip).not.toBeNull()
-      chip.click()
-      await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-summary"] button[aria-expanded="true"]')).not.toBeNull())
-      expect(host.querySelectorAll('[data-testid="agent-summary"] [data-agent-row]').length).toBeLessThanOrEqual(13)
+      expect(host.textContent).toContain('Subagent')
     }
+
   } finally { root.unmount(); client.close(); host.remove() }
 })
 
 it('shows mixed unsupported and failed stop outcomes through ThreadMode and HostClient', async () => {
   const { host, root, client } = await mount(4, true, true)
   try {
-    await vi.waitFor(() => expect(host.textContent).toContain('4 subagents'))
-    ;host.querySelector<HTMLButtonElement>('[aria-label="Stop all"]')!.click()
-    await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-summary"] [role="status"]')?.textContent).toContain(': unsupported'))
-    const status = host.querySelector('[data-testid="agent-summary"] [role="status"]')!.textContent!
-    expect(status).toContain(': failed')
-    expect(status).toContain(': stopped')
+    const panel = await openAgentsFromDetails(host)
+    ;[...panel.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Stop all' || button.textContent === 'Stop all')!.click()
+    await vi.waitFor(() => expect(panel.textContent).toContain('unsupported'))
+    expect(panel.textContent).toContain('failed')
+    expect(panel.textContent).toContain('stopped')
   } finally { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer')); client.close(); host.remove() }
 })
 
@@ -118,15 +139,9 @@ it('stops all thirty distinct children through the real Agents panel', async () 
   const { host, root, client } = await mount(30, true)
   const command = vi.spyOn(client, 'command')
   try {
-    await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('View all 30'))).toBe(true))
-    ;[...host.querySelectorAll('button')].find(b => b.textContent?.includes('View all 30'))!.click()
-    const panel = await vi.waitFor(() => {
-      const node = document.querySelector('[aria-label="Agents"]')
-      expect(node).not.toBeNull()
-      return node!
-    })
+    const panel = await openAgentsFromDetails(host)
     await vi.waitFor(() => expect(panel.textContent).toContain('Agents 30'))
-    ;[...panel.querySelectorAll('button')].find(b => b.textContent === 'Stop all')!.click()
+    ;[...panel.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Stop all' || button.textContent === 'Stop all')!.click()
     await vi.waitFor(() => expect(panel.textContent).toContain('30 stopped'))
     const call = command.mock.calls.find(([frame]) => frame.type === 'stop_agents')!
     expect(call).toBeDefined()
@@ -142,11 +157,11 @@ it('stops all thirty distinct children through the real Agents panel', async () 
 })
 
 it('stops all thirty distinct children through the mounted summary and demo host', async () => {
-  const { host, root, client } = await mount(30)
+  const { host, root, client } = await mount(30, true)
   const command = vi.spyOn(client, 'command')
   try {
-    await vi.waitFor(() => expect(host.textContent).toContain('30 subagents'))
-    const button = host.querySelector<HTMLButtonElement>('[aria-label="Stop all"]')!
+    const panel = await openAgentsFromDetails(host)
+    const button = [...panel.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Stop all' || button.textContent === 'Stop all')!
     expect(button.disabled).toBe(false)
     button.click()
     await vi.waitFor(() => expect(command).toHaveBeenCalled())
@@ -162,6 +177,19 @@ it('stops all thirty distinct children through the mounted summary and demo host
     expect(response.value?.stopAgents).toHaveLength(30)
     expect(response.value?.stopAgents?.every(result => result.status === 'stopped')).toBe(true)
     expect(response.value?.stopAgents?.map(result => result.target)).toEqual(frame.targets)
-    await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-summary"] [role="status"]')?.textContent?.match(/: stopped/g)).toHaveLength(30))
+    await vi.waitFor(() => expect(panel.textContent).toContain('30 stopped'))
   } finally { root.unmount(); client.close(); host.remove() }
+})
+
+it('renders five subagents in the v1 timeline group without a footer summary', async () => {
+  const { host, root, client } = await mount(5, true)
+  try {
+    await vi.waitFor(() => expect(host.textContent).toContain('Merge PR #7712'))
+    const work = [...host.querySelectorAll('button')].find(node => node.textContent?.includes('Worked for'))
+    if (work) work.click()
+    await vi.waitFor(() => expect(host.querySelector('[data-subagent-group]')).not.toBeNull())
+    expect(host.querySelector('[data-subagent-group]')?.textContent).toContain('Ran 5 agents')
+    expect(host.querySelector('[data-testid="agent-summary"]')).toBeNull()
+
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer')); client.close(); host.remove() }
 })
