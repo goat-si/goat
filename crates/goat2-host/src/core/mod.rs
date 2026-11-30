@@ -799,6 +799,11 @@ impl Host {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Engine starts admitted and not settled yet: launching, or waiting for a start slot.
+    pub fn admitted_starts(&self) -> usize {
+        self.inner.starting.lock().expect("starting").len()
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let sessions: Vec<_> = {
