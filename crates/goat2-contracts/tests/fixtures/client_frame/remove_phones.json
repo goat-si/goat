@@ -1,0 +1,9 @@
+{
+  "type": "remove_phones",
+  "reqId": "example",
+  "clientRequestId": "example",
+  "phoneIds": [
+    "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ]
+}

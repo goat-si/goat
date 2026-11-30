@@ -589,6 +589,8 @@ async fn connection(socket: WebSocket, app: App) {
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            // R-D phones: the feed exists once this host serves phones (slices 3-4)
+                            ClientFrame::SubscribePhones { sub_id } => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
                     }
@@ -1069,6 +1071,8 @@ async fn host_status(
                     pressure: value.pressure.clone(),
                     disk: value.disk.clone(),
                     admission: value.admission.clone(),
+                    // R-D phones: set once this host serves phones (slices 3-4); until then R-E's controls stay Planned
+                    phones: None,
                 },
             );
             last = Some(value);

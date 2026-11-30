@@ -1,0 +1,16 @@
+{
+  "type": "remove_phones",
+  "reqId": "x",
+  "clientRequestId": "x",
+  "phoneIds": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cccccccccccccccccccccccccc",
+    "dddddddddddddddddddddddddd",
+    "eeeeeeeeeeeeeeeeeeeeeeeeee",
+    "ffffffffffffffffffffffffff",
+    "gggggggggggggggggggggggggg",
+    "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+    "iiiiiiiiiiiiiiiiiiiiiiiiii"
+  ]
+}

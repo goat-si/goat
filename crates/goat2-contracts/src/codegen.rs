@@ -28,8 +28,10 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 99] = [
+pub const ROOTS: [&str; 101] = [
     "MeshCache",
+    "PhoneRow",
+    "PhoneInvite",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
     "MachineRef",
@@ -195,6 +197,8 @@ pub fn render_typescript() -> Result<Files, String> {
     let result = (|| {
         export::<MemberRole>(&cfg)?;
         export::<MeshCache>(&cfg)?;
+        export::<PhoneRow>(&cfg)?;
+        export::<PhoneInvite>(&cfg)?;
         export::<MeshCacheEntry>(&cfg)?;
         export::<ThreadStartMcpInput>(&cfg)?;
         export::<MachineRef>(&cfg)?;
@@ -490,6 +494,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<PhoneRow>(&mut files, "PhoneRow");
+    schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
     schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
     schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
     schema_file::<MachineRef>(&mut files, "MachineRef");
@@ -624,6 +630,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_snapshot",
         "fleet_alert",
         "fleet_summary",
+        "phone_row",
+        "phone_invite",
         "mesh_hello",
         "host_json_file",
         "log_line",

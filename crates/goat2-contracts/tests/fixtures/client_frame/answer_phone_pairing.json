@@ -1,0 +1,7 @@
+{
+  "type": "answer_phone_pairing",
+  "reqId": "example",
+  "clientRequestId": "example",
+  "pairingId": "cccccccccccccccccccccccccc",
+  "accept": true
+}

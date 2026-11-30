@@ -1,0 +1,8 @@
+{
+  "type": "answer_phone_pairing",
+  "reqId": "x",
+  "clientRequestId": "x",
+  "pairingId": "cccccccccccccccccccccccccc",
+  "accept": true,
+  "code": "042917"
+}

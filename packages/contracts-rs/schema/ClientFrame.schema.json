@@ -1508,6 +1508,26 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Subscribe to this machine's paired phones (R-D, docs/design/mesh-phones.md): `phones` with the whole list on\nsubscribe and on every change, `phone_pairing` when a phone is waiting for the person, `phone_pairing_ended`\nfor every pairing's outcome (answered here, answered in another window, expired, full). On every subscribe\n(a reconnect included) the host sends the whole list, then one phone_pairing for each pairing still waiting, so\na client that drops its pending pairings when it subscribes and shows what follows neither loses nor repeats a\ncode; a pairing that ended while the client was away is simply not replayed. Local UI socket\nonly: refused on a Pen-delivered stream (peer or phone). A host that serves no phones answers\n`not_available`; host_status.phones says whether it does.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_phones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "subId": {
           "maxLength": 256,
@@ -4462,6 +4482,104 @@
         "clientRequestId",
         "penNodeId",
         "deviceId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "\"Pair a device\" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by\ncommand_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one\nat a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)\nphones are listed. The QR text carries the invite secret: local UI socket only (refused on a Pen-delivered\nstream, not an MCP entry), never logged and never echoed. `not_available` (passing) on a host that serves no\nphones. Authority: the person at this machine's local UI (never a Pen-delivered stream or an MCP caller); the host\nlogs it as the local UI's, without the QR. Deduplicated by clientRequestId without keeping the secret for a\nreplay: a resend with the same clientRequestId is refused with code `conflict`, reason\n`invite_already_created` (fixed text, never the QR) and makes no second invite, so the QR already shown stays\nvalid until it expires or a later call replaces it; a client that lost the answer sends a new clientRequestId\nto get a fresh invite (lane C P1). That refusal holds only while the host's dedupe entry for the key lives\n(the cache is bounded and in memory): once it is gone (evicted, or the host restarted) a same-key resend makes\na fresh invite that replaces the earlier one, so the earlier QR stops pairing. The QR is never replayed. A\nclient uses a new clientRequestId for every \"Pair a device\".",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "create_phone_invite",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The person's answer to a phone_pairing after comparing the six-digit code with the phone (R-D). Accept lists\nthe phone (the Pen client list changes and the phone's pairing gets its answer); decline refuses it. Local UI\nsocket only, and only for a pairing still waiting on the current invite. Code `conflict`, reason\n`already_answered` when it was answered (here or in another window); code `not_found`, reason\n`pairing_not_found` when no such pairing waits (expired or replaced); code `resource_exhausted`, reason\n`phones_full` when accepting would list a ninth phone. Every outcome also ends the pairing with\nphone_pairing_ended. Success: command_result with an empty value; deduplicated by clientRequestId.",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pairingId": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "answer_phone_pairing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "pairingId",
+        "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Remove phones from this machine (R-D; R-E's row \"Remove\" and \"Revoke all others\" send one frame): each listed\nphone's key leaves the Pen client list in one change and its open streams close at once. A lost phone's revoke\nis this command, and it never fails toward keeping access: the phones are dropped and their streams closed even\nwhen the list cannot be saved, and the save failure is reported after (code `internal`, reason\n`phones_not_saved`). Ids not listed are ignored (removing is idempotent). Local UI socket only. Success:\ncommand_result with an empty value; deduplicated by clientRequestId.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "phoneIds": {
+          "items": {
+            "pattern": "^[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "remove_phones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "phoneIds"
       ],
       "type": "object"
     },

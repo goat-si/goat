@@ -1,0 +1,7 @@
+{
+  "type": "phone_pairing_ended",
+  "subId": "phones",
+  "pairingId": "cccccccccccccccccccccccccc",
+  "outcome": "accepted",
+  "extra": 1
+}

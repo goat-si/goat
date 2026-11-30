@@ -1,0 +1,6 @@
+{
+  "type": "create_phone_invite",
+  "reqId": "x",
+  "clientRequestId": "x",
+  "name": "phone"
+}

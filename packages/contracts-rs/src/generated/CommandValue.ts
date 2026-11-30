@@ -12,6 +12,7 @@ import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
+import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
@@ -37,7 +38,11 @@ export type CommandValue = {
 /**
  * Result of handoff_worktree.
  */
-worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile,
+/**
+ * Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
+ */
+phoneInvite?: PhoneInvite, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned. A
  * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).

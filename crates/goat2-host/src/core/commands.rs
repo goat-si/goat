@@ -1544,6 +1544,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "remote machines are not available yet",
         )),
+        // R-D phones: passing until this host serves phones (slices 3-4), so a resend runs again then
+        Command::CreatePhoneInvite { .. }
+        | Command::AnswerPhonePairing { .. }
+        | Command::RemovePhones { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "phones are not available on this host yet",
+        )),
         // C5-23: served by P3-F's files module on the connection (files/ws.rs, before this command
         // path); a caller that reaches here without one gets a passing refusal.
         Command::BrowseDirectory { .. } => Err(Refused::passing(

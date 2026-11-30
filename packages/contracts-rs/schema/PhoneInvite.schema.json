@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What create_phone_invite answers (command_result.value.phoneInvite). The QR text carries the invite secret: it\ntravels on the local UI socket only, is never logged, never stored in UI state and never echoed in a refusal; its\nDebug shows the QR as \"<redacted>\", so no Debug of a command result or frame carries it (lane C P1).",
+  "properties": {
+    "expiresAt": {
+      "description": "When the invite stops pairing (at most 10 minutes after it was made: Pen's limit).",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "inviteId": {
+      "description": "The Pen service invite id; a phone_pairing names the invite its phone used.",
+      "pattern": "^[A-Za-z0-9_-]{16}$",
+      "type": "string"
+    },
+    "qr": {
+      "description": "The text the QR encodes (v1's pair QR format, decoded on the phone by decodePairQr).",
+      "maxLength": 2048,
+      "minLength": 1,
+      "pattern": "^[!-~]+$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "inviteId",
+    "qr",
+    "expiresAt"
+  ],
+  "title": "PhoneInvite",
+  "type": "object"
+}

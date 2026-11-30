@@ -1,0 +1,69 @@
+{
+  "type": "phones",
+  "subId": "phones",
+  "phones": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "cccccccccccccccccccccccccc",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "dddddddddddddddddddddddddd",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "eeeeeeeeeeeeeeeeeeeeeeeeee",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "ffffffffffffffffffffffffff",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "gggggggggggggggggggggggggg",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    },
+    {
+      "id": "iiiiiiiiiiiiiiiiiiiiiiiiii",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    }
+  ]
+}

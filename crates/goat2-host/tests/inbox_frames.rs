@@ -441,6 +441,31 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "trust-same",
             json!({"type":"trust_machine","reqId":"trust-same","clientRequestId":"rd-trust","penNodeId":"bbbbbbbbbbbbbbbbbbbbbbbbbb","deviceId":"device-a"}),
         ),
+        // R-D phones: passing until this host serves phones, the same on a resend
+        (
+            "invite",
+            json!({"type":"create_phone_invite","reqId":"invite","clientRequestId":"rd-invite"}),
+        ),
+        (
+            "invite-same",
+            json!({"type":"create_phone_invite","reqId":"invite-same","clientRequestId":"rd-invite"}),
+        ),
+        (
+            "answer",
+            json!({"type":"answer_phone_pairing","reqId":"answer","clientRequestId":"rd-answer","pairingId":"cccccccccccccccccccccccccc","accept":true}),
+        ),
+        (
+            "answer-same",
+            json!({"type":"answer_phone_pairing","reqId":"answer-same","clientRequestId":"rd-answer","pairingId":"cccccccccccccccccccccccccc","accept":true}),
+        ),
+        (
+            "remove",
+            json!({"type":"remove_phones","reqId":"remove","clientRequestId":"rd-remove","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
+        ),
+        (
+            "remove-same",
+            json!({"type":"remove_phones","reqId":"remove-same","clientRequestId":"rd-remove","phoneIds":["aaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
+        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {

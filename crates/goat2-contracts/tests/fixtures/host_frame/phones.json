@@ -1,0 +1,21 @@
+{
+  "type": "phones",
+  "subId": "phones",
+  "phones": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "Jun's iPhone",
+      "platform": "ios",
+      "pairedAt": "2026-11-30T09:00:00Z",
+      "lastSeenAt": "2026-11-30T09:05:00Z",
+      "connected": true
+    },
+    {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "Pixel",
+      "platform": "android",
+      "pairedAt": "2026-11-30T09:10:00Z",
+      "connected": false
+    }
+  ]
+}

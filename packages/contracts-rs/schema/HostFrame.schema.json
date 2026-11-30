@@ -1329,6 +1329,10 @@
             }
           ]
         },
+        "phoneInvite": {
+          "$ref": "#/$defs/PhoneInvite",
+          "description": "Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only."
+        },
         "project": {
           "$ref": "#/$defs/Project",
           "description": "`update_project`: the updated project; `delete_project`: the deleted one."
@@ -4888,6 +4892,111 @@
         "toProviderInstanceId",
         "strategy",
         "at"
+      ],
+      "type": "object"
+    },
+    "PhoneCapacity": {
+      "additionalProperties": false,
+      "description": "Present on host_status when this host serves phones (R-E's pairing controls stay Planned without it).",
+      "properties": {
+        "max": {
+          "description": "The most phones this machine lists, 1 to [MAX_PHONES]; the pairing UI shows it. Checked on read and write.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "type": "object"
+    },
+    "PhoneInvite": {
+      "additionalProperties": false,
+      "description": "What create_phone_invite answers (command_result.value.phoneInvite). The QR text carries the invite secret: it\ntravels on the local UI socket only, is never logged, never stored in UI state and never echoed in a refusal; its\nDebug shows the QR as \"<redacted>\", so no Debug of a command result or frame carries it (lane C P1).",
+      "properties": {
+        "expiresAt": {
+          "description": "When the invite stops pairing (at most 10 minutes after it was made: Pen's limit).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "inviteId": {
+          "description": "The Pen service invite id; a phone_pairing names the invite its phone used.",
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "qr": {
+          "description": "The text the QR encodes (v1's pair QR format, decoded on the phone by decodePairQr).",
+          "maxLength": 2048,
+          "minLength": 1,
+          "pattern": "^[!-~]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inviteId",
+        "qr",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "PhonePairingOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "accepted",
+            "declined",
+            "expired",
+            "full"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PhoneRow": {
+      "additionalProperties": false,
+      "description": "One paired phone of this machine, as the local UI lists it.",
+      "properties": {
+        "connected": {
+          "description": "The phone has a stream open to this machine now.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The Pen client list id (26 lowercase base32 characters, host-made).",
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "lastSeenAt": {
+          "description": "When this machine last served the phone a stream; absent when it never has (absent-only).",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name the phone sent when it paired; display only, never keyed on.",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\s](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\s])?$",
+          "type": "string"
+        },
+        "pairedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "platform": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "platform",
+        "pairedAt",
+        "connected"
       ],
       "type": "object"
     },
@@ -10777,6 +10886,10 @@
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
         },
+        "phones": {
+          "$ref": "#/$defs/PhoneCapacity",
+          "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
+        },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
@@ -10794,6 +10907,109 @@
         "pressure",
         "disk",
         "admission"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.\nLocal UI socket only. Closed: an unknown member is refused.",
+      "properties": {
+        "phones": {
+          "items": {
+            "$ref": "#/$defs/PhoneRow"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "phones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "phones"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A phone that scanned this machine's QR waits for the person (R-D): show `code` and ask them to compare it\nwith the phone, then answer_phone_pairing. `name` and `platform` are what the phone sent (display only).\n`inviteId` names the QR it used, so a stale QR can be dropped. Ended by phone_pairing_ended. Local UI only.\nClosed: an unknown member is refused.",
+      "properties": {
+        "code": {
+          "pattern": "^[0-9]{6}$",
+          "type": "string"
+        },
+        "expiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "inviteId": {
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\s](?:[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\s])?$",
+          "type": "string"
+        },
+        "pairingId": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "platform": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$",
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "phone_pairing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "pairingId",
+        "inviteId",
+        "code",
+        "name",
+        "platform",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A pairing ended, however it ended (R-D): accepted or declined (here or in another window), expired, or full\n(accepting would list a ninth phone). The pairing dialog closes on it. Local UI only. Closed: an unknown member\nis refused.",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/PhonePairingOutcome"
+        },
+        "pairingId": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "phone_pairing_ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "pairingId",
+        "outcome"
       ],
       "type": "object"
     },

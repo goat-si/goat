@@ -369,6 +369,10 @@ export class FakeHost implements Transport {
       case "terminal_input":
         this.terminals.input(frame);
         return;
+      case "subscribe_phones":
+        // the real host answers the same until it serves phones (R-D; host_status.phones says when it does)
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Phones are not available in this demo." });
+        return;
       case "resync_item":
       case "pong":
         return;
@@ -557,6 +561,10 @@ export class FakeHost implements Transport {
       case "forget_machine":
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
+      case "create_phone_invite":
+      case "answer_phone_pairing":
+      case "remove_phones":
+        return this.fail("not_available", "Phones are not available in this demo.");
       case "browse_directory":
         return this.fail("not_available", "Browsing the host's folders is not available in this demo.");
       case "open_machine":
