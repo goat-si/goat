@@ -100,6 +100,26 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("project.create");
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_project_update(
+        &self,
+        caller: &api::Caller,
+        _: &api::ProjectUpdateArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if caller.kind == ThreadKind::Bot {
+            Ok(())
+        } else {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Only bots can update projects",
+                false,
+            ))
+        }
+    }
+    async fn project_update(&self, _: &api::Caller, _: api::ProjectUpdateArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.update");
+        SurfaceResult::ok(json!({}))
+    }
     async fn workspace_search(
         &self,
         _: &api::Caller,
@@ -675,6 +695,7 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
                 }
                 "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
+                "project.update" => serde_json::from_value::<api::ProjectUpdateArgs>(a).map(|_| ()),
                 "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(a).map(|_| ()),
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
@@ -844,6 +865,12 @@ fn registry_schema_fields_match_structs() {
                     json!({"instanceId":"codex", "model":"example"});
                 fields::<api::ProjectCreateArgs>(&full);
             }
+            "project.update" => {
+                let mut full = e.clone();
+                let args = full["examples"][0]["args"].as_object_mut().unwrap();
+                args.extend(json!({"workspaceRoot":"/tmp/example", "defaultModelSelection":null, "autoPull":true, "projectIcon":null, "faviconPath":null, "defaultThreadEnvMode":null, "scripts":[], "pinned":true, "archived":true}).as_object().unwrap().clone());
+                fields::<api::ProjectUpdateArgs>(&full);
+            }
             "thread.read" => fields::<api::ThreadReadArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
@@ -966,6 +993,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.list"
                 | "project.read"
                 | "project.create"
+                | "project.update"
                 | "thread.send"
                 | "thread.read"
                 | "thread.list"
@@ -1689,6 +1717,91 @@ async fn project_create_checks_authority_before_keys_and_replays() {
     .await;
     assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.create"]);
+}
+
+#[tokio::test]
+async fn project_update_checks_authority_before_keys_and_replays() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"projectId":"p","title":"one"}),
+        json!({"projectId":"p","title":"one","clientRequestId":""}),
+        json!({"projectId":"p","title":"one","clientRequestId":"x","host":null}),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.update", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let input = json!({"projectId":"p","title":"one","clientRequestId":"x"});
+    let denied = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(denied["error"]["reason"], "not_allowed");
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.update","args":input})
+        )
+        .await
+    );
+    host.parent_is_worker.store(true, Ordering::SeqCst);
+    let changed_role = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(changed_role["error"]["reason"], "not_allowed");
+    host.parent_is_worker.store(false, Ordering::SeqCst);
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.update","args":input})
+        )
+        .await
+    );
+    let denied_again = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(denied, denied_again);
+    let conflict = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.update","args":{"projectId":"p","title":"different","clientRequestId":"x"}}),
+    )
+    .await;
+    assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.update"]);
 }
 
 #[tokio::test]

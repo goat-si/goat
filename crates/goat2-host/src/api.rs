@@ -687,6 +687,34 @@ impl<'de> serde::Deserialize<'de> for ProjectCreateArgs {
     }
 }
 
+/// Project update input with the required MCP retry key.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUpdateArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectUpdateInput,
+    pub client_request_id: String,
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectUpdateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let key = fields
+            .remove("clientRequestId")
+            .ok_or_else(|| D::Error::missing_field("clientRequestId"))?;
+        let client_request_id = serde_json::from_value(key).map_err(D::Error::custom)?;
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self {
+            input,
+            client_request_id,
+        })
+    }
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -746,6 +774,12 @@ pub trait McpHost: Send + Sync + 'static {
         args: &ProjectCreateArgs,
     ) -> Result<(), SurfaceError>;
     async fn project_create(&self, caller: &Caller, args: ProjectCreateArgs) -> SurfaceResult;
+    async fn authorize_project_update(
+        &self,
+        caller: &Caller,
+        args: &ProjectUpdateArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn project_update(&self, caller: &Caller, args: ProjectUpdateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
