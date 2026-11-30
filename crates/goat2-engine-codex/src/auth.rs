@@ -546,15 +546,18 @@ fn state(
     }
 }
 
-/// A short-lived app-server in the instance's home.
-struct Codex {
+/// A short-lived app-server in the instance's home (sign-in here, item reads in src/reader.rs).
+pub(crate) struct Codex {
     child: ChildProcess,
-    conn: Connection,
+    pub(crate) conn: Connection,
     inbound: mpsc::UnboundedReceiver<Inbound>,
 }
 
 impl Codex {
-    async fn open(options: &CodexEngineOptions, target: &ProviderTarget) -> Result<Self, String> {
+    pub(crate) async fn open(
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+    ) -> Result<Self, String> {
         let codex = Self::spawn(options, target)?;
         match codex.initialize(options).await {
             Ok(()) => Ok(codex),
@@ -638,12 +641,12 @@ impl Codex {
             .unwrap_or(false)
     }
 
-    async fn close(mut self) {
+    pub(crate) async fn close(mut self) {
         self.conn.close_input();
         self.child.terminate_group().await;
     }
 
-    fn pgid(&self) -> u32 {
+    pub(crate) fn pgid(&self) -> u32 {
         self.child.pid()
     }
 }

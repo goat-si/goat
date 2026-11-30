@@ -101,6 +101,8 @@ pub struct CodexEngineOptions {
     pub attachment_resolver: Option<AttachmentResolver>,
     /// How long a sign-in flow may take from start to end (v1 providerAuthFlow: 300 s).
     pub auth_timeout: Duration,
+    /// How long a session-free item reader stays up after its last read (src/reader.rs).
+    pub reader_idle: Duration,
     /// Takes Codex's scrubbed stderr on an unexpected exit or a failed start. Without it the
     /// stderr is dropped (it never goes into a reason).
     pub diagnostics: Option<DiagnosticsSink>,
@@ -122,6 +124,7 @@ impl Default for CodexEngineOptions {
             client_version: env!("CARGO_PKG_VERSION").to_string(),
             attachment_resolver: None,
             auth_timeout: Duration::from_secs(300),
+            reader_idle: crate::reader::READER_IDLE,
             diagnostics: None,
         }
     }
@@ -133,13 +136,22 @@ pub struct CodexEngineFactory {
     pub options: CodexEngineOptions,
     /// Sign-in flows by provider instance (src/auth.rs).
     auth: std::sync::Arc<crate::auth::AuthFlows>,
+    /// Short-lived readers for items of threads no session runs for (src/reader.rs).
+    readers: std::sync::Arc<crate::reader::Readers>,
 }
 
 impl CodexEngineFactory {
+    /// The process groups of the session-free item readers kept now (tests check they go).
+    #[doc(hidden)]
+    pub fn reader_process_groups(&self) -> Vec<u32> {
+        self.readers.process_groups()
+    }
+
     pub fn new(options: CodexEngineOptions) -> Self {
         Self {
             options,
             auth: Default::default(),
+            readers: Default::default(),
         }
     }
 }
@@ -201,6 +213,16 @@ impl EngineFactory for CodexEngineFactory {
     }
 
     /// v1 `CodexTextGeneration` (src/text_generation.rs): one `codex exec` per call.
+    /// A finished item of a thread no session runs for, through a short-lived reader in the
+    /// instance's home (src/reader.rs), mapped and redacted as [CodexSession]'s read_item.
+    async fn read_item(
+        &self,
+        target: &ProviderTarget,
+        read: goat2_engine_api::ItemRead,
+    ) -> Result<TurnItem, EngineError> {
+        self.readers.read(&self.options, target, read).await
+    }
+
     async fn generate_text(
         &self,
         target: &ProviderTarget,
@@ -1032,7 +1054,6 @@ impl EngineSession for CodexSession {
         // One item of one turn (app-server thread/items/read, schema codex-0.167.0
         // v2/ThreadItemsReadParams.json), not the whole history (thread/read includeTurns,
         // deprecated for paginated threads; lane B review). Deadline: transport::deadline_for.
-        let fail = |what: &str| EngineError::Transport(what.to_string());
         let result: Value = self
             .conn
             .request(
@@ -1045,60 +1066,15 @@ impl EngineSession for CodexSession {
             )
             .await
             .map_err(|e| EngineError::Transport(self.redact.diagnostic(&e.to_string())))?;
-        let entry = result
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| fail("thread/items/read response missing data"))?
-            .iter()
-            .find(|entry| {
-                entry.pointer("/item/id").and_then(Value::as_str) == Some(locator.item_id.as_str())
-            })
-            .ok_or_else(|| EngineError::Unavailable("Codex item not found".into()))?;
-        let raw = entry.get("item").expect("matched on /item/id");
-        let native: crate::protocol::server::ThreadItem = serde_json::from_value(raw.clone())
-            .map_err(|e| fail(&self.redact.diagnostic(&format!("invalid Codex item: {e}"))))?;
-        let ctx = ItemContext {
-            thread_id: &self.thread_id,
-            codex_thread_id: &self.codex_thread_id,
-            turn_id: &locator.turn_id,
-            // The host keeps the log's identity and position; only the body is taken from here.
-            ordinal: 0,
-            started_at_ms: entry.get("startedAtMs").and_then(Value::as_i64),
-            completed_at_ms: entry
-                .get("completedAtMs")
-                .and_then(Value::as_i64)
-                .unwrap_or_else(now_ms),
-        };
-        let mut item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
-            .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
-        // The metadata as the logged item has it (pen-cc-03 round 2), scrubbed on its own first:
-        // a replacement can make it longer than the contract's bound, and it is then dropped
-        // instead of failing the whole read (pen-cc-02).
-        let mut meta = match &mut item.body {
-            goat2_contracts::TurnItemBody::DynamicTool { output_meta, .. } => output_meta.take(),
-            _ => None,
-        };
-        crate::output::scrub_output_meta(&mut meta, &self.output_redaction);
-        // The live stream's rule (crate::output) for the full record: no GOAT MCP token, no
-        // private home, anywhere in the item.
-        let mut json = serde_json::to_value(&item).map_err(|e| {
-            EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
-        })?;
-        self.output_redaction.value_in_place(&mut json);
-        let mut item: TurnItem = serde_json::from_value(json).map_err(|e| {
-            EngineError::Transport(self.redact.diagnostic(&format!("invalid Codex item: {e}")))
-        })?;
-        // A tool call's arguments also pass the credential ruleset (lane E): the log keeps only a
-        // goat_call's target, so this expanded view is the one place they show. The output keeps
-        // the live stream's rule, so an expanded output reads as it did live.
-        if let goat2_contracts::TurnItemBody::DynamicTool {
-            input, output_meta, ..
-        } = &mut item.body
-        {
-            crate::output::redact_credentials(input);
-            *output_meta = meta;
-        }
-        Ok(item)
+        project_item_read(
+            &result,
+            locator,
+            &self.thread_id,
+            &self.codex_thread_id,
+            Some(self.cwd.as_str()),
+            &self.output_redaction,
+            &self.redact,
+        )
     }
 
     /// Codex reports its turn's start (turn/start answer or turn/started) before the agent's
@@ -1125,6 +1101,77 @@ impl EngineSession for CodexSession {
             let _ = done.await;
         }
     }
+}
+
+/// One item from a thread/items/read answer, projected as item/completed with its full details
+/// (output, args, patch) and redacted for the expanded view: the live stream's rule (GOAT MCP token,
+/// private home) everywhere, the credential ruleset on a tool call's input, and the compact
+/// metadata scrubbed as the logged item had it. Shared by [CodexSession::read_item] and the
+/// session-free reader (src/reader.rs), so both read the same.
+pub(crate) fn project_item_read(
+    result: &Value,
+    locator: &EngineItemLocator,
+    thread_id: &ThreadId,
+    codex_thread_id: &str,
+    cwd: Option<&str>,
+    output_redaction: &crate::output::OutputRedaction,
+    redact: &Redactor,
+) -> Result<TurnItem, EngineError> {
+    let fail = |what: &str| EngineError::Transport(what.to_string());
+    let entry = result
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("thread/items/read response missing data"))?
+        .iter()
+        .find(|entry| {
+            entry.pointer("/item/id").and_then(Value::as_str) == Some(locator.item_id.as_str())
+        })
+        .ok_or_else(|| EngineError::Unavailable("Codex item not found".into()))?;
+    let raw = entry.get("item").expect("matched on /item/id");
+    let native: crate::protocol::server::ThreadItem = serde_json::from_value(raw.clone())
+        .map_err(|e| fail(&redact.diagnostic(&format!("invalid Codex item: {e}"))))?;
+    let ctx = ItemContext {
+        thread_id,
+        codex_thread_id,
+        turn_id: &locator.turn_id,
+        // The host keeps the log's identity and position; only the body is taken from here.
+        ordinal: 0,
+        started_at_ms: entry.get("startedAtMs").and_then(Value::as_i64),
+        completed_at_ms: entry
+            .get("completedAtMs")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(now_ms),
+    };
+    let mut item = items::read_item(&native, raw, &ctx, cwd)
+        .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
+    // The metadata as the logged item has it (pen-cc-03 round 2), scrubbed on its own first: a
+    // replacement can make it longer than the contract's bound, and it is then dropped instead of
+    // failing the whole read (pen-cc-02).
+    let mut meta = match &mut item.body {
+        goat2_contracts::TurnItemBody::DynamicTool { output_meta, .. } => output_meta.take(),
+        _ => None,
+    };
+    crate::output::scrub_output_meta(&mut meta, output_redaction);
+    // The live stream's rule (crate::output) for the full record: no GOAT MCP token, no private
+    // home, anywhere in the item.
+    let mut json = serde_json::to_value(&item).map_err(|e| {
+        EngineError::Transport(redact.diagnostic(&format!("invalid Codex item: {e}")))
+    })?;
+    output_redaction.value_in_place(&mut json);
+    let mut item: TurnItem = serde_json::from_value(json).map_err(|e| {
+        EngineError::Transport(redact.diagnostic(&format!("invalid Codex item: {e}")))
+    })?;
+    // A tool call's arguments also pass the credential ruleset (lane E): the log keeps only a
+    // goat_call's target, so this expanded view is the one place they show. The output keeps the
+    // live stream's rule, so an expanded output reads as it did live.
+    if let goat2_contracts::TurnItemBody::DynamicTool {
+        input, output_meta, ..
+    } = &mut item.body
+    {
+        crate::output::redact_credentials(input);
+        *output_meta = meta;
+    }
+    Ok(item)
 }
 
 /// The account's limits once, as the session opens (src/usage.rs), so the composer ring has a

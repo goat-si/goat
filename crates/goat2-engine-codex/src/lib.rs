@@ -17,6 +17,7 @@ pub mod output;
 pub mod probe;
 pub mod process;
 pub mod protocol;
+pub mod reader;
 pub mod runtime;
 pub mod text_generation;
 pub mod transcript;

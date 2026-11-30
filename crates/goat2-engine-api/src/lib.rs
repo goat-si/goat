@@ -453,6 +453,25 @@ pub trait EngineFactory: Send + Sync + 'static {
         Err(EngineError::Unsupported("generate_text".into()))
     }
 
+    /// Read one finished item back from the engine's own record when no session runs for its
+    /// thread (the host's get_turn_item fallback; owner decision ac9b0022).
+    /// - The host calls it only when no session of that thread is live; a live session keeps
+    ///   [EngineSession::read_item].
+    /// - The result is mapped and redacted exactly as [EngineSession::read_item] would map and
+    ///   redact it, so an expanded item reads the same either way.
+    /// - A driver may start a short-lived helper process for it (in the instance's home, with
+    ///   the instance's launch settings) and keep it a short while for the next read; the host
+    ///   bounds concurrency, the driver bounds how many it keeps.
+    /// - Dropping the returned future ends the work.
+    async fn read_item(
+        &self,
+        target: &ProviderTarget,
+        read: ItemRead,
+    ) -> Result<TurnItem, EngineError> {
+        let _ = (target, read);
+        Err(EngineError::Unsupported("read_item".into()))
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the
@@ -561,6 +580,20 @@ pub struct ProviderTarget {
     pub launch: Option<LaunchSpec>,
     pub home: Option<PathBuf>,
     pub shared_home: Option<PathBuf>,
+}
+
+/// One [EngineFactory::read_item] call: a finished item of a thread no session runs for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRead {
+    /// The GOAT thread the item belongs to.
+    pub thread_id: ThreadId,
+    /// The thread's engine session pointer (the native thread the item lives in).
+    pub engine_ref: EngineRef,
+    /// The locator recorded on the item's `item.completed`.
+    pub locator: EngineItemLocator,
+    /// The thread workspace, so details name files inside it as the live session would (a
+    /// patch's repo-relative paths); None when unknown.
+    pub cwd: Option<String>,
 }
 
 /// One [EngineFactory::generate_text] call (v1 `TextGenerationOperations.Request`).
