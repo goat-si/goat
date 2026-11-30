@@ -2103,3 +2103,4 @@ without a persisted execution result to unknown. No existing request-id history 
 
 | `crates/goat2-host/src/mcp/catalog/project.json` (`project.list`) | `packages/contracts/src/agentSurface/entries/project.ts:4` @ `916b5ccc1b2` | Adapted for local reads; dropped host argument. Pagination ported from `apps/server/src/mcp/toolkits/project/handlers.ts:125-135`. |
 | `crates/goat2-host/src/mcp/catalog/project.json` (`project.read`) | `packages/contracts/src/agentSurface/entries/project.ts:24` @ `916b5ccc1b2` | Adapted for local reads; dropped host argument. |
+| `crates/goat2-host/src/mcp/workspace_path.rs` | `apps/server/src/workspace/agentWorkspacePath.ts` @ `916b5ccc1b2` | Ported lexical and canonical agent path checks to Rust; integration into workspace MCP handlers remains pending. |
