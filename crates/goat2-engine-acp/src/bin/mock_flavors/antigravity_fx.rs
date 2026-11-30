@@ -171,6 +171,9 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                 if flag("GOAT_ACP_SESSION_DELETE") {
                     caps["sessionCapabilities"]["delete"] = json!({});
                 }
+                if flag("GOAT_ACP_LOGOUT") {
+                    caps["auth"] = json!({"logout": {}});
+                }
                 agent.respond(id, json!({
                     "protocolVersion": 1,
                     "agentCapabilities": caps,
@@ -195,7 +198,9 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                         "No browser is available here. Run agy acp --login in a terminal.",
                     );
                 } else if method_id != "oauth-personal"
+                    && method_id != "oauth-business"
                     && !(method_id == "gemini-api-key" && env("GEMINI_API_KEY").is_some())
+                    && !(method_id == "agent-platform" && env("GOOGLE_API_KEY").is_some())
                 {
                     agent.error(
                         id,

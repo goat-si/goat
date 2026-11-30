@@ -313,6 +313,15 @@ pub(crate) fn instance_factory(
     if let Some(over) = &target.launch {
         config.launch = Some(overlay_launch(config.launch.take(), over));
     }
+    if config.antigravity == antigravity::AntigravityProbeSettings::default()
+        && let Some(auth) = factory.flavor().antigravity_auth_config()
+    {
+        config.antigravity = antigravity::AntigravityProbeSettings {
+            api_key_set: !auth.api_key.is_empty(),
+            gcp_project: auth.gcp_project,
+            gcp_location: auth.gcp_location,
+        };
+    }
     Ok(factory.with_probe_config(config))
 }
 

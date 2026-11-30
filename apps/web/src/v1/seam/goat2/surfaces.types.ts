@@ -20,6 +20,12 @@ export declare const V1AgentTimeLabel: ComponentType<{ readonly startedAt: numbe
 
 /** The [data-v1] boundary a lifted v1 surface renders inside (v1 CSS is scoped to it). */
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
+/** App-root v1 overlay host (ToastProvider + AnchoredToastProvider + ConfirmDialogHost inside a sibling [data-v1]). */
+export declare const V1AppRootOverlay: ComponentType<{ readonly children?: ReactNode }>;
+/** Asks through the mounted themed ConfirmDialogHost, falling back to window.confirm when none is mounted. */
+export declare function confirmDialog(message: string, options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm" }): Promise<boolean>;
+/** True while a themed confirm dialog is open, closing, or queued. */
+export declare function isConfirmDialogActive(): boolean;
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
 export declare const V1Fixture: ComponentType;
 /** v1's GOAT mark (components/GoatWordmark.tsx): a currentColor svg, sized by width/height; needs no [data-v1] boundary. */
@@ -315,6 +321,10 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly close: () => void;
   readonly openAgents: (selectedAgentKey?: string) => void;
 };
+/** Imperative right-panel toggles for app-level keyboard shortcuts (Cmd+Alt+B / Cmd+\, Cmd+D, Cmd+W). */
+export declare function toggleThreadRightPanel(threadId: string | null): void;
+export declare function toggleThreadDiffPanel(threadId: string | null): void;
+export declare function closeThreadRightPanelTab(threadId: string | null): boolean;
 export declare const V1AgentsDetailsSection: ComponentType<{
   readonly threadId: string;
   readonly card: import("@goat2/contracts-rs").ThreadCard;
@@ -345,6 +355,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   stopped?: boolean;
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
+  /** Runs a fenced shell code block in the thread's drawer terminal. */
+  onRunShellCommand?: ((command: string) => void) | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

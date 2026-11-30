@@ -27,6 +27,7 @@ pub type CommandReply = Result<CommandValue, CommandError>;
 pub enum Reason {
     ThreadNotFound,
     RequestNotFound,
+    RunNotFound,
     /// A thread file (asset service) that is missing or gone; create_asset_url (lane C).
     AttachmentNotFound,
     BotNotFound,
@@ -59,6 +60,7 @@ impl Reason {
         match self {
             Self::ThreadNotFound => "thread_not_found",
             Self::RequestNotFound => "request_not_found",
+            Self::RunNotFound => "run_not_found",
             Self::AttachmentNotFound => "attachment_not_found",
             Self::BotNotFound => "bot_not_found",
             Self::NotAllowed => "not_allowed",
@@ -90,7 +92,7 @@ impl Reason {
             | Self::AttachmentNotFound
             | Self::ProviderNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
-            Self::SteerRefused => AgentSurfaceErrorCode::FailedPrecondition,
+            Self::SteerRefused | Self::RunNotFound => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun | Self::NotesChanged => {
                 AgentSurfaceErrorCode::Conflict
             }

@@ -18,7 +18,7 @@ import { NotificationSettings } from "../../components/settings/NotificationSett
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
-import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
+import { FallbackToastProviders } from "./V1AppRootOverlay";
 import type * as Api from "./surfaces.types.ts";
 
 type Props = import("react").ComponentProps<typeof Api.NotificationSettingsScreen>;
@@ -37,9 +37,8 @@ const BOT_ALERT_CHOICES: ReadonlyArray<{ value: BotAlerts; label: string }> = [
 
 export function NotificationSettingsScreen(props: Props) {
   return (
-    <ToastProvider>
-      <AnchoredToastProvider>
-        <SettingsPageContainer>
+    <FallbackToastProviders>
+      <SettingsPageContainer>
           <SettingsSection id="behavior" title="Notifications">
             <NotificationSettings />
             <AllowNotificationsRow />
@@ -73,8 +72,7 @@ export function NotificationSettingsScreen(props: Props) {
             <BotAlertRow {...props} />
           </SettingsSection>
         </SettingsPageContainer>
-      </AnchoredToastProvider>
-    </ToastProvider>
+    </FallbackToastProviders>
   );
 }
 

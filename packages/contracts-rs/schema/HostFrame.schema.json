@@ -1115,7 +1115,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `payload_too_large`;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -3151,9 +3151,21 @@
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
+        "kind": {
+          "$ref": "#/$defs/InputKind"
+        },
         "mode": {
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
+        },
+        "requestHash": {
+          "description": "Keyed digest of canonical source, target and requested run arguments.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/MergeBackSource",
+          "description": "Selected source fork and stable run boundary."
         },
         "startsRun": {
           "description": "The host admitted this input to start the thread's next run right away: no active run\n(or the active run already has a Stop sent and only waits for the engine's answer), no\nStop hold, no resend hold, no collect window, and run admission open. A UI shows it as\nthe start of the next run, never as a queued message. Withdrawn by `input.changed`\n`startsRun: false` when that start does not happen now; confirmed by the `run.started`\nthat carries it. Omitted when false (lines written before it read as false = queued).",
@@ -3252,6 +3264,19 @@
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
+    },
+    "InputKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "merge_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "InputMode": {
       "anyOf": [
@@ -3925,6 +3950,40 @@
         "mcp",
         "resolveMemoryConflict",
         "generateMemorySummary"
+      ],
+      "type": "object"
+    },
+    "MergeBackSource": {
+      "description": "A merge source identifies an exact log generation and stable run boundary.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "epoch",
+        "seq",
+        "runId"
       ],
       "type": "object"
     },
@@ -7655,7 +7714,7 @@
           ]
         },
         "requestHash": {
-          "description": "Salted SHA-256 digest of canonical source/run/title/worktree arguments; not user content.",
+          "description": "Keyed SHA-256 using the private persisted key over canonical source/run/title/worktree\narguments; no raw arguments are stored. An unavailable key store returns not_available;\na restored different key makes the saved replay hash mismatch with idempotency_conflict.",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
@@ -10052,7 +10111,7 @@
       "type": "object"
     },
     {
-      "description": "Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that\nmachine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the\nnew one; a client that resubscribes before it sends none for that machine); the local cards, the local\ncursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's\nprojection of that machine. Sent only to a subscription with `includeRemote`, and only when that\nmachine's entry cannot be served (another generation, ahead, or older than the host keeps), when a\nsubscription that sent a cursor has no entry for that machine (for example it resubscribed before that\nmachine's replay ended: it then gets this reset, then all of that machine's current cards), or when the\nmachine left the mesh. A client\nthat sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`\nas a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a\ncursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset\nfirst, then that machine's fresh cards, then its first `cards_caught_up` (local catch-up may interleave).\nPer machine, no card from before the reset comes after it. A machine that left the mesh gets one such\nreset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the\nfirst `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing\nepoch is never a reset: the host sends the differences as card_changed / card_removed.\n\nEvery machine-scoped reset, live or on resume or for a machine that left, is followed by that machine's\nfresh cards (possibly none) and then a `cards_caught_up` carrying the whole cursor (for a machine that\nleft, without an entry for it). So a client ends that machine's replay at the next `cards_caught_up`:\na card of that machine it held before the reset and did not get again is gone.",
+      "description": "Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that\nmachine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the\nnew one; a client that resubscribes before it sends none for that machine); the local cards, the local\ncursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's\nprojection of that machine. Sent only to a subscription with `includeRemote`, and only when that\nmachine's entry cannot be served (another generation, ahead, or older than the host keeps), when a\nsubscription that sent a cursor has no entry for that machine (for example it resubscribed before that\nmachine's replay ended: it then gets this reset, then all of that machine's current cards), or when the\nmachine left the mesh. A client\nthat sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`\nas a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a\ncursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset\nfirst, then that machine's fresh cards, then its first `cards_caught_up` (local catch-up may interleave).\nPer machine, no card from before the reset comes after it. A machine that left the mesh gets one such\nreset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the\nfirst `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing\nepoch is never a reset: the host sends the differences as card_changed / card_removed.\n\nEvery machine-scoped reset, live or on resume or for a machine that left, is followed by that machine's\nfresh cards (possibly none) and then a `cards_caught_up` carrying the whole cursor (for a machine that\nleft, without an entry for it). So a client drops that machine's cards at the reset, as above, treats\nthe machine as replaying, and ends the replay at the next `cards_caught_up`: the cards it got in\nbetween are that machine's current cards.",
       "properties": {
         "epoch": {
           "$ref": "#/$defs/Epoch"
@@ -10134,7 +10193,7 @@
       "type": "object"
     },
     {
-      "description": "The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the\nclient keeps the latest one it got. Later frames on the same subscription are allowed (a slow machine\ncaught up): each carries the whole cursor and is never behind an earlier one on that subscription,\nmeaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch\n(a machine-scoped reset in between starts that machine over). The host batches them (never one per\ncard). For a cursorless subscription with `includeRemote`, the first one comes only after the local\nstore and every reachable machine have sent their cards (an unreachable machine counts as caught up with\nwhat the host holds for it, or nothing).",
+      "description": "The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the\nclient keeps the latest one it got. Later frames on the same subscription follow every live\nmachine-scoped `cards_reset` (a reset on resume comes before the first one; see there) and may also\ncome when a slow machine catches up: each carries the whole\ncursor and is never behind an earlier one on that subscription,\nmeaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch\n(a machine-scoped reset in between starts that machine over). The host batches them (never one per\ncard). For a cursorless subscription with `includeRemote`, the first one comes only after the local\nstore and every reachable machine have sent their cards (an unreachable machine counts as caught up with\nwhat the host holds for it, or nothing).",
       "properties": {
         "cursor": {
           "$ref": "#/$defs/CardCursor"

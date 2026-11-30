@@ -1,6 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -26,7 +26,11 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     AgentCursorPhase, AgentCursorSnapshot, BotId, CardCursor, ClientFrame, Epoch, HostFrame,
-    ItemId, LogLine, ResetReason, ThreadCursor, ThreadId, TurnItem, limits,
+    ItemId, LogLine, MachineRef, ResetReason, ThreadCursor, ThreadId, TurnItem, limits,
+};
+use goat2_mesh::{
+    cards::CardChange,
+    remote::{RemoteCards, RemoteEvent},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -366,10 +370,10 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
-                            ClientFrame::SubscribeCards { include_remote: _, sub_id, after } => {
+                            ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { cards(host,tx,id,after).await }); subs.insert(sub_id,(handle,None));
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=include_remote==Some(true);
+                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,(handle,None));
                             }
                             ClientFrame::SubscribeThread { sub_id, thread_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -700,14 +704,26 @@ async fn fleet(
     }
 }
 
-async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<CardCursor>) {
+async fn cards(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    sub_id: String,
+    after: Option<CardCursor>,
+    include_remote: bool,
+) {
     let full = tx.unbounded();
     let mut rx = host.watch_cards();
+    // Only a subscription that asked for remote cards gets them; any other takes exactly the local path
+    // below, frame for frame (lane E condition 5).
+    let mut remote = include_remote
+        .then(|| host.remote_cards())
+        .flatten()
+        .map(|hub| RemoteSide::new(hub, after.is_some()));
     let mut client = CardsClient {
         cursor: after,
         bots: HashSet::new(),
     };
-    let mut seen = cards_answer(&host, &full, &sub_id, &mut client);
+    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
     let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
     tx.burst_done();
@@ -717,9 +733,33 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         // that cursor would (PRD perf.md #14 invariant 6). cards_reset only when the store
         // answers one for that cursor, never because of the overflow itself.
         let mut lagged = tx.behind();
+        let mut remote_lag = false;
         if !lagged {
-            match rx.recv().await {
-                Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
+            let next_timer = remote.as_ref().and_then(RemoteSide::next_timer);
+            let local = match remote.as_mut() {
+                None => Some(rx.recv().await),
+                // Unbiased: a steady local flood must not starve the remote receiver into its catch-up path
+                // (lane E P3 on 24168a6ca0). Order between sources is free; each source keeps its own.
+                Some(r) => tokio::select! {
+                    local = rx.recv() => Some(local),
+                    event = r.rx.recv() => {
+                        remote_lag = match event {
+                            Ok(event) => !r.on_event(event, &tx, &sub_id, &mut client),
+                            Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            // the hub lives as long as this side holds it
+                            Err(broadcast::error::RecvError::Closed) => false,
+                        };
+                        None
+                    }
+                    () = sleep_or_never(next_timer) => {
+                        r.on_timer(&tx, &sub_id, &mut client);
+                        None
+                    }
+                },
+            };
+            match local {
+                None => {}
+                Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
                     send(
                         &tx,
                         HostFrame::CardChanged {
@@ -730,7 +770,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                 }
                 // The same card with UI state changed (unread after mark_read): re-sent once the
                 // subscriber has this version, never ahead of it.
-                Ok(CardUpdate::Refreshed(card)) if seen.has(&card.id, card.card_seq) => {
+                Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
                     send(
                         &tx,
                         HostFrame::CardChanged {
@@ -739,10 +779,10 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         },
                     );
                 }
-                Ok(CardUpdate::Removed {
+                Some(Ok(CardUpdate::Removed {
                     thread_id,
                     card_seq,
-                }) if seen.fresh(&thread_id, card_seq) => {
+                })) if seen.fresh(&thread_id, card_seq) => {
                     send(
                         &tx,
                         HostFrame::CardRemoved {
@@ -753,7 +793,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         },
                     );
                 }
-                Ok(CardUpdate::BotChanged(bot)) => {
+                Some(Ok(CardUpdate::BotChanged(bot))) => {
                     client.bots.insert(bot.bot_id.clone());
                     send(
                         &tx,
@@ -763,7 +803,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         },
                     );
                 }
-                Ok(CardUpdate::BotRemoved { bot_id }) => {
+                Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
                     send(
                         &tx,
                         HostFrame::BotRemoved {
@@ -777,9 +817,9 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         client.bots.remove(&bot_id);
                     }
                 }
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
-                Err(broadcast::error::RecvError::Closed) => break,
+                Some(Ok(_)) => {}
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => lagged = true,
+                Some(Err(broadcast::error::RecvError::Closed)) => break,
             }
         }
         if lagged {
@@ -787,10 +827,368 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             // A fresh receiver: the old one may have overflowed again while the queue drained,
             // which would send a second answer right after this one.
             rx = host.watch_cards();
-            seen = cards_answer(&host, &full, &sub_id, &mut client);
+            if let Some(r) = remote.as_mut() {
+                r.rx = r.hub.subscribe();
+            }
+            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+            tx.burst_done();
+        } else if remote_lag && let Some(r) = remote.as_mut() {
+            // Behind on the remote source only (its receiver lagged, or a generation this subscription was never
+            // answered for): answer the remote side from what this subscription already sent of each machine (its
+            // delivered marks: nothing was dropped on the socket, so nothing is sent twice and no machine's seq goes
+            // back), then a caught_up with the same local cursor. The local side is not read again (lane E P2 on
+            // 24168a6ca0; review of 25fac5f8ee1, P1).
+            r.rx = r.hub.subscribe();
+            let after = client.cursor.clone().map(|mut cursor| {
+                cursor.remotes = r.delivered();
+                cursor
+            });
+            r.answer(&full, &sub_id, after.as_ref());
+            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
+                r.caught_up(&full, &sub_id, &mut client);
+            }
             tx.burst_done();
         }
     }
+}
+
+/// The first `cards_caught_up` of a cursorless `includeRemote` subscription waits at most this long from
+/// subscribe for the reachable machines that have not synced yet; then they count as caught up with what the
+/// host holds of them (lane E condition 2, lane C's CardsCaughtUp rule). Local cards never wait.
+const FIRST_REMOTE_CAUGHT_UP_WAIT: Duration = Duration::from_secs(2);
+
+/// A later `cards_caught_up` (a machine synced after the first one went out) is sent at most this often.
+const LATER_CAUGHT_UP_EVERY: Duration = Duration::from_millis(50);
+
+/// One machine as an `includeRemote` subscription has been sent it.
+struct RemoteMachine {
+    generation: Epoch,
+    /// Every change of this generation at or below this seq was sent or covered by an answer. A machine's
+    /// changes arrive in its seq order (one feed per machine publishes in apply order), so one mark per machine
+    /// is the freshness rule: card identity is (machine, threadId), and a remote seq is never judged against a
+    /// local one or another machine's.
+    delivered: u64,
+    omitted: u64,
+    synced: bool,
+}
+
+/// What a cards subscription with `includeRemote` holds for the remote machines (R-D S8; lane E's conditions
+/// on the remote-card design, 2026-11-30). The hub's lock is taken only inside its own calls, which copy and
+/// release; frames are sent after.
+struct RemoteSide {
+    hub: Arc<RemoteCards>,
+    rx: broadcast::Receiver<RemoteEvent>,
+    machines: BTreeMap<String, RemoteMachine>,
+    /// The store's cursor from the last answer (the local part of every `cards_caught_up`).
+    local: Option<CardCursor>,
+    /// Machine-scoped resets may go out: the subscription sent a cursor, or its first caught_up went out.
+    may_reset: bool,
+    /// Some until the first caught_up of a cursorless subscription went out: the machines it still waits for.
+    waiting: Option<HashSet<String>>,
+    first_deadline: tokio::time::Instant,
+    /// Machines that left before that first caught_up; their reset follows it (never before it).
+    left_early: Vec<(Arc<MachineRef>, Epoch)>,
+    later: Option<tokio::time::Instant>,
+}
+
+impl RemoteSide {
+    fn new(hub: Arc<RemoteCards>, has_cursor: bool) -> Self {
+        let rx = hub.subscribe();
+        Self {
+            hub,
+            rx,
+            machines: BTreeMap::new(),
+            local: None,
+            may_reset: has_cursor,
+            waiting: (!has_cursor).then(HashSet::new),
+            first_deadline: tokio::time::Instant::now() + FIRST_REMOTE_CAUGHT_UP_WAIT,
+            left_early: Vec::new(),
+            later: None,
+        }
+    }
+
+    /// The remote part of an answer for the client's cursor: per machine a machine-scoped reset when its entry
+    /// cannot be served, then what changed after it (one range read per machine, copied under the hub's lock).
+    fn answer(&mut self, tx: &Tx, sub_id: &str, after: Option<&CardCursor>) {
+        let answer = self.hub.answer(after.map(|c| c.remotes.as_slice()));
+        for (machine, epoch) in answer.gone {
+            send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+        }
+        if let Some(waiting) = self.waiting.as_mut() {
+            waiting.clear();
+        }
+        self.machines.clear();
+        for m in answer.machines {
+            if let Some(reason) = m.reset {
+                send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+            }
+            for change in &m.changes {
+                send_remote_change(tx, sub_id, &m.machine, change);
+            }
+            if let Some(waiting) = self.waiting.as_mut()
+                && !m.synced
+                && m.reachable
+            {
+                waiting.insert(m.cursor.node_id.clone());
+            }
+            self.machines.insert(
+                m.cursor.node_id,
+                RemoteMachine {
+                    generation: m.cursor.epoch,
+                    delivered: m.cursor.card_seq,
+                    omitted: m.omitted,
+                    synced: m.synced,
+                },
+            );
+        }
+    }
+
+    /// One hub event. False: the subscription must be answered again from its cursor (a generation it was
+    /// never answered for, after it missed a machine leaving).
+    fn on_event(
+        &mut self,
+        event: RemoteEvent,
+        tx: &Tx,
+        sub_id: &str,
+        client: &mut CardsClient,
+    ) -> bool {
+        match event {
+            RemoteEvent::Changes {
+                machine,
+                generation,
+                seq,
+                changes,
+                synced,
+                omitted,
+            } => {
+                let node = machine.node_id.clone();
+                let may_reset = self.may_reset;
+                let mut new_to_client = false;
+                let m = match self.machines.entry(node.clone()) {
+                    std::collections::btree_map::Entry::Occupied(e)
+                        if e.get().generation == generation =>
+                    {
+                        e.into_mut()
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => return false,
+                    // attached after this subscription's answer: every change of it comes through here. A client
+                    // that holds a cursor has no entry for it: its reset first, then its cards, then a caught_up
+                    // (lane C (a)/(b), 2026-11-30); never before a cursorless subscription's first caught_up.
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        if may_reset {
+                            new_to_client = true;
+                            send_machine_reset(
+                                tx,
+                                sub_id,
+                                &machine,
+                                ResetReason::EpochChanged,
+                                generation.clone(),
+                            );
+                        }
+                        e.insert(RemoteMachine {
+                            generation,
+                            delivered: 0,
+                            omitted: 0,
+                            synced: false,
+                        })
+                    }
+                };
+                for change in changes.iter() {
+                    if change_seq(change) > m.delivered {
+                        send_remote_change(tx, sub_id, &machine, change);
+                    }
+                }
+                m.delivered = m.delivered.max(seq);
+                let truncation_changed = m.omitted != omitted;
+                m.omitted = omitted;
+                let newly = synced && !m.synced;
+                m.synced |= synced;
+                if newly {
+                    self.ready(&node, tx, sub_id, client);
+                } else if new_to_client || (truncation_changed && self.waiting.is_none()) {
+                    self.caught_up_soon();
+                }
+            }
+            RemoteEvent::Reachable {
+                node_id,
+                reachable: false,
+            } => self.ready(&node_id, tx, sub_id, client),
+            RemoteEvent::Reachable { .. } => {}
+            RemoteEvent::Left {
+                machine,
+                generation,
+            } => {
+                if self
+                    .machines
+                    .get(&machine.node_id)
+                    .is_some_and(|m| m.generation == generation)
+                {
+                    // dropped from what this subscription holds, so a rejoin under a new generation starts from
+                    // nothing (lane E condition 7)
+                    self.machines.remove(&machine.node_id);
+                    let node = machine.node_id.clone();
+                    if self.may_reset {
+                        // then a caught_up without its entry (lane C (a), 2026-11-30)
+                        send_machine_reset(
+                            tx,
+                            sub_id,
+                            &machine,
+                            ResetReason::ThreadMissing,
+                            generation,
+                        );
+                        self.caught_up_soon();
+                    } else {
+                        self.left_early.push((machine, generation));
+                    }
+                    if let Some(waiting) = self.waiting.as_mut()
+                        && waiting.remove(&node)
+                        && waiting.is_empty()
+                    {
+                        self.caught_up(tx, sub_id, client);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The machine synced or became unreachable: the first caught_up stops waiting for it; after the first, a
+    /// later caught_up carries its entry.
+    fn ready(&mut self, node: &str, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        match self.waiting.as_mut() {
+            Some(waiting) => {
+                if waiting.remove(node) && waiting.is_empty() {
+                    self.caught_up(tx, sub_id, client);
+                }
+            }
+            None => self.caught_up_soon(),
+        }
+    }
+
+    /// Each machine as this subscription has been sent it, sorted by node id (the cursor of a remote-only catch-up).
+    fn delivered(&self) -> Vec<goat2_contracts::RemoteCardCursor> {
+        self.machines
+            .iter()
+            .map(|(node, m)| goat2_contracts::RemoteCardCursor {
+                node_id: node.clone(),
+                epoch: m.generation.clone(),
+                card_seq: m.delivered,
+            })
+            .collect()
+    }
+
+    /// A later caught_up within [LATER_CAUGHT_UP_EVERY] (coalesced).
+    fn caught_up_soon(&mut self) {
+        self.later
+            .get_or_insert_with(|| tokio::time::Instant::now() + LATER_CAUGHT_UP_EVERY);
+    }
+
+    fn next_timer(&self) -> Option<tokio::time::Instant> {
+        let first = self.waiting.is_some().then_some(self.first_deadline);
+        match (first, self.later) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn on_timer(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        let now = tokio::time::Instant::now();
+        let first_due = self.waiting.is_some() && self.first_deadline <= now;
+        if first_due || self.later.is_some_and(|at| at <= now) {
+            self.caught_up(tx, sub_id, client);
+        }
+    }
+
+    /// `cards_caught_up` with the whole cursor: the store's local cursor and, sorted by node id, each machine's
+    /// delivered seq (never behind an earlier one within a generation).
+    fn caught_up(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        let Some(mut cursor) = self.local.clone() else {
+            return;
+        };
+        cursor.remotes = self.delivered();
+        send(
+            tx,
+            HostFrame::CardsCaughtUp {
+                remotes_truncated: goat2_mesh::remote::truncated(
+                    self.machines
+                        .iter()
+                        .map(|(node, m)| (node.as_str(), m.omitted)),
+                ),
+                sub_id: sub_id.to_owned(),
+                cursor: cursor.clone(),
+            },
+        );
+        client.cursor = Some(cursor);
+        self.waiting = None;
+        self.later = None;
+        self.may_reset = true;
+        // machines that left before the first caught_up: their reset now, then one more caught_up (lane C (a)); one
+        // that has rejoined under a new generation since is held as that one and simply left out (review of
+        // 25fac5f8ee1, P2 2)
+        for (machine, epoch) in std::mem::take(&mut self.left_early) {
+            if self.machines.contains_key(&machine.node_id) {
+                continue;
+            }
+            send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+            self.caught_up_soon();
+        }
+    }
+}
+
+async fn sleep_or_never(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn change_seq(change: &CardChange) -> u64 {
+    match change {
+        CardChange::Changed(card) => card.card_seq,
+        CardChange::Removed { card_seq, .. } => *card_seq,
+    }
+}
+
+fn send_remote_change(tx: &Tx, sub_id: &str, machine: &Arc<MachineRef>, change: &CardChange) {
+    match change {
+        CardChange::Changed(card) => send(
+            tx,
+            HostFrame::CardChanged {
+                sub_id: sub_id.to_owned(),
+                card: Box::new((**card).clone()),
+            },
+        ),
+        CardChange::Removed {
+            thread_id,
+            card_seq,
+        } => send(
+            tx,
+            HostFrame::CardRemoved {
+                machine: Some((**machine).clone()),
+                sub_id: sub_id.to_owned(),
+                thread_id: thread_id.clone(),
+                card_seq: *card_seq,
+            },
+        ),
+    }
+}
+
+fn send_machine_reset(
+    tx: &Tx,
+    sub_id: &str,
+    machine: &MachineRef,
+    reason: ResetReason,
+    epoch: Epoch,
+) {
+    send(
+        tx,
+        HostFrame::CardsReset {
+            machine: Some(machine.clone()),
+            sub_id: sub_id.to_owned(),
+            reason,
+            epoch,
+        },
+    );
 }
 
 /// What a cards subscription has told its client, as far as a later answer needs it.
@@ -816,6 +1214,7 @@ fn cards_answer(
     tx: &Tx,
     sub_id: &str,
     client: &mut CardsClient,
+    mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
     let read = host.store().cards_after(client.cursor.as_ref());
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
@@ -844,6 +1243,9 @@ fn cards_answer(
             );
         }
     }
+    if let Some(r) = remote.as_deref_mut() {
+        r.answer(tx, sub_id, client.cursor.as_ref());
+    }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
     let mut gone: Vec<BotId> = client.bots.difference(&current).cloned().collect();
@@ -869,16 +1271,26 @@ fn cards_answer(
     // The store's cursor, read under its lock: the answer covers every change up to it, a
     // deletion included. The newest card's seq would sit below a later deletion, and every
     // answer for that cursor would be a reset.
-    send(
-        tx,
-        HostFrame::CardsCaughtUp {
-            remotes_truncated: Vec::new(),
-            sub_id: sub_id.to_owned(),
-            cursor: read.cursor.clone(),
-        },
-    );
-    client.cursor = Some(read.cursor);
     client.bots = current;
+    match remote {
+        None => {
+            send(
+                tx,
+                HostFrame::CardsCaughtUp {
+                    remotes_truncated: Vec::new(),
+                    sub_id: sub_id.to_owned(),
+                    cursor: read.cursor.clone(),
+                },
+            );
+            client.cursor = Some(read.cursor);
+        }
+        Some(r) => {
+            r.local = Some(read.cursor);
+            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
+                r.caught_up(tx, sub_id, client);
+            }
+        }
+    }
     seen
 }
 
@@ -1670,6 +2082,9 @@ fn text_matches_at(buffer: &str, offset: u64, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod remote_cards {
+        include!("remote_cards_tests.rs");
+    }
     use super::*;
 
     fn test_selection() -> goat2_contracts::ModelSelection {
@@ -1709,9 +2124,14 @@ mod tests {
         providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
         /// What [WsHost::running_items] answers, in order; [WsHost::item_is_running] checks it.
         running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
+        /// What [WsHost::remote_cards] answers (R-D).
+        remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
+            self.remote.lock().unwrap().clone()
+        }
         fn cards_caught_up(&self) {
             self.caught_up
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1848,6 +2268,7 @@ mod tests {
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
+            remote: Default::default(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -2763,6 +3184,9 @@ mod tests {
                 vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
                     input_id: goat2_contracts::InputId::new("in_large"),
                     from: goat2_contracts::InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
                     mode: goat2_contracts::InputMode::Followup,
                     text: "w".repeat(40 * 1024),
                     attachments: Vec::new(),
@@ -3824,6 +4248,7 @@ mod tests {
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
+            remote: Default::default(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();

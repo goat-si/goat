@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 /// How long the host waits for all engine sessions together at shutdown before it kills the
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
 pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+const MERGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 /// An engine start admitted before shutdown (see `Inner::starting`).
 struct StartInFlight {
@@ -436,6 +437,11 @@ pub(crate) struct Inner {
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Merge commands must finish their blocking receipt operations before shutdown returns.
+    merge_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    shutdown_lock: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    merge_shutdown: tokio::sync::Notify,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -597,6 +603,10 @@ impl Host {
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
+                merge_tasks: Mutex::new(Vec::new()),
+                shutdown_lock: tokio::sync::Mutex::new(()),
+                #[cfg(test)]
+                merge_shutdown: tokio::sync::Notify::new(),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
             }),
@@ -807,6 +817,7 @@ impl Host {
 
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
+        let _shutdown = self.inner.shutdown_lock.lock().await;
         let sessions: Vec<_> = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
             self.inner
@@ -814,6 +825,8 @@ impl Host {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             sessions.drain().collect()
         };
+        #[cfg(test)]
+        self.inner.merge_shutdown.notify_waiters();
         // Workspace preparations stop with the host: their git and setup children are killed
         // with the task (cancel-safe runs), and the card stays `preparing` for the next start.
         let preparations: Vec<_> = self
@@ -830,52 +843,87 @@ impl Host {
         for task in preparations {
             let _ = tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, task).await;
         }
-        // All engines at once, within one budget; a group whose shutdown did not finish in time is
-        // killed (only those: a group that ended cleanly is never signalled again).
-        let mut set = tokio::task::JoinSet::new();
-        let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
-        for (_, (_, session)) in sessions {
-            let group = session.process_group_id();
-            let task = set.spawn(async move { session.shutdown().await });
-            pending.insert(task.id(), group);
-        }
-        let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
-        while !pending.is_empty() {
-            match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
-                Ok(Some(Ok((id, ())))) => {
-                    pending.remove(&id);
-                }
-                Ok(Some(Err(err))) => {
-                    pending.remove(&err.id());
-                }
-                Ok(None) | Err(_) => break,
-            }
-        }
-        set.abort_all();
-        // Starts admitted before the fence end within the same budget: each one shuts its engine
-        // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
-        loop {
-            let settled = self.inner.starts_settled.notified();
-            tokio::pin!(settled);
-            settled.as_mut().enable();
-            if self.inner.starting.lock().expect("starting").is_empty() {
-                break;
-            }
-            if tokio::time::timeout_at(deadline, settled).await.is_err() {
-                break;
-            }
-        }
-        let stuck: Vec<StartInFlight> = self
+        let mut merges: Vec<_> = self
             .inner
-            .starting
+            .merge_tasks
             .lock()
-            .expect("starting")
-            .drain()
-            .map(|(_, start)| start)
+            .expect("merge tasks")
+            .drain(..)
             .collect();
+        let merge_shutdown = async {
+            let mut aborted_merges = Vec::new();
+            if tokio::time::timeout(
+                MERGE_SHUTDOWN_WAIT,
+                futures_util::future::join_all(merges.iter_mut()),
+            )
+            .await
+            .is_err()
+            {
+                let remaining: Vec<_> = merges
+                    .into_iter()
+                    .filter(|merge| !merge.is_finished())
+                    .collect();
+                tracing::warn!(
+                    count = remaining.len(),
+                    "aborting merge tasks during shutdown"
+                );
+                for merge in &remaining {
+                    merge.abort();
+                    aborted_merges.push(merge.abort_handle());
+                }
+            }
+            aborted_merges
+        };
+        let engine_shutdown = async {
+            // All engines at once, within one budget; a group whose shutdown did not finish in time is
+            // killed (only those: a group that ended cleanly is never signalled again).
+            let mut set = tokio::task::JoinSet::new();
+            let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
+            for (_, (_, session)) in sessions {
+                let group = session.process_group_id();
+                let task = set.spawn(async move { session.shutdown().await });
+                pending.insert(task.id(), group);
+            }
+            let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+            while !pending.is_empty() {
+                match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                    Ok(Some(Ok((id, ())))) => {
+                        pending.remove(&id);
+                    }
+                    Ok(Some(Err(err))) => {
+                        pending.remove(&err.id());
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            set.abort_all();
+            // Starts admitted before the fence end within the same budget: each one shuts its engine
+            // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+            loop {
+                let settled = self.inner.starts_settled.notified();
+                tokio::pin!(settled);
+                settled.as_mut().enable();
+                if self.inner.starting.lock().expect("starting").is_empty() {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                    break;
+                }
+            }
+            let stuck: Vec<StartInFlight> = self
+                .inner
+                .starting
+                .lock()
+                .expect("starting")
+                .drain()
+                .map(|(_, start)| start)
+                .collect();
+            (pending, stuck)
+        };
+        let (aborted_merges, (pending, stuck)) = tokio::join!(merge_shutdown, engine_shutdown);
         let mut groups: Vec<i32> = pending.into_values().flatten().collect();
         // Aborted starts are waited on below too: a start task holds a Host clone.
-        let mut aborted: Vec<tokio::task::AbortHandle> = Vec::new();
+        let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
         for start in stuck {
             if let Some(task) = start.task {
                 task.abort();
@@ -1885,11 +1933,11 @@ impl Host {
         self.inner.sched.admission()
     }
 
-    /// Would a new run of any thread get its slot right now? Lane SQ's startsRun asks this
-    /// before marking an input as starting the next run (pressure or a full fixed cap make it
-    /// wait instead).
+    /// Would a person's new run get its slot right now? Lane SQ's startsRun asks this before
+    /// marking an input as starting the next run (the critical slot taken under pressure, or a
+    /// full fixed cap, make it wait instead).
     pub fn admits_new_run(&self) -> bool {
-        self.inner.sched.admits_new_run()
+        self.inner.sched.admits_new_run(sched::Priority::Human)
     }
 
     /// Wakes when admission changes or a pressure reading arrives.

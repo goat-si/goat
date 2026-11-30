@@ -21,10 +21,10 @@ use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
     DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
-    InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent,
-    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
-    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
-    TurnItemBody,
+    InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering, ItemCompleted,
+    LogEvent, MergeBackSource, QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome,
+    RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
+    ThreadCursor, ThreadId, TurnItemBody,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -57,6 +57,11 @@ pub struct NewInput {
     /// `None` = the thread's follow-up mode.
     pub mode: Option<InputMode>,
     pub client_request_id: String,
+    pub kind: Option<InputKind>,
+    pub source: Option<MergeBackSource>,
+    pub request_hash: Option<String>,
+    /// The durable lower boundary of the target incarnation for checked admission.
+    pub target_boundary: Option<ThreadCursor>,
 }
 
 /// Why an actor refused a request.
@@ -596,6 +601,15 @@ pub(crate) const TUI_WAITS_FOR_WORK: &str = "Wait for the current run and queued
 /// replays it.
 pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal UI.";
 
+/// Whose run waits for a slot: a person's input goes first, a child's result next, the rest last.
+fn priority_of(source: &InputSource) -> Priority {
+    match source {
+        InputSource::User => Priority::Human,
+        InputSource::Child { .. } => Priority::Child,
+        InputSource::System => Priority::Background,
+    }
+}
+
 fn input_mode_for(mode: FollowUpMode) -> InputMode {
     match mode {
         FollowUpMode::Steer => InputMode::Steer,
@@ -706,10 +720,10 @@ impl Actor {
     /// fence, with nothing older waiting, when no run is active (or the active one already has a
     /// Stop sent) and a new run would be admitted now. A child's result waits for its coalesce window, so it is queued.
     /// v1 decided the same from its run state (Orchestrator.ts:5680-5694 @916b5ccc1b2).
-    fn admits_start(&self, from: &InputSource, mode: &InputMode) -> bool {
+    fn admits_start(&self, from: &InputSource, mode: &InputMode, held: bool) -> bool {
         if !matches!(from, InputSource::User | InputSource::System)
             || matches!(mode, InputMode::Collect)
-            || self.held
+            || held
             || !self.fork_holds.is_empty()
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
@@ -728,9 +742,11 @@ impl Actor {
             return false;
         }
         match &self.phase {
-            // A thread without a live engine also needs a process-start slot now.
+            // A thread without a live engine also needs a process-start slot now. Under critical
+            // pressure a send heads the next run when the one critical slot is free for it, and
+            // otherwise waits queued (G15): its start is withdrawn, the input never cancelled.
             Phase::Idle => {
-                self.host.inner.sched.admits_new_run()
+                self.host.inner.sched.admits_new_run(priority_of(from))
                     && (self.session.is_some() || self.host.inner.sched.start_slot_free())
             }
             Phase::WaitingPermit => {
@@ -1389,14 +1405,12 @@ impl Actor {
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
-        if matches!(input.from, InputSource::User | InputSource::System)
+        let releases_hold = matches!(input.from, InputSource::User | InputSource::System)
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
-        {
-            self.held = false;
-        }
+            && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
-        let starts_run = self.admits_start(&input.from, &mode);
+        let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
         let accepted = InputAccepted {
             input_id: input_id.clone(),
             from: input.from.clone(),
@@ -1404,16 +1418,106 @@ impl Actor {
             text: input.text.clone(),
             attachments: input.attachments.clone(),
             client_request_id: input.client_request_id,
+            kind: input.kind,
+            source: input.source,
+            request_hash: input.request_hash,
             starts_run,
         };
-        // P5-T: v1's automatic first-message title, decided on the card the message commits on
-        // and written in its append (title.rs initial_title_request). Only a person's message
-        // carries v1's titleSeed; an agent's thread.send or a continuation does not.
-        let title_candidate = accepted.from == InputSource::User
-            && !automatic
-            && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
-            && crate::thread_actions::title::never_used(&card);
-        self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
+        if accepted.kind == Some(InputKind::MergeBack)
+            && (input.target_boundary.is_none()
+                || accepted.from != InputSource::System
+                || accepted.mode != InputMode::Followup
+                || accepted.source.is_none()
+                || accepted.request_hash.is_none()
+                || serde_json::to_value(&accepted)
+                    .and_then(serde_json::from_value::<InputAccepted>)
+                    .is_err())
+        {
+            return Err(Refusal::new(
+                Reason::UnknownOutcome,
+                "invalid checked merge input",
+            ));
+        }
+        // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
+        // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
+        // write in between).
+        let build = |card: &ThreadCard| {
+            let mut events = pre.clone();
+            if let Some(change) = crate::thread_actions::on_input_accepted(
+                card,
+                automatic,
+                crate::thread_actions::now_ms(),
+            ) {
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events.push(LogEvent::InputAccepted(accepted.clone()));
+            events
+        };
+        if let Some(boundary) = &input.target_boundary {
+            let order = self.host.publish_order(&self.id);
+            let _ordered = order.lock().expect("publish order");
+            let mut archived = false;
+            let appended = self
+                .host
+                .inner
+                .store
+                .append_recovery_decided(&self.id, boundary, &mut |card| {
+                    if accepted.kind == Some(InputKind::MergeBack) && card.archived_at.is_some() {
+                        archived = true;
+                        Vec::new()
+                    } else {
+                        build(card)
+                    }
+                })
+                .map_err(|err| {
+                    tracing::error!(thread = %self.id, %err, "checked admission failed");
+                    self.trip_fence();
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission has an unknown outcome",
+                    )
+                })?
+                .ok_or_else(|| {
+                    if archived {
+                        return Refusal::new(Reason::NotAllowed, "merge target is archived");
+                    }
+                    self.trip_fence();
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission returned no events",
+                    )
+                })?;
+            self.host.publish(&self.id, &appended);
+            if appended
+                .lines
+                .iter()
+                .filter(|line| matches!(&line.event, LogEvent::InputAccepted(a) if a == &accepted))
+                .count()
+                != 1
+            {
+                self.trip_fence();
+                return Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "checked input admission returned inconsistent metadata",
+                ));
+            }
+        } else {
+            if accepted.kind == Some(InputKind::MergeBack) {
+                return Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "merge input requires a checked target boundary",
+                ));
+            }
+            // Only a person's first message triggers an automatic title; merge-back is System.
+            let title_candidate = accepted.from == InputSource::User
+                && !automatic
+                && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
+                && crate::thread_actions::title::never_used(&card);
+            self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
+        }
+        if releases_hold {
+            self.held = false;
+        }
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
@@ -1839,6 +1943,10 @@ impl Actor {
                     attachments: Vec::new(),
                     mode: Some(InputMode::Followup),
                     client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
                 },
                 Vec::new(),
                 true,
@@ -2150,11 +2258,7 @@ impl Actor {
             }
             self.not_before = None;
         }
-        let priority = match head.source {
-            InputSource::User => Priority::Human,
-            InputSource::Child { .. } => Priority::Child,
-            InputSource::System => Priority::Background,
-        };
+        let priority = priority_of(&head.source);
         self.phase = Phase::WaitingPermit;
         let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
@@ -2577,16 +2681,14 @@ impl Actor {
         if matches!(portable, Ok(None)) {
             self.portable_delivered = true;
         }
-        let mut inputs = {
-            let host = &self.host;
-            engine_inputs(
-                &host.inner.store,
-                card.side_chat_of.as_ref(),
-                &batch,
-                |parent| live_answers(host, parent),
-            )
-            .await
-        };
+        let host = &self.host;
+        let mut inputs = engine_inputs(
+            &host.inner.store,
+            card.side_chat_of.as_ref(),
+            &batch,
+            |parent| live_answers(host, parent),
+        )
+        .await;
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
         }
@@ -4137,6 +4239,10 @@ impl Actor {
                 attachments: Vec::new(),
                 mode: Some(InputMode::Followup),
                 client_request_id: format!("answer:{}", r.request_id),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
             })
         } else {
             None
@@ -4663,6 +4769,10 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
                 .as_ref()
                 .map_or("restart", |r| r.as_str())
         ),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
     }
 }
 
@@ -4747,6 +4857,170 @@ mod fork_guard_tests {
     use crate::store::{LaneAStore, ThreadStore};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let id = ThreadId::new("merge-back-actor");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &id,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "merge target".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let options = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        let host = Host::open(
+            options,
+            store.clone(),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let actor = host.actor(&id).unwrap();
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Stop {
+                hold: true,
+                reply: Some(reply),
+            })
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let source = MergeBackSource {
+            thread_id: ThreadId::new("merge-source"),
+            epoch: goat2_contracts::Epoch::new("123e4567-e89b-42d3-a456-426614174000"),
+            seq: 42,
+            run_id: None,
+        };
+        let hash = "a".repeat(64);
+        let boundary = store.recovery_boundary(&id).unwrap();
+        store
+            .append(
+                &id,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        archived_at: Some(Some("2026-11-29T00:00:00Z".into())),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .unwrap();
+        let before = store.read_after(&id, 0).unwrap().len();
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Input(
+                NewInput {
+                    from: InputSource::System,
+                    text: "merged result".into(),
+                    attachments: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: "archived-merge-input".into(),
+                    kind: Some(InputKind::MergeBack),
+                    source: Some(source.clone()),
+                    request_hash: Some(hash.clone()),
+                    target_boundary: Some(boundary.clone()),
+                },
+                reply,
+            ))
+            .unwrap();
+        assert!(received.await.unwrap().is_err());
+        assert_eq!(store.read_after(&id, 0).unwrap().len(), before);
+        store
+            .append(
+                &id,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        archived_at: Some(None),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .unwrap();
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Input(
+                NewInput {
+                    from: InputSource::System,
+                    text: "merged result".into(),
+                    attachments: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: "merge-input".into(),
+                    kind: Some(InputKind::MergeBack),
+                    source: Some(source.clone()),
+                    request_hash: Some(hash.clone()),
+                    target_boundary: Some(boundary),
+                },
+                reply,
+            ))
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let lines = store.read_after(&id, 0).unwrap();
+        let accepted = lines
+            .iter()
+            .find_map(|line| match &line.event {
+                LogEvent::InputAccepted(input) if input.client_request_id == "merge-input" => {
+                    Some(input)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(accepted.kind, Some(InputKind::MergeBack));
+        assert_eq!(accepted.source, Some(source));
+        assert_eq!(accepted.request_hash.as_deref(), Some(hash.as_str()));
+        assert_eq!(accepted.from, InputSource::System);
+        assert_eq!(accepted.mode, InputMode::Followup);
+        assert!(!accepted.starts_run);
+        assert_eq!(store.fold(&id).unwrap().queued_inputs.len(), 1);
+        assert!(fake.turn_attempts().is_empty());
+
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Input(
+                NewInput {
+                    from: InputSource::System,
+                    text: "normal send".into(),
+                    attachments: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: "normal-input".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                reply,
+            ))
+            .unwrap();
+        received.await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fake.turn_attempts().iter().any(|(thread, _)| thread == &id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ordinary system input releases the Stop hold");
+        host.shutdown().await;
+    }
 
     #[tokio::test]
     async fn fork_guard_cancellation_after_mailbox_insertion_releases_same_hold() {

@@ -18,6 +18,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * - `resource_exhausted` / `child_budget`;
  * - `invalid_request` / `invalid_request`, `payload_too_large`;
  * - `unavailable` / `not_available` (the command's host module has not landed yet);
+ * - `unknown_outcome` / `unknown_outcome`;
  * - `internal` / `internal`.
  *
  * `workspace_read_file` and `workspace_write_file` refuse with a v1

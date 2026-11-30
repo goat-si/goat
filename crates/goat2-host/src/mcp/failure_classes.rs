@@ -52,7 +52,7 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "thread_credential_required" => before(Unauthenticated),
         "task_not_found" => before(NotFound),
         "thread_not_found" => before(NotFound),
-        "run_not_found" => before(NotFound),
+        "run_not_found" => before(FailedPrecondition),
         "not_found" => before(NotFound),
         "parent_not_active" => before(Conflict),
         "task_not_cancellable" => before(Conflict),
@@ -337,4 +337,18 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "render_timeout" => before(Timeout),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{before, class_of};
+    use crate::api::ErrorCode;
+
+    #[test]
+    fn run_not_found_is_a_failed_precondition_before_effects() {
+        assert_eq!(
+            class_of("run_not_found"),
+            Some(before(ErrorCode::FailedPrecondition))
+        );
+    }
 }

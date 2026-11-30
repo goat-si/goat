@@ -491,6 +491,8 @@ export class FakeHost implements Transport {
     switch (frame.type) {
       case "fork_thread":
         return this.fail("not_available", "Thread fork is not available in this demo.");
+      case "merge_back":
+        return this.fail("not_available", "Merge back is not available in this demo.");
       case "open_machine":
       case "set_machine_interest":
         return frame.machine.nodeId === "demo-local"

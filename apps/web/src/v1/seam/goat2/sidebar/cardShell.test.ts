@@ -76,4 +76,28 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const grand = { ...base, id: "x-grand", parent: null, pinnedAt: undefined };
     expect(cardShell(child, { ...all, [grand.id]: grand, [parent.id]: parent, [child.id]: child })!.lineage.rootThreadId).toBe("x-grand");
   });
+  it("preserves settledOverride, snoozedUntil, and autoSettleDisabledAt through the card shell projection", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const wakeAt = "2026-12-01T12:00:00.000Z";
+    const settledAt = "2026-11-30T01:00:00.000Z";
+    const settled = {
+      ...base,
+      id: "x-settled",
+      settledOverride: "settled",
+      settledAt,
+      snoozedUntil: wakeAt,
+      autoSettleDisabledAt: settledAt,
+    };
+    const shell = cardShell(settled, { ...all, [settled.id]: settled })!;
+    expect(shell.settledOverride).toBe("settled");
+    expect(shell.settledAt).toBe(settledAt);
+    expect(shell.snoozedUntil).toBe(wakeAt);
+    expect(shell.autoSettleDisabledAt).toBe(settledAt);
+
+    const active = { ...base, id: "x-active", settledOverride: "active", snoozedUntil: null };
+    const activeShell = cardShell(active, { ...all, [active.id]: active })!;
+    expect(activeShell.settledOverride).toBe("active");
+    expect(activeShell.snoozedUntil).toBeNull();
+  });
 });

@@ -1,0 +1,42 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "engine": {
+    "providerInstanceId": "codex",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "runtimeMode": "auto",
+    "cwd": "example"
+  },
+  "followUpMode": "steer",
+  "kind": "bot",
+  "parent": null,
+  "projectId": null,
+  "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1,
+  "forkedFrom": {
+    "threadId": "source",
+    "epoch": "source-epoch",
+    "seq": 3,
+    "runId": "run"
+  },
+  "engineRef": {
+    "driver": "codex",
+    "id": "native"
+  },
+  "workspace": {
+    "mode": "local",
+    "root": "/repo",
+    "worktreePath": null,
+    "branch": null,
+    "baseRef": null,
+    "managed": false,
+    "preparation": null
+  },
+  "clientRequestId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

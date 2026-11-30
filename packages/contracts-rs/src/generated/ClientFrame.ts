@@ -136,7 +136,7 @@ allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_wri
 /**
  * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
  */
-title?: string, worktree?: ForkWorktreeOptions, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+title?: string, worktree?: ForkWorktreeOptions, } | { "type": "merge_back", reqId: string, clientRequestId: string, threadId: ThreadId, targetThreadId: ThreadId, runId?: RunId, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Destination machine; omitted for the local host. If offline, the UI keeps the send
  * queued. It never automatically resends; `clientRequestId` makes execution at most once.

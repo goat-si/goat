@@ -7,8 +7,8 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -163,11 +163,6 @@ const visits = new ReadVisits<ReadPosition>();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
-function useTicker(active: boolean) {
-  const [, setN] = useState(0);
-  useEffect(() => { if (!active) return; const t = setInterval(() => setN((n) => n + 1), 1000); return () => clearInterval(t); }, [active]);
-}
-
 export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
 }) {
@@ -175,7 +170,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset, an open thread of that
   // machine is missing for a moment and must show as opening, never as a new-thread draft.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
-  const { now } = useHostContext();
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
   const bellCount = needsYouCount(Object.values(snap.cards));
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
@@ -354,12 +348,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // the open thread is left when it goes. GOAT 2 has no worktree holders to list in the question yet.
   const deleteThread = (threadId: string) => {
     const title = snap.cards[threadId]?.title ?? "this thread";
-    if (!window.confirm(`Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`)) return;
-    setSidebarError(null);
-    void client.command({ type: "delete_thread", threadId }).then((r) => {
-      if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
-      // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
-      setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
+    void confirmDialog(
+      `Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`,
+      { variant: "destructive" },
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      setSidebarError(null);
+      void client.command({ type: "delete_thread", threadId }).then((r) => {
+        if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
+        // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
+        setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
+      });
     });
   };
   const sidebar = ui.sidebarOpen ? (
@@ -491,7 +490,6 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
   const client = useClient();
-  const { now } = useHostContext();
   const thread = useThread(card?.id ?? null);
   const view = useThreadView(card?.id ?? null);
   const agents = useAgents(client, card?.id ?? null);
@@ -522,7 +520,6 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   // stopped, with no live run, queue or starting rows, until GOAT restarts.
   const fenced = card?.fenced !== undefined && card?.fenced !== null;
   const running = !fenced && thread.activeRunId !== null;
-  useTicker(running);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));

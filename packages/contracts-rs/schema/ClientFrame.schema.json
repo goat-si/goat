@@ -1481,7 +1481,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Create a project (the UI's add project; C5-15). The fields and rules of\n[crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,\n`ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the\nframe, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`\nabsent or null for none, the other optional fields absent-only. The input's own retry key is\nthis frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the\ntitle in its own projects folder; a folder that another live project has is refused.\n\nAnswered by `command_result` with `value.projectCreated`; the new project then arrives on\n`subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags\n(`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /\n`project_conflict` (another live project has the folder), `failed_precondition` /\n`project_not_empty` (`delete_project` of a project with threads, without `force`),\n`invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1\n`ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the\nprojects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer\nmaps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).\nUntil lane P5-P wires them, the real host answers all four with `not_available` through\nnormal deduplication.",
+      "description": "Create a project (the UI's add project; C5-15). The fields and rules of\n[crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,\n`ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the\nframe, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`\nabsent or null for none, the other optional fields absent-only (the real host refuses a\nnon-null `defaultModelSelection` here with `invalid_request` / `project_invalid`, as v1\nrecords none at create: set it with `update_project`). The input's own retry key is\nthis frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the\ntitle in its own projects folder; a folder that another live project has is refused.\n\nAnswered by `command_result` with `value.projectCreated`; the new project then arrives on\n`subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags\n(`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /\n`project_conflict` (another live project has the folder), `failed_precondition` /\n`project_not_empty` (`delete_project` of a project with threads, without `force`),\n`invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1\n`ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the\nprojects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer\nmaps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).\nThe real host serves all four (P5-P, goat2 0b589a78fec). Two cases still answer\n`unavailable` / `not_available` through normal deduplication until P5-P's next slices: a\n`create_project` without `workspaceRoot` (v1 starts a title-only project in its managed\nprojects folder) and a forced `delete_project` of a project that still has threads (the\ncascade through thread delete).\nA host whose `projects.json` could not be opened at start answers every project frame\n`unavailable` / `not_available` until it restarts; `project_operation` is a store failure\nafter the store opened.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -3333,6 +3333,49 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Submit a fork's selected completed run to its direct origin as a system followup.\nAn absent runId selects the latest stable run. Retries use clientRequestId;\nchanging source, target or requested run with the same key conflicts.\nA clientRequestId is honoured for 7 days; after that it is a new request.\nRefusals include `not_allowed` for a source that is not a direct fork, a missing or\nmismatched origin epoch, different projects when both have one, or an archived target.\nOlder forks without an epoch in `ForkedFrom` cannot merge back. A selected source run\nthat is not completed yields `failed_precondition` / `run_not_completed`; a missing\nrequested run yields `failed_precondition` / `run_not_found`, and a source that moved past\nthe selection yields `conflict` / `stale_run`. Other reasons include `thread_not_found`,\n`idempotency_conflict`, `unknown_outcome` when durable keys or reservation fail, and\n`not_available` for a transient preparation failure after its reservation is released.\nStored rejections (missing source or target, lineage, archived target, invalid run) replay\nfor seven days with the same `clientRequestId`; after fixing the cause, such as unarchiving\nthe target, use a fresh ID. Pass-through refusals (`run_not_completed`, `not_found`,\n`invalid_request`, `permission_denied`) are not stored and re-evaluate on retry.\nThe summary can also yield `payload_too_large` or `invalid_request`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetThreadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "merge_back",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targetThreadId"
       ],
       "type": "object"
     },

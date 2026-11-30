@@ -1,9 +1,17 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/browser/openFileInPreview.ts @916b5cc. GOAT 2 has no preview browser: opening a file or URL in preview fails with v1's own BrowserPreviewUnavailableError (v1 then falls back to its other open paths). isBrowserPreviewFile and the error classes are v1's.
+// Seam (updated for P3-B built-in browser): replaces v1 apps/web/src/browser/openFileInPreview.ts @916b5cc.
+// Opens web URLs in a right-panel Browser tab when GOAT 2's desktop preview bridge is active (Goat2BrowserHost); when
+// unavailable (or for local file preview), returns v1's BrowserPreviewUnavailableError so callers fall back cleanly.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import type { ScopedThreadRef } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import { AsyncResult } from "effect/reactivity";
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import { isWebUrl } from "../../browser/webUrl";
+import { randomUUID } from "../../lib/utils";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { openGoat2BrowserTab } from "../previewStateStore";
+import { isPreviewAvailableFor } from "./previewRuntime";
 
 export const isBrowserPreviewFile = (path: string): boolean =>
   /\.(?:html?|pdf)$/i.test(path.split(/[?#]/, 1)[0] ?? "");
@@ -25,7 +33,7 @@ export class BrowserSettingsReadError extends Data.TaggedError("BrowserSettingsR
 const unavailable = (): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> =>
   Promise.resolve(
     AsyncResult.failure<void, BrowserPreviewUnavailableError>(
-      Cause.fail(new BrowserPreviewUnavailableError({ message: "GOAT 2 has no preview browser yet." })),
+      Cause.fail(new BrowserPreviewUnavailableError({ message: "In-app browser is available in the GOAT desktop app." })),
     ),
   );
 
@@ -33,6 +41,25 @@ export async function openFileInPreview(_input: object) {
   return unavailable();
 }
 
-export async function openUrlInPreview(_input: object) {
-  return unavailable();
+export async function openUrlInPreview(input: {
+  readonly threadRef?: ScopedThreadRef | null;
+  readonly url?: string;
+  readonly background?: boolean;
+  readonly openPreview?: unknown;
+  readonly profileId?: unknown;
+}): Promise<AtomCommandResult<void, BrowserPreviewUnavailableError>> {
+  const { threadRef, url, background } = input;
+  if (!threadRef || !url || !isWebUrl(url) || !isPreviewAvailableFor(threadRef.environmentId)) {
+    return unavailable();
+  }
+  const newTabId = randomUUID();
+  openGoat2BrowserTab(threadRef, newTabId, url);
+  const store = useRightPanelStore.getState();
+  const before = selectThreadRightPanelState(store.byThreadKey, threadRef).activeSurfaceId;
+  store.openBrowser(threadRef, newTabId);
+  if (background && before !== null) {
+    const after = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
+    if (after.surfaces.some((surface) => surface.id === before)) store.activateSurface(threadRef, before);
+  }
+  return AsyncResult.success(undefined);
 }

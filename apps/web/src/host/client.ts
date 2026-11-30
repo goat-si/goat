@@ -1,6 +1,6 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import { goat2PerfHook } from "./perfHook.ts";
-import { apply, botRows, presentFenced, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
+import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -196,21 +196,34 @@ export class HostClient {
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
-  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string> } | null = null;
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Set<string> } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
   // client (getSnapshot, the cache) since it was published; while nobody has seen it, later cards are written into it in
   // place, so a publish costs the changed cards, not all of them. Whoever read a map keeps an unchanged one.
   private cardsShared = true;
+  private clearThreadTransientNow(id: string) {
+    const next = clearEndedThreadTransient(this.snapshot.state, id);
+    if (next !== this.snapshot.state) this.setState(next);
+  }
   private writeCard(id: string, card: ThreadCard | null) {
+    const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[id];
     const d = (this.cardDraft ??= {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
+      clearEnded: new Set(),
     });
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
+    if (card && isEndedCardStatus(card.status)) {
+      if (!prev || !isEndedCardStatus(prev.status)) d.clearEnded.add(id);
+    } else if (d.clearEnded.delete(id)) {
+      // The thread ended and then immediately became active again inside the same card batch:
+      // clear the ended run's stale transient state now before any new run frames arrive.
+      this.clearThreadTransientNow(id);
+    }
     // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
     // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
     for (const w of this.cardWatchers) {
@@ -237,7 +250,11 @@ export class HostClient {
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;
     try {
-      this.setState({ ...s, cards: d.cards });
+      let next: HostState = { ...s, cards: d.cards };
+      for (const id of d.clearEnded) {
+        next = clearEndedThreadTransient(next, id);
+      }
+      this.setState(next);
     } finally {
       this.cardChangeIds = undefined;
     }
@@ -432,8 +449,17 @@ export class HostClient {
       return;
     }
     // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
-    // never read the cards, and publishing for them would undo the hidden cadence while a thread streams (review P1 on
-    // c35b7fb). Readers still see the latest cards: getSnapshot publishes the draft first.
+    // never read unrelated cards, and publishing for them would undo the hidden cadence while a thread streams (review P1
+    // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
+    // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
+    // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
+    if (
+      this.cardDraft !== null &&
+      (frame.type === "thread_event" || frame.type === "text_append") &&
+      this.cardDraft.clearEnded.delete(frame.threadId)
+    ) {
+      this.clearThreadTransientNow(frame.threadId);
+    }
     if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
     this.applyFrame(frame);
   }

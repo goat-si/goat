@@ -363,6 +363,21 @@ pub struct ForkedFrom {
     pub run_id: Option<RunId>,
 }
 
+/// A merge source identifies an exact log generation and stable run boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeBackSource {
+    pub thread_id: ThreadId,
+    pub epoch: Epoch,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub seq: u64,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<RunId>")]
+    pub run_id: Option<RunId>,
+}
+
 crate::open_enum! {
     /// Latest finished run outcome, including an explicit person stop.
     pub enum LatestRunOutcome {

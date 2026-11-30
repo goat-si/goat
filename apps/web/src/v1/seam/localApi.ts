@@ -1,11 +1,13 @@
 // Seam for v1 apps/web/src/localApi.ts (goat 916b5ccc1b2): the browser branch of v1 createBrowserLocalApi
 // (localApi.ts:15-40). GOAT 2 (Dev) opens links in the system browser through the Electron window-open handler.
+import type { ConfirmDialogOptions } from "@goat/contracts";
 import { isWebUrl } from "../browser/webUrl";
 import { showContextMenuFallback } from "../contextMenuFallback";
+import { confirmWithDialogFallback } from "./goat2/confirmDialog";
 
 export interface Goat2LocalApi {
   readonly dialogs: {
-    readonly confirm: (message: string, options?: { readonly variant?: "destructive" }) => Promise<boolean>;
+    readonly confirm: (message: string, options?: ConfirmDialogOptions) => Promise<boolean>;
   };
   readonly shell: { readonly openExternal: (url: string) => Promise<void> };
   readonly contextMenu: { readonly show: typeof showContextMenuFallback };
@@ -14,7 +16,7 @@ export interface Goat2LocalApi {
 const api: Goat2LocalApi = {
   contextMenu: { show: showContextMenuFallback },
   dialogs: {
-    confirm: async (message) => window.confirm(message),
+    confirm: (message, options) => confirmWithDialogFallback(message, options),
   },
   shell: {
     openExternal: async (url) => {

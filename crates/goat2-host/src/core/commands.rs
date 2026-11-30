@@ -348,6 +348,79 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             "clientRequestId is empty",
         ));
     }
+    if matches!(frame, Command::MergeBack { .. }) {
+        let guard = host.inner.command_lock.lock().await;
+        let (mut receiver, deduped) = {
+            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
+            // in_flight. These are synchronous locks and none is held across an await.
+            let _sessions = host.inner.sessions.lock().expect("sessions");
+            if host.is_shutting_down() {
+                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+            }
+            let args = dedupe_args(&frame);
+            let admission = fork_admission(host, &key, &args, true);
+            match admission {
+                RefreshAdmission::Reply(reply) => return *reply,
+                RefreshAdmission::Wait(receiver) => (receiver, true),
+                RefreshAdmission::Run(answered) => {
+                    let receiver = answered.subscribe();
+                    let owned_host = host.clone();
+                    let task = tokio::spawn(async move {
+                        let mut finish = FinishInFlight {
+                            host: &owned_host,
+                            key: &key,
+                            answered: Some(answered),
+                            unknown_on_drop: true,
+                        };
+                        #[cfg(test)]
+                        if !pause_test_merge(&owned_host, &key).await {
+                            return;
+                        }
+                        let executed = merge_back(&owned_host, frame).await;
+                        let _guard = owned_host.inner.command_lock.lock().await;
+                        // The durable receipt, including its expiry and uncertain states, is the
+                        // authority for every completed retry. Keep only the key for conflicts.
+                        let preserve = owned_host
+                            .inner
+                            .dedupe
+                            .lock()
+                            .expect("dedupe")
+                            .contains_key(&key)
+                            && executed.as_ref().err().is_some_and(|e| {
+                                matches!(
+                                    e.error.reason.as_str(),
+                                    "idempotency_conflict" | "unknown_outcome"
+                                )
+                            });
+                        let reply = if preserve {
+                            executed.map_err(|e| e.error)
+                        } else {
+                            remember(&owned_host, key.clone(), args, executed, false, true)
+                        };
+                        finish.answer(reply);
+                    });
+                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                    tasks.retain(|task| !task.is_finished());
+                    tasks.push(task);
+                    (receiver, false)
+                }
+            }
+        };
+        drop(guard);
+        let reply = match receiver.wait_for(Option::is_some).await {
+            Ok(reply) => reply.clone().expect("checked"),
+            Err(_) => Err(command_error(
+                Reason::UnknownOutcome,
+                "merge-back command stopped",
+            )),
+        };
+        return reply.map(|mut value| {
+            if deduped {
+                value.deduped = Some(true);
+            }
+            value
+        });
+    }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
         return refresh_command(host, frame, key, arrived).await;
@@ -357,7 +430,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     if matches!(frame, Command::ForkThread { .. }) {
         // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
         // takes command_lock; the synchronous admission drops its mutex before any await.
-        let admission = fork_admission(host, &key, &args);
+        let admission = fork_admission(host, &key, &args, false);
         drop(guard);
         let answered = match admission {
             RefreshAdmission::Reply(reply) => return *reply,
@@ -380,6 +453,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             host,
             key: &key,
             answered: Some(answered),
+            unknown_on_drop: false,
         };
         let executed = execute(host, frame, arrived).await;
         let rerun = passing_refusal(&executed);
@@ -518,6 +592,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         host,
         key: &key,
         answered,
+        unknown_on_drop: false,
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
@@ -573,13 +648,56 @@ fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
 /// lock first; refresh never takes it. Both take dedupe before in_flight under this mutex.
 static REFRESH_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
+static MERGE_TEST_PAUSE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+static MERGE_TEST_ADMIT_PAUSE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(test)]
+struct MergeTestPause {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+async fn pause_test_merge(host: &Host, key: &str) -> bool {
+    let pause = {
+        let mut slot = MERGE_TEST_PAUSE.lock().unwrap();
+        slot.remove(key)
+    };
+    if let Some(pause) = pause {
+        let shutdown = host.inner.merge_shutdown.notified();
+        tokio::pin!(shutdown);
+        shutdown.as_mut().enable();
+        let _ = pause.entered.send(());
+        if host.is_shutting_down() {
+            return false;
+        }
+        tokio::select! {
+            _ = pause.release => {},
+            _ = shutdown => return false,
+        }
+    }
+    true
+}
+
 enum RefreshAdmission {
     Reply(Box<CommandReply>),
     Wait(tokio::sync::watch::Receiver<Option<CommandReply>>),
     Run(tokio::sync::watch::Sender<Option<CommandReply>>),
 }
 
-fn fork_admission(host: &Host, key: &str, args: &Value) -> RefreshAdmission {
+fn fork_admission(host: &Host, key: &str, args: &Value, merge: bool) -> RefreshAdmission {
     let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
     let cached = host.inner.dedupe.lock().expect("dedupe").get(key).cloned();
     let mut in_flight = host.inner.in_flight.lock().expect("in flight");
@@ -590,6 +708,24 @@ fn fork_admission(host: &Host, key: &str, args: &Value) -> RefreshAdmission {
         ))))
     };
     match (cached, in_flight.get(key)) {
+        (_, Some(running)) if merge && &running.args != args => conflict(),
+        (_, Some(running)) if merge => RefreshAdmission::Wait(running.reply.clone()),
+        (Some(entry), _)
+            if merge
+                && entry.args.as_ref().is_some_and(|saved| {
+                    saved.get("type").and_then(Value::as_str) == Some("merge_back")
+                }) =>
+        {
+            let (answered, reply) = tokio::sync::watch::channel(None);
+            in_flight.insert(
+                key.to_owned(),
+                InFlight {
+                    args: args.clone(),
+                    reply,
+                },
+            );
+            RefreshAdmission::Run(answered)
+        }
         (Some(entry), _) if entry.args.as_ref().is_none_or(|saved| saved != args) => conflict(),
         (Some(entry), _) if !entry.rerun => {
             RefreshAdmission::Reply(Box::new(entry.reply.map(|mut value| {
@@ -685,6 +821,7 @@ async fn refresh_command(
         host,
         key: &key,
         answered: Some(answered),
+        unknown_on_drop: false,
     };
     let executed = execute(host, frame, arrived).await;
     let reply = remember(host, key.clone(), args, executed, false, false);
@@ -697,6 +834,7 @@ struct FinishInFlight<'a> {
     host: &'a Host,
     key: &'a str,
     answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+    unknown_on_drop: bool,
 }
 
 impl FinishInFlight<'_> {
@@ -716,7 +854,11 @@ impl FinishInFlight<'_> {
 impl Drop for FinishInFlight<'_> {
     fn drop(&mut self) {
         self.answer(Err(command_error(
-            Reason::Internal,
+            if self.unknown_on_drop {
+                Reason::UnknownOutcome
+            } else {
+                Reason::Internal
+            },
             "the command stopped before it answered",
         )));
     }
@@ -733,6 +875,279 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Execu
         run_id,
         ..Default::default()
     })
+}
+
+fn merge_rejection(code: crate::mcp::key_domains::merge_back::Rejection) -> CommandError {
+    use crate::mcp::key_domains::merge_back::Rejection;
+    let (reason, message) = match code {
+        Rejection::InvalidSource => (Reason::ThreadNotFound, "merge source not found"),
+        Rejection::InvalidTarget => (Reason::ThreadNotFound, "merge target not found"),
+        Rejection::InvalidLineage => (
+            Reason::NotAllowed,
+            "merge source lineage does not match target",
+        ),
+        Rejection::InvalidRun => (Reason::StaleRun, "merge source run is stale"),
+        Rejection::RunNotFound => (Reason::RunNotFound, "merge source run not found"),
+        Rejection::ArchivedTarget => (Reason::NotAllowed, "merge target is archived"),
+        Rejection::AdmissionRefused => (Reason::NotAllowed, "merge admission refused"),
+    };
+    command_error(reason, message)
+}
+
+async fn merge_back(host: &Host, frame: Command) -> Executed {
+    use crate::core::fork::{merge, merge_receipt as receipt, source};
+    use crate::mcp::key_domains::merge_back::{self as domain, Rejection};
+    use goat2_contracts::{InputId, InputKind, InputMode, MergeBackSource};
+    enum PreparationError {
+        Existing(Option<Rejection>),
+        Refusal(Box<CommandError>),
+    }
+    impl From<Option<Rejection>> for PreparationError {
+        fn from(value: Option<Rejection>) -> Self {
+            Self::Existing(value)
+        }
+    }
+    let Command::MergeBack {
+        client_request_id,
+        thread_id,
+        target_thread_id,
+        run_id,
+        ..
+    } = frame
+    else {
+        unreachable!()
+    };
+    let unknown = || command_error(Reason::UnknownOutcome, "merge-back outcome is unknown");
+    let key_host = host.clone();
+    let keys = tokio::task::spawn_blocking(move || key_host.keys())
+        .await
+        .map_err(|_| Refused::from(unknown()))?;
+    let reserved = match receipt::reserve(
+        &keys,
+        client_request_id.clone(),
+        thread_id.to_string(),
+        target_thread_id.to_string(),
+        run_id.as_ref().map(ToString::to_string),
+        crate::thread_actions::now_ms(),
+    )
+    .await
+    {
+        Ok(receipt::ReserveResult::Fresh(row)) => row,
+        Ok(receipt::ReserveResult::Conflict) => {
+            return Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            )
+            .into());
+        }
+        Ok(receipt::ReserveResult::Unknown) | Err(_) => return Err(unknown().into()),
+        Ok(receipt::ReserveResult::Replay(receipt::Replay::Rejected { code })) => {
+            return Err(merge_rejection(code).into());
+        }
+        Ok(receipt::ReserveResult::Replay(receipt::Replay::Accepted {
+            target_id,
+            input_id,
+        })) => {
+            return Ok(CommandValue {
+                thread_id: Some(ThreadId::new(target_id)),
+                input_id: Some(InputId::new(input_id)),
+                deduped: Some(true),
+                ..Default::default()
+            });
+        }
+    };
+    let store = host.inner.store.clone();
+    let src = thread_id.clone();
+    let dst = target_thread_id.clone();
+    let run = run_id.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let source_card = store
+            .card_checked(&src)
+            .map_err(|_| None)?
+            .ok_or(Some(Rejection::InvalidSource))?;
+        let target_card = store
+            .card_checked(&dst)
+            .map_err(|_| None)?
+            .ok_or(Some(Rejection::InvalidTarget))?;
+        if target_card.archived_at.is_some() {
+            return Err(Some(Rejection::ArchivedTarget).into());
+        }
+        merge::validate_lineage(&source_card, &target_card)
+            .map_err(|_| Some(Rejection::InvalidLineage))?;
+        let source_before = store.recovery_boundary(&src).map_err(|_| None)?;
+        if source_before.epoch != source_card.epoch {
+            return Err(None.into());
+        }
+        let lines = source::read_source_lines(store.as_ref(), &src).map_err(|_| None)?;
+        let source_after = store.recovery_boundary(&src).map_err(|_| None)?;
+        if source_after.epoch != source_before.epoch || source_after.seq < source_before.seq {
+            return Err(None.into());
+        }
+        let (selected, summary) = merge::prepare(
+            store.as_ref(),
+            &source_card,
+            &target_card,
+            &lines,
+            run.as_ref(),
+        )
+        .map_err(|err| {
+            if err.reason == "run_not_found" {
+                PreparationError::Existing(Some(Rejection::RunNotFound))
+            } else if matches!(err.reason.as_str(), "stale_run" | "not_available") {
+                PreparationError::Existing(Some(Rejection::InvalidRun))
+            } else if matches!(
+                err.code,
+                goat2_contracts::AgentSurfaceErrorCode::PermissionDenied
+                    | goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+                    | goat2_contracts::AgentSurfaceErrorCode::NotFound
+                    | goat2_contracts::AgentSurfaceErrorCode::InvalidRequest
+            ) {
+                PreparationError::Refusal(err)
+            } else {
+                PreparationError::Existing(None)
+            }
+        })?;
+        let selected = MergeBackSource {
+            thread_id: selected.thread_id,
+            epoch: selected.epoch.ok_or(None)?,
+            seq: selected.seq,
+            run_id: selected.run_id,
+        };
+        let cursor = store.recovery_boundary(&dst).map_err(|_| None)?;
+        let boundary = merge::admission_boundary(&target_card, &cursor).map_err(|_| None)?;
+        Ok::<_, PreparationError>((selected, summary, cursor, boundary))
+    })
+    .await;
+    let (selected, summary, cursor, boundary) = match prepared {
+        Ok(Ok(value)) => value,
+        Ok(Err(PreparationError::Existing(Some(code)))) => {
+            let error = merge_rejection(code.clone());
+            if receipt::reject_reserved(&keys, reserved, code, crate::thread_actions::now_ms())
+                .await
+                .is_err()
+            {
+                return Err(unknown().into());
+            }
+            return Err(error.into());
+        }
+        Ok(Err(PreparationError::Refusal(error))) => {
+            if receipt::release(&keys, reserved).await.is_err() {
+                return Err(unknown().into());
+            }
+            return Err((*error).into());
+        }
+        _ => {
+            // Preparation cannot send to the actor. Only this attempt's exact Reserved row
+            // may be released; a failed or stale CAS leaves the outcome conservative.
+            if receipt::release(&keys, reserved).await.is_err() {
+                return Err(unknown().into());
+            }
+            return Err(
+                command_error(Reason::NotAvailable, "merge preparation failed; retry").into(),
+            );
+        }
+    };
+    let Some(key_store) = keys.durable() else {
+        return Err(unknown().into());
+    };
+    let digest = domain::digest(
+        key_store,
+        thread_id.as_str(),
+        target_thread_id.as_str(),
+        run_id.as_ref().map(|id| id.as_str()),
+    );
+    let admitting = receipt::admit(&keys, reserved, boundary)
+        .await
+        .map_err(|_| Refused::from(unknown()))?;
+    #[cfg(test)]
+    {
+        let pause = MERGE_TEST_ADMIT_PAUSE
+            .lock()
+            .unwrap()
+            .remove(&client_request_id);
+        if let Some(pause) = pause {
+            let _ = pause.entered.send(());
+            let _ = pause.release.await;
+        }
+    }
+    let input = NewInput {
+        from: InputSource::System,
+        text: summary,
+        attachments: vec![],
+        mode: Some(InputMode::Followup),
+        client_request_id: client_request_id.clone(),
+        kind: Some(InputKind::MergeBack),
+        source: Some(selected),
+        request_hash: Some(digest),
+        target_boundary: Some(cursor),
+    };
+    let (tx, rx) = oneshot::channel();
+    if !host.send(&target_thread_id, Msg::Input(input, tx)) {
+        let code = Rejection::AdmissionRefused;
+        if receipt::reject_admitting(
+            &keys,
+            admitting,
+            code.clone(),
+            crate::thread_actions::now_ms(),
+        )
+        .await
+        .is_err()
+        {
+            return Err(unknown().into());
+        }
+        return Err(merge_rejection(code).into());
+    }
+    match rx.await {
+        Ok(Ok(ack)) => {
+            #[cfg(test)]
+            {
+                let mut fail = MERGE_TEST_FAIL_SETTLEMENT.lock().unwrap();
+                if fail.remove(&client_request_id) {
+                    return Err(unknown().into());
+                }
+            }
+            receipt::accept(
+                &keys,
+                admitting,
+                target_thread_id.to_string(),
+                ack.input_id.to_string(),
+                crate::thread_actions::now_ms(),
+            )
+            .await
+            .map_err(|_| Refused::from(unknown()))?;
+            Ok(CommandValue {
+                thread_id: Some(target_thread_id),
+                input_id: Some(ack.input_id),
+                run_id: ack.run_id,
+                ..Default::default()
+            })
+        }
+        Ok(Err(refusal)) if refusal.passing => {
+            if receipt::release_admitting(&keys, admitting).await.is_err() {
+                return Err(unknown().into());
+            }
+            Err(refusal.into())
+        }
+        Ok(Err(refusal)) if refusal.code == Reason::NotAllowed => {
+            let code = Rejection::AdmissionRefused;
+            if receipt::reject_admitting(
+                &keys,
+                admitting,
+                code.clone(),
+                crate::thread_actions::now_ms(),
+            )
+            .await
+            .is_err()
+            {
+                return Err(unknown().into());
+            }
+            Err(merge_rejection(code).into())
+        }
+        _ => {
+            let _ = receipt::unresolved(&keys, admitting).await;
+            Err(unknown().into())
+        }
+    }
 }
 
 fn thread_value(id: &ThreadId) -> CommandValue {
@@ -761,8 +1176,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             worktree,
         )
         .await
-        .map(|id| thread_value(&id))
-        ,
+        .map(|id| thread_value(&id)),
         // Lane P3-F: a Files tab save, on a blocking thread. Only into a workspace a thread here
         // uses (v1 `knownWorkspaces.assertContains`, KnownWorkspaces.ts: a project, a managed
         // worktree or a thread's worktree; GOAT 2 has no project registry yet, so a thread's root or
@@ -849,17 +1263,43 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             workspace_strategy,
             ..
         } => {
-            if workspace_strategy.is_some() {
-                return Err(Refused::passing(
-                    Reason::NotAvailable,
-                    "workspace strategy is not available",
-                ));
+            // P5-W: a strategy on a send chooses the workspace of a thread that has none and
+            // no message yet (v1 message.dispatch defer_start: the workspace is prepared before
+            // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to
+            // the thread, so a later send cannot change it (change_thread_workspace does).
+            if let Some(strategy) = workspace_strategy {
+                let card = host
+                    .inner
+                    .store
+                    .card(&thread_id)
+                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+                let started = card.workspace.is_some()
+                    || host
+                        .inner
+                        .store
+                        .read_after(&thread_id, 0)
+                        .map_err(store_error)?
+                        .iter()
+                        .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
+                if started {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "The workspace is chosen with a thread's first message; this thread already has one.",
+                    )
+                    .into());
+                }
+                crate::worktree::wiring::record_workspace(host, &card, strategy)
+                    .map_err(store_error)?;
             }
             send_input(
                 host,
                 &thread_id,
                 NewInput {
                     from: InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
                     text,
                     attachments: attachments.unwrap_or_default(),
                     mode: Some(mode),
@@ -1015,6 +1455,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     &card.id,
                     NewInput {
                         from: InputSource::User,
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        target_boundary: None,
                         text,
                         attachments: Vec::new(),
                         mode: None,
@@ -2495,6 +2939,311 @@ fn handoff_take_over(
 #[cfg(test)]
 mod dedupe_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn simultaneous_merge_requests_join_or_conflict() {
+        merge_test("join").await;
+    }
+
+    #[tokio::test]
+    async fn merge_caller_cancellation_preserves_acceptance() {
+        merge_test("cancel").await;
+    }
+
+    #[tokio::test]
+    async fn merge_settlement_failure_remains_unknown() {
+        merge_test("settlement").await;
+    }
+
+    #[tokio::test]
+    async fn merge_shutdown_aborts_paused_preparation() {
+        merge_test("shutdown").await;
+    }
+
+    #[tokio::test]
+    async fn merge_back_shutdown_bounded_admitting_reopens_unknown() {
+        merge_test("bounded").await;
+    }
+
+    async fn merge_test(case: &str) {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{
+            FollowUpMode, ForkedFrom, InputKind, LogEvent, RunFinished, RunOutcome, RunStarted,
+            ThreadCreated, ThreadKind,
+        };
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let example: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let target = ThreadId::new("concurrent-merge-target");
+        let source = ThreadId::new("concurrent-merge-source");
+        let created = |forked_from| ThreadCreated {
+            kind: ThreadKind::User,
+            title: "merge".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            forked_from,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: example.engine.clone(),
+            follow_up_mode: FollowUpMode::Followup,
+        };
+        store.create(&target, created(None)).unwrap();
+        let card = store.card(&target).unwrap();
+        store
+            .create(
+                &source,
+                created(Some(ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch),
+                    seq: card.applied_seq,
+                    run_id: None,
+                })),
+            )
+            .unwrap();
+        store
+            .append(
+                &source,
+                vec![
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: "finished".into(),
+                        input_ids: vec![],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::RunFinished(RunFinished {
+                        run_id: "finished".into(),
+                        outcome: RunOutcome::Completed,
+                        stopped_by: None,
+                        reason: None,
+                        token_usage: None,
+                    }),
+                ],
+            )
+            .unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            store.clone(),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let key = format!("merge-test-{case}");
+        let frame = |run: Option<&str>| -> Command {
+            let mut value = serde_json::json!({
+                "type": "merge_back", "reqId": "r", "clientRequestId": &key,
+                "threadId": source, "targetThreadId": target,
+            });
+            if let Some(run) = run {
+                value["runId"] = run.into();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        if case == "settlement" {
+            MERGE_TEST_FAIL_SETTLEMENT
+                .lock()
+                .unwrap()
+                .insert(key.clone());
+            assert_eq!(
+                host.command(frame(Some("finished")))
+                    .await
+                    .unwrap_err()
+                    .reason,
+                "unknown_outcome"
+            );
+            let keys = host.keys();
+            let durable = keys.durable().unwrap();
+            let state: String = durable
+                .with_db(|db| {
+                    db.query_row(
+                        "SELECT state FROM merge_back_receipts WHERE key = ?1",
+                        [crate::mcp::key_domains::merge_back::key(&key)],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap();
+            assert_eq!(state, "admitting");
+            assert_eq!(
+                host.command(frame(Some("finished")))
+                    .await
+                    .unwrap_err()
+                    .reason,
+                "unknown_outcome"
+            );
+            assert_eq!(
+                host.command(frame(None)).await.unwrap_err().reason,
+                "idempotency_conflict"
+            );
+        } else {
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let pauses = if case == "bounded" {
+                &MERGE_TEST_ADMIT_PAUSE
+            } else {
+                &MERGE_TEST_PAUSE
+            };
+            pauses.lock().unwrap().insert(
+                key.clone(),
+                MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+            let first_host = host.clone();
+            let first_frame = frame(Some("finished"));
+            let first = tokio::spawn(async move { first_host.command(first_frame).await });
+            entered_rx.await.unwrap();
+            if case == "bounded" {
+                // An admitted start that never settles consumes the engine shutdown budget.
+                host.admit_start().unwrap();
+                tokio::time::pause();
+                let phase_start = tokio::time::Instant::now();
+                let shutting_host = host.clone();
+                let mut shutdown = tokio::spawn(async move { shutting_host.shutdown().await });
+                tokio::task::yield_now().await;
+                assert!(!shutdown.is_finished());
+                tokio::time::advance(std::time::Duration::from_secs(2)).await;
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(10), first)
+                    .await
+                    .expect("merge was not aborted at the shutdown bound")
+                    .unwrap();
+                tokio::time::advance(
+                    crate::core::ENGINE_SHUTDOWN_BUDGET.saturating_sub(phase_start.elapsed()),
+                )
+                .await;
+                // Tokio timers expire on the next millisecond tick.
+                tokio::time::advance(std::time::Duration::from_millis(1)).await;
+                for _ in 0..100 {
+                    if host.inner.starting.lock().unwrap().is_empty() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert!(
+                    host.inner.starting.lock().unwrap().is_empty(),
+                    "engine phase exceeded its shared deadline: {:?}",
+                    phase_start.elapsed()
+                );
+                assert!(
+                    phase_start.elapsed()
+                        <= crate::core::ENGINE_SHUTDOWN_BUDGET
+                            + std::time::Duration::from_millis(1)
+                );
+                (&mut shutdown).await.unwrap();
+                drop(release_tx);
+                let reopened = Host::open(
+                    HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+                    store.clone(),
+                    Arc::new(FakeEngine::new(FakeScript::default())),
+                    StallRecorder::open(dir.path()).unwrap(),
+                )
+                .unwrap();
+                reopened.start(&[]).await.unwrap();
+                assert_eq!(
+                    reopened
+                        .command(frame(Some("finished")))
+                        .await
+                        .unwrap_err()
+                        .reason,
+                    "unknown_outcome"
+                );
+                assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+                    &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
+                )).count(), 0);
+                reopened.shutdown().await;
+                return;
+            } else if case == "shutdown" {
+                host.shutdown().await;
+                let _ = release_tx.send(());
+                let _ = first.await;
+                assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+                    &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
+                )).count(), 0);
+                let keys = host.keys();
+                let count: i64 = keys
+                    .durable()
+                    .unwrap()
+                    .with_db(|db| {
+                        db.query_row(
+                            "SELECT count(*) FROM merge_back_receipts WHERE key = ?1",
+                            [crate::mcp::key_domains::merge_back::key(&key)],
+                            |row| row.get(0),
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(count, 0);
+                return;
+            } else if case == "cancel" {
+                first.abort();
+                assert!(first.await.unwrap_err().is_cancelled());
+                release_tx.send(()).unwrap();
+                let retry = host.command(frame(Some("finished"))).await.unwrap();
+                let replay = host.command(frame(Some("finished"))).await.unwrap();
+                assert_eq!(retry.input_id, replay.input_id);
+                assert!(retry.input_id.is_some());
+                assert_eq!(replay.deduped, Some(true));
+                let accepted = store
+                    .read_after(&target, 0)
+                    .unwrap()
+                    .into_iter()
+                    .find_map(|line| {
+                        if let LogEvent::InputAccepted(input) = line.event
+                            && input.kind == Some(InputKind::MergeBack)
+                        {
+                            Some(input.input_id)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap();
+                assert_eq!(retry.input_id, Some(accepted));
+                let keys = host.keys();
+                let state: String = keys
+                    .durable()
+                    .unwrap()
+                    .with_db(|db| {
+                        db.query_row(
+                            "SELECT state FROM merge_back_receipts WHERE key = ?1",
+                            [crate::mcp::key_domains::merge_back::key(&key)],
+                            |row| row.get(0),
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(state, "accepted");
+            } else {
+                let retry = host.command(frame(Some("finished")));
+                tokio::pin!(retry);
+                assert!(futures_util::poll!(retry.as_mut()).is_pending());
+                assert_eq!(
+                    host.command(frame(None)).await.unwrap_err().reason,
+                    "idempotency_conflict"
+                );
+                release_tx.send(()).unwrap();
+                let first = first.await.unwrap().unwrap();
+                let retry = retry.await.unwrap();
+                assert_eq!(first.input_id, retry.input_id);
+                assert_eq!(retry.deduped, Some(true));
+            }
+        }
+        assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+            &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
+        )).count(), 1);
+        host.shutdown().await;
+    }
 
     /// Lane C review on be147f7: a save's cached reply holds no path; a replay rebuilds it from the
     /// retry's arguments.

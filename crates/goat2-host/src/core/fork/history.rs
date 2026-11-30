@@ -90,23 +90,19 @@ impl Renderer {
         let mut omission = None;
         let text = if let Some(blob) = &completed.blob {
             if blob.size_bytes <= remaining as u64 {
-                let bytes = store.read_blob(thread_id, blob).map_err(|err| {
-                    command_error(
-                        Reason::Internal,
-                        format!("cannot read fork history blob {}: {err}", blob.path),
-                    )
-                })?;
+                let bytes = store
+                    .read_blob_bounded(thread_id, blob, remaining)
+                    .map_err(|_| {
+                        command_error(Reason::Internal, "cannot read fork history blob")
+                    })?;
                 if bytes.len() as u64 != blob.size_bytes {
                     return Err(command_error(
                         Reason::Internal,
-                        format!("fork history blob {} has incorrect size", blob.path),
+                        "fork history blob has incorrect size",
                     ));
                 }
                 String::from_utf8(bytes).map_err(|_| {
-                    command_error(
-                        Reason::Internal,
-                        format!("fork history blob {} is not UTF-8", blob.path),
-                    )
+                    command_error(Reason::Internal, "fork history blob is not UTF-8")
                 })?
             } else {
                 omission = Some(format!("[full message omitted: {} bytes]", blob.size_bytes));

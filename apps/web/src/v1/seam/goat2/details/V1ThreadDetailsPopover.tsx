@@ -17,12 +17,15 @@ import { OpenInPicker } from "../../../components/chat/OpenInPicker";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { Popover, PopoverCreateHandle, PopoverPopup } from "../../../components/ui/popover";
+import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useProject, useProjects } from "../../../state/entities";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
+import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 
 const noop = () => {};
 const NO_EDITORS: readonly never[] = [];
@@ -48,6 +51,7 @@ export function projectOfFolder(cwd: string, projects: ReadonlyArray<Environment
 
 function Details({ card, threadId, agents }: { card: ThreadCard; threadId: string; agents?: ReactNode }) {
   const id = ThreadId.make(threadId);
+  const client = useOptionalHostClient();
   const projects = useProjects();
   const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
@@ -66,9 +70,15 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
         <div aria-label="Loading workspace" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
       <OpenInPicker keybindings={DEFAULT_RESOLVED_KEYBINDINGS} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={NO_EDITORS} openInCwd={card.engine.cwd} enableShortcut={false} displayMode="panel" />
-      {project && offersGit && <ProjectScriptsControl environmentId={GOAT2_ENVIRONMENT_ID} displayMode="panel"
-        scripts={project.scripts} preferredScriptId={null} onRunScript={noop} onAddScript={refused}
-        onUpdateScript={refused} onDeleteScript={refused} />}
+      {project && offersGit && (client ? (
+        <AppAtomRegistryProvider>
+          <ThreadProjectScriptsControl threadId={threadId} cwd={card.engine.cwd} displayMode="panel" />
+        </AppAtomRegistryProvider>
+      ) : (
+        <ProjectScriptsControl environmentId={GOAT2_ENVIRONMENT_ID} displayMode="panel"
+          scripts={project.scripts} preferredScriptId={null} onRunScript={noop} onAddScript={refused}
+          onUpdateScript={refused} onDeleteScript={refused} />
+      ))}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title="Version Control" showHeading={false}>
       {project ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> :

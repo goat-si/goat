@@ -38,9 +38,12 @@ export interface Goat2SidebarCard {
   readonly unread?: boolean | undefined;
   readonly pinnedAt?: string | undefined;
   readonly pinOrderKey?: string | undefined;
-  /** Thread action fields the row menu reads (host ThreadCard, P5-T). */
+  /** Thread action fields the row menu and settle/snooze controls read (host ThreadCard, P5-T). */
   readonly settledOverride?: string | null | undefined;
+  readonly settledAt?: string | null | undefined;
+  readonly unsettledAt?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
+  readonly snoozedAt?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
   /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
@@ -115,8 +118,12 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     createdAt: card.updatedAt,
     updatedAt: card.updatedAt,
     archivedAt: card.archivedAt,
-    settledOverride: null,
-    settledAt: null,
+    settledOverride: card.settledOverride === "settled" || card.settledOverride === "active" ? card.settledOverride : null,
+    settledAt: card.settledAt ?? null,
+    ...(card.unsettledAt !== undefined ? { unsettledAt: card.unsettledAt } : {}),
+    ...(card.snoozedUntil !== undefined ? { snoozedUntil: card.snoozedUntil } : {}),
+    ...(card.snoozedAt !== undefined ? { snoozedAt: card.snoozedAt } : {}),
+    ...(card.autoSettleDisabledAt !== undefined ? { autoSettleDisabledAt: card.autoSettleDisabledAt } : {}),
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).

@@ -42,7 +42,7 @@
         "./src/v1/packages/client-runtime/src/changeRequestLinks.ts"
       ],
       "@goat/client-runtime/clock": [
-        "./src/v1/packages/client-runtime/src/clock.ts"
+        "./src/v1/seam/packages/client-runtime/src/clock.ts"
       ],
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
