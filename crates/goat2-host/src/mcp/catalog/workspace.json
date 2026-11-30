@@ -1,0 +1,209 @@
+[
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "workspace.list",
+    "name": "goat_workspace_list",
+    "summary": "List live workspace entries within a registered project or thread.",
+    "description": "List one workspace directory. GOAT threads may target their own workspace, a direct child, or their own project. Paths stay inside that workspace. Pass nextCursor with the same target to continue. Connect directly to the destination MCP; host forwarding is unsupported.",
+    "guide": "List one workspace directory. GOAT threads may target their own workspace, a direct child, or their own project. Paths stay inside that workspace. Pass nextCursor with the same target to continue. Connect directly to the destination MCP; host forwarding is unsupported.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "directory"
+                ]
+              },
+              "ignored": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "kind"
+            ]
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor",
+        "truncated"
+      ]
+    },
+    "examples": [
+      {
+        "title": "List live workspace entries within a registered project or thread.",
+        "args": {
+          "projectId": "project:example",
+          "threadId": "thread:example",
+          "path": "src",
+          "limit": 10
+        }
+      }
+    ]
+  },
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "workspace.read",
+    "name": "goat_workspace_read",
+    "summary": "Read bounded UTF-8 text from a live workspace file.",
+    "description": "Read live UTF-8 workspace text from your own thread, direct child, or own project. Pass a relative path and optional byte offset/maxBytes (default 8192, max 32768). Continue at nextOffset until eof. A version is returned only for a complete file read from offset zero. Paths cannot escape the workspace or enter .git.",
+    "guide": "Read live UTF-8 workspace text from your own thread, direct child, or own project. Pass a relative path and optional byte offset/maxBytes (default 8192, max 32768). Continue at nextOffset until eof. A version is returned only for a complete file read from offset zero. Paths cannot escape the workspace or enter .git.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "contents": {
+          "type": "string"
+        },
+        "byteLength": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "nextOffset": {
+          "type": "integer"
+        },
+        "eof": {
+          "type": "boolean"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "textFormat": {
+          "type": "object",
+          "properties": {
+            "encoding": {
+              "type": "string"
+            },
+            "bom": {
+              "type": "boolean"
+            },
+            "lineEnding": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "encoding",
+            "bom",
+            "lineEnding"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "contents",
+        "byteLength",
+        "offset",
+        "nextOffset",
+        "eof",
+        "exists"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Read bounded UTF-8 text from a live workspace file.",
+        "args": {
+          "projectId": "project:example",
+          "threadId": "thread:example",
+          "path": "src/main.rs",
+          "offset": 0,
+          "maxBytes": 8192
+        }
+      }
+    ]
+  }
+]

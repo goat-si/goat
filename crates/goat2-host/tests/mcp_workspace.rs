@@ -1,0 +1,237 @@
+use goat2_contracts::{
+    EngineConfig, FollowUpMode, ItemId, LogEvent, ParentRef, ProjectId, ProjectText, RunId,
+    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
+};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, WorkspaceListArgs, WorkspaceReadArgs};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::projects::{ProjectCreate, Projects, ProjectsOptions};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::{LaneAStore, ThreadStore};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+fn value(result: SurfaceResult) -> Value {
+    match result {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected success: {other:?}"),
+    }
+}
+fn failure(result: SurfaceResult) -> Value {
+    serde_json::to_value(result).unwrap()["error"].clone()
+}
+fn read(path: &str) -> WorkspaceReadArgs {
+    WorkspaceReadArgs {
+        path: path.into(),
+        project_id: None,
+        thread_id: None,
+        offset: None,
+        max_bytes: None,
+    }
+}
+fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Option<&str>) {
+    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
+    let thread = ThreadId::from(id);
+    store
+        .create(
+            &thread,
+            ThreadCreated {
+                kind: if parent.is_some() {
+                    ThreadKind::Worker
+                } else {
+                    ThreadKind::Bot
+                },
+                title: id.into(),
+                project_id: Some(ProjectId::new("own")),
+                bot_id: None,
+                parent: parent.map(|p| ParentRef {
+                    thread_id: ThreadId::from(p),
+                    by_item_id: ItemId::from("item"),
+                }),
+                side_chat_of: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"local", "root":root, "worktreePath":null, "branch":null, "baseRef":null, "managed":false, "preparation":null})).unwrap();
+    store
+        .append(
+            &thread,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(workspace)),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn workspace_reads_lists_and_authorizes_real_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("root");
+    let child_root = tmp.path().join("child");
+    let other_root = tmp.path().join("other");
+    for dir in [&data, &root, &child_root, &other_root] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(root.join("file.txt"), "abcdefghij").unwrap();
+    std::fs::write(root.join("binary"), b"abc\0def").unwrap();
+    std::fs::write(child_root.join("child.txt"), "child data").unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/config"), "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other_root, root.join("escape")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("absent"), root.join("dangling")).unwrap();
+    let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
+    for (id, path) in [("own", &root), ("other", &other_root)] {
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new(id),
+                title: ProjectText::parse(id).unwrap(),
+                workspace_root: path.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+    }
+    drop(projects);
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    add_thread(&store, "caller", &root, None);
+    add_thread(&store, "child", &child_root, Some("caller"));
+    let child_workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":child_root, "branch":"child", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    store
+        .append(
+            &ThreadId::from("child"),
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(child_workspace)),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    add_thread(&store, "stranger", &other_root, None);
+    let host = Host::open(
+        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    let caller = Caller {
+        thread_id: ThreadId::from("caller"),
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Bot,
+    };
+    let full = value(host.workspace_read(&caller, read("file.txt")).await);
+    assert_eq!(full["contents"], "abcdefghij");
+    assert_eq!(full["eof"], true);
+    assert!(full["version"].is_string());
+    let mut page = read("file.txt");
+    page.max_bytes = Some(4);
+    let first = value(host.workspace_read(&caller, page.clone()).await);
+    assert_eq!(first["contents"], "abcd");
+    assert_eq!(first["nextOffset"], 4);
+    assert_eq!(first["eof"], false);
+    assert!(first.get("version").is_none());
+    page.offset = Some(4);
+    let second = value(host.workspace_read(&caller, page.clone()).await);
+    assert_eq!(second["contents"], "efgh");
+    assert!(second.get("version").is_none());
+    page.offset = Some(8);
+    let last = value(host.workspace_read(&caller, page).await);
+    assert_eq!(last["contents"], "ij");
+    assert_eq!(last["nextOffset"], 10);
+    assert_eq!(last["eof"], true);
+    assert!(last.get("version").is_none());
+    assert_eq!(
+        failure(host.workspace_read(&caller, read("missing")).await)["reason"],
+        "not_found"
+    );
+    assert_eq!(
+        failure(host.workspace_read(&caller, read("binary")).await)["reason"],
+        "binary_file"
+    );
+    assert_eq!(
+        failure(host.workspace_read(&caller, read(".git/config")).await)["reason"],
+        "invalid_params"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        failure(host.workspace_read(&caller, read("escape/a")).await)["reason"],
+        "invalid_workspace_path"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        failure(host.workspace_read(&caller, read("dangling")).await)["reason"],
+        "invalid_workspace_path"
+    );
+    let mut child = read("child.txt");
+    child.thread_id = Some(ThreadId::from("child"));
+    assert_eq!(
+        value(host.workspace_read(&caller, child).await)["contents"],
+        "child data"
+    );
+    let mut stranger = read("file.txt");
+    stranger.thread_id = Some(ThreadId::from("stranger"));
+    assert_eq!(
+        failure(host.workspace_read(&caller, stranger).await)["reason"],
+        "not_your_child"
+    );
+    let mut project = read("file.txt");
+    project.project_id = Some(ProjectId::new("own"));
+    assert_eq!(
+        value(host.workspace_read(&caller, project.clone()).await)["contents"],
+        "abcdefghij"
+    );
+    project.project_id = Some(ProjectId::new("other"));
+    assert_eq!(
+        failure(host.workspace_read(&caller, project).await)["reason"],
+        "not_your_project"
+    );
+    let listing = value(
+        host.workspace_list(
+            &caller,
+            WorkspaceListArgs {
+                project_id: None,
+                thread_id: None,
+                path: None,
+                limit: None,
+                cursor: None,
+            },
+        )
+        .await,
+    );
+    let entries = listing["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|e| e["path"] == "file.txt"));
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e["path"] == ".git" || e["path"] == "escape")
+    );
+    let mut listing_args = WorkspaceListArgs {
+        project_id: None,
+        thread_id: None,
+        path: None,
+        limit: Some(1),
+        cursor: None,
+    };
+    let first_page = value(host.workspace_list(&caller, listing_args.clone()).await);
+    assert_eq!(first_page["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(first_page["truncated"], true);
+    listing_args.cursor = Some(first_page["nextCursor"].as_str().unwrap().to_owned());
+    let next_page = value(host.workspace_list(&caller, listing_args.clone()).await);
+    assert_eq!(next_page["entries"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        first_page["entries"][0]["path"],
+        next_page["entries"][0]["path"]
+    );
+    assert_eq!(next_page["truncated"], false);
+    listing_args.thread_id = Some(ThreadId::from("child"));
+    assert_eq!(
+        failure(host.workspace_list(&caller, listing_args).await)["reason"],
+        "invalid_params"
+    );
+}

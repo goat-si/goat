@@ -25,7 +25,7 @@ use crate::api::{
     AskKind, Caller, ErrorCode, Handoff, HandoffObservation, HandoffWithdrawArgs, HtmlRenderArgs,
     McpGrant, McpHost, NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
     ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs,
-    ThreadWaitArgs, UserSendArgs,
+    ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs,
 };
 use crate::util::new_id;
 
@@ -153,6 +153,76 @@ impl Host {
         Ok(card)
     }
 
+    fn workspace_root(
+        &self,
+        caller: &Caller,
+        thread: Option<&ThreadId>,
+        project: Option<&goat2_contracts::ProjectId>,
+    ) -> Result<(String, Vec<std::path::PathBuf>), Box<SurfaceResult>> {
+        let caller_card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
+            Box::new(err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+            ))
+        })?;
+        let card = match thread {
+            Some(id) if id != &caller.thread_id => self.own_child(caller, id)?,
+            _ => caller_card.clone(),
+        };
+        let mut known: Vec<std::path::PathBuf> = self
+            .inner
+            .store
+            .cards()
+            .into_iter()
+            .flat_map(|card| {
+                let person = card.kind == ThreadKind::User;
+                let workspace = card
+                    .workspace
+                    .map(|w| std::iter::once(w.root).chain(w.worktree_path));
+                person
+                    .then_some(card.engine.cwd)
+                    .into_iter()
+                    .chain(workspace.into_iter().flatten())
+            })
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect();
+        let root = if let Some(project) = project {
+            if caller_card.project_id.as_ref() != Some(project) {
+                return Err(Box::new(err(
+                    ErrorCode::PermissionDenied,
+                    "not_your_project",
+                    "a thread may only access its own project",
+                )));
+            }
+            let projects = self.inner.projects.as_ref().map_err(|_| {
+                Box::new(err(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    "Projects service unavailable",
+                ))
+            })?;
+            let project = projects.get(project, false).ok_or_else(|| {
+                Box::new(err(ErrorCode::NotFound, "not_found", "Project not found"))
+            })?;
+            let root = project.workspace_root.as_str().to_owned();
+            known.push(root.clone().into());
+            root
+        } else if let Some(workspace) = card.workspace {
+            workspace.worktree_path.unwrap_or(workspace.root)
+        } else if card.kind == ThreadKind::User {
+            card.engine.cwd
+        } else {
+            return Err(Box::new(err(
+                ErrorCode::FailedPrecondition,
+                "workspace_unavailable",
+                "Thread has no workspace",
+            )));
+        };
+        Ok((root, known))
+    }
+
     async fn wait_child(
         &self,
         caller: &Caller,
@@ -198,6 +268,181 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult {
+        use crate::files::file_io::{self, FileFailure};
+        use crate::mcp::workspace_path::{agent_workspace_path, valid_agent_relative_path};
+        if !valid_agent_relative_path(&args.path, false)
+            || args.path.len() > 4096
+            || args.path.trim().is_empty()
+            || args.max_bytes.is_some_and(|n| !(1..=32768).contains(&n))
+            || args.offset.is_some_and(|n| n > 9_007_199_254_740_991)
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Invalid workspace path or page range",
+            );
+        }
+        let (root, known) =
+            match self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref()) {
+                Ok(v) => v,
+                Err(e) => return *e,
+            };
+        let internal_dir = self.inner.opts.data_dir.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            if !file_io::known_workspace(&root, &known) { return err(ErrorCode::PermissionDenied, "workspace_path_outside_root", "Unknown workspace"); }
+            let target = match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
+                Ok(target) => target,
+                Err(crate::mcp::workspace_path::AgentPathError::Io(e)) => { let _kind = e.kind(); return err(ErrorCode::PermissionDenied, "invalid_workspace_path", "The workspace path could not be read safely"); },
+                Err(_) => return err(ErrorCode::PermissionDenied, "invalid_workspace_path", "The workspace path could not be read safely"),
+            };
+            let _validated_paths = (&target.root, &target.path);
+            if !target.exists { return err(ErrorCode::NotFound, "not_found", "File not found"); }
+            // As in v1, this check and the subsequent read are separate filesystem operations;
+            // a symlink can change between them. file_io also checks containment during its read.
+            let range = goat2_contracts::workspace_files::WorkspaceFileRange { offset: args.offset.unwrap_or(0), length: args.max_bytes.unwrap_or(8192) };
+            match file_io::read(&root, &args.path, false, Some(range), Some(&internal_dir), 256 * 1024 - 4096) {
+                Ok(file) => {
+                    let mut value = json!({"path": file.relative_path, "contents": file.contents, "byteLength": file.byte_length, "offset": file.offset.unwrap_or(0), "nextOffset": file.next_offset.unwrap_or(0), "eof": !file.truncated, "exists": true});
+                    if let Some(format) = file.text_format { value["textFormat"] = json!(format); }
+                    if let Some(version) = file.version { value["version"] = json!(version); }
+                    SurfaceResult::ok(value)
+                }
+                Err(failure) => { let e = failure.to_command_error(); err(e.code, &e.reason, e.message) }
+            }
+        }).await;
+        match result {
+            Ok(value) => value,
+            Err(_) => internal(FileFailure::OperationFailed.to_command_error().message),
+        }
+    }
+
+    async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult {
+        use crate::mcp::workspace_path::{agent_workspace_path, valid_agent_relative_path};
+        let path = args.path.unwrap_or_default();
+        if !valid_agent_relative_path(&path, true)
+            || path.len() > 4096
+            || args.limit.is_some_and(|n| !(1..=200).contains(&n))
+            || args.cursor.as_ref().is_some_and(|c| c.len() > 8192)
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Invalid workspace path or page",
+            );
+        }
+        let (root, known) =
+            match self.workspace_root(caller, args.thread_id.as_ref(), args.project_id.as_ref()) {
+                Ok(v) => v,
+                Err(e) => return *e,
+            };
+        let result = tokio::task::spawn_blocking(move || {
+            if !crate::files::file_io::known_workspace(&root, &known) {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "workspace_path_outside_root",
+                    "Unknown workspace",
+                );
+            }
+            let target = match agent_workspace_path(std::path::Path::new(&root), &path, false) {
+                Ok(target) => target,
+                Err(_) => {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "invalid_workspace_path",
+                        "The workspace path could not be read safely",
+                    );
+                }
+            };
+            use sha2::{Digest, Sha256};
+            let target_hash = format!(
+                "{:x}",
+                Sha256::digest(format!("{}\0{}", target.root.display(), path).as_bytes())
+            );
+            #[derive(serde::Serialize, serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Cursor {
+                target: String,
+                after: String,
+            }
+            let after = match args.cursor.as_deref() {
+                Some(cursor) => match serde_json::from_str::<Cursor>(cursor) {
+                    Ok(cursor) if cursor.target == target_hash => Some(cursor.after),
+                    _ => {
+                        return err(
+                            ErrorCode::InvalidRequest,
+                            "invalid_params",
+                            "The cursor is invalid or belongs to another workspace or directory",
+                        );
+                    }
+                },
+                None => None,
+            };
+            let mut listing = match crate::files::FilesService::shared().list(&root, &path) {
+                Ok(listing) => listing,
+                Err(failure) => {
+                    let e = failure.to_command_error();
+                    return err(e.code, &e.reason, e.message);
+                }
+            };
+            listing.entries.retain(|entry| {
+                valid_agent_relative_path(&entry.path, false)
+                    && agent_workspace_path(std::path::Path::new(&root), &entry.path, false).is_ok()
+            });
+            listing.entries.sort_by(|a, b| a.path.cmp(&b.path));
+            let basename = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();
+            let ordered: Vec<_> = listing
+                .entries
+                .into_iter()
+                .filter(|entry| {
+                    after
+                        .as_ref()
+                        .is_none_or(|after| basename(&entry.path) > *after)
+                })
+                .collect();
+            let mut page = Vec::new();
+            for entry in &ordered {
+                if page.len() >= args.limit.unwrap_or(100) as usize {
+                    break;
+                }
+                page.push(entry.clone());
+                let cursor = serde_json::to_string(&Cursor {
+                    target: target_hash.clone(),
+                    after: basename(&entry.path),
+                })
+                .expect("cursor serialization");
+                if serde_json::to_vec(
+                    &json!({"entries": page, "truncated": true, "nextCursor": cursor}),
+                )
+                .expect("listing serialization")
+                .len()
+                    > 256 * 1024
+                {
+                    page.pop();
+                    break;
+                }
+            }
+            let truncated = listing.truncated || page.len() < ordered.len();
+            let next = if truncated {
+                page.last().map(|entry| {
+                    serde_json::to_string(&Cursor {
+                        target: target_hash.clone(),
+                        after: basename(&entry.path),
+                    })
+                    .expect("cursor serialization")
+                })
+            } else {
+                None
+            };
+            SurfaceResult::ok(json!({"entries": page, "truncated": truncated, "nextCursor": next}))
+        })
+        .await;
+        match result {
+            Ok(value) => value,
+            Err(e) => internal(e),
+        }
+    }
+
     async fn project_list(
         &self,
         _: &Caller,
