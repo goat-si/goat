@@ -351,23 +351,92 @@ pub fn compact_tool_output_bytes(value: &CompactToolOutput) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// Whether a value may be written: within the byte bound, and its JSON reads back as the same
-/// value. That refuses any `extra` key (at any level) that names a typed field, whether the typed
-/// field is set (the key would be written twice) or not (it would read back as the typed field,
-/// e.g. an `isError` that is not a boolean or a `status` the store never checked).
+/// Whether a value may be written: within the byte bound, and no `extra` key (at any level) names
+/// a typed field of its object, whether that field is set (the key would be written twice) or not
+/// (it would read back as the typed field, e.g. an `isError` that is not a boolean or a `status`
+/// the store never checked). Names are compared, never values, so any float writes as it reads.
 pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
-    let Ok(bytes) = serde_json::to_vec(value) else {
-        return false;
-    };
-    bytes.len() <= COMPACT_TOOL_OUTPUT_MAX_BYTES
-        && serde_json::from_slice::<Strict>(&bytes)
-            .ok()
-            .and_then(|read| serde_json::from_value::<CompactToolOutput>(read.0).ok())
-            .is_some_and(|read| &read == value)
+    fn clear(extra: &BTreeMap<String, serde_json::Value>, typed: &[&str]) -> bool {
+        typed.iter().all(|name| !extra.contains_key(*name))
+    }
+    const TOP: &[&str] = &[
+        "isError",
+        "threadId",
+        "messageId",
+        "taskId",
+        "scheduledTaskId",
+        "status",
+        "htmlRender",
+        "goatMcpApp",
+        "thread",
+        "threads",
+        "linkedCount",
+        "unlinkedCount",
+        "settle",
+    ];
+    let html = value
+        .html_render
+        .as_ref()
+        .is_none_or(|h| clear(&h.extra, &["attachmentId", "title", "height", "heights"]));
+    let app = value.mcp_app.as_ref().is_none_or(|a| {
+        clear(
+            &a.extra,
+            &[
+                "attachmentId",
+                "server",
+                "tool",
+                "resourceUri",
+                "csp",
+                "permissions",
+                "prefersBorder",
+            ],
+        ) && a.csp.as_ref().is_none_or(|c| {
+            clear(
+                &c.extra,
+                &[
+                    "connectDomains",
+                    "resourceDomains",
+                    "frameDomains",
+                    "baseUriDomains",
+                ],
+            )
+        }) && a.permissions.as_ref().is_none_or(|p| {
+            clear(
+                &p.extra,
+                &["camera", "microphone", "geolocation", "clipboardWrite"],
+            )
+        })
+    });
+    let thread = value
+        .thread
+        .as_ref()
+        .is_none_or(|t| clear(&t.extra, &["threadId"]));
+    let threads = value
+        .threads
+        .iter()
+        .flatten()
+        .all(|t| clear(&t.extra, &["threadId", "status"]));
+    let settle = value
+        .settle
+        .as_ref()
+        .is_none_or(|s| clear(&s.extra, &["outcome", "reason"]));
+    clear(&value.extra, TOP)
+        && html
+        && app
+        && thread
+        && threads
+        && settle
+        && compact_tool_output_bytes(value) <= COMPACT_TOOL_OUTPUT_MAX_BYTES
 }
 
 /// A JSON value read with every object key at most once (serde_json's `Value` keeps the last of
-/// a repeated key, so a long first copy would slip past the byte bound unmeasured).
+/// a repeated key, so a long first copy would slip past the byte bound unmeasured). It sees the
+/// raw keys only when `outputMeta` is decoded from text through serde's buffered content (the
+/// item and frame readers); a log line the store replays is first parsed whole into a
+/// `serde_json::Value`, which has already folded repeats, so there the bound applies to the
+/// folded object (the store never writes a repeated key, and the line itself is length-bounded).
+/// Nesting depth is bounded by the outer reader (serde_json's 128 levels from text), and the
+/// 8 KiB bound bounds an in-memory value in practice.
 struct Strict(serde_json::Value);
 
 impl<'de> Deserialize<'de> for Strict {

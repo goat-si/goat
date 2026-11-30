@@ -185,3 +185,18 @@ fn repeated_keys_and_typed_names_in_extra_are_refused() {
         assert!(serde_json::to_value(&built).is_err(), "case {case}");
     }
 }
+
+/// Slice 15 (pool review P2 on slice 14): writability compares key names, never values, so floats
+/// write whatever serde_json's parser does (its `float_roundtrip` feature is on today only through
+/// feature unification; a 2,000,000-value probe found no mismatch with it, and the check no
+/// longer depends on it).
+#[test]
+fn any_float_writes_and_reads() {
+    let value = body(json!({"htmlRender": {"attachmentId": "a", "title": "T",
+        "height": 51.248178375505404, "heights": [[320.5, 51.248178375505404]]},
+        "linkedCount": 0.1, "futureKey": 1e-7}));
+    let parsed: TurnItemBody = serde_json::from_value(value).unwrap();
+    let written = serde_json::to_string(&parsed).unwrap();
+    let again: TurnItemBody = serde_json::from_str(&written).unwrap();
+    assert!(serde_json::to_value(&again).is_ok());
+}
