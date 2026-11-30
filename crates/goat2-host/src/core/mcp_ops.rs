@@ -2339,7 +2339,7 @@ mod handoff_tests {
             )
             .await;
         match withdrawn {
-            SurfaceResult::Ok { value } => {
+            SurfaceResult::Ok { value, .. } => {
                 assert_eq!(value["handoff"]["handoffId"], handoff_id);
                 assert_eq!(value["handoff"]["kind"], "secret");
                 assert_eq!(value["handoff"]["state"], "cancelled");
@@ -2418,7 +2418,7 @@ mod handoff_tests {
             )
             .await;
         match after {
-            SurfaceResult::Ok { value } => {
+            SurfaceResult::Ok { value, .. } => {
                 assert_eq!(value["status"], "cancelled");
             }
             other => panic!("expected cancelled status, got {other:?}"),
