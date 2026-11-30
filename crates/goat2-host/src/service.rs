@@ -105,6 +105,39 @@ pub fn dispatch(
     }
 }
 
+/// Re-register a running managed service at a newly staged version.
+pub fn update(
+    dir: &Path,
+    prefix: &Path,
+    exe: &Path,
+    version: &str,
+) -> Result<serde_json::Value, (i32, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        launchd::update(dir, prefix, exe, version)
+    }
+    #[cfg(windows)]
+    {
+        windows::update(dir, prefix, exe, version)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        systemd::update(dir, prefix, exe, version)
+    }
+}
+
+pub fn status_for_update(dir: &Path, prefix: &Path) -> Result<serde_json::Value, (i32, String)> {
+    #[cfg(windows)]
+    {
+        windows::status_for_update(dir, prefix)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = prefix;
+        dispatch(systemd::ServiceCommand::Status, dir)
+    }
+}
+
 /// Which service manager this OS uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manager {

@@ -1427,6 +1427,31 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
     request_stop_inner(data_dir, None, std::time::Duration::from_secs(15))
 }
 
+/// Read the activity count from the same verified service connection before asking to restart.
+pub(crate) fn service_busy_threads(data_dir: &Path) -> Result<u64, String> {
+    let record = read_host_json(&data_dir.join("host.json")).ok_or("no readable host record")?;
+    if record.owner != HostOwner::Service || record.data_dir != data_dir.to_string_lossy() {
+        return Err("host is not the service for this data directory".into());
+    }
+    let mut conn = LocalConn::open(record.port, std::time::Duration::from_secs(2))
+        .ok_or("service is not answering")?;
+    let valid = matches!(conn.request("GET", "/health", None),
+        Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(record.pid))
+            && h["owner"].as_str() == Some("service")
+            && h["dataDir"].as_str() == data_dir.to_str());
+    if !valid {
+        return Err("host identity changed while checking activity".into());
+    }
+    let token = record.token.as_deref().ok_or("host record has no token")?;
+    match conn.request("GET", "/lifecycle", Some(token)) {
+        Some((200, value)) => value["busyThreads"]
+            .as_u64()
+            .ok_or("invalid lifecycle response".into()),
+        _ => Err("could not check service activity".into()),
+    }
+}
+
 /// Stop only the service identified by the scheduler, using the authenticated stop path.
 pub(crate) fn request_stop_expecting(
     data_dir: &Path,
@@ -1589,7 +1614,14 @@ pub(crate) fn service_host(data_dir: &Path, timeout: std::time::Duration) -> ser
         && h["instance"].as_str() == Some(record.instance.as_str()) && !record.instance.is_empty()
         && h["owner"].as_str() == Some(owner) && h["dataDir"].as_str() == data_dir.to_str()
         && record.data_dir == data_dir.to_string_lossy());
-    json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir})
+    let version = if answering {
+        health
+            .as_ref()
+            .and_then(|(_, body)| body["version"].as_str())
+    } else {
+        None
+    };
+    json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir, "version": version})
 }
 
 /// Driver kind (v1 ProviderDriverKind slug) -> factory; each gets a default instance named after

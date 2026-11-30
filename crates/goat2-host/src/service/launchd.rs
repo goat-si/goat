@@ -628,6 +628,143 @@ mod manager {
         )
         .map_err(|e| (1, e))
     }
+    /// Update an already installed and running service within the managed prefix.
+    pub fn update(
+        dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+    ) -> Result<Value, (i32, String)> {
+        let home = service::home().ok_or((1, "no HOME".to_owned()))?;
+        // SAFETY: geteuid has no arguments or memory effects.
+        let uid = unsafe { libc::geteuid() };
+        update_with(
+            &ProcessRunner,
+            dir,
+            &home.join("Library/LaunchAgents"),
+            prefix,
+            exe,
+            version,
+            uid,
+        )
+        .map_err(|e| (1, e))
+    }
+
+    fn managed_exe(
+        prefix: &Path,
+        exe: &Path,
+        required_version: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        let root =
+            std::fs::canonicalize(prefix).map_err(|e| format!("canonicalize prefix: {e}"))?;
+        let canonical =
+            std::fs::canonicalize(exe).map_err(|e| format!("canonicalize executable: {e}"))?;
+        let relative = canonical
+            .strip_prefix(root.join("versions"))
+            .map_err(|_| "executable is outside managed versions".to_owned())?;
+        let parts: Vec<_> = relative.components().collect();
+        let [
+            std::path::Component::Normal(installed_version),
+            std::path::Component::Normal(name),
+        ] = parts.as_slice()
+        else {
+            return Err("executable is not in a managed version directory".into());
+        };
+        if *name != std::ffi::OsStr::new("goat2-host")
+            || required_version.is_some_and(|v| *installed_version != std::ffi::OsStr::new(v))
+        {
+            return Err("executable name or version does not match managed installation".into());
+        }
+        if !std::fs::metadata(&canonical)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("managed executable is not a file".into());
+        }
+        Ok(canonical)
+    }
+
+    fn update_with(
+        runner: &dyn ManagerRunner,
+        dir: &Path,
+        agent_dir: &Path,
+        prefix: &Path,
+        exe: &Path,
+        version: &str,
+        uid: u32,
+    ) -> Result<Value, String> {
+        let new_exe = managed_exe(prefix, exe, Some(version))?;
+        let label = service::label(dir);
+        let ctx = Context {
+            runner,
+            dir,
+            plist: agent_dir.join(format!("{label}.plist")),
+            label,
+            domain: format!("gui/{uid}"),
+            deadline: Instant::now() + Duration::from_secs(180),
+        };
+        let _lock = service::lock_unit(
+            &agent_dir.join(format!(".{}.goat2.lock", ctx.label)),
+            ctx.deadline,
+        )?;
+        let old = ctx
+            .snapshot()?
+            .ok_or("service is not installed; update will not install it")?;
+        let old_exe = managed_exe(prefix, &old.spec.exe, None)?;
+        if old_exe != old.spec.exe {
+            return Err("installed executable path is not canonical; refusing update".into());
+        }
+        let job = ctx
+            .loaded(Some(&old))?
+            .ok_or("service is not loaded; refusing update")?;
+        let pid = job
+            .pid
+            .filter(|_| job.state == "running")
+            .ok_or("service is not running; refusing update")?;
+        let host = runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)));
+        if host["running"] != true
+            || host["owner"] != "service"
+            || host["pid"].as_u64() != Some(u64::from(pid))
+            || host["dataDir"].as_str() != dir.to_str()
+        {
+            return Err("running host does not match the loaded service; refusing update".into());
+        }
+        let spec = Spec {
+            exe: new_exe,
+            data_dir: old.spec.data_dir.clone(),
+            port: old.spec.port,
+            path_env: old.spec.path_env.clone(),
+        };
+        let body = service::render_plist(&spec)?;
+        if !ctx.unchanged(&old) || ctx.loaded(Some(&old))?.as_ref().and_then(|j| j.pid) != Some(pid)
+        {
+            return Err("service changed before update; refusing stop".into());
+        }
+        ctx.safe_host_record()?;
+        ctx.run_with_timeout(
+            "launchctl",
+            &["bootout", "--wait", &ctx.target()],
+            Duration::from_secs(120),
+        )?;
+        if !ctx.unchanged(&old) || ctx.loaded(Some(&old))?.is_some() {
+            return Err("service changed after stop; refusing replacement".into());
+        }
+        let after_stop = runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)));
+        if after_stop["running"] == true {
+            return Err("a host is running after service stop; refusing replacement".into());
+        }
+        let tmp = ctx.temp(body.as_bytes())?;
+        ctx.replace(&tmp, Some(&old))?;
+        ctx.bootstrap()?;
+        ctx.mutate("kickstart")?;
+        let report = ctx.verify_running(Some(u64::from(pid)))?;
+        if report["server"]["version"].as_str() != Some(version) {
+            return Err(format!(
+                "updated service reports unexpected version: {report}"
+            ));
+        }
+        Ok(report)
+    }
     fn execute(
         runner: &dyn ManagerRunner,
         command: ServiceCommand,
@@ -855,6 +992,38 @@ mod manager {
             execute(fake, cmd, dir, agents, &spec.exe, &spec.path_env, 501)
         }
         #[test]
+        fn update_refuses_another_host_before_stopping_service() {
+            let (tmp, dir, agents, mut spec) = setup();
+            let prefix = tmp.path().join("prefix");
+            let old = prefix.join("versions/old/goat2-host");
+            let new = prefix.join("versions/new/goat2-host");
+            std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+            std::fs::write(&old, b"old").unwrap();
+            std::fs::write(&new, b"new").unwrap();
+            spec.exe = std::fs::canonicalize(old).unwrap();
+            owned(&agents, &spec);
+            let runner = fake(&spec);
+            runner.host.borrow_mut()["owner"] = json!("app");
+            assert!(update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).is_err());
+            assert!(!runner.calls.borrow().iter().any(|s| s.contains("bootout")));
+            assert_eq!(
+                std::fs::read(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&spec).unwrap().as_bytes()
+            );
+        }
+        #[test]
+        fn update_refuses_executable_outside_requested_version() {
+            let (tmp, dir, agents, spec) = setup();
+            let prefix = tmp.path().join("prefix");
+            let exe = prefix.join("versions/other/goat2-host");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"host").unwrap();
+            let runner = fake(&spec);
+            assert!(update_with(&runner, &dir, &agents, &prefix, &exe, "new", 501).is_err());
+            assert!(runner.calls.borrow().is_empty());
+        }
+        #[test]
         fn foreign_plist_is_refused_before_manager_mutation() {
             let (_tmp, dir, agents, spec) = setup();
             std::fs::write(plist(&agents,&spec), b"<plist version=\"1.0\"><dict><key>Label</key><string>foreign</string></dict></plist>").unwrap();
@@ -1016,4 +1185,4 @@ mod manager {
 }
 
 #[cfg(target_os = "macos")]
-pub use manager::dispatch;
+pub use manager::{dispatch, update};

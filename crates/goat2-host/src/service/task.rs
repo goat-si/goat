@@ -461,6 +461,23 @@ pub fn verify_xml_owned(
     Ok(())
 }
 
+/// Extract the sole task command; the caller must still verify the entire definition.
+pub fn task_executable(xml: &str) -> Result<std::path::PathBuf, String> {
+    let root = parse_xml(xml)?;
+    let mut node = &root;
+    for name in ["Actions", "Exec", "Command"] {
+        let mut matches = node.children.iter().filter(|child| child.name == name);
+        node = matches.next().ok_or("missing task command")?;
+        if matches.next().is_some() {
+            return Err("ambiguous task command".into());
+        }
+    }
+    if !node.children.is_empty() || node.text.is_empty() {
+        return Err("invalid task command".into());
+    }
+    Ok(node.text.clone().into())
+}
+
 fn xml_equal(a: &XmlElement, b: &XmlElement, parent: &str) -> bool {
     if a.name != b.name || a.attrs != b.attrs {
         return false;

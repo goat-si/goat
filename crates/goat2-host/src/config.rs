@@ -65,6 +65,8 @@ pub enum Command {
     Stop { data_dir: PathBuf },
     /// Show local attachment information without exposing the token.
     Connect { data_dir: PathBuf, json: bool },
+    /// Install a verified host release.
+    Update(crate::update::Options),
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +101,9 @@ impl Command {
     pub fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args: Vec<String> = args.into_iter().collect();
         let verb = match args.first().map(String::as_str) {
-            Some(v @ ("serve" | "status" | "version" | "stop" | "service" | "connect")) => {
+            Some(
+                v @ ("serve" | "status" | "version" | "stop" | "service" | "connect" | "update"),
+            ) => {
                 let v = v.to_owned();
                 args.remove(0);
                 Some(v)
@@ -107,6 +111,7 @@ impl Command {
             _ => None,
         };
         match verb.as_deref() {
+            Some("update") => Ok(Self::Update(crate::update::Options::parse(args)?)),
             Some("service") => {
                 let (command, data_dir) = crate::service::systemd::parse_args(args)?;
                 Ok(Self::Service { command, data_dir })

@@ -3120,3 +3120,9 @@ files had been adapted from another project's transport document; no source code
 | GOAT 2 | GOAT 1 | Treatment |
 |---|---|---|
 | `crates/goat2-host/src/connect.rs` | `apps/server/src/cli/connect.ts:576-697` @ `916b5ccc1b2` | New local attachment report; v1 Connect is a cloud link and is deferred to Part 10. The local WebSocket path follows `apps/desktop/src/hostSupervisor.ts`. |
+
+## R-L2 S9b: host update
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/update.rs`, `crates/goat2-host/src/service/` | `apps/server/src/cli/update.ts:602-625,686-747` @ `916b5ccc1b2` | Ported the verify-before-switch and restart consent behavior to the GOAT 2 installer layout and service managers. |

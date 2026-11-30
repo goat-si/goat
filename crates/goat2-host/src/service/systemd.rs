@@ -131,6 +131,9 @@ pub trait ManagerRunner {
     fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
         crate::server::service_host(dir, timeout)
     }
+    fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
+        crate::server::request_stop_expecting(dir, pid, timeout)
+    }
     fn verification_timeout(&self) -> Duration {
         Duration::from_secs(15)
     }
@@ -697,6 +700,37 @@ impl Context<'_> {
         let timeout = self.remaining()?.min(Duration::from_secs(2));
         self.report_with(self.runner.host_status(self.dir, timeout))
     }
+    fn require_idle(&self) -> Result<(), String> {
+        let output = self.run(
+            "systemctl",
+            &[
+                "--user",
+                "show",
+                "-p",
+                "ActiveState",
+                "-p",
+                "MainPID",
+                &self.unit,
+            ],
+        )?;
+        let state = output
+            .lines()
+            .find_map(|line| line.strip_prefix("ActiveState="));
+        let pid = output.lines().find_map(|line| {
+            line.strip_prefix("MainPID=")
+                .and_then(|v| v.parse::<u32>().ok())
+        });
+        let host = self
+            .runner
+            .host_status(self.dir, self.remaining()?.min(Duration::from_secs(2)));
+        if !matches!(state, Some("inactive" | "failed" | "activating"))
+            || pid != Some(0)
+            || host["running"] != false
+        {
+            return Err("service or host changed after stop; refusing change".into());
+        }
+        Ok(())
+    }
 }
 
 // The only accepted grammar is our own complete rendered unit. This rejects overrides,
@@ -800,6 +834,176 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
         &std::env::var("PATH").unwrap_or_default(),
     )
     .map_err(|e| (1, e))
+}
+
+/// Update a running systemd service whose old and new executables belong to this prefix.
+pub fn update(
+    dir: &Path,
+    prefix: &Path,
+    exe: &Path,
+    version: &str,
+) -> Result<Value, (i32, String)> {
+    let user = std::env::var("USER").map_err(|_| (1, "USER is not set".into()))?;
+    update_with(
+        &ProcessRunner,
+        dir,
+        &unit_dir().map_err(|e| (1, e))?,
+        prefix,
+        exe,
+        version,
+        &user,
+    )
+    .map_err(|e| (1, e))
+}
+
+fn managed_exe(prefix: &Path, exe: &Path, version: Option<&str>) -> Result<PathBuf, String> {
+    let root = std::fs::canonicalize(prefix).map_err(|e| format!("canonicalize prefix: {e}"))?;
+    let exe = std::fs::canonicalize(exe).map_err(|e| format!("canonicalize executable: {e}"))?;
+    let relative = exe
+        .strip_prefix(root.join("versions"))
+        .map_err(|_| "executable is outside managed versions")?;
+    let parts: Vec<_> = relative.components().collect();
+    let [
+        std::path::Component::Normal(installed),
+        std::path::Component::Normal(name),
+    ] = parts.as_slice()
+    else {
+        return Err("executable is not in a managed version directory".into());
+    };
+    if *name != std::ffi::OsStr::new("goat2-host")
+        || version.is_some_and(|v| *installed != std::ffi::OsStr::new(v))
+        || !std::fs::metadata(&exe)
+            .map_err(|e| e.to_string())?
+            .is_file()
+    {
+        return Err("executable name or version does not match managed installation".into());
+    }
+    Ok(exe)
+}
+
+fn update_with(
+    runner: &dyn ManagerRunner,
+    dir: &Path,
+    unit_dir: &Path,
+    prefix: &Path,
+    exe: &Path,
+    version: &str,
+    user: &str,
+) -> Result<Value, String> {
+    let new_exe = managed_exe(prefix, exe, Some(version))?;
+    let ctx = Context {
+        runner,
+        deadline: Instant::now() + Duration::from_secs(180),
+        dir,
+        unit_path: unit_dir.join(format!("{}.service", unit_base(dir))),
+        unit: format!("{}.service", unit_base(dir)),
+        user: user.into(),
+    };
+    let _lock = lock_unit(
+        &unit_dir.join(format!(".{}.goat2.lock", ctx.unit)),
+        ctx.deadline,
+    )?;
+    let old = snapshot_unit(&ctx.unit_path, dir)?;
+    let exec = old
+        .body
+        .lines()
+        .find_map(|s| s.strip_prefix("ExecStart="))
+        .ok_or("unit has no ExecStart")?;
+    let (old_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
+    if managed_exe(prefix, Path::new(&old_exe), None)? != Path::new(&old_exe) {
+        return Err("installed executable path is not canonical; refusing update".into());
+    }
+    let env = old
+        .body
+        .lines()
+        .find_map(|s| s.strip_prefix("Environment="))
+        .ok_or("unit has no PATH")?;
+    let (env, _) = unquote_first(env).ok_or("invalid unit PATH")?;
+    let path_env = env.strip_prefix("PATH=").ok_or("invalid unit PATH")?;
+    let body = render_unit(&Spec {
+        exe: new_exe,
+        data_dir: dir.to_owned(),
+        port: 0,
+        path_env: path_env.into(),
+    })?;
+
+    // Do not reload a stale job before proving that it is ours.
+    ctx.verify_fragment()?;
+    ctx.verify_loaded_values(&old.body)?;
+    ctx.unchanged(&old.body)?;
+    let report = ctx.report()?;
+    let pid = report["mainPid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|p| *p != 0)
+        .filter(|_| report["running"] == true)
+        .ok_or("running host does not match the loaded service; refusing update")?;
+    ctx.verify_fragment()?;
+    ctx.verify_loaded_values(&old.body)?;
+    ctx.unchanged(&old.body)?;
+    let again = ctx.report()?;
+    if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
+        return Err("service changed before update; refusing stop".into());
+    }
+    let stopped = runner.stop_host(dir, pid, ctx.remaining()?)?;
+    if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
+        return Err("service stop did not confirm the expected pid exited".into());
+    }
+    ctx.verify_fragment()?;
+    ctx.verify_loaded_values(&old.body)?;
+    ctx.unchanged(&old.body)?;
+    ctx.require_idle()?;
+    // Cancel systemd's automatic restart only after confirming no process is in the job.
+    ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
+    ctx.unchanged(&old.body)?;
+    ctx.require_idle()?;
+    let tmp = unit_dir.join(format!(
+        ".{}.goat2-conflict-{}",
+        ctx.unit,
+        uuid::Uuid::new_v4().simple()
+    ));
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644);
+    }
+    let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+    if let Err(e) = file.write_all(body.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .map_err(|e| e.to_string())?;
+    }
+    drop(file);
+    replace_unit(&ctx, &tmp, Some(&old))?;
+    ctx.run("systemctl", &["--user", "daemon-reload"])?;
+    ctx.require_idle()?;
+    ctx.mutate("start")?;
+    let until = Instant::now() + runner.verification_timeout();
+    loop {
+        let report = ctx.report()?;
+        if report["running"] == true && report["mainPid"].as_u64() != Some(pid.into()) {
+            if report["server"]["version"].as_str() != Some(version) {
+                return Err(format!(
+                    "updated service reports unexpected version: {report}"
+                ));
+            }
+            return Ok(report);
+        }
+        if Instant::now() >= until {
+            return Err(format!(
+                "updated service did not verify as running: {report}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200).min(ctx.remaining()?));
+    }
 }
 use super::lock_unit;
 #[cfg(target_os = "linux")]
@@ -1484,6 +1688,172 @@ mod tests {
             unit: format!("{}.service", unit_base(dir)),
             user: "test".into(),
         }
+    }
+    struct UpdateFake {
+        base: Fake,
+        pid: Mutex<u32>,
+        owner: &'static str,
+        version: &'static str,
+        replacement_pid: u32,
+        stop_calls: Mutex<Vec<u32>>,
+    }
+    impl ManagerRunner for UpdateFake {
+        fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+            if args.contains(&"start") {
+                *self.pid.lock().unwrap() = self.replacement_pid;
+            }
+            let result = self.base.run(program, args, timeout)?;
+            if args.contains(&"ActiveState") && !args.contains(&"--value") {
+                let pid = *self.pid.lock().unwrap();
+                return Ok(Output {
+                    stdout: format!(
+                        "ActiveState={}\nMainPID={pid}\n",
+                        if pid == 0 { "inactive" } else { "active" }
+                    ),
+                });
+            }
+            Ok(result)
+        }
+        fn before_boundary(&self, operation: &str, unit: &Path) {
+            self.base.before_boundary(operation, unit);
+        }
+        fn host_status(&self, dir: &Path, _: Duration) -> Value {
+            let pid = *self.pid.lock().unwrap();
+            json!({"running":pid != 0,"owner":self.owner,"pid":pid,"dataDir":dir,"version":self.version})
+        }
+        fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
+            self.stop_calls.lock().unwrap().push(pid);
+            *self.pid.lock().unwrap() = 0;
+            Ok(json!({"stopped":true,"pid":pid}))
+        }
+        fn verification_timeout(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+    fn update_fixture(
+        root: &Path,
+        dir: &Path,
+        owner: &'static str,
+        version: &'static str,
+        replacement_pid: u32,
+    ) -> (UpdateFake, PathBuf, PathBuf) {
+        let prefix = root.join("prefix");
+        let old = prefix.join("versions/old/goat2-host");
+        let new = prefix.join("versions/new/goat2-host");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&old, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        let prefix = std::fs::canonicalize(prefix).unwrap();
+        let old = std::fs::canonicalize(old).unwrap();
+        let new = std::fs::canonicalize(new).unwrap();
+        let base = fake(41, true);
+        let c = ctx(&base, root, dir);
+        let mut old_spec = spec(dir);
+        old_spec.exe = old;
+        std::fs::write(&c.unit_path, render_unit(&old_spec).unwrap()).unwrap();
+        (
+            UpdateFake {
+                base,
+                pid: Mutex::new(41),
+                owner,
+                version,
+                replacement_pid,
+                stop_calls: Mutex::new(Vec::new()),
+            },
+            prefix,
+            new,
+        )
+    }
+    #[test]
+    fn update_verifies_host_and_version_and_replaces_unit() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        let report = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
+        assert_eq!(report["mainPid"], 42);
+        assert_eq!(*r.stop_calls.lock().unwrap(), vec![41]);
+        assert!(
+            std::fs::read_to_string(ctx(&r.base, f.path(), &dir).unit_path)
+                .unwrap()
+                .contains(exe.to_str().unwrap())
+        );
+    }
+    #[test]
+    fn update_refuses_foreign_host_and_wrong_version_without_stopping() {
+        for owner in ["app", "unknown"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, owner, "new", 42);
+            assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
+            assert!(r.stop_calls.lock().unwrap().is_empty());
+            assert!(
+                r.base
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|c| !c.contains("--user stop") && !c.contains("daemon-reload"))
+            );
+        }
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "wrong", "test").is_err());
+        assert!(r.stop_calls.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn update_rejects_same_pid_or_wrong_health_version() {
+        for (pid, version) in [(41, "new"), (42, "old")] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", version, pid);
+            assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
+        }
+    }
+    #[test]
+    fn update_refuses_foreign_loaded_job_before_stop() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        *r.base.loaded_binary.lock().unwrap() = Some("/bin/foreign".into());
+        assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
+        assert!(r.stop_calls.lock().unwrap().is_empty());
+        assert!(
+            r.base
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("--user stop") && !c.contains("daemon-reload"))
+        );
+    }
+    #[test]
+    fn update_preserves_a_foreign_unit_at_exchange_boundary() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        *r.base.boundary.lock().unwrap() = Some(("replace".into(), "foreign unit".into()));
+        assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
+        assert!(
+            std::fs::read_dir(f.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .any(|p| p
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains("goat2-conflict-")
+                    && std::fs::read_to_string(p).is_ok_and(|s| s == "foreign unit"))
+        );
+        assert!(
+            r.base
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("daemon-reload") && !c.contains("--user start"))
+        );
     }
     #[test]
     fn finding_3_foreign_unit_refuses_before_any_manager_change() {
