@@ -1,6 +1,13 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/browser/browserLinkTarget.ts @916b5cc. GOAT 2 has no in-app browser, so every link opens in the system browser (what v1 resolves when canOpenInApp is false).
+// Seam (ported from GOAT v1 apps/web/src/browser/browserLinkTarget.ts @916b5ccc1b2, MIT): resolves whether a web link
+// opens in GOAT 2's built-in desktop Browser tab or the system browser based on user preference, modifier keys, URL
+// safety, and live preview availability (window.goat2Desktop.preview).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { BrowserLinkTarget } from "@goat/contracts";
+import type { BrowserLinkTarget, EnvironmentId } from "@goat/contracts";
+import { isWebUrl } from "../../browser/webUrl";
+import { ensureClientSettingsHydrated, getClientSettings } from "../hooks/useSettings";
+import { isPreviewAvailableFor } from "./previewRuntime";
+
+export { isWebUrl };
 
 export interface ResolveLinkTargetInput {
   readonly url: string;
@@ -9,11 +16,19 @@ export interface ResolveLinkTargetInput {
   readonly canOpenInApp: boolean;
 }
 
-export function resolveLinkTarget(_input: ResolveLinkTargetInput): BrowserLinkTarget {
-  return "system";
+export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTarget {
+  if (input.event.metaKey || input.event.ctrlKey || input.event.button === 1) return "system";
+  if (input.preference !== "app") return "system";
+  if (!input.canOpenInApp) return "system";
+  if (!isWebUrl(input.url)) return "system";
+  return "app";
 }
 
-/** v1 browserLinkTarget.ts:34-36 (P3-R 2b, V2ItemInspector): links open in the app only where a preview browser exists; GOAT 2 has none yet (P3-B). */
-export function canOpenLinksInApp(_threadRef: { readonly environmentId: string } | null | undefined): boolean {
-  return false;
+export async function resolveBrowserLinkTargetPreference(): Promise<BrowserLinkTarget> {
+  await ensureClientSettingsHydrated();
+  return getClientSettings().browserLinkTarget;
+}
+
+export function canOpenLinksInApp(threadRef: { readonly environmentId: string } | null | undefined): boolean {
+  return threadRef != null && isPreviewAvailableFor(threadRef.environmentId as EnvironmentId);
 }

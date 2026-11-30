@@ -36,6 +36,7 @@ import { reportPreviewAddressError } from "../../../components/preview/previewAd
 import { previewNavigationStatus } from "../../../components/preview/previewEmptyStateLogic";
 import { Button } from "../../../components/ui/button";
 import { ToastProvider } from "../../../components/ui/toast";
+import { useHasAppRootToastProvider } from "../V1AppRootOverlay";
 import { getClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
 import { type RightPanelSurface, useRightPanelStore } from "../../../rightPanelStore";
@@ -76,6 +77,7 @@ export function V1BrowserTab(props: V1BrowserTabProps) {
 
 function V1BrowserTabBody(props: V1BrowserTabProps) {
   const { threadRef, tabId, visible } = props;
+  const hasAppRootToast = useHasAppRootToastProvider();
   const browser = useGoat2ThreadBrowser(threadRef);
   const tab = tabId ? (browser.tabs[tabId] ?? null) : null;
   const runtimeTabId = tabId ? goat2RuntimeTabId(threadRef, tabId) : null;
@@ -217,7 +219,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
           )
         ) : null}
       </div>
-      {visible ? <ToastProvider /> : null}
+      {visible && !hasAppRootToast ? <ToastProvider /> : null}
     </div>
   );
 }

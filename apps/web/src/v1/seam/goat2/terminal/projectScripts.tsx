@@ -20,9 +20,9 @@ import {
   scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
 } from "./projectScriptRun";
 
-export function useThreadProjectScripts(threadId: string | null): ThreadProjectScripts {
+export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts {
   const projectId = useHostSelector((snapshot) => (threadId === null ? null : snapshot.state.cards[threadId]?.projectId));
-  return threadProjectScriptsOf(projectId, useHostProjects());
+  return threadProjectScriptsOf(projectId, useHostProjects(), cwd);
 }
 
 export function useProjectScriptRunError(threadId: string | null) {
@@ -70,7 +70,7 @@ export function useProjectScriptRunner(threadId: string | null, cwd: string | nu
 
 /** script.<id>.run shortcuts for the open thread's project (v1 ChatView.tsx:2823-2828). */
 export function useProjectScriptShortcuts(threadId: string | null, cwd: string | null) {
-  const { project, scripts } = useThreadProjectScripts(threadId);
+  const { project, scripts } = useThreadProjectScripts(threadId, cwd);
   const { run } = useProjectScriptRunner(threadId, cwd);
   const terminalOpen = useTerminalUiStateStore((state) =>
     threadId === null ? false : selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRefOf(threadId)).terminalOpen);
@@ -105,7 +105,7 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
   readonly cwd: string | null;
   readonly displayMode?: "toolbar" | "panel";
 }) {
-  const { project, inProject, scripts, unavailable } = useThreadProjectScripts(threadId);
+  const { project, inProject, scripts, unavailable } = useThreadProjectScripts(threadId, cwd);
   const { run, lastInvokedScriptByProjectId } = useProjectScriptRunner(threadId, cwd);
   // While the host does not serve projects the scripts are unknown; changes are refused with its reason.
   const refused = unavailable ?? CANNOT_CHANGE_PROJECT_ACTIONS;

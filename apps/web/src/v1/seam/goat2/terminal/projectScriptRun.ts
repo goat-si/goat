@@ -63,14 +63,34 @@ export interface ThreadProjectScripts {
 
 const NO_SCRIPTS: ReadonlyArray<ProjectScript> = [];
 
+/** The deepest host project whose workspaceRoot equals or contains cwd (mirrors V1ThreadDetailsPopover.projectOfFolder). */
+function projectOfCwd(cwd: string | null | undefined, projects: ReadonlyArray<EnvironmentProject>): EnvironmentProject | null {
+  if (!cwd) return null;
+  let best: EnvironmentProject | null = null;
+  for (const project of projects) {
+    const root = project.workspaceRoot.replace(/\/+$/, "");
+    if (root === "" || (cwd !== root && !cwd.startsWith(root + "/"))) continue;
+    if (best === null || root.length > best.workspaceRoot.replace(/\/+$/, "").length) best = project;
+  }
+  return best;
+}
+
 /** The thread's project and its scripts (v1 ChatView activeProject + activeProjectScripts). */
 export function threadProjectScriptsOf(
   projectId: string | null | undefined,
   feed: { readonly projects: Parameters<typeof environmentProjectsOf>[0]; readonly unavailable: string | null },
+  cwd?: string | null,
 ): ThreadProjectScripts {
-  if (!projectId) return { project: null, inProject: false, scripts: NO_SCRIPTS, unavailable: feed.unavailable };
-  const project = environmentProjectsOf(feed.projects).find((entry) => entry.id === projectId) ?? null;
-  return { project, inProject: true, scripts: project?.scripts ?? NO_SCRIPTS, unavailable: feed.unavailable };
+  const projects = environmentProjectsOf(feed.projects);
+  if (projectId) {
+    const project = projects.find((entry) => entry.id === projectId) ?? null;
+    return { project, inProject: true, scripts: project?.scripts ?? NO_SCRIPTS, unavailable: feed.unavailable };
+  }
+  const byFolder = projectOfCwd(cwd, projects);
+  if (byFolder !== null) {
+    return { project: byFolder, inProject: true, scripts: byFolder.scripts, unavailable: feed.unavailable };
+  }
+  return { project: null, inProject: false, scripts: NO_SCRIPTS, unavailable: feed.unavailable };
 }
 
 // A failed run, per thread (v1 setThreadError): shown by the thread's terminal mount until the next run or a dismiss.

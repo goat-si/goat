@@ -4,18 +4,16 @@
 // General until the owner decides otherwise (GOAT decision ffc302e0). The other v1 General rows are not carried yet.
 import { SettingsPageContainer, SettingsSection } from "../../components/settings/settingsLayout";
 import { ToolCallVisibilityRow } from "../../components/settings/ToolCallVisibilityRow";
-import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
+import { FallbackToastProviders } from "./V1AppRootOverlay";
 
 export function GeneralSettingsScreen() {
   return (
-    <ToastProvider>
-      <AnchoredToastProvider>
-        <SettingsPageContainer>
-          <SettingsSection id="general" title="General">
-            <ToolCallVisibilityRow />
-          </SettingsSection>
-        </SettingsPageContainer>
-      </AnchoredToastProvider>
-    </ToastProvider>
+    <FallbackToastProviders>
+      <SettingsPageContainer>
+        <SettingsSection id="general" title="General">
+          <ToolCallVisibilityRow />
+        </SettingsSection>
+      </SettingsPageContainer>
+    </FallbackToastProviders>
   );
 }

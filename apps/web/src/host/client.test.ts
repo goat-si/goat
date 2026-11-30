@@ -764,3 +764,76 @@ describe("providers feed state: reentrancy and ports (review on 766a0529)", () =
     stopA(); stopB();
   });
 });
+
+describe("buffered cardDraft clear ordering (P2-7)", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  }
+  it("flushes a buffered ended card_changed for the same thread before applying live text_append", () => {
+    vi.useFakeTimers();
+    try {
+      const baseCard = demoWorld().threads["t-main"]!.card;
+      const t = new Scripted();
+      const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+      t.open();
+      const cardSub = t.sent.find((f) => f.type === "subscribe_cards");
+      if (!cardSub || cardSub.type !== "subscribe_cards") throw new Error("no subscribe_cards");
+
+      const unwatch = client.watchThread(baseCard.id);
+      const threadSub = t.sent.find((f) => f.type === "subscribe_thread" && f.threadId === baseCard.id);
+      if (!threadSub || threadSub.type !== "subscribe_thread") throw new Error("no subscribe_thread");
+
+      // Initial running card + active streaming text from run 1
+      t.emit({
+        type: "card_changed",
+        subId: cardSub.subId,
+        card: { ...baseCard, status: "running", cardSeq: 1 },
+      });
+      vi.advanceTimersByTime(50);
+      t.emit({
+        type: "text_append",
+        subId: threadSub.subId,
+        threadId: baseCard.id,
+        itemId: "item-old",
+        offset: 0,
+        text: "stale run 1 text",
+      });
+      expect(client.getSnapshot().state.threads[baseCard.id]?.streaming["item-old"]).toBe("stale run 1 text");
+
+      // Host emits card_changed(idle) for run 1 (buffered in cardDraft), then immediately starts
+      // streaming run 2 text_append before CARD_PUBLISH_MS fires.
+      t.emit({
+        type: "card_changed",
+        subId: cardSub.subId,
+        card: { ...baseCard, status: "idle", cardSeq: 2 },
+      });
+      t.emit({
+        type: "text_append",
+        subId: threadSub.subId,
+        threadId: baseCard.id,
+        itemId: "item-new",
+        offset: 0,
+        text: "fresh run 2 text",
+      });
+
+      // Advance past CARD_PUBLISH_MS so any delayed cardDraft publish would have fired.
+      vi.advanceTimersByTime(50);
+
+      const view = client.getSnapshot().state.threads[baseCard.id];
+      expect(view?.streaming["item-old"]).toBeUndefined();
+      expect(view?.streaming["item-new"]).toBe("fresh run 2 text");
+      unwatch();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

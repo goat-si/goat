@@ -85,7 +85,19 @@ export { COMMAND_OUTPUT_TAIL_UTF16 };
  * new arrived.
  */
 export function appendStream(held: { base: number; text: string } | null, frame: { offset: number; text: string; replace?: boolean | undefined }): { base: number; text: string } | "same" | "resync" {
-  if (frame.replace === true || frame.offset === 0) return { base: frame.offset, text: frame.text };
+  if (frame.replace === true) return { base: frame.offset, text: frame.text };
+  if (frame.offset === 0) {
+    // Guard duplicate/replayed offset-0 chunks (without replace: true): never truncate an already-received longer stream.
+    if (held !== null) {
+      if (held.base === 0) {
+        if (frame.text.length <= held.text.length && held.text.startsWith(frame.text)) return "same";
+      } else {
+        if (frame.text.length <= held.base) return "same";
+        if (frame.text.length <= held.base + held.text.length && held.text.startsWith(frame.text.slice(held.base))) return "same";
+      }
+    }
+    return { base: 0, text: frame.text };
+  }
   const base = held?.base ?? 0;
   const text = held?.text ?? "";
   const end = base + text.length;
@@ -145,6 +157,29 @@ function withThread(state: HostState, threadId: string, f: (t: ThreadView) => Th
   return { ...state, threads: { ...state.threads, [threadId]: f(cur) } };
 }
 
+/** True when a card status means no run is currently live (needs_you keeps live run items). */
+export function isEndedCardStatus(status: ThreadCard["status"]): boolean {
+  return status === "idle" || status === "queued" || status === "failed";
+}
+
+/** Clears transient live state (running items, partial streaming text, tool output) for an ended thread run. */
+export function clearEndedThreadTransient(state: HostState, threadId: string): HostState {
+  const view = state.threads[threadId];
+  let next = state;
+  if (
+    view &&
+    (Object.keys(view.running).length > 0 ||
+      Object.keys(view.streaming).length > 0 ||
+      Object.keys(view.streamKinds).length > 0)
+  ) {
+    next = {
+      ...next,
+      threads: { ...next.threads, [threadId]: { ...view, running: {}, streaming: {}, streamKinds: {} } },
+    };
+  }
+  return dropToolOutput(next, threadId);
+}
+
 /** The state without one thread's tool output (or one item of it); the same object when there is none. */
 export function dropToolOutput(state: HostState, threadId: string, itemId?: string): HostState {
   const outputs = state.toolOutput[threadId];
@@ -191,13 +226,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const prev = state.cards[frame.card.id];
       if (prev && prev.cardSeq > frame.card.cardSeq) return none(state);
       const cards = { ...state.cards, [frame.card.id]: presentFenced(frame.card) };
-      const view = state.threads[frame.card.id];
-      // The run ended: the host may have cleared its running set without a line (interrupt, session drop).
+      // The run ended: the host may have cleared its running/streaming state without a line (interrupt, session drop).
       // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
       // and the host does not resend the start after the answer (review P1 on a273536).
-      const ended = frame.card.status === "idle" || frame.card.status === "queued" || frame.card.status === "failed";
-      if (view && ended && Object.keys(view.running).length > 0) {
-        return none({ ...state, cards, threads: { ...state.threads, [frame.card.id]: { ...view, running: {} } } });
+      if (isEndedCardStatus(frame.card.status)) {
+        return none(clearEndedThreadTransient({ ...state, cards }, frame.card.id));
       }
       return none({ ...state, cards });
     }
@@ -241,7 +274,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           const { [line.item.id]: _started, ...rest } = next.running;
           next.running = rest;
         }
-        if (line.type === "run.finished" && Object.keys(next.running).length > 0) next.running = {};
+        if (line.type === "run.finished") {
+          if (Object.keys(next.running).length > 0) next.running = {};
+          if (Object.keys(next.streaming).length > 0) next.streaming = {};
+          if (Object.keys(next.streamKinds).length > 0) next.streamKinds = {};
+        }
         if (line.type === "item.completed" && next.streaming[line.item.id] !== undefined) {
           const { [line.item.id]: _done, ...rest } = next.streaming;
           const { [line.item.id]: _kind, ...kinds } = next.streamKinds;
@@ -250,7 +287,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         }
         return next;
       });
-      return none(line.type === "item.completed" ? dropToolOutput(updated, frame.threadId, line.item.id) : updated);
+      if (line.type === "item.completed") return none(dropToolOutput(updated, frame.threadId, line.item.id));
+      if (line.type === "run.finished") return none(dropToolOutput(updated, frame.threadId));
+      return none(updated);
     }
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
@@ -280,6 +319,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       const output = state.toolOutput[frame.threadId]?.[frame.itemId];
       if (output !== undefined || isToolOutputKind(frame.streamKind)) {
+        if (output === undefined && frame.offset === 0 && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
+          return none(state);
+        }
         // Tool output: kept beside the thread view (see HostState.toolOutput) as the host keeps it, a bounded tail for
         // command output (base: what is not kept, shown as v1's "Earlier output not shown").
         const next = appendStream(output ? { base: output.base ?? 0, text: output.text } : null, frame);
@@ -292,11 +334,14 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const value: ToolOutput = { kind, text: kept.text, ...(kept.base > 0 ? { base: kept.base } : {}), ...(rev > 0 ? { rev } : {}) };
         return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: value } } });
       }
-      const have = t.streaming[frame.itemId] ?? "";
+      const have = t.streaming[frame.itemId];
+      if (have === undefined && frame.offset === 0 && t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.itemId)) {
+        return none(state);
+      }
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
       const kinds = (v: ThreadView) => ({ ...v.streamKinds, [frame.itemId]: v.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text" });
       // Streamed text is held whole (only command output is ever cut by the host, base > 0): a replace sets it.
-      const next = appendStream({ base: 0, text: have }, { text: frame.text, replace: frame.replace, offset: frame.replace === true ? 0 : frame.offset });
+      const next = appendStream(have === undefined ? null : { base: 0, text: have }, { text: frame.text, replace: frame.replace, offset: frame.replace === true ? 0 : frame.offset });
       if (next === "resync") return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
       if (next === "same") return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, streaming: { ...v.streaming, [frame.itemId]: next.text }, streamKinds: kinds(v) })));
@@ -438,15 +483,66 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const ownItem = (r: RequestOpened) => {
     if (r.item && (r.item.type === "approval_request" || r.item.type === "user_input_request")) out.requestItems[r.requestId] = r.item;
   };
-  // Queue state: start from the checkpoint fold, then fold later lines.
+  // Queue state: start from the checkpoint fold, then fold later lines (matching contracts Fold.ts rules).
   let queue: QueuedInput[] = [];
   // Host-reported starts (fold startingInputIds, input.accepted startsRun) not withdrawn by input.changed.
   let starting = new Set<string>();
+  // Steers between input.steering and input.delivered {as: steer}.
+  const pendingSteers = new Map<string, { readonly runId: string | null; readonly input: QueuedInput }>();
+  // Steers accepted by the engine in the active run (a later declined/cancelled steer returns to queue end as followup).
+  const steeredInputs = new Map<string, QueuedInput>();
+  // Ambiguous inputs held behind resend:<runId> requests until request.resolved (resend / dropped).
+  const heldByRequest = new Map<string, QueuedInput[]>();
+  let activeRunInputs: QueuedInput[] = [];
+  let activeRunReachedEngine = false;
   const delivered = new Set<string>();
   const accepted = new Map<string, { text: string; at: string; clientRequestId: string; source: TranscriptUser["source"] }>();
   const shown = new Set<string>();
   const works = new Map<string, TranscriptWork>();
   const children = new Map<string, TranscriptChild>();
+  const takeFromQueue = (inputId: string): QueuedInput | undefined => {
+    const idx = queue.findIndex((q) => q.inputId === inputId);
+    if (idx < 0) return undefined;
+    return queue.splice(idx, 1)[0];
+  };
+  const fallbackInput = (inputId: string): QueuedInput | undefined => {
+    const a = accepted.get(inputId);
+    if (!a) return undefined;
+    return { inputId, text: a.text, mode: "followup", source: { kind: a.source } as QueuedInput["source"] };
+  };
+  const takePendingSteer = (inputId: string): QueuedInput | undefined => {
+    const pending = pendingSteers.get(inputId);
+    if (!pending) return undefined;
+    pendingSteers.delete(inputId);
+    return pending.input;
+  };
+  // Matches crates/goat2-thread-store/src/fold.rs ensure_resend: ensures resend:<runId> exists in open requests and
+  // heldByRequest (covers restart settlement / unknown delivery where no request.opened line was logged).
+  const ensureResend = (runId: string, at: string): QueuedInput[] => {
+    const requestId = `resend:${runId}`;
+    if (!requests.has(requestId)) {
+      const synthetic: RequestOpened & { readonly at?: string } = {
+        requestId,
+        runId,
+        itemId: null,
+        kind: "resend",
+        summary: `Run ${runId} may not have reached the engine. Resend or drop it.`,
+        at,
+      };
+      requests.set(requestId, synthetic);
+      ask(synthetic, at);
+    }
+    let list = heldByRequest.get(requestId);
+    if (!list) {
+      list = [];
+      heldByRequest.set(requestId, list);
+    }
+    return list;
+  };
+  const holdForRun = (runId: string, at: string, entry: QueuedInput) => {
+    const list = ensureResend(runId, at);
+    if (!list.some((item) => item.inputId === entry.inputId)) list.push(entry);
+  };
   const fold = view.checkpointFold;
   const firstSeq = view.lines[0]?.seq ?? 0;
   for (const line of view.lines) {
@@ -454,12 +550,29 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       // A checkpoint carries the fold as of its seq; it replaces anything folded so far for these fields.
       queue = [...line.fold.queuedInputs];
       starting = new Set(line.fold.startingInputIds ?? []);
+      pendingSteers.clear();
+      steeredInputs.clear();
+      heldByRequest.clear();
+      activeRunReachedEngine = line.fold.activeRunReachedEngine;
       // Replay starts here, so inputs accepted earlier are known only from the fold: a queued one may start a later
-      // run, a steered one already reached the active run.
-      for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
+      // run, a steered one already reached the active run, a pending steer is in flight, a held one awaits resend/drop.
+      const heldEntries = line.fold.heldInputs.flatMap((h) => h.inputs);
+      for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? []), ...(line.fold.pendingSteers ?? []), ...heldEntries]) {
         if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
       }
-      for (const q of line.fold.steeredInputs ?? []) delivered.add(q.inputId);
+      for (const q of line.fold.steeredInputs ?? []) {
+        steeredInputs.set(q.inputId, q);
+        delivered.add(q.inputId);
+      }
+      for (const q of line.fold.pendingSteers ?? []) {
+        pendingSteers.set(q.inputId, { runId: line.fold.activeRunId, input: q });
+      }
+      for (const h of line.fold.heldInputs) {
+        heldByRequest.set(h.requestId, [...h.inputs]);
+      }
+      activeRunInputs = line.fold.activeRunInputIds
+        .map((id) => queue.find((q) => q.inputId === id) ?? fallbackInput(id))
+        .filter((entry): entry is QueuedInput => entry !== undefined);
       for (const r of line.fold.openRequests) { requests.set(r.requestId, { ...r, at: requests.get(r.requestId)?.at ?? line.at }); ask(r, line.at); ownItem(r); }
       out.activeRunId = line.fold.activeRunId;
       continue;
@@ -477,9 +590,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
       case "input.changed": {
         if (line.startsRun === false || line.cancelled) starting.delete(line.inputId);
+        if (line.cancelled) {
+          takeFromQueue(line.inputId);
+          pendingSteers.delete(line.inputId);
+          steeredInputs.delete(line.inputId);
+          break;
+        }
         const i = queue.findIndex((q) => q.inputId === line.inputId);
         if (i < 0) break;
-        if (line.cancelled) { queue.splice(i, 1); break; }
         const q = { ...queue[i]! };
         if (line.text !== undefined) { q.text = line.text; const a = accepted.get(q.inputId); if (a) a.text = line.text; }
         if (line.mode !== undefined) q.mode = line.mode;
@@ -488,23 +606,115 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         queue.splice(pos, 0, q);
         break;
       }
-      case "input.delivered":
-        if (line.outcome === "accepted") delivered.add(line.inputId);
+      case "input.steering": {
+        starting.delete(line.inputId);
+        const entry = takeFromQueue(line.inputId) ?? fallbackInput(line.inputId);
+        if (entry) pendingSteers.set(line.inputId, { runId: line.runId, input: entry });
+        break;
+      }
+      case "input.delivered": {
+        starting.delete(line.inputId);
+        if (line.outcome === "accepted") {
+          const entry = line.as === "steer"
+            ? (takePendingSteer(line.inputId) ?? takeFromQueue(line.inputId) ?? fallbackInput(line.inputId))
+            : (takeFromQueue(line.inputId) ?? fallbackInput(line.inputId));
+          if (line.as === "steer" && entry) steeredInputs.set(line.inputId, entry);
+          if (line.as !== "steer" && line.runId === out.activeRunId) activeRunReachedEngine = true;
+          delivered.add(line.inputId);
+        } else if (line.outcome === "refused") {
+          activeRunInputs = activeRunInputs.filter((q) => q.inputId !== line.inputId);
+          takeFromQueue(line.inputId);
+          if (line.as === "steer") takePendingSteer(line.inputId);
+          steeredInputs.delete(line.inputId);
+        } else if (line.outcome === "declined") {
+          const carried = activeRunInputs.find((q) => q.inputId === line.inputId);
+          activeRunInputs = activeRunInputs.filter((q) => q.inputId !== line.inputId);
+          if (line.as === "steer") {
+            const pending = takePendingSteer(line.inputId);
+            if (pending) {
+              if (!queue.some((q) => q.inputId === line.inputId)) queue.unshift(pending);
+            } else if (!queue.some((q) => q.inputId === line.inputId)) {
+              const steered = steeredInputs.get(line.inputId);
+              if (steered) {
+                steeredInputs.delete(line.inputId);
+                delivered.delete(line.inputId);
+                queue.push({ ...steered, mode: "followup" });
+              }
+            }
+          } else if (carried) {
+            delivered.delete(line.inputId);
+            if (!queue.some((q) => q.inputId === line.inputId)) queue.unshift(carried);
+          }
+        } else {
+          // DeliveryOutcome::KnownUnknown | Unknown(_) (fold.rs:451-464): only a steer outcome settles a pending steer.
+          const carried = activeRunInputs.find((q) => q.inputId === line.inputId);
+          activeRunInputs = activeRunInputs.filter((q) => q.inputId !== line.inputId);
+          const entry = line.as === "steer"
+            ? (takePendingSteer(line.inputId) ?? takeFromQueue(line.inputId))
+            : (takeFromQueue(line.inputId) ?? carried);
+          if (entry) holdForRun(line.runId, line.at, entry);
+        }
+        break;
+      }
+      case "run.accepted":
+        if (line.runId === out.activeRunId) activeRunReachedEngine = true;
         break;
       case "run.started": {
         out.activeRunId = line.runId;
         out.activeRunStartedAt = line.at;
-        for (const id of line.inputIds) delivered.add(id);
+        steeredInputs.clear();
+        activeRunReachedEngine = false;
+        activeRunInputs = [];
+        for (const id of line.inputIds) {
+          starting.delete(id);
+          const entry = queue.find((q) => q.inputId === id) ?? fallbackInput(id);
+          if (entry) activeRunInputs.push(entry);
+          delivered.add(id);
+        }
         works.set(line.runId, { kind: "work", key: `work-${line.runId}`, runId: line.runId, startedAt: line.at, finishedAt: null, outcome: null, steps: [] });
         break;
       }
       case "run.finished": {
-        if (out.activeRunId === line.runId) { out.activeRunId = null; out.activeRunStartedAt = null; }
+        if (out.activeRunId === line.runId) {
+          const runInputs = activeRunInputs;
+          const resendOpen = requests.has(`resend:${line.runId}`);
+          const isUnknownOutcome =
+            line.outcome !== "completed" && line.outcome !== "failed" && line.outcome !== "interrupted";
+          if (activeRunReachedEngine) {
+            for (const entry of runInputs) takeFromQueue(entry.inputId);
+          } else if (isUnknownOutcome || resendOpen) {
+            for (const entry of runInputs) {
+              const taken = takeFromQueue(entry.inputId) ?? entry;
+              holdForRun(line.runId, line.at, taken);
+            }
+          } else if (runInputs.length > 0) {
+            // Matches fold.rs:572-585: a non-unknown run that never reached the engine with no resend request keeps
+            // its inputs queued instead of dropping them.
+            const restored: QueuedInput[] = [];
+            for (const entry of runInputs) {
+              delivered.delete(entry.inputId);
+              if (!queue.some((q) => q.inputId === entry.inputId)) restored.push(entry);
+            }
+            if (restored.length > 0) queue = [...restored, ...queue];
+          }
+          if (isUnknownOutcome) ensureResend(line.runId, line.at);
+          if (pendingSteers.size > 0) {
+            for (const pending of pendingSteers.values()) {
+              holdForRun(line.runId, line.at, pending.input);
+            }
+            pendingSteers.clear();
+          }
+          out.activeRunId = null;
+          out.activeRunStartedAt = null;
+          activeRunInputs = [];
+          activeRunReachedEngine = false;
+        }
         const w = works.get(line.runId);
         if (w) { w.finishedAt = line.at; w.outcome = line.outcome; out.lastRun = { startedAt: w.startedAt, finishedAt: line.at, outcome: line.outcome }; }
         break;
       }
       case "item.completed": {
+        if (line.runId === out.activeRunId) activeRunReachedEngine = true;
         const item = line.item;
         if (isKnownTurnItem(item) && (item.type === "approval_request" || item.type === "user_input_request")) {
           out.requestItems[item.requestId] = item;
@@ -523,6 +733,8 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         break;
       }
       case "request.opened":
+        // Matches fold.rs:497-503: only engine requests (not the host's own resend request) prove the run reached engine.
+        if (line.kind !== "resend" && line.runId && line.runId === out.activeRunId) activeRunReachedEngine = true;
         requests.set(line.requestId, line);
         ask(line, line.at);
         ownItem(line);
@@ -531,6 +743,18 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         const a = asks.get(line.requestId);
         if (a) a.answer = askAnswer(requests.get(line.requestId), line);
         requests.delete(line.requestId);
+        const held = heldByRequest.get(line.requestId);
+        if (held) {
+          heldByRequest.delete(line.requestId);
+          if (line.outcome === "resend") {
+            const restored: QueuedInput[] = [];
+            for (const entry of held) {
+              delivered.delete(entry.inputId);
+              if (!queue.some((q) => q.inputId === entry.inputId)) restored.push(entry);
+            }
+            if (restored.length > 0) queue = [...restored, ...queue];
+          }
+        }
         break;
       }
       case "child.started": {

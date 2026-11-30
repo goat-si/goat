@@ -1,6 +1,6 @@
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread } from "./host/HostProvider.tsx";
@@ -9,6 +9,7 @@ import { botRows, FENCED_TEXT, workerThreads, type BotRowData } from "./host/sto
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
+import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds } from "./ui-state/shortcuts.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { Face } from "./bot-home/Face.tsx";
@@ -22,7 +23,7 @@ import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/Settin
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, RailAccountMenu, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { FleetMode } from "./fleet/FleetMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
@@ -54,9 +55,11 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
   // Built-in browser tabs are hosted once at the app root (P3-B; v1 mounts ElectronBrowserHost at its root): a tab's
   // <webview> keeps its page while its panel tab is hidden or another thread is open.
-  return <WithProviders><InboxBridge /><NotificationsMount ui={store} />
+  // App-root overlays (ToastProvider, AnchoredToastProvider, ConfirmDialogHost) stay mounted across every mode inside
+  // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
+  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} />
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Goat2BrowserHost /></V1Boundary>
-    <Workspace ui={store} scene={scene} /></WithProviders>;
+    <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
 }
 
 /** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
@@ -127,12 +130,100 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [railSearch, setRailSearch] = useState(false);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
 
-  const toggleSidebar = () => setUi((s) => ({ sidebarOpen: !s.sidebarOpen }));
+  const toggleSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
+  const shortcutStateRef = useRef({ ui, rows, main, bot, cards: hostState.cards });
+  shortcutStateRef.current = { ui, rows, main, bot, cards: hostState.cards };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") { e.preventDefault(); toggleSidebar(); } };
+    const onKey = (e: KeyboardEvent) => {
+      const cur = shortcutStateRef.current;
+      const activeThreadId =
+        cur.ui.mode === "threads"
+          ? cur.ui.threadId
+          : cur.ui.mode === "bots"
+            ? (cur.bot?.threadId ?? null)
+            : null;
+      const activeCard = activeThreadId ? cur.cards[activeThreadId] ?? null : null;
+      const canStopTurn = activeCard !== null && activeCard.status === "running" && activeCard.fenced == null;
+      const ctx = readDomShortcutContext(e, {
+        confirmDialogActive: isConfirmDialogActive(),
+        canStopTurn,
+      });
+      const action = resolveDailyShortcut(e, ctx);
+      if (!action) return;
+      switch (action.type) {
+        case "toggle_sidebar":
+          e.preventDefault();
+          toggleSidebar();
+          return;
+        case "new_thread":
+          e.preventDefault();
+          setUi({ mode: "threads", threadId: null });
+          return;
+        case "toggle_right_panel":
+          e.preventDefault();
+          if (cur.ui.mode === "threads") toggleThreadRightPanel(cur.ui.threadId);
+          else setUi((s) => ({ panelOpen: !s.panelOpen }));
+          return;
+        case "toggle_diff":
+          if (cur.ui.mode !== "threads") return;
+          e.preventDefault();
+          toggleThreadDiffPanel(cur.ui.threadId);
+          return;
+        case "close_active": {
+          if (cur.ui.mode === "threads") {
+            if (closeThreadRightPanelTab(cur.ui.threadId)) e.preventDefault();
+            return;
+          }
+          if (cur.ui.mode === "bots" && cur.ui.panelOpen) {
+            e.preventDefault();
+            if (cur.ui.panelThreadId) setUi({ panelThreadId: null });
+            else setUi({ panelOpen: false });
+          }
+          return;
+        }
+        case "stop_turn":
+          if (!activeThreadId || !canStopTurn) return;
+          e.preventDefault();
+          void client.command({ type: "stop_thread", threadId: activeThreadId });
+          return;
+        case "jump_slot": {
+          // In Threads mode with visible thread rows, Cmd+1..9 jumps to the Nth thread (v1 THREAD_JUMP_KEYBINDING_COMMANDS).
+          if (cur.ui.mode === "threads") {
+            const visibleIds = visibleSidebarThreadIds(document);
+            const targetId = visibleIds[action.index];
+            if (targetId) {
+              e.preventDefault();
+              setUi({ mode: "threads", threadId: targetId });
+              return;
+            }
+          }
+          // Otherwise switch visible rail slots: main bot, extra rail bots, Threads, Inbox, Fleet.
+          const slots: Array<() => void> = [];
+          if (cur.main) {
+            const mainId = cur.main.botId;
+            slots.push(() => setUi({ mode: "bots", botId: mainId, panelThreadId: null }));
+          }
+          for (const id of cur.ui.railBots) {
+            const entry = cur.rows.find((r) => r.botId === id);
+            if (entry && entry.role !== "main") {
+              slots.push(() => setUi({ mode: "bots", botId: entry.botId, panelThreadId: null }));
+            }
+          }
+          slots.push(() => setUi({ mode: "threads" }));
+          slots.push(() => setUi({ mode: "inbox" }));
+          slots.push(() => setUi({ mode: "fleet" }));
+          const pick = slots[action.index];
+          if (pick) {
+            e.preventDefault();
+            pick();
+          }
+          return;
+        }
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [client, setUi, toggleSidebar]);
 
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
   const navProps = {
