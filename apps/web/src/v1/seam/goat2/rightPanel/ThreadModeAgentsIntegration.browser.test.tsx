@@ -45,8 +45,12 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
   const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
   const root = createRoot(host)
   const ref = rightPanelThreadRef(parent.card.id)
+  function App() {
+    const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id })
+    return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
+  }
   try {
-    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+    root.render(<App />)
     await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
     host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-label="Thread details"]')).not.toBeNull())
@@ -115,8 +119,12 @@ it('opens native detail without a child and reads progress and result separately
   const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
   const root = createRoot(host)
   const ref = rightPanelThreadRef(parent.card.id)
+  function App() {
+    const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id })
+    return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
+  }
   try {
-    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+    root.render(<App />)
     await openAgentsFromDetails(host)
     const nativeRow = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>('[aria-label="Agents"] [aria-label^="Details for"]')

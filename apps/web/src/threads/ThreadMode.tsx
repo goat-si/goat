@@ -36,7 +36,7 @@ import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
-import { AgentDetail, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
+import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
 import type { AgentEntry } from "../agents/model.ts";
 import type { HostClient } from "../host/client.ts";
 
@@ -268,13 +268,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     void markReadRef.current(id);
     return () => { void markReadRef.current(id); };
   }, [ui.threadId, selectedLoaded]);
-  const [nativeAgent, setNativeAgent] = useState<AgentEntry | null>(null);
-  const open = (id: string) => { setNativeAgent(null); setUi({ threadId: id }); };
+  const parentColumn = useRef<HTMLDivElement>(null);
+  const parentScroll = useRef<{ threadId: string; offset: number } | null>(null);
+  const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); };
   const openAgent = useCallback((agent: AgentEntry) => {
-    if (agent.origin === "app_owned" && agent.childThreadId) { setNativeAgent(null); setUi({ threadId: agent.childThreadId }); }
-    else if (agent.origin === "provider_native") setNativeAgent(agent);
+    if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.childThreadId, nativeAgent: null });
+    else if (agent.origin === "provider_native") {
+      const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
+      if (scroll) parentScroll.current = { threadId: agent.parentThreadId, offset: scroll.scrollTop };
+      setUi({ nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
+    }
   }, [setUi]);
-  useEffect(() => { setNativeAgent(current => current && current.parentThreadId !== ui.threadId ? null : current); }, [ui.threadId]);
   // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
   // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
@@ -326,6 +330,21 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
   const panelAgents = useAgents(client, ui.threadId);
+  const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
+  const nativeAgent = nativePlace ? panelAgents.entries.find(entry => entry.key === nativePlace.key && entry.origin === "provider_native") : undefined;
+  const [nativeHistoryError, setNativeHistoryError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!nativePlace) return;
+    setNativeHistoryError(null);
+    const recovery = new AgentHistoryRecovery(client, nativePlace.parentThreadId, error => setNativeHistoryError(error.message));
+    recovery.start();
+    return () => recovery.close();
+  }, [client, nativePlace?.parentThreadId]);
+  useLayoutEffect(() => {
+    if (nativePlace || parentScroll.current?.threadId !== ui.threadId) return;
+    const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
+    if (scroll) scroll.scrollTop = parentScroll.current.offset;
+  }, [nativePlace, ui.threadId]);
   // P3-B: a Browser tab's Ask puts its page into the open thread's composer (published by ThreadColumn); no composer, no Ask.
   const threadComposer = useMainComposer(ui.threadId ?? NEW_THREAD_COMPOSER);
   // P3-T: the header's terminal button is v1's "Toggle terminal drawer" (PanelLayoutControls) on the drawer state the
@@ -487,13 +506,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
       threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
         agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
-      header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={selected.title} parent={selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
-      main={<div data-chat-column="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+      header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: selected.id, title: selected.title } : selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
+      main={<div data-chat-column="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
-        {nativeAgent && nativeAgent.parentThreadId === ui.threadId
-          ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setNativeAgent(null)} />
-          : opening
+        <div ref={parentColumn} onScrollCapture={(event) => {
+          if (!nativePlace && ui.threadId && event.target instanceof HTMLElement && event.target.classList.contains("messages-timeline-scroll"))
+            parentScroll.current = { threadId: ui.threadId, offset: event.target.scrollTop };
+        }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
+        {opening
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
@@ -505,6 +526,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
             if (prompt === "") { sideChats.showSideChat(); return true; }
             return sideChats.newSideChat({ prompt });
           }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />}
+        </div>
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
         <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
       </div>} />
   );

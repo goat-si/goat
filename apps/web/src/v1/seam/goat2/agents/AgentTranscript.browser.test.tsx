@@ -111,26 +111,58 @@ it('opens a native agent in the main column and returns to its parent', async ()
   const { demoWorld } = await import('../../../../host/demoWorld')
   const { FakeHost } = await import('../../../../host/fakeHost')
   const { ThreadMode } = await import('../../../../threads/ThreadMode')
-  const { DEFAULT_UI } = await import('../../../../ui-state/uiState')
+  const { UiStore, useUi } = await import('../../../../ui-state/uiState')
+  const { bindUiHistory } = await import('../../../../ui-state/history')
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!
   for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+  for (let i = 0; i < 40; i++) parent.lines.push(line(parent.lines.length + 1, at, { type: 'input.accepted', inputId: `scroll-${i}`, from: { kind: 'user' }, mode: 'followup', text: `Earlier message ${i}`, clientRequestId: `scroll-${i}` }))
   const native = item(parent.card.id, 'run-r1', 'native-item', at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: 'native', providerInstanceId: 'codex', childThreadId: null, prompt: 'Inspect files', progress: 'Reading files', result: 'Native review complete' } as never)
   parent.lines.push(line(parent.lines.length + 1, at, { type: 'item.completed', runId: 'run-r1', engineLocator: null, item: native }))
   parent.card = { ...parent.card, appliedSeq: parent.lines.length }
   const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: 'test' })
   const el = document.createElement('div'); el.style.cssText = 'width:1200px;height:800px'; document.body.append(el)
   const root = createRoot(el)
+  window.history.replaceState({}, '')
+  const store = new UiStore({ mode: 'threads', threadId: parent.card.id }, null)
+  const unbind = bindUiHistory(store)
+  function App() {
+    const [ui, setUi] = useUi(store)
+    return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={setUi} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
+  }
   try {
     await page.viewport(1200, 1000)
-    flushSync(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>))
+    flushSync(() => root.render(<App />))
     await openAgentsFromDetails(el)
+    const timeline = await vi.waitFor(() => { const node = el.querySelector<HTMLElement>('[data-timeline-root]'); expect(node).not.toBeNull(); return node! })
+    const scroller = el.querySelector<HTMLElement>('.messages-timeline-scroll')!
+    await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight + 200))
+    scroller.scrollTop = 150
+    scroller.dispatchEvent(new Event('scroll'))
+    await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
     const button = await vi.waitFor(() => { const found = document.querySelector<HTMLButtonElement>('[aria-label^="Details for"]'); expect(found).not.toBeNull(); return found! })
     button.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Native review complete'))
     expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Runs on its own')
+    expect(el.querySelector('[data-thread-header]')?.textContent).toContain(parent.card.title)
+    window.history.back()
+    await vi.waitFor(() => expect(store.get().nativeAgent).toBeNull())
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).toBeNull())
+    expect(el.querySelector('[data-timeline-root]')).toBe(timeline)
+    await vi.waitFor(() => expect(scroller.scrollTop).toBe(150))
+    window.history.forward()
+    await vi.waitFor(() => expect(store.get().nativeAgent?.parentThreadId).toBe(parent.card.id))
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).not.toBeNull())
     const back = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('Open parent'))!
     back.click()
     await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).toBeNull())
-  } finally { root.unmount(); client.close(); el.remove() }
+    expect(scroller.scrollTop).toBe(150)
+    window.history.back()
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).not.toBeNull())
+    const crumb = [...el.querySelectorAll<HTMLButtonElement>('[data-thread-header] button')].find(b => b.textContent?.includes(parent.card.title))!
+    expect(crumb).toBeDefined()
+    crumb.click()
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).toBeNull())
+    expect(scroller.scrollTop).toBe(150)
+  } finally { unbind(); root.unmount(); client.close(); el.remove() }
 })

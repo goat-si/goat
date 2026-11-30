@@ -1,3 +1,4 @@
+import { agentName as agentTitleName } from './agentTitle'
 import { useEffect, useState } from 'react'
 import type { AgentEntry } from './model'
 import type { LogLine, TurnItem, ContentStreamKind } from '../host/wire'
@@ -12,12 +13,10 @@ export type AgentDetailData =
   | { kind: 'unavailable'; reason: string }
 export type LoadAgentDetail = (agent: AgentEntry, signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void) => Promise<AgentDetailData>
 
-const NICKNAMES = ['Galileo', 'Kepler', 'Noether', 'Hopper', 'Curie', 'Turing', 'Faraday', 'Lovelace'] as const
+/** One name for an agent everywhere (rows, header, detail): agentTitle.ts uses the provider's name (Codex
+ * agentNickname arrives as the item title) and otherwise the same stable derived nickname. */
 export function agentName(agent: AgentEntry): string {
-  // The current projection exposes neither Codex agentNickname nor a role; never use its prompt-derived title as a name.
-  let hash = 0
-  for (const char of agent.key) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0
-  return NICKNAMES[hash % NICKNAMES.length]!
+  return agentTitleName(agent, 0)
 }
 export function taskTitle(task: string | null): string {
   const title = (task ?? '').replace(/^(\s*\[[A-Z0-9_-]+\][^\n]*\n?)+/u, '').replace(/^This is one bounded delegated task[^.]*\.\s*/i, '').replace(/[#*_`\[\]]/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? ''

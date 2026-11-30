@@ -199,6 +199,10 @@ composer (ChatComposer / ComposerSurface / QueuedRunsControl); GOAT 2's outbox l
 Resend / Delete, no v1 counterpart) sit in the timeline's footer with the Paper user bubble. Not carried yet: attachments,
 thread menus, PR/machine metadata (machines Planned), find-in-thread, citations, checkpoints/revert.
 
+| GOAT 2 path | GOAT 1 source | Treatment |
+|---|---|---|
+| `apps/web/src/threads/ThreadMode.tsx` | `apps/web/src/components/chat/MessagesTimeline.tsx:919-958` @ `916b5ccc1b2` | Adapted navigation seam: retain the parent timeline and restore its scroll offset when returning from a native agent; v1 remembers a virtualized row anchor and offset. |
+
 Icons (2026-11-29, owner): the boards draw icons as Paper stand-in shapes (solid squares and circles, a fixed blue "A"
 tile); the generated parts take an icon slot there and ThreadMode passes v1's icon. Thread row leading icon and the
 header breadcrumb icon: the thread's provider mark (v1 `SidebarThreadRow.tsx:1220` ProviderInstanceIcon, size-3.5

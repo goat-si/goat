@@ -13,6 +13,8 @@ export interface UiState {
   panelThreadId: string | null;
   /** Thread open in thread mode. */
   threadId: string | null;
+  /** Native agent open in the main column, scoped to its parent thread. */
+  nativeAgent?: { parentThreadId: string; key: string } | null;
   pinned: string[];
   /** Bots added to the rail from "…" (the main bot is always there). */
   railBots: string[];
@@ -59,7 +61,8 @@ export class UiStore {
   subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
   set = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
     const p = typeof patch === "function" ? patch(this.state) : patch;
-    this.state = { ...this.state, ...p };
+    const leavingThread = (p.threadId !== undefined && p.threadId !== this.state.threadId) || (p.mode !== undefined && p.mode !== this.state.mode);
+    this.state = { ...this.state, ...(leavingThread && p.nativeAgent === undefined ? { nativeAgent: null } : {}), ...p };
     if (this.key) { try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ } }
     for (const l of this.listeners) l();
   };
