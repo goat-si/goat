@@ -211,7 +211,10 @@ impl Tx {
             dropped.store(true, Ordering::SeqCst);
         }
     }
-    /// A frame of this subscription was dropped over the cap.
+    /// A frame of this subscription was dropped over the cap (or the overflow trigger marked it). Every later frame
+    /// on this sender is dropped too until the recovery ([Tx::wait_drained], then an answer over the unbounded
+    /// sender), so a caller must not record anything as delivered (a cursor above all) for a frame sent while this
+    /// is true: check it after the send.
     fn behind(&self) -> bool {
         self.dropped
             .as_ref()
