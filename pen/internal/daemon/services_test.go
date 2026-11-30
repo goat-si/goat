@@ -586,7 +586,9 @@ func TestServiceRegisterRefusesBadInput(t *testing.T) {
 func TestThe33rdConcurrentDeliveryGetsCLOSE4429AfterConfirmation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// The Go relay caps 32 active sessions per node: 32 deliveries go through one relay, the 33rd through another.
+	// The node caps 32 concurrent deliveries. The Go relay also caps 32 active sessions per node, and a mesh sync between
+	// the two nodes may hold one of them, so the 32 deliveries are split over both relays (16 each) and neither relay's
+	// cap is ever what refuses: only the node's, at the 33rd.
 	r1, r2 := relaytest.New(), relaytest.New()
 	defer r1.Close()
 	defer r2.Close()
@@ -617,7 +619,11 @@ func TestThe33rdConcurrentDeliveryGetsCLOSE4429AfterConfirmation(t *testing.T) {
 	register(t, a, "goat", p.port(), key)
 	am := memberNamed(t, b, "a")
 	for i := range 32 {
-		if _, err := openService(t, ctx, []string{r1.URL}, b, am, "goat"); err != nil {
+		via := r1.URL
+		if i%2 == 1 {
+			via = r2.URL
+		}
+		if _, err := openService(t, ctx, []string{via}, b, am, "goat"); err != nil {
 			t.Fatalf("delivery %d: %v", i+1, err)
 		}
 		<-p.reached
