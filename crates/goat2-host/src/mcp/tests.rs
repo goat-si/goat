@@ -24,6 +24,14 @@ struct Fake {
 }
 #[async_trait]
 impl McpHost for Fake {
+    async fn workspace_search(
+        &self,
+        _: &api::Caller,
+        _: api::WorkspaceSearchArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.search");
+        SurfaceResult::ok(json!({}))
+    }
     async fn workspace_list(&self, _: &api::Caller, _: api::WorkspaceListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("workspace.list");
         SurfaceResult::ok(json!({}))
@@ -467,6 +475,9 @@ fn registry_examples_decode() {
                 "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
                 "workspace.list" => serde_json::from_value::<api::WorkspaceListArgs>(a).map(|_| ()),
+                "workspace.search" => {
+                    serde_json::from_value::<api::WorkspaceSearchArgs>(a).map(|_| ())
+                }
                 "workspace.read" => serde_json::from_value::<api::WorkspaceReadArgs>(a).map(|_| ()),
                 "project.list" => {
                     serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
@@ -613,6 +624,7 @@ fn registry_schema_fields_match_structs() {
             "thread.send" => fields::<api::ThreadSendArgs>(e),
             "workspace.list" => fields::<api::WorkspaceListArgs>(e),
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
+            "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
             "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
             "thread.read" => fields::<api::ThreadReadArgs>(e),
@@ -712,6 +724,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 "thread.organize"
                 | "workspace.list"
                 | "workspace.read"
+                | "workspace.search"
                 | "project.list"
                 | "project.read"
                 | "thread.send"
@@ -1307,4 +1320,30 @@ async fn organize_denial_does_not_wait_for_inflight_key() {
     assert_eq!(host.routes.lock().unwrap().len(), 1);
     host.gate.notify_one();
     assert_eq!(task.await.unwrap()["status"], "ok");
+}
+
+#[tokio::test]
+async fn workspace_search_bad_args_never_reach_host() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"query":""}),
+        json!({"query":" "}),
+        json!({"query":"a".repeat(257)}),
+        json!({"query":"a", "limit":0}),
+        json!({"query":"a", "limit":101}),
+        json!({"query":"a", "kind":"other"}),
+        json!({"query":"a", "unknown":true}),
+        json!({"query":"a", "host":"remote"}),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"workspace.search", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+    }
 }

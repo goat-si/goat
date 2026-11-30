@@ -45,6 +45,32 @@ pub struct WorkspaceReadArgs {
     pub max_bytes: Option<u32>,
 }
 
+/// Agent workspace search arguments; content search extends the v1 path search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceSearchArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub query: String,
+    pub limit: Option<u32>,
+    pub kind: Option<String>,
+    pub case_sensitive: Option<bool>,
+    pub whole_word: Option<bool>,
+    pub use_regex: Option<bool>,
+}
+
+impl WorkspaceSearchArgs {
+    pub fn valid(&self) -> bool {
+        !self.query.trim().is_empty()
+            && self.query.encode_utf16().count() <= 256
+            && self.limit.is_none_or(|n| (1..=100).contains(&n))
+            && self
+                .kind
+                .as_deref()
+                .is_none_or(|k| k == "name" || k == "content")
+    }
+}
+
 // ---------------------------------------------------------------- live updates
 
 /// One whole host_status value.
@@ -553,6 +579,7 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
     async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;
     async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult;
+    async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult;
     async fn project_list(
         &self,
         caller: &Caller,
