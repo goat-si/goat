@@ -2397,6 +2397,19 @@ Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, MIT).
 | `apps/web/src/v1/seam/goat2/surfaces.ts`, `surfaces.types.ts` | `apps/web/src/components/ui/toast.tsx:1`, `ProjectSettingsPanel.logic.ts:28` | Typed bridge to v1 toast and rename logic. |
 | `apps/web/src/settings/ProjectsSettingsPage.test.ts`, `apps/web/e2e/settings-projects.spec.ts` | `ProjectSettingsPanel.tsx:355` | New unit and demo-host browser tests. |
 | `apps/web/e2e/boards.spec.ts` | `apps/web/src/components/settings/SettingsSidebarNav.tsx:1` | Extend the existing live-settings navigation assertion for Projects. |
+## P3-S screen cell evaluation core
+
+| GOAT 2 path | Source (goat-si/goat @ `916b5ccc1b2`) | How |
+|---|---|---|
+| `crates/goat2-screen-cell/src/lib.rs` | `apps/server/src/screenCode/ScreenRunChild.ts:128-131,158-160,295-301,354-367,493-526,543-547,580-601,610-629`; `ScreenRunLimits.ts:3`; `ScreenTargetPrelude.ts:869,891`; `packages/contracts/src/screenCode.ts:118-128` | Adapted from the earlier standalone core at `4952f8eb` (which cited v1 `25cd07b7ba5`), checked against the pinned v1 source: retained state, reset, UTF-8 limits, interrupts, bounded console/errors/results and job settlement. This internal core has no pipe, host calls, OS sandbox, or v1 declaration-saver; its QuickJS heap cap is 16 MiB per structure/00_map.md. |
+
+## Screen cell child (P3-S)
+
+| GOAT 2 path | v1 source at `25cd07b7ba5` | How |
+|---|---|---|
+| `crates/goat2-screen-cell/src/prelude.js`, `freeze_intrinsics.js` | `apps/server/src/screenCode/ScreenTargetPrelude.ts`, `ScreenTabExtrasPrelude.ts` | Adapted JavaScript prelude and screen targets for the Rust QuickJS child; batch admission and native calls cross the bounded stdio bridge. GOAT 2 hardens the prelude in a separate realm with frozen intrinsics, snapshots JSON arguments without inherited `toJSON`, and obtains target references from Rust-owned bindings. |
+| `crates/goat2-screen-cell/src/notes.js` | `packages/provider-core/src/server/builtinSkills/computerUseSkillFiles.ts`, `apps/server/src/screenCode/ScreenTargetNotes.ts` | Ported macOS screen-code app notes and name/bundle matching; other platforms have no v1 notes. |
+| `crates/goat2-screen-cell/src/protocol.rs` | `apps/server/src/screenCode/ScreenRunChild.ts`, `ScreenRunLimits.ts` | Adapted process protocol, deadline, host-call correlation and bounds; GOAT 2 caps calls at 16 and uses native QuickJS with OS isolation. |
 ## Desktop preload wiring, open-in-editor, quote-reply, table PNG & terminal preview (Neon Worker 11 `goat2_neon_w3_timeline_desktop_wiring`, Wave 3-3, 2026-11-30)
 
 Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, `@916b5ccc1b2`, MIT).
