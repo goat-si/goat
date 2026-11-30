@@ -22,7 +22,6 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, HostFrame};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
 
 use super::{AFTER_CARDS_SENT, Tx, WsHost, WsOptions, cards, error, send};
 
@@ -286,7 +285,7 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
             machine,
         },
     );
-    let mut subs: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut subs: HashMap<String, super::Sub> = HashMap::new();
     let mut members = app.access.members.subscribe();
     let mut last_seen = Instant::now();
     let mut timer = tokio::time::interval_at(
@@ -307,18 +306,17 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                         }
                         Ok(ClientFrame::SubscribeCards { sub_id, after, .. }) => {
                             tracing::info!(node = %peer.node_id, sub = %sub_id, "peer subscribed to cards");
-                            if let Some(old) = subs.remove(&sub_id) {
-                                old.abort();
-                            }
+                            // The old subscription's task stops and its queued frames are skipped.
+                            subs.remove(&sub_id);
                             let (host, sub_tx, id) = (app.host.clone(), tx.for_subscription(), sub_id.clone());
+                            let live = sub_tx.live.clone();
                             // includeRemote is forced off: a peer gets this host's own cards only
                             let handle = tokio::spawn(async move { cards(host, sub_tx, id, after, None).await });
-                            subs.insert(sub_id, handle);
+                            subs.insert(sub_id, super::Sub::new(handle, None, live));
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {
-                            if let Some(old) = subs.remove(&sub_id) {
+                            if subs.remove(&sub_id).is_some() {
                                 tracing::info!(node = %peer.node_id, sub = %sub_id, "peer unsubscribed");
-                                old.abort();
                             }
                         }
                         Ok(ClientFrame::Pong { .. }) => {}
@@ -335,6 +333,12 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                     continue;
                 }
                 let len = out.len();
+                // An ended subscription's frame is not written.
+                if out.retired() {
+                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
+                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
                 let sent = sink.send(Message::Text(out.into_text().into())).await;
                 tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
                 tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
@@ -356,8 +360,7 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
             }
         }
     }
-    for (_, handle) in subs {
-        handle.abort();
-    }
+    // Every subscription's task stops with the stream.
+    drop(subs);
     let _ = sink.close().await;
 }

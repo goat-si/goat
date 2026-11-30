@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -21,7 +22,7 @@ use super::service::{
 };
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
-pub(crate) type Tx = mpsc::UnboundedSender<Value>;
+pub(crate) type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;
 
 /// Bytes per `terminal_output` frame while replaying the buffer.
 const REPLAY_CHUNK: usize = 64 << 10;
@@ -58,11 +59,11 @@ pub(crate) struct Conn {
     /// notice, so ending the episode at once would print it again on every key of a long stall.
     resume: HashSet<String>,
     /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
-    frames: mpsc::Sender<Value>,
+    frames: mpsc::Sender<crate::ws::Tagged>,
 }
 
 impl Conn {
-    pub(crate) fn new(frames: mpsc::Sender<Value>) -> Self {
+    pub(crate) fn new(frames: mpsc::Sender<crate::ws::Tagged>) -> Self {
         Self {
             input: None,
             stopped: HashSet::new(),
@@ -95,7 +96,7 @@ impl Conn {
 
 fn send(tx: &Tx, frame: HostFrame) {
     if let Ok(value) = serde_json::to_value(frame) {
-        let _ = tx.send(value);
+        let _ = tx.send((value, None));
     }
 }
 
@@ -179,7 +180,7 @@ pub(crate) fn handle(
     host: &Arc<dyn WsHost>,
     tx: &Tx,
     conn: &mut Conn,
-    spawn_sub: &mut dyn FnMut(String, JoinHandle<()>),
+    spawn_sub: &mut dyn FnMut(String, JoinHandle<()>, Option<Arc<AtomicBool>>),
 ) -> Option<ClientFrame> {
     let is_terminal = matches!(
         frame,
@@ -324,16 +325,15 @@ pub(crate) fn handle(
                 epoch: c.epoch,
                 position: c.position,
             });
-            let handle = tokio::spawn(stream(
-                service,
-                conn.frames.clone(),
-                sub_id.clone(),
+            let live = Arc::new(AtomicBool::new(true));
+            let out = Out {
+                frames: conn.frames.clone(),
+                live: live.clone(),
+                sub_id: sub_id.clone(),
                 terminal_id,
-                after,
-                cols,
-                rows,
-            ));
-            spawn_sub(sub_id, handle);
+            };
+            let handle = tokio::spawn(stream(service, out, after, cols, rows));
+            spawn_sub(sub_id, handle, Some(live));
         }
         ClientFrame::TerminalInput { terminal_id, data } => {
             if let Some(problem) = input_problem(&data) {
@@ -565,15 +565,24 @@ fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
 /// One subscription's frames: through the connection's bounded terminal queue, so a slow client makes
 /// the stream wait (and later catch up from the buffer) instead of growing host memory.
 struct Out {
-    frames: mpsc::Sender<Value>,
+    frames: mpsc::Sender<crate::ws::Tagged>,
+    /// This subscription is still current ([crate::ws::Sub]): it stops sending once it is not.
+    live: Arc<AtomicBool>,
     sub_id: String,
     terminal_id: String,
 }
 
 impl Out {
     async fn send(&self, frame: HostFrame) -> bool {
+        if !self.live.load(Ordering::SeqCst) {
+            return false;
+        }
         match serde_json::to_value(frame) {
-            Ok(value) => self.frames.send(value).await.is_ok(),
+            Ok(value) => self
+                .frames
+                .send((value, Some(self.live.clone())))
+                .await
+                .is_ok(),
             Err(_) => false,
         }
     }
@@ -703,18 +712,11 @@ fn final_reason(info: &TerminalInfo) -> Value {
 
 async fn stream(
     service: Arc<TerminalService>,
-    frames: mpsc::Sender<Value>,
-    sub_id: String,
-    terminal_id: String,
+    out: Out,
     after: Option<TerminalCursor>,
     cols: u16,
     rows: u16,
 ) {
-    let out = Out {
-        frames,
-        sub_id,
-        terminal_id,
-    };
     let mut pending: Option<Subscription> = None;
     let mut after = after;
     let mut disconnects = 0u32;
@@ -862,7 +864,7 @@ mod tests {
             queue(&mut conn, &service, &tx, write("t1"));
         }
         queue(&mut conn, &service, &tx, Input::Resize("t1".into(), 80, 24));
-        let notice = rx.try_recv().unwrap();
+        let notice = rx.try_recv().unwrap().0;
         assert_eq!(notice["type"], "error");
         assert_eq!(notice["code"], "terminal_error");
         assert_eq!(notice["message"], format!("t1{INPUT_OVERFLOW}"));
@@ -873,7 +875,7 @@ mod tests {
         queue(&mut conn, &service, &tx, write("t2"));
         queue(&mut conn, &service, &tx, write("t2"));
         assert_eq!(
-            rx.try_recv().unwrap()["message"],
+            rx.try_recv().unwrap().0["message"],
             format!("t2{INPUT_OVERFLOW}")
         );
         assert!(rx.try_recv().is_err());
@@ -889,7 +891,7 @@ mod tests {
             queue(&mut conn, &service, &tx, write("t1"));
         }
         assert_eq!(
-            rx.try_recv().unwrap()["message"],
+            rx.try_recv().unwrap().0["message"],
             format!("t1{INPUT_OVERFLOW}")
         );
         assert!(rx.try_recv().is_err());
@@ -910,7 +912,7 @@ mod tests {
             queue(&mut conn, &service, &tx, write("t1"));
         }
         assert_eq!(
-            rx.try_recv().unwrap()["message"],
+            rx.try_recv().unwrap().0["message"],
             format!("t1{INPUT_OVERFLOW}")
         );
         // The core takes one frame now and then but stays behind; the view resubscribes.
@@ -936,7 +938,7 @@ mod tests {
             queue(&mut conn, &service, &tx, write("t1"));
         }
         assert_eq!(
-            rx.try_recv().unwrap()["message"],
+            rx.try_recv().unwrap().0["message"],
             format!("t1{INPUT_OVERFLOW}")
         );
         assert!(rx.try_recv().is_err());
@@ -956,12 +958,15 @@ mod tests {
             .open("thr_1", "/work", vec![], 80, 24)
             .await
             .unwrap();
-        let (frames, mut slow) = mpsc::channel::<Value>(2);
+        let (frames, mut slow) = mpsc::channel::<crate::ws::Tagged>(2);
         tokio::spawn(stream(
             service.clone(),
-            frames,
-            "s".into(),
-            info.address.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "s".into(),
+                terminal_id: info.address.clone(),
+            },
             None,
             80,
             24,
@@ -997,7 +1002,8 @@ mod tests {
             let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .0;
             delivered += frame["data"].as_str().unwrap().len();
             gap |= frame["gap"] == true;
             if frame["cursor"]["position"].as_u64() == Some(total) {
@@ -1030,12 +1036,15 @@ mod tests {
             .open("thr_1", "/work", vec![], 80, 24)
             .await
             .unwrap();
-        let (frames, mut rx) = mpsc::channel::<Value>(64);
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
         tokio::spawn(stream(
             service.clone(),
-            frames,
-            "s".into(),
-            info.address.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "s".into(),
+                terminal_id: info.address.clone(),
+            },
             None,
             80,
             24,
@@ -1044,7 +1053,8 @@ mod tests {
             let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .0;
             if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
                 break f;
             }
@@ -1053,7 +1063,8 @@ mod tests {
         let reset = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(reset["reset"], true, "{reset}");
         assert_eq!(reset["data"], "");
         assert_eq!(reset["cursor"]["position"], 0);
@@ -1062,7 +1073,8 @@ mod tests {
         let next = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(next["data"], "after");
         assert_eq!(next["cursor"]["epoch"], reset["cursor"]["epoch"]);
         assert!(next.get("reset").is_none());
@@ -1082,18 +1094,21 @@ mod tests {
             .open("thr_1", "/work", vec![], 80, 24)
             .await
             .unwrap();
-        let (frames, mut rx) = mpsc::channel::<Value>(64);
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
         tokio::spawn(stream(
             service.clone(),
-            frames,
-            "s".into(),
-            info.address.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "s".into(),
+                terminal_id: info.address.clone(),
+            },
             None,
             80,
             24,
         ));
         loop {
-            let f = rx.recv().await.unwrap();
+            let f = rx.recv().await.unwrap().0;
             if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
                 break;
             }
@@ -1101,7 +1116,7 @@ mod tests {
         core.refuse_attach(true);
         core.close_streams(&info.address, json!({"reason": "signaled", "signal": 9}));
         loop {
-            if rx.recv().await.unwrap()["type"] == "terminal_exited" {
+            if rx.recv().await.unwrap().0["type"] == "terminal_exited" {
                 break;
             }
         }

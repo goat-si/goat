@@ -96,6 +96,81 @@ struct App {
     options: WsOptions,
     /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
     inbox_wires: Arc<InboxWires>,
+    /// Tests only ([WriterPause]); None in a served router.
+    pause: Option<Arc<WriterPause>>,
+}
+
+/// Tests: holds the socket writer of every connection of one router (frames stay queued) until
+/// resumed, and reads how many bytes its connections have queued, so a test can have a
+/// subscription queue frames and replace it before any of them is written.
+#[derive(Default)]
+pub(crate) struct WriterPause {
+    held: tokio::sync::watch::Sender<bool>,
+    queued: std::sync::Mutex<Vec<Arc<AtomicU64>>>,
+    /// Frames held on the terminal and workspace channels, as a held writer last counted them.
+    side: AtomicUsize,
+}
+impl WriterPause {
+    fn held(&self) -> bool {
+        *self.held.borrow()
+    }
+    /// Resumed, or a moment passed (a held writer counts its side channels each time).
+    async fn resumed_or_tick(&self) {
+        let mut held = self.held.subscribe();
+        tokio::select! {
+            _ = held.wait_for(|held| !held) => {}
+            () = tokio::time::sleep(Duration::from_millis(2)) => {}
+        }
+    }
+    fn note_side(&self, frames: usize) {
+        self.side.store(frames, Ordering::SeqCst);
+    }
+    /// Frames held on one connection's terminal and workspace channels.
+    #[cfg(test)]
+    fn side(&self) -> usize {
+        self.side.load(Ordering::SeqCst)
+    }
+    #[cfg(test)]
+    fn hold(&self, held: bool) {
+        self.held.send_replace(held);
+    }
+    /// Bytes ever queued on this router's connections.
+    #[cfg(test)]
+    fn queued(&self) -> u64 {
+        let queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
+        queued.iter().map(|q| q.load(Ordering::SeqCst)).sum()
+    }
+}
+
+/// One subscription of a connection. Dropping it (a subscribe with the same subId replaces it,
+/// an unsubscribe, the connection's end) retires its frames ([Outgoing::live]) and then aborts
+/// its task: a frame it had queued and one its task queues before it stops are never written,
+/// so the next subscription under that subId starts clean.
+struct Sub {
+    handle: JoinHandle<()>,
+    resync: Option<mpsc::UnboundedSender<ItemId>>,
+    live: Option<Arc<AtomicBool>>,
+}
+impl Sub {
+    fn new(
+        handle: JoinHandle<()>,
+        resync: Option<mpsc::UnboundedSender<ItemId>>,
+        live: Option<Arc<AtomicBool>>,
+    ) -> Self {
+        Self {
+            handle,
+            resync,
+            live,
+        }
+    }
+}
+impl Drop for Sub {
+    fn drop(&mut self) {
+        if let Some(live) = &self.live {
+            live.store(false, Ordering::SeqCst);
+        }
+        self.handle.abort();
+    }
 }
 #[derive(Deserialize)]
 struct Auth {
@@ -106,10 +181,19 @@ pub fn router(host: Arc<dyn WsHost>) -> Router {
     router_with(host, WsOptions::default())
 }
 pub fn router_with(host: Arc<dyn WsHost>, options: WsOptions) -> Router {
+    router_paused(host, options, None)
+}
+/// [router_with] with a test's [WriterPause].
+fn router_paused(
+    host: Arc<dyn WsHost>,
+    options: WsOptions,
+    pause: Option<Arc<WriterPause>>,
+) -> Router {
     Router::new().route("/ws", get(upgrade)).with_state(App {
         host,
         options,
         inbox_wires: Arc::default(),
+        pause,
     })
 }
 async fn upgrade(
@@ -145,12 +229,31 @@ async fn upgrade(
 /// are JSON objects, so this text never collides with one.
 const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
 
-/// One frame on a connection's outgoing queue. An `inbox` frame keeps the `items` JSON it
-/// shares with every other subscription of the same snapshot ([InboxWire]) and becomes one text
-/// only when the socket writer sends it, so a queued snapshot costs each subscription its own
-/// ids and part fields, never another copy of the list.
+/// One frame on a connection's outgoing queue, with the subscription that queued it.
+/// A frame on a connection's terminal or workspace channel, with the subscription that sent it
+/// ([Sub]; None for an answer to a request): the writer skips it once that subscription ended.
+pub(crate) type Tagged = (Value, Option<Arc<AtomicBool>>);
+
+/// The subscription that sent a frame has been replaced or unsubscribed.
+pub(crate) fn retired(live: &Option<Arc<AtomicBool>>) -> bool {
+    live.as_ref()
+        .is_some_and(|live| !live.load(Ordering::SeqCst))
+}
+
 #[derive(Debug)]
-pub(crate) enum Outgoing {
+pub(crate) struct Outgoing {
+    body: Body,
+    /// The queuing subscription is still the one its subId names ([Sub]): cleared when it is
+    /// replaced or unsubscribed, after which the socket writer skips this frame, so nothing an
+    /// ended subscription had queued goes out under a reused subId. None: not a subscription's.
+    live: Option<Arc<AtomicBool>>,
+}
+/// A frame's text. An `inbox` frame keeps the `items` JSON it shares with every other
+/// subscription of the same snapshot ([InboxWire]) and becomes one text only when the socket
+/// writer sends it, so a queued snapshot costs each subscription its own ids and part fields,
+/// never another copy of the list.
+#[derive(Debug)]
+enum Body {
     Text(String),
     Inbox {
         /// The frame up to and including `"items":`.
@@ -161,21 +264,31 @@ pub(crate) enum Outgoing {
     },
 }
 impl Outgoing {
+    fn text(text: String) -> Self {
+        Self {
+            body: Body::Text(text),
+            live: None,
+        }
+    }
     /// Bytes of the frame as it goes on the socket.
     fn len(&self) -> usize {
-        match self {
-            Self::Text(text) => text.len(),
-            Self::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
+        match &self.body {
+            Body::Text(text) => text.len(),
+            Body::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
         }
     }
     fn is(&self, marker: &str) -> bool {
-        matches!(self, Self::Text(text) if text == marker)
+        matches!(&self.body, Body::Text(text) if text == marker)
+    }
+    /// Queued by a subscription that has since been replaced or unsubscribed: not to be sent.
+    fn retired(&self) -> bool {
+        retired(&self.live)
     }
     /// The frame's text, joined here for an `inbox` frame.
     fn into_text(self) -> String {
-        match self {
-            Self::Text(text) => text,
-            Self::Inbox { head, items, tail } => {
+        match self.body {
+            Body::Text(text) => text,
+            Body::Inbox { head, items, tail } => {
                 let mut text = String::with_capacity(head.len() + items.len() + tail.len());
                 text.push_str(&head);
                 text.push_str(&items);
@@ -200,6 +313,9 @@ struct Tx {
     /// every subscription of the connection, so one subscription's unread replay never counts
     /// against another's live frames (review round 4 P2: two subscriptions reset each other).
     burst_end: Arc<AtomicU64>,
+    /// This subscription is still current ([Sub]); every frame queued through this sender
+    /// carries it ([Outgoing::live]). None on the connection's own sender.
+    live: Option<Arc<AtomicBool>>,
 }
 impl Tx {
     fn new(inner: mpsc::UnboundedSender<Outgoing>, cap: usize) -> Self {
@@ -211,11 +327,20 @@ impl Tx {
             cap,
             dropped: None,
             burst_end: Arc::new(AtomicU64::new(0)),
+            live: None,
         }
     }
     fn for_subscription(&self) -> Self {
         Self {
             dropped: Some(Arc::new(AtomicBool::new(false))),
+            ..self.tagged()
+        }
+    }
+    /// The same queue for a new subscription whose frames are never dropped over the cap: every
+    /// frame carries the subscription's own [Tx::live].
+    fn tagged(&self) -> Self {
+        Self {
+            live: Some(Arc::new(AtomicBool::new(true))),
             ..self.clone()
         }
     }
@@ -310,12 +435,17 @@ fn send_whole_if_large(tx: &Tx, full: &Tx, frame: impl serde::Serialize) {
 fn send_text(tx: &Tx, text: String) {
     // C5-28: a frame over the cap becomes its refusal before the queue sees it, so the
     // subscription queue's overflow drop below never swallows it (and the queue never holds it).
-    enqueue(tx, Outgoing::Text(within_frame_cap(text)));
+    enqueue(tx, Outgoing::text(within_frame_cap(text)));
 }
 
 /// Puts a frame within [limits::HOST_FRAME_MAX_BYTES] on the queue, or drops it on a
 /// subscription's sender over the cap ([Tx::for_subscription]).
-fn enqueue(tx: &Tx, out: Outgoing) {
+fn enqueue(tx: &Tx, mut out: Outgoing) {
+    out.live = tx.live.clone();
+    // A subscription already replaced or unsubscribed (its task not yet stopped) queues nothing.
+    if out.retired() {
+        return;
+    }
     let len = out.len();
     if let Some(dropped) = &tx.dropped
         && (dropped.load(Ordering::SeqCst)
@@ -475,15 +605,21 @@ async fn connection(socket: WebSocket, app: App) {
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
-    let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
-        HashMap::new();
+    let mut subs: HashMap<String, Sub> = HashMap::new();
+    if let Some(pause) = &app.pause {
+        pause
+            .queued
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(tx.enqueued.clone());
+    }
     // This connection's providers subscription ids (see the refresh_providers answer below).
     let providers_subs: ProvidersFlush = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
     // up from their buffers, never grows this process (lane P3-T).
     let (terminal_tx, mut terminal_rx) =
-        mpsc::channel::<Value>(crate::terminal::ws::TERMINAL_FRAMES);
+        mpsc::channel::<Tagged>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
@@ -491,12 +627,14 @@ async fn connection(socket: WebSocket, app: App) {
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
-    let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Value>();
+    let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,
     );
     loop {
+        // Tests only ([WriterPause]): every writer arm holds its frames.
+        let held = app.pause.as_ref().is_some_and(|p| p.held());
         tokio::select! {
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break }; last_seen = Instant::now();
@@ -507,7 +645,7 @@ async fn connection(socket: WebSocket, app: App) {
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => { error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None)); continue; } };
                         // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
                         // modules, outside the command lock.
-                        let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>| { if let Some((old,_)) = subs.insert(sub_id,(handle,None)) { old.abort(); } };
+                        let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>, live: Option<Arc<AtomicBool>>| { subs.insert(sub_id,Sub::new(handle,None,live)); };
                             let Some(frame) = crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) else { continue };
                             match crate::files::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut files_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
                         // list_refs (lane R-REF) is a git read: answered by the vcs_refs module, outside the command lock.
@@ -533,18 +671,18 @@ async fn connection(socket: WebSocket, app: App) {
                         }
                         match frame {
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
+                                subs.remove(&sub_id);
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
                                 if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx); }
-                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,(handle,None));
+                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                             }
                             ClientFrame::SubscribeThread { sub_id, thread_id, after } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
-                                let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx,coalesce).await }); subs.insert(sub_id,(handle,Some(resync_tx)));
+                                subs.remove(&sub_id);
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
+                                let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx,coalesce).await }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live));
                             }
-                            ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
-                            ClientFrame::ResyncItem { sub_id, item_id } => { if let Some((_,Some(sender)))=subs.get(&sub_id) { let _=sender.send(item_id); } }
+                            ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
+                            ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
                             ClientFrame::ReadPage { req_id, thread_id, before, limit } => {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
@@ -580,73 +718,73 @@ async fn connection(socket: WebSocket, app: App) {
                                 });
                             }
                             ClientFrame::SubscribeProviders { sub_id } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 let (flush_tx, flush_rx) = mpsc::unbounded_channel();
                                 providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
-                                let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
+                                let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                             }
                             ClientFrame::SubscribeInbox { sub_id, accept_parts } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.watch_inbox() {
                                     Some(rx) => {
-                                        let tx=tx.for_subscription(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
-                                        let handle=tokio::spawn(async move { inbox(rx,tx,id,accept,wires).await }); subs.insert(sub_id,(handle,None));
+                                        let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
+                                        let handle=tokio::spawn(async move { inbox(rx,tx,id,accept,wires).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
                             ClientFrame::SubscribeAttention { sub_id, after_sequence } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.watch_attention() {
-                                    Some(rx) => { let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,(handle,None)); }
+                                    Some(rx) => { let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
                             ClientFrame::SubscribeProjects { sub_id } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.watch_projects() {
                                     Ok(rx) => {
-                                        let tx=tx.for_subscription(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { projects(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                        let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { projects(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     Err(reason) => error(&tx,Some(sub_id),None,"not_available",reason),
                                 }
                             }
                             ClientFrame::SubscribeSettings { sub_id } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.watch_settings() {
-                                    Some(rx) => { let tx=tx.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    Some(rx) => { let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
                             ClientFrame::SubscribeFleet { sub_id } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
-                                        let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { fleet(host,rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { fleet(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
                             ClientFrame::SubscribeHostStatus { sub_id } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
                                     Some(rx) => {
-                                        let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { host_status(host,rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                        let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { host_status(host,rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
                             // R-D phones: the feed exists once this host serves phones (slices 3-4)
                             ClientFrame::SubscribePhones { sub_id } => {
-                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                subs.remove(&sub_id);
                                 match app.host.phones() {
                                     Some(phones) => {
-                                        let tx=tx.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                        let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -658,14 +796,20 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            out = rx.recv() => {
+            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if held => {
+                if let Some(pause) = &app.pause { pause.note_side(terminal_rx.len() + terminal_ctrl_rx.len()); }
+            }
+            out = rx.recv(), if !held => {
                 let Some(out)=out else { break };
                 // Not a frame (never counted in the queue): every frame before it is written.
-                if out.is(AFTER_CARDS_SENT) { app.host.cards_caught_up(); continue; }
-                let len=out.len(); let sent=sink.send(Message::Text(out.into_text().into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+                if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
+                let len=out.len();
+                // An ended subscription's frame is not written; the client never asked for it.
+                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let sent=sink.send(Message::Text(out.into_text().into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
-            Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
-            Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            // An ended subscription's terminal output or workspace frame is not written ([Sub]).
+            Some((value, live)) = terminal_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
                 if silence >= app.options.ping_interval.saturating_mul(3) { break; }
@@ -673,9 +817,8 @@ async fn connection(socket: WebSocket, app: App) {
             }
         }
     }
-    for (_, (handle, _)) in subs {
-        handle.abort();
-    }
+    // Every subscription's task stops with the connection ([Sub]).
+    drop(subs);
 }
 
 /// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
@@ -829,10 +972,13 @@ fn inbox_frame(
     .ok()?;
     let at = empty.find(EMPTY_ITEMS)?;
     let key = EMPTY_ITEMS.len() - 2;
-    Some(Outgoing::Inbox {
-        head: empty[..at + key].to_owned(),
-        items: Arc::clone(items),
-        tail: empty[at + EMPTY_ITEMS.len()..].to_owned(),
+    Some(Outgoing {
+        body: Body::Inbox {
+            head: empty[..at + key].to_owned(),
+            items: Arc::clone(items),
+            tail: empty[at + EMPTY_ITEMS.len()..].to_owned(),
+        },
+        live: None,
     })
 }
 
@@ -986,9 +1132,9 @@ async fn inbox(
 /// The host keeps the newest 500 events for 7 days; events a client was behind on when they were
 /// pruned are reported on the next frame as `gap {from, to}` (C5-22), measured from the
 /// client's afterSequence (0 included) or its last sent event (a first page without
-/// afterSequence has no gap), and logged at warn. Known limit (lane E follow-up): as for every
-/// feed here, frames a replaced or unsubscribed task had already queued still go out under its
-/// subId, so a client ignores sequences at or below its cursor.
+/// afterSequence has no gap), and logged at warn. As for every feed here, frames a replaced or
+/// unsubscribed task had already queued are never written ([Sub]), so a reused subId gets only
+/// its new subscription's frames.
 async fn attention(
     host: Arc<dyn WsHost>,
     mut rx: tokio::sync::watch::Receiver<u64>,
@@ -1389,7 +1535,10 @@ async fn cards(
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
-    let _ = full.inner.send(Outgoing::Text(AFTER_CARDS_SENT.to_owned()));
+    let _ = full.inner.send(Outgoing {
+        live: full.live.clone(),
+        ..Outgoing::text(AFTER_CARDS_SENT.to_owned())
+    });
     tx.burst_done();
     loop {
         // Dropped over the cap, or the card feed overflowed this receiver: once the client has
@@ -3265,6 +3414,12 @@ mod tests {
     async fn setup_with(
         terminals: Option<Arc<crate::terminal::TerminalService>>,
     ) -> (tempfile::TempDir, Arc<Fake>, String) {
+        setup_with_pause(terminals, None).await
+    }
+    async fn setup_with_pause(
+        terminals: Option<Arc<crate::terminal::TerminalService>>,
+        pause: Option<Arc<WriterPause>>,
+    ) -> (tempfile::TempDir, Arc<Fake>, String) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
         store.create(&ThreadId::from("t"), created()).unwrap();
@@ -3301,7 +3456,7 @@ mod tests {
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
-        let router = router(host.clone());
+        let router = router_paused(host.clone(), WsOptions::default(), pause);
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (dir, host, format!("ws://{addr}/ws"))
     }
@@ -4839,7 +4994,6 @@ mod tests {
     }
 
     /// The workspace tests share the process's files service and count its watches.
-    #[cfg(target_os = "linux")]
     static WORKSPACE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Final review on 892d781: a spelling new to the set, for a folder already watched under another
@@ -5690,6 +5844,25 @@ mod tests {
         store: Arc<LaneAStore>,
         options: WsOptions,
     ) -> (tempfile::TempDir, Arc<Fake>, String) {
+        setup_served(dir, store, options, None).await
+    }
+
+    /// [setup] with every connection's socket writer under a test's [WriterPause].
+    async fn setup_paused() -> (tempfile::TempDir, Arc<Fake>, String, Arc<WriterPause>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let pause = Arc::new(WriterPause::default());
+        let (dir, host, url) =
+            setup_served(dir, store, WsOptions::default(), Some(pause.clone())).await;
+        (dir, host, url, pause)
+    }
+
+    async fn setup_served(
+        dir: tempfile::TempDir,
+        store: Arc<LaneAStore>,
+        options: WsOptions,
+        pause: Option<Arc<WriterPause>>,
+    ) -> (tempfile::TempDir, Arc<Fake>, String) {
         store.create(&ThreadId::from("t"), created()).unwrap();
         let (cards, _) = broadcast::channel(256);
         let (lines, _) = broadcast::channel(256);
@@ -5724,7 +5897,7 @@ mod tests {
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
-        let router = router_with(host.clone(), options);
+        let router = router_paused(host.clone(), options, pause);
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (dir, host, format!("ws://{addr}/ws"))
     }
@@ -7459,7 +7632,7 @@ mod tests {
                 })
                 .unwrap();
                 let frame = inbox_frame(sub_id, part, &shared).expect("an inbox frame");
-                assert!(matches!(frame, Outgoing::Inbox { .. }));
+                assert!(matches!(frame.body, Body::Inbox { .. }));
                 assert_eq!(frame.len(), expected.len());
                 assert_eq!(frame.into_text(), expected, "subId {sub_id:?}");
             }
@@ -7508,7 +7681,7 @@ mod tests {
                     .await
                     .expect("a frame")
                     .expect("open");
-                let Outgoing::Inbox { head, items, tail } = &out else {
+                let Body::Inbox { head, items, tail } = &out.body else {
                     panic!("subscription {n} queued its own copy of the list: {out:?}");
                 };
                 let at = shared
@@ -7551,6 +7724,330 @@ mod tests {
         for task in tasks {
             task.abort();
         }
+    }
+
+    /// Until this router's connections have queued more than `bytes` in all; then that total.
+    async fn queued_past(pause: &WriterPause, bytes: u64) -> u64 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let queued = pause.queued();
+            if queued > bytes {
+                return queued;
+            }
+            assert!(Instant::now() < deadline, "nothing was queued");
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// With the socket writer held, `subscribe` (its subId "s") queues frames, then the same
+    /// frame replaces it and the new subscription queues its own; the writer resumes. The frames
+    /// of "s" up to the answer of a command sent after that.
+    async fn frames_of_a_replaced_subscription(
+        ws: &mut Socket,
+        pause: &WriterPause,
+        subscribe: Value,
+    ) -> Vec<Value> {
+        pause.hold(true);
+        let before = pause.queued();
+        write(ws, subscribe.clone()).await;
+        let first = queued_past(pause, before).await;
+        write(ws, subscribe).await;
+        queued_past(pause, first).await;
+        pause.hold(false);
+        write(
+            ws,
+            json!({"type":"stop_thread","reqId":"q","clientRequestId":"q","threadId":"t"}),
+        )
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut frames = Vec::new();
+        loop {
+            let v = read_by(ws, deadline, || format!("no answer after {frames:?}")).await;
+            if v["type"] == "command_result" && v["reqId"] == "q" {
+                return frames;
+            }
+            if v["subId"] == "s" {
+                frames.push(v);
+            }
+        }
+    }
+
+    fn types(frames: &[Value]) -> Vec<&str> {
+        frames.iter().map(|f| f["type"].as_str().unwrap()).collect()
+    }
+
+    /// A replaced inbox subscription's queued list is never written: one list for "s".
+    #[tokio::test]
+    async fn a_replaced_inbox_subscription_sends_nothing_it_had_queued() {
+        let (_dir, host, url, pause) = setup_paused().await;
+        host.serves_inbox.store(true, Ordering::SeqCst);
+        host.inbox.send_replace(Arc::new(vec![decision("d1", "")]));
+        let mut ws = connect(&url).await;
+        let frames = frames_of_a_replaced_subscription(
+            &mut ws,
+            &pause,
+            json!({"type":"subscribe_inbox","subId":"s"}),
+        )
+        .await;
+        assert_eq!(types(&frames), ["inbox"], "{frames:?}");
+    }
+
+    /// A replaced cards subscription's queued answer is never written: one answer for "s".
+    #[tokio::test]
+    async fn a_replaced_cards_subscription_sends_nothing_it_had_queued() {
+        let (_dir, _host, url, pause) = setup_paused().await;
+        let mut ws = connect(&url).await;
+        let frames = frames_of_a_replaced_subscription(
+            &mut ws,
+            &pause,
+            json!({"type":"subscribe_cards","subId":"s"}),
+        )
+        .await;
+        assert_eq!(
+            types(&frames),
+            ["card_changed", "cards_caught_up"],
+            "{frames:?}"
+        );
+    }
+
+    /// A replaced attention subscription's queued page is never written: one page for "s".
+    #[tokio::test]
+    async fn a_replaced_attention_subscription_sends_nothing_it_had_queued() {
+        let (_dir, host, url, pause) = setup_paused().await;
+        host.serves_attention.store(true, Ordering::SeqCst);
+        add_attention(&host, 1, 3, "");
+        let mut ws = connect(&url).await;
+        let frames = frames_of_a_replaced_subscription(
+            &mut ws,
+            &pause,
+            json!({"type":"subscribe_attention","subId":"s"}),
+        )
+        .await;
+        assert_eq!(types(&frames), ["attention"], "{frames:?}");
+        assert_eq!(sequences(&frames[0]), [1, 2, 3]);
+    }
+
+    /// A replaced thread subscription's queued frames are never written: the frames of "s" are
+    /// one subscription's, its opening frame once.
+    #[tokio::test]
+    async fn a_replaced_thread_subscription_sends_nothing_it_had_queued() {
+        let (_dir, _host, url, pause) = setup_paused().await;
+        let mut ws = connect(&url).await;
+        let frames = frames_of_a_replaced_subscription(
+            &mut ws,
+            &pause,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let opening = frames.first().expect("the subscription's frames")["type"].clone();
+        let openings = frames.iter().filter(|f| f["type"] == opening).count();
+        assert_eq!(openings, 1, "{:?}", types(&frames));
+    }
+
+    /// Until a held writer counts more than `frames` on its terminal and workspace channels.
+    async fn side_past(pause: &WriterPause, frames: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let held = pause.side();
+            if held > frames {
+                return held;
+            }
+            assert!(Instant::now() < deadline, "nothing was held");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// The frames of "s" until `done` says every barrier frame arrived. Each outgoing channel
+    /// keeps its own order but the writer interleaves them, so a test sends one barrier through
+    /// each channel whose frames it checks.
+    async fn frames_of_s_until(
+        ws: &mut Socket,
+        mut done: impl FnMut(&Value) -> bool,
+    ) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut frames = Vec::new();
+        loop {
+            let v = read_by(ws, deadline, || format!("no barrier after {frames:?}")).await;
+            let last = done(&v);
+            if v["subId"] == "s" {
+                frames.push(v);
+            }
+            if last {
+                return frames;
+            }
+        }
+    }
+
+    /// A replaced terminal subscription's queued output (on the connection's terminal channel) is
+    /// never written: the terminal's first screen reaches "s" once, from the new subscription.
+    #[tokio::test]
+    async fn a_replaced_terminal_subscription_sends_nothing_it_had_queued() {
+        use crate::terminal::fake_core::{FakeCore, record};
+        let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig {
+                data_dir: "/Users/test/.goat2-dev".into(),
+                socket: core.socket.clone(),
+                hc_program: None,
+                history_lines: 5_000,
+                history_bytes: 1 << 20,
+            },
+        ));
+        let pause = Arc::new(WriterPause::default());
+        let (_dir, _host, url) = setup_with_pause(Some(terminals), Some(pause.clone())).await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"terminal_open","reqId":"o1","clientRequestId":"k1","threadId":"t","cols":80,"rows":24})).await;
+        let opened = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "o1"
+        })
+        .await;
+        let id = opened["value"]["terminal"]["terminalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let subscribe =
+            json!({"type":"subscribe_terminal","subId":"s","terminalId":id,"cols":80,"rows":24});
+        pause.hold(true);
+        write(&mut ws, subscribe.clone()).await;
+        let first = side_past(&pause, 0).await;
+        write(&mut ws, subscribe).await;
+        side_past(&pause, first).await;
+        pause.hold(false);
+        // The barrier on the terminal channel: a third view, subscribed after both, whose first
+        // screen comes after everything the two had queued.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_terminal","subId":"z","terminalId":id,"cols":80,"rows":24}),
+        )
+        .await;
+        let mut barrier = String::new();
+        let frames = frames_of_s_until(&mut ws, |v| {
+            if v["subId"] == "z" && v["type"] == "terminal_output" {
+                barrier.push_str(v["data"].as_str().unwrap());
+            }
+            barrier.contains("PAINT")
+        })
+        .await;
+        let shown: String = frames
+            .iter()
+            .filter(|f| f["type"] == "terminal_output")
+            .map(|f| f["data"].as_str().unwrap())
+            .collect();
+        assert_eq!(shown.matches("PAINT").count(), 1, "{frames:?}");
+    }
+
+    /// A workspace subscription whose subId a cards subscription takes over (another feed):
+    /// the workspace frame it had queued (on the connection's workspace channel) is never
+    /// written, and "s" gets the cards answer alone.
+    #[tokio::test]
+    async fn a_workspace_subscription_taken_over_by_another_feed_sends_nothing_it_had_queued() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(work.path()).unwrap();
+        let cwd = cwd.to_str().unwrap().to_owned();
+        let pause = Arc::new(WriterPause::default());
+        let (_dir, _host, url) = setup_with_pause(None, Some(pause.clone())).await;
+        let mut ws = connect(&url).await;
+        pause.hold(true);
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        side_past(&pause, 0).await;
+        let before = pause.queued();
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"s"})).await;
+        queued_past(&pause, before).await;
+        pause.hold(false);
+        // One barrier per channel: a command answer on the main queue (after the cards answer),
+        // and a terminal command's answer on the terminal/workspace channel (this host has no
+        // terminals, so it is refused there, after the workspace frame).
+        write(
+            &mut ws,
+            json!({"type":"stop_thread","reqId":"q","clientRequestId":"q","threadId":"t"}),
+        )
+        .await;
+        write(
+            &mut ws,
+            json!({"type":"terminal_list","reqId":"b","clientRequestId":"b","threadId":"t"}),
+        )
+        .await;
+        let mut answered = HashSet::new();
+        let frames = frames_of_s_until(&mut ws, |v| {
+            if v["type"] == "command_result" {
+                answered.insert(v["reqId"].as_str().unwrap_or_default().to_owned());
+            }
+            answered.contains("q") && answered.contains("b")
+        })
+        .await;
+        assert_eq!(
+            types(&frames),
+            ["card_changed", "cards_caught_up"],
+            "{frames:?}"
+        );
+    }
+
+    /// A repeated subscribe_workspace with the same subId is the same subscription with a new
+    /// folder set (contract: "Sending it again with the same subId replaces the set"), and the host
+    /// confirms only the folders new to the set. So the frames it queued for the first set are
+    /// still owed: the client gets the first set's confirmation, then the added folder's.
+    #[tokio::test]
+    async fn a_repeated_workspace_subscribe_keeps_the_frames_it_owes() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let pause = Arc::new(WriterPause::default());
+        let (_dir, _host, url) = setup_with_pause(None, Some(pause.clone())).await;
+        let mut ws = connect(&url).await;
+        pause.hold(true);
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        let first = side_past(&pause, 0).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":["","x"]}),
+        )
+        .await;
+        side_past(&pause, first).await;
+        pause.hold(false);
+        let mut confirmed: Vec<Value> = Vec::new();
+        let frames = frames_of_s_until(&mut ws, |v| {
+            if v["subId"] == "s" && v["type"] == "workspace_watching" {
+                confirmed.push(v["directories"].clone());
+            }
+            confirmed.len() == 2
+        })
+        .await;
+        assert_eq!(confirmed, [json!([""]), json!(["x"])], "{frames:?}");
+    }
+
+    /// An unsubscribed subscription's queued frames are never written either.
+    #[tokio::test]
+    async fn an_unsubscribed_subscription_sends_nothing_it_had_queued() {
+        let (_dir, host, url, pause) = setup_paused().await;
+        host.serves_inbox.store(true, Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        pause.hold(true);
+        let before = pause.queued();
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"s"})).await;
+        let subscribed = queued_past(&pause, before).await;
+        write(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
+        // The unsubscribe is read while the writer is held: a command's answer is queued after it.
+        write(
+            &mut ws,
+            json!({"type":"stop_thread","reqId":"q0","clientRequestId":"q0","threadId":"t"}),
+        )
+        .await;
+        queued_past(&pause, subscribed).await;
+        pause.hold(false);
+        let frames = inbox_frames_before_a_command(&mut ws, "q1").await;
+        assert!(frames.is_empty(), "{frames:?}");
     }
 
     /// [InboxWires] keeps a snapshot's wire only while something holds the snapshot.
