@@ -168,8 +168,20 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--peers', required=True, type=int, choices=[20, 200])
     parser.add_argument('--enforce-zero', action='store_true')
+    parser.add_argument('--real-pen', action='store_true')
+    parser.add_argument('--pen-only', action='store_true')
+    parser.add_argument('--binaries', type=Path)
     args = parser.parse_args()
-    print(json.dumps(run(args.work.resolve(), args.out.resolve(), args.peers, args.enforce_zero), indent=2))
+    if args.real_pen:
+        if not args.binaries:
+            parser.error('--real-pen requires --binaries')
+        from real_run import run_real
+        result = run_real(args.work.resolve(), args.out.resolve(), args.peers, args.binaries.resolve(), args.pen_only, args.enforce_zero)
+    else:
+        if args.pen_only or args.binaries:
+            parser.error('--pen-only and --binaries require --real-pen')
+        result = run(args.work.resolve(), args.out.resolve(), args.peers, args.enforce_zero)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == '__main__':

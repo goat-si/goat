@@ -90,6 +90,36 @@ async def ws_read(r):
     return a & 15, bytes(c ^ mask[i % 4] for i, c in enumerate(data))
 
 
+async def serve_cards(r, w, log, member, ident, i, state):
+    """Serve the shared remote side of a Pen service stream."""
+    headers = await r.readuntil(b'\r\n\r\n')
+    lines = headers.decode('ascii').split('\r\n')
+    if lines[0].split()[:2] != ['GET', '/mesh/cards']:
+        raise ValueError('unexpected WebSocket path')
+    hdr = dict(line.split(':', 1) for line in lines[1:] if ':' in line)
+    key = next(v.strip() for k, v in hdr.items() if k.lower() == 'sec-websocket-key')
+    accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    w.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
+    await w.drain()
+    await ws_send(w, dict(type='mesh_hello', hello=dict(protocolVersion=1, minProtocolVersion=1, capabilities=['cards'], hostVersion='fake-pen'), machine=dict(nodeId=f'fake-machine-{i}', name=f'Peer {i}')))
+    event(log, 'hello_sent', member=member, streamId=ident)
+    while True:
+        opcode, payload = await ws_read(r)
+        if opcode == 8:
+            break
+        if opcode == 9:
+            await ws_send(w, payload, 10)
+        elif opcode == 1:
+            frame = json.loads(payload)
+            if frame.get('type') == 'subscribe_cards':
+                state['subscribed'] = True
+                event(log, 'subscribe_cards', member=member, streamId=ident, frame=frame)
+                await ws_send(w, dict(type='cards_caught_up', subId=frame['subId'], cursor=dict(epoch=f'fake-epoch-{i}', cardSeq=0)))
+                event(log, 'cards_caught_up', member=member, streamId=ident)
+            else:
+                event(log, 'client_frame', member=member, streamId=ident, frame=frame)
+
+
 async def run(opts):
     home = Path(opts.data) / 'pen'
     home.mkdir(parents=True, exist_ok=True)
@@ -145,7 +175,7 @@ async def run(opts):
 
     async def stream(r, w):
         ident = None
-        subscribed = False
+        state = {'subscribed': False}
         member = None
         try:
             route = json.loads(await r.readline())
@@ -154,32 +184,7 @@ async def run(opts):
                 raise ValueError('unknown node or incorrect noise key')
             ident = route['streamId']
             event(log, 'stream_open', member=member, streamId=ident)
-            headers = await r.readuntil(b'\r\n\r\n')
-            lines = headers.decode('ascii').split('\r\n')
-            if lines[0].split()[:2] != ['GET', '/mesh/cards']:
-                raise ValueError('unexpected WebSocket path')
-            hdr = dict(line.split(':', 1) for line in lines[1:] if ':' in line)
-            key = next(v.strip() for k, v in hdr.items() if k.lower() == 'sec-websocket-key')
-            accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
-            w.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
-            await w.drain()
-            i = peers[member][0]
-            await ws_send(w, dict(type='mesh_hello', hello=dict(protocolVersion=1, minProtocolVersion=1, capabilities=['cards'], hostVersion='fake-pen'), machine=dict(nodeId=f'fake-machine-{i}', name=f'Peer {i}')))
-            event(log, 'hello_sent', member=member, streamId=ident)
-            while True:
-                opcode, payload = await ws_read(r)
-                if opcode == 8:
-                    break
-                if opcode == 9:
-                    await ws_send(w, payload, 10)
-                elif opcode == 1:
-                    frame = json.loads(payload)
-                    if frame.get('type') == 'subscribe_cards':
-                        subscribed = True
-                        event(log, 'subscribe_cards', member=member, streamId=ident, frame=frame)
-                        await ws_send(w, dict(type='cards_caught_up', subId=frame['subId'], cursor=dict(epoch=f'fake-epoch-{i}', cardSeq=0)))
-                    else:
-                        event(log, 'client_frame', member=member, streamId=ident, frame=frame)
+            await serve_cards(r, w, log, member, ident, peers[member][0], state)
         except asyncio.IncompleteReadError as e:
             # A first-use probe intentionally closes after hello without a WS close frame.
             if ident is None or e.partial:
@@ -188,7 +193,7 @@ async def run(opts):
             event(log, 'stream_error', member=member, streamId=ident, error=str(e))
         finally:
             if ident is not None:
-                event(log, 'stream_close', member=member, streamId=ident, classification='subscription' if subscribed else 'no_subscription')
+                event(log, 'stream_close', member=member, streamId=ident, classification='subscription' if state['subscribed'] else 'no_subscription')
             w.close()
             try:
                 await w.wait_closed()

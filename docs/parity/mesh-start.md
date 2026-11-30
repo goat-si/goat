@@ -51,15 +51,52 @@ result records its sampling delay. Time to all synced is observed by polling, no
 The six measured runs are in [RESULT.md](mesh-start-baseline/RESULT.md) and
 [RESULT.json](mesh-start-baseline/RESULT.json).
 
-This measures local fake-Pen IPC and logical service streams, not physical peer connections or
-relay round trips. The latter require R-B's room summary and a relay fixture. It does not validate
-the Pen transport, authentication, relay uplinks, or non-empty card snapshots.
+The fake-Pen mode measures local IPC and logical service streams, not physical peer connections or
+relay round trips. It does not validate the Pen transport, authentication, relay uplinks, or non-empty
+card snapshots.
 Follow-up: add a mixed online/offline member variant and observe whether PenLinks attempts dials
 to members marked offline, including retries and resulting line counts.
 
+## Real Pen and relaytest mode
+
+`scripts/mesh-start.sh 20 <new-output-directory> --real-pen` (or `200`) runs the real host,
+real Pen node and relaytest fleet. `--pen-only` leaves the host stopped and measures Pen's own
+mesh-sync floor. This mode uses prebuilt `relaytest` and `goat2-pen` at
+`~/.cache/goat2/scratch/goat2_parity/rg1b-build/` and the worktree's `target/debug/goat2-host`.
+Build both Go binaries from `pen/` into that folder before running; the shell runs disk preflight.
+Every process uses a scratch HOME; the Pen state is the host data directory's `pen/`. Relaytest
+maps each `#i` to a distinct listener and writes the node IDs in `members.txt`. Each listener
+serves the same WebSocket and stable machine identity as the fake-Pen mode. Child readiness is
+bounded and process groups are stopped and reaped on exit. The output directory must not exist.
+
+Relay message observations are grouped by `(node, sid)`. For each nonzero SID, the counter keeps
+`data` and `open` messages in relay event order and counts changes of direction, including the
+client-to-node changes used as request/answer pairs. Consecutive messages in one direction form one
+run; this is a wire-direction convention, not proof of semantic request/response pairing. Session
+zero auth and control messages are kept separately. Every member's messages, session counts and
+transitions are in the JSON. Counts include Pen's own mesh sync. The separately measured Pen-only
+run is a floor; subtracting it from a host run is an estimate because the runs' timing and control
+traffic differ. The host's first-use service probe and subsequent card link use the same member
+but distinct sessions. Relaytest's `service_open` and mesh `session_open` events do not carry a
+SID, so concurrently active sessions cannot always be attributed unambiguously to those two service
+uses or to mesh sync.
+
+The remote logs `mesh_hello`, `subscribe_cards` and `cards_caught_up` for each card link: the last
+two form one observed application request/answer exchange without setup handshakes. It also records
+the caught-up time from host start for each member. Exact end-to-end sequential exchanges including
+TCP, WebSocket, Noise and auth handshakes are not determined by these observations: TCP handshakes
+are not logged and overlapping sessions cannot always be mapped to the service event. Per-member
+counts of all node messages from host start through caught-up are explicitly labelled upper bounds,
+not round-trip counts. Times use the relay's start wall clock plus its monotonic offsets; remote
+and host event times are wall-clock milliseconds, and debug snapshots are sampled after each target.
+A first-use probe is counted only when a remote stream closed after hello without subscribing.
+R1 zero-line and zero-subscription gates remain cumulative through +60 seconds, and the host-ready
+sample is informational. The relay fixture uses local loopback, one relay, empty card snapshots and
+N other members; it does not establish behavior on a WAN or with non-empty cards.
+
 ## Harness gaps and proposed scenarios
 
-**OBSERVED:** R-A's 200-device relay test mode is a done criterion, not evidence that it was run (`goat2/docs/lanes/PART4.md:108-113`); R-G asks for 20/200 measurements (`goat2/docs/lanes/PART4.md:151-152`, `goat2-design/prd-src/mesh-design.md:220`). Pen has a relay test server with uplink observation and fault controls (`goat2/pen/internal/relaytest/relaytest.go:83-84`, `goat2/pen/internal/relaytest/relaytest.go:199-205`, `goat2/pen/internal/relaytest/relaytest.go:262-277`); no source evidence inspected here establishes a 200-member R1 relay test mode. The existing mesh-30 real-host gate expects 30 fake remote subscriptions and uses host/remote metrics (`goat2/crates/goat2-parity/src/mesh30/real_gate.rs:354-367`, `goat2/crates/goat2-parity/src/mesh30/real_gate.rs:462-477`). Debug `/debug/mesh` exposes per-link dial history, connected state and gate counts, not relay RTT counts or physical sockets (`goat2/crates/goat2-host/src/remote_links.rs:468-486`, `goat2/crates/goat2-host/src/remote_links.rs:522-572`).
+**OBSERVED:** R-A's 200-device relay test mode is a done criterion, not evidence that it was run (`goat2/docs/lanes/PART4.md:108-113`); R-G asks for 20/200 measurements (`goat2/docs/lanes/PART4.md:151-152`, `goat2-design/prd-src/mesh-design.md:220`). Pen has a relaytest fleet with uplink observation, message events and fake members; the real-Pen runs above exercise 20 and 200 members. This fixture does not implement the R1 account-room summary protocol. The existing mesh-30 real-host gate expects 30 fake remote subscriptions and uses host/remote metrics (`goat2/crates/goat2-parity/src/mesh30/real_gate.rs:354-367`, `goat2/crates/goat2-parity/src/mesh30/real_gate.rs:462-477`). Debug `/debug/mesh` exposes per-link dial history, connected state and gate counts, not relay RTT counts or physical sockets (`goat2/crates/goat2-host/src/remote_links.rs:468-486`, `goat2/crates/goat2-host/src/remote_links.rs:522-572`).
 
 **PROPOSED:** use a controlled Pen 2 relay process with seeded fake authenticated members and an instrumented host plus Pen daemon; record each TCP accept/close, WS upgrade/close, relay session, peer stream, request/response correlation and subscription by type, node and relay. Count opened, concurrently live and peak lines at the ready milestone and at fixed 10, 60 and 300 seconds; distinguish local IPC, relay uplinks, direct peer sockets, relay client sockets, and logical streams. Exclude the observer's own traffic. Report retries, failure/timeout and missing instrumentation explicitly; do not silently count a timed-out request as a response. Instrument the actual exchange boundaries, not only `/debug/mesh`; pair client and server events to avoid counting both ends twice. Capture both fresh and persisted roster/bindings and a changed-roster restart. Measure all hosts as well as one observer, and record topology, route, relay count and membership convention.
 
@@ -74,7 +111,7 @@ A comparable v1 count is feasible in principle with an instrumented relay and fa
 
 1. Does “2–3 round trips” mean per relay session or end-to-end critical path across parallel relays, and does it include TCP/TLS/WS and authentication? Set this before making it a hard gate (`goat2-design/prd-src/mesh.md:178-180`).
 2. Is the 16→8 limit a transient trigger with protected-line exceptions rather than an unconditional instantaneous hard maximum? The wording includes grace, sweep and exemptions (`goat2-design/prd-src/mesh.md:184-184`).
-3. Where will the R-B room/hash/delta protocol and a true many-member relay fixture live, and who owns their instrumentation? The existing test remotes bypass Pen (`goat2/crates/goat2-host/src/remote_links.rs:425-465`).
+3. Where will the R-B room/hash/delta protocol live, and how will its instrumentation distinguish the summary from peer sessions? Relaytest supplies the many-member relay fixture; debug remotes still bypass Pen (`goat2/crates/goat2-host/src/remote_links.rs:425-465`).
 4. Which v1 configuration should define the comparison: persisted environments, Pen-only roster, SSH hub, or all separately? These paths have distinct startup prerequisites (`packages/client-runtime/src/connection/registry.ts:413-427`, `packages/client-runtime/src/connection/hubProxyDiscovery.ts:367-385`).
 
 NOT RUN: builds, tests, servers, model calls, live network measurements, and v1/GOAT 2 runtime startup. Source inspection only.
