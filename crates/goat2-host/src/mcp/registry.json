@@ -125,6 +125,9 @@
         "topLevel": {
           "type": "boolean"
         },
+        "projectId": {
+          "type": "string"
+        },
         "runtimeMode": {
           "type": "string",
           "enum": [

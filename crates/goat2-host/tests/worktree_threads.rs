@@ -1227,6 +1227,74 @@ async fn mcp_thread_start_prepares_a_worktree_before_the_task_and_a_retry_reuses
 }
 
 #[tokio::test]
+async fn mcp_thread_start_in_a_project_starts_in_its_folder_and_refuses_unknown_or_archived() {
+    use goat2_host::api::{McpHost, ThreadStartArgs};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let entry = |id: &str, archived: Option<&str>| {
+        serde_json::json!({
+            "id": id, "title": id, "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": archived, "deletedAt": null
+        })
+    };
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [
+            entry("p-live", None),
+            entry("p-old", Some("2026-11-30T01:00:00.000Z")),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open_with(&data, manual()).await;
+    // The caller runs somewhere else: the project's folder wins over the caller's.
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (_parent, me) = mcp_parent(&t, &elsewhere, None).await;
+    let pid = |s: &str| serde_json::from_value(serde_json::json!(s)).unwrap();
+    let child = started_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "project work".into(),
+                    client_request_id: Some("in-project".into()),
+                    project_id: Some(pid("p-live")),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    let card = t.host.store().card(&child).unwrap();
+    assert_eq!(card.project_id, Some(pid("p-live")));
+    assert_eq!(PathBuf::from(&card.engine.cwd), root);
+    for (id, reason) in [
+        ("p-none", "project_not_found"),
+        ("p-old", "project_archived"),
+    ] {
+        let refused = serde_json::to_value(
+            t.host
+                .thread_start(
+                    &me,
+                    ThreadStartArgs {
+                        task: "nope".into(),
+                        client_request_id: Some(format!("k-{id}")),
+                        project_id: Some(pid(id)),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        )
+        .unwrap();
+        assert_eq!(refused["error"]["reason"], reason, "{refused}");
+    }
+}
+
+#[tokio::test]
 async fn mcp_thread_start_top_level_and_the_runtime_mode_ceiling() {
     use goat2_contracts::RuntimeMode;
     use goat2_contracts::StartMode;

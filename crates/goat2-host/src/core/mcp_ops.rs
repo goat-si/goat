@@ -305,6 +305,41 @@ impl McpHost for Host {
                 );
             }
         }
+        // P5-M S21: a thread in a project (v1 thread.start projectId), looked up as project.read
+        // does: no projects service -> unavailable, unknown -> not found, archived -> refused.
+        let project = match &args.project_id {
+            None => None,
+            Some(pid) => {
+                let projects = match &self.inner.projects {
+                    Ok(p) => p.clone(),
+                    Err(_) => {
+                        return SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "projects_unavailable",
+                            "projects are not available on this host",
+                            true,
+                        );
+                    }
+                };
+                match projects.get(pid, false) {
+                    None => {
+                        return err(
+                            ErrorCode::NotFound,
+                            "project_not_found",
+                            format!("no project {}", pid.as_str()),
+                        );
+                    }
+                    Some(p) if p.archived_at.is_some() => {
+                        return err(
+                            ErrorCode::FailedPrecondition,
+                            "project_archived",
+                            format!("project {} is archived; unarchive it first", pid.as_str()),
+                        );
+                    }
+                    Some(p) => Some((projects, p)),
+                }
+            }
+        };
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -467,42 +502,62 @@ impl McpHost for Host {
             .title
             .clone()
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
-        let child = match create_thread(
-            self,
-            child_id,
-            NewThread {
-                kind: if top_level {
-                    ThreadKind::User
-                } else {
-                    ThreadKind::Worker
-                },
-                side_chat_of: None,
-                title,
-                bot_id: parent.bot_id.clone(),
-                parent: (!top_level).then(|| ParentRef {
-                    thread_id: caller.thread_id.clone(),
-                    by_item_id: by_item_id.clone(),
-                }),
-                engine: EngineConfig {
-                    provider_instance_id: parent.engine.provider_instance_id.clone(),
-                    model_selection: goat2_contracts::ModelSelection {
-                        model: args
-                            .model
-                            .clone()
-                            .unwrap_or_else(|| parent.engine.model_selection.model.clone()),
-                        ..parent.engine.model_selection.clone()
-                    },
-                    runtime_mode: crate::core::commands::start_runtime_mode(
-                        args.runtime_mode.clone(),
-                        Some(&parent.engine.runtime_mode),
-                    ),
-                    cwd: args
-                        .cwd
-                        .clone()
-                        .unwrap_or_else(|| parent.engine.cwd.clone()),
-                },
+        let new_thread = NewThread {
+            project_id: project.as_ref().map(|(_, p)| p.id.clone()),
+            kind: if top_level {
+                ThreadKind::User
+            } else {
+                ThreadKind::Worker
             },
-        ) {
+            side_chat_of: None,
+            title,
+            bot_id: parent.bot_id.clone(),
+            parent: (!top_level).then(|| ParentRef {
+                thread_id: caller.thread_id.clone(),
+                by_item_id: by_item_id.clone(),
+            }),
+            engine: EngineConfig {
+                provider_instance_id: parent.engine.provider_instance_id.clone(),
+                model_selection: goat2_contracts::ModelSelection {
+                    model: args
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| parent.engine.model_selection.model.clone()),
+                    ..parent.engine.model_selection.clone()
+                },
+                runtime_mode: crate::core::commands::start_runtime_mode(
+                    args.runtime_mode.clone(),
+                    Some(&parent.engine.runtime_mode),
+                ),
+                cwd: args
+                    .cwd
+                    .clone()
+                    .or_else(|| {
+                        project
+                            .as_ref()
+                            .map(|(_, p)| p.workspace_root.as_str().to_owned())
+                    })
+                    .unwrap_or_else(|| parent.engine.cwd.clone()),
+            },
+        };
+        // In a project, the thread is created while the project is live, so it cannot interleave
+        // with that project's delete (projects/service.rs while_live).
+        let created = match &project {
+            None => create_thread(self, child_id, new_thread),
+            Some((projects, p)) => {
+                match projects.while_live(&p.id, |_| create_thread(self, child_id, new_thread)) {
+                    Ok(created) => created,
+                    Err(_) => {
+                        return err(
+                            ErrorCode::NotFound,
+                            "project_not_found",
+                            format!("no project {}", p.id.as_str()),
+                        );
+                    }
+                }
+            }
+        };
+        let child = match created {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
@@ -1539,6 +1594,7 @@ mod handoff_tests {
             &host,
             None,
             NewThread {
+                project_id: None,
                 kind: ThreadKind::User,
                 side_chat_of: None,
                 title: "Secret handoff test".into(),
@@ -1683,6 +1739,7 @@ mod handoff_tests {
             &host,
             None,
             NewThread {
+                project_id: None,
                 kind: ThreadKind::User,
                 side_chat_of: None,
                 title: "Other thread".into(),

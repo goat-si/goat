@@ -76,6 +76,7 @@ pub(crate) fn create_bot(
         host,
         None,
         NewThread {
+            project_id: None,
             kind: ThreadKind::Bot,
             title: name.clone(),
             bot_id: Some(bot_id.clone()),

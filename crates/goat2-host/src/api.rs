@@ -260,6 +260,10 @@ pub struct ThreadStartArgs {
     /// At most the starting thread's own mode; omitted = that mode.
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    /// The project the new thread belongs to (v1 `thread.start` projectId): it starts in the
+    /// project's folder unless `cwd` says otherwise. An archived or unknown project is refused.
+    #[serde(default)]
+    pub project_id: Option<goat2_contracts::ProjectId>,
 }
 
 /// `thread.send`.

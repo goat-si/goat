@@ -195,6 +195,8 @@ pub(crate) struct NewThread {
     pub parent: Option<ParentRef>,
     pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
+    /// The project the thread belongs to (MCP `thread.start` projectId); `None` elsewhere.
+    pub project_id: Option<goat2_contracts::ProjectId>,
 }
 
 /// Create a thread; `id` = a derived id (idempotency key) or a new random one.
@@ -213,7 +215,7 @@ pub(crate) fn create_thread(
         ThreadCreated {
             kind: t.kind,
             title: t.title,
-            project_id: None,
+            project_id: t.project_id,
             bot_id: t.bot_id,
             parent: t.parent,
             side_chat_of: t.side_chat_of,
@@ -886,6 +888,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 host,
                 None,
                 NewThread {
+                    project_id: None,
                     kind,
                     title,
                     bot_id,
