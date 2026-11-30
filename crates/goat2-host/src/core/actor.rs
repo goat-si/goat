@@ -371,6 +371,8 @@ struct Actor {
     /// (v1 keeps background subagents alive).
     live_subagents: std::collections::HashMap<String, LiveSubagent>,
     tx: mpsc::UnboundedSender<Msg>,
+    /// A new engine session of a bot thread: its first turn carries the brief.
+    brief_due: Option<goat2_contracts::EngineRef>,
 }
 
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
@@ -413,6 +415,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         tx: tx.clone(),
+        brief_due: None,
     };
     let task = tokio::spawn(async move {
         actor.close_stale_session_signins();
@@ -1717,6 +1720,19 @@ impl Actor {
             }
             return;
         }
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            self.phase = Phase::Idle;
+            return;
+        };
+        // A bot whose profile or notes changed since its session was briefed starts a fresh
+        // engine session (v1 channelBotSessionRotation.ts).
+        let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
+        if let Some(why) = rotate
+            && self.session.is_some()
+        {
+            self.stop_session(&format!("bot session rotation: {why}"))
+                .await;
+        }
         if self.session.is_some() {
             if !self.stale_session_restartable() {
                 self.begin_run(permit, None).await;
@@ -1729,10 +1745,6 @@ impl Actor {
             tracing::info!(thread = %self.id, "the provider program changed: restarting the engine session before the next turn");
             self.stop_session("the provider program changed").await;
         }
-        let Some(card) = self.host.inner.store.card(&self.id) else {
-            self.phase = Phase::Idle;
-            return;
-        };
         // Nothing starts once the host is shutting down; an admitted start is tracked by the
         // host until it is registered or its engine is shut down.
         let Some(start) = self.host.admit_start() else {
@@ -1745,7 +1757,11 @@ impl Actor {
         let spec = SessionSpec {
             thread_id: self.id.clone(),
             engine: card.engine.clone(),
-            resume: card.engine_ref.clone(),
+            resume: if rotate.is_some() {
+                None
+            } else {
+                card.engine_ref.clone()
+            },
             mcp: McpEndpoint {
                 url: self.host.inner.mcp_url.get().cloned().unwrap_or_default(),
                 bearer_token: token,
@@ -1855,6 +1871,16 @@ impl Actor {
         }
         match result {
             Ok(handle) => {
+                // Durable: a brief whose turn never ran is sent again, also after a restart.
+                if self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .is_some_and(|c| crate::bot::brief_needed(&self.host, &c, &handle.engine_ref))
+                {
+                    self.brief_due = Some(handle.engine_ref.clone());
+                }
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);
                 if !self
                     .host
@@ -2030,16 +2056,22 @@ impl Actor {
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
-            runtime_mode: card.engine.runtime_mode,
+            runtime_mode: card.engine.runtime_mode.clone(),
         };
-        let host = &self.host;
-        let inputs = engine_inputs(
-            &host.inner.store,
-            card.side_chat_of.as_ref(),
-            &batch,
-            |parent| live_answers(host, parent),
-        )
-        .await;
+        let mut inputs = {
+            let host = &self.host;
+            engine_inputs(
+                &host.inner.store,
+                card.side_chat_of.as_ref(),
+                &batch,
+                |parent| live_answers(host, parent),
+            )
+            .await
+        };
+        let brief = self.brief_due.take().and_then(|engine_ref| {
+            crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
+                .map(|b| (engine_ref, b))
+        });
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -2105,6 +2137,9 @@ impl Actor {
                 self.append(events);
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
+                if let Some((_, brief)) = brief {
+                    crate::bot::brief_taken(&self.host, brief);
+                }
                 self.phase = Phase::Running(ActiveRun {
                     run_id,
                     turn_id,
@@ -2120,6 +2155,9 @@ impl Actor {
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 // A start onto a native turn GOAT never owned fails closed: the inputs leave the
                 // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172).
                 let run_id_for_report = run_id.clone();
@@ -2168,6 +2206,9 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 // Declined before anything ran: the inputs wait behind a resend request (resend or
                 // drop), so they are not retried in a loop; nothing reached the engine.
                 // Written like a start that failed (no input.delivered declined): a declined
@@ -2204,6 +2245,9 @@ impl Actor {
             }
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 self.phase = Phase::Running(ActiveRun {
                     run_id,
                     turn_id: String::new(),

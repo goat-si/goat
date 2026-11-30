@@ -319,6 +319,7 @@ pub(crate) struct Inner {
     start_seq: std::sync::atomic::AtomicU64,
     starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
+    pub bot: crate::bot::BotState,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
@@ -492,6 +493,7 @@ impl Host {
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
+                bot: crate::bot::BotState::default(),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
