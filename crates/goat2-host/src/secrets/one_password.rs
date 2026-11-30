@@ -158,28 +158,54 @@ impl Contained {
     }
 }
 
-/// Waits until the process exits, leaving it unreaped (`waitid` with `WNOWAIT); the caller's
-/// Child reaps it afterwards. A blocking call, so it runs on the blocking pool; it returns once
-/// the process is gone, also when a dropped read killed the group meanwhile.
+/// Waits until the process exits, leaving it unreaped (waitid with WNOWAIT): the caller's Child
+/// reaps it afterwards. A non-blocking poll inside the read, so dropping the read stops it at
+/// once, and it only runs while the Child (and so the pid) is still unreaped: it can never wait on
+/// a pid reused by another process (review: no blocking-pool job keyed by a bare pid).
 #[cfg(unix)]
 async fn exited_unreaped(pid: u32) -> Result<(), ()> {
     let pid = libc::id_t::try_from(pid).map_err(|_| ())?;
-    tokio::task::spawn_blocking(move || {
-        loop {
-            // SAFETY: a zeroed siginfo_t is a valid out-parameter; nothing else is touched.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let rc =
-                unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
-            if rc == 0 {
-                return Ok(());
-            }
-            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return Err(());
-            }
+    let mut pause = Duration::from_millis(1);
+    while !has_exited(pid)? {
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_millis(25));
+    }
+    Ok(())
+}
+
+/// One non-blocking, non-reaping look: has the process exited?
+#[cfg(unix)]
+fn has_exited(pid: libc::id_t) -> Result<bool, ()> {
+    loop {
+        // SAFETY: a zeroed siginfo_t is a valid out-parameter; nothing else is touched.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if rc == 0 {
+            // With WNOHANG and no change yet, si_pid stays 0.
+            return Ok(siginfo_pid(&info) != 0);
         }
-    })
-    .await
-    .map_err(|_| ())?
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return Err(());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
+    // SAFETY: waitid filled a child-state siginfo_t (or left it zeroed).
+    unsafe { info.si_pid() }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
+    info.si_pid
 }
 
 #[cfg(unix)]
@@ -713,23 +739,33 @@ mod tests {
             complete(&dir.join("kid")).unwrap()
         }
 
-        // Review 2: a successful exit still ends what the child left running (its stdout
-        // detached so the read can finish), and a failed exit does too.
-        #[tokio::test]
-        async fn a_successful_read_ends_what_the_child_left_running() {
+        /// Runs a shell that starts a detached descendant, waits until the test lets it go, then
+        /// runs `end`; returns the read's result and the descendant's pid. The descendant proves it
+        /// runs before the leader may exit (owner fake-child rule).
+        async fn run_leaving_a_descendant(end: &str) -> (Result<Vec<u8>, ()>, String) {
             let dir = tempfile::tempdir().unwrap();
             let d = dir.path().display();
             let script = vec![
                 "-c".to_owned(),
-                format!("sleep 30 >/dev/null & echo $! > '{d}/kid'; printf ok"),
+                format!(
+                    "sleep 30 >/dev/null & echo $! > '{d}/kid'; \\
+                     while [ ! -f '{d}/go' ]; do sleep 0.05; done; {end}"
+                ),
             ];
-            let output = Contained::spawn("sh", &script)
-                .unwrap()
-                .finish(READ_TIMEOUT, MAX_OUTPUT_BYTES)
-                .await
-                .unwrap();
-            assert_eq!(output, b"ok");
+            let child = Contained::spawn("sh", &script).unwrap();
+            let read = tokio::spawn(child.finish(READ_TIMEOUT, MAX_OUTPUT_BYTES));
             let kid = descendant(dir.path()).await;
+            assert!(alive(&kid), "the descendant runs before the leader exits");
+            std::fs::write(dir.path().join("go"), b"").unwrap();
+            (read.await.unwrap(), kid)
+        }
+
+        // Review 2: a successful exit still ends what the child left running (its stdout
+        // detached so the read can finish), and a failed exit does too.
+        #[tokio::test]
+        async fn a_successful_read_ends_what_the_child_left_running() {
+            let (output, kid) = run_leaving_a_descendant("printf ok").await;
+            assert_eq!(output.unwrap(), b"ok");
             assert!(
                 within_10s(|| !alive(&kid)).await,
                 "the leftover {kid} was ended"
@@ -738,23 +774,37 @@ mod tests {
 
         #[tokio::test]
         async fn a_failed_exit_ends_what_the_child_left_running() {
+            let (output, kid) = run_leaving_a_descendant("exit 3").await;
+            assert!(output.is_err());
+            assert!(
+                within_10s(|| !alive(&kid)).await,
+                "the leftover {kid} was ended"
+            );
+        }
+
+        // Review 3: a read dropped while it waits for the leader's exit ends the group and leaves
+        // no wait behind (the leader closed stdout early, so the read is in that wait).
+        #[tokio::test]
+        async fn a_read_dropped_while_waiting_for_the_exit_ends_the_child() {
             let dir = tempfile::tempdir().unwrap();
             let d = dir.path().display();
             let script = vec![
                 "-c".to_owned(),
-                format!("sleep 30 >/dev/null & echo $! > '{d}/kid'; exit 3"),
+                format!("exec 1>&-; echo $$ > '{d}/pid'; sleep 30"),
             ];
+            let child = Contained::spawn("sh", &script).unwrap();
+            let read = tokio::spawn(child.finish(READ_TIMEOUT, MAX_OUTPUT_BYTES));
             assert!(
-                Contained::spawn("sh", &script)
-                    .unwrap()
-                    .finish(READ_TIMEOUT, MAX_OUTPUT_BYTES)
-                    .await
-                    .is_err()
+                within_10s(|| complete(&dir.path().join("pid")).is_some()).await,
+                "the child started"
             );
-            let kid = descendant(dir.path()).await;
+            let pid = complete(&dir.path().join("pid")).unwrap();
+            assert!(alive(&pid));
+            read.abort();
+            assert!(read.await.unwrap_err().is_cancelled());
             assert!(
-                within_10s(|| !alive(&kid)).await,
-                "the leftover {kid} was ended"
+                within_10s(|| !alive(&pid)).await,
+                "the child {pid} was ended"
             );
         }
 
