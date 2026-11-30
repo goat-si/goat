@@ -1,17 +1,15 @@
-// Seam (lane F): replaces v1 apps/web/src/components/chat/ChatMarkdownMedia.tsx @916b5cc. v1 loads markdown media through the asset server, media player and right panel. GOAT 2 serves no assets yet, so the
-// image draws only a caller-supplied fallbackSrc. assetMediaActionsSource is v1's function minus the right-panel
-// "open file" action (GOAT 2 has no right panel). Planned: GOAT 2 asset route.
-// Message markdown (lane F wp7): markdownImageCopy, authoredImageSizeStyle and the link / environment / workspace
-// contexts are v1's (ChatMarkdownMedia.tsx:53-121, verbatim). ChatMarkdownDirectMedia draws a web image or video
-// straight from its URL with v1's media classes (no environment routing, asset server or media actions in GOAT 2);
-// ChatMarkdownImageFallback is v1's unavailable chip without retry or actions; withLinkedImagePage returns the link,
-// which is what v1 does without an in-app preview.
+// Seam (lane F / Wave 2C): replaces v1 apps/web/src/components/chat/ChatMarkdownMedia.tsx @916b5cc.
+// Resolves workspace/tool-output images and videos via GOAT 2's host asset URLs (useAssetUrlState / useAssetUrlRefresh),
+// enforces strict media URL sanitization (blocking javascript:/file:/vbscript:/data:text/html), and opens the
+// ExpandedImageDialog lightbox on click via onImageExpand.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { createContext, memo, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { createContext, memo, useCallback, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import type { Element as HastElement } from "hast";
 import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
 import { mediaFileReference, mediaUrlReference } from "../../../packages/client-runtime/src/mediaReference.ts";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
+import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import type { MediaActionSource } from "../media/MediaActions.ts";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 
@@ -48,6 +46,19 @@ export function assetMediaActionsSource(input: {
   };
 }
 
+function resourceDisplayName(resource: ChatMarkdownAssetResource, alt: string): string {
+  if ("path" in resource && typeof resource.path === "string" && resource.path) {
+    const base = resource.path.split(/[\\/]/).at(-1);
+    if (base) return base;
+  }
+  if ("fileName" in resource && typeof resource.fileName === "string" && resource.fileName) {
+    return resource.fileName;
+  }
+  return alt || "Image";
+}
+
+const MEDIA_CLASS = "inline-block! rounded-lg border border-border/40 h-auto w-auto object-contain max-h-[30rem] max-w-[min(100%,30rem)]";
+
 export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props: {
   readonly environmentId: EnvironmentId;
   readonly resource: ChatMarkdownAssetResource;
@@ -67,15 +78,138 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly workspaceMutationId?: string | null | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
-  if (!props.fallbackSrc) return null;
-  return (
+  const kind = props.kind ?? "image";
+  const assetState = useAssetUrlState(
+    props.environmentId,
+    props.resource,
+    props.workspaceMutationId,
+    props.workspaceRoot ?? null,
+  );
+  const refreshUrl = useAssetUrlRefresh(
+    props.environmentId,
+    props.resource,
+    props.workspaceRoot ?? null,
+    props.workspaceMutationId,
+  );
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+
+  const rawResolved =
+    assetState._tag === "Success"
+      ? assetState.url + (props.srcFragment ?? "")
+      : props.fallbackSrc ?? null;
+  const safeSrc = sanitizeMediaUrl(rawResolved, kind);
+  const displayName = resourceDisplayName(props.resource, props.alt);
+
+  const handleRetry = useCallback(() => {
+    if (retrying) return;
+    setRetrying(true);
+    void refreshUrl()
+      .then((nextUrl) => {
+        if (nextUrl) setFailedUrl(null);
+      })
+      .finally(() => setRetrying(false));
+  }, [refreshUrl, retrying]);
+
+  const handleExpand = useCallback(() => {
+    if (!props.onImageExpand || !safeSrc) return;
+    const actionsSource = assetMediaActionsSource({
+      environmentId: props.environmentId,
+      resource: props.resource,
+      kind,
+      name: displayName,
+      src: safeSrc,
+      workspaceRoot: props.workspaceRoot,
+      originalUrl: props.originalUrl,
+    });
+    props.onImageExpand({
+      images: [
+        {
+          src: safeSrc,
+          name: displayName,
+          ...(kind === "video" ? { type: "video" as const } : {}),
+          ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+          ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
+          actionsSource,
+        },
+      ],
+      index: 0,
+    });
+  }, [props.onImageExpand, safeSrc, props.environmentId, props.resource, kind, displayName, props.workspaceRoot, props.originalUrl, props.srcFragment]);
+
+  if (assetState._tag === "Loading" && !safeSrc) {
+    return (
+      <span
+        data-markdown-media-state="loading"
+        data-markdown-copy={props.copyMarkdown}
+        className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
+      >
+        Loading {kind === "video" ? "video" : "image"}…
+      </span>
+    );
+  }
+
+  if (!safeSrc || failedUrl === safeSrc || retrying) {
+    return (
+      <ChatMarkdownImageFallback
+        alt={props.alt || displayName}
+        copyMarkdown={props.copyMarkdown}
+        kind={kind}
+        onRetry={handleRetry}
+        retrying={retrying}
+      />
+    );
+  }
+
+  const combinedStyle = props.maxHeightRem
+    ? { maxHeight: `${props.maxHeightRem}rem`, ...props.style }
+    : props.style;
+  const combinedClass = [
+    props.framed === false ? "" : MEDIA_CLASS,
+    props.onImageExpand && kind === "image" ? "cursor-zoom-in" : "",
+    props.className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  if (kind === "video") {
+    return (
+      <video
+        src={safeSrc}
+        controls
+        preload="metadata"
+        data-markdown-copy={props.copyMarkdown}
+        className={combinedClass}
+        style={combinedStyle}
+        onError={() => setFailedUrl(safeSrc)}
+      />
+    );
+  }
+
+  const img = (
     <img
       {...props.imageProps}
-      src={props.fallbackSrc}
+      src={safeSrc}
       alt={props.alt}
-      className={props.className}
-      style={props.maxHeightRem ? { maxHeight: `${props.maxHeightRem}rem`, ...props.style } : props.style}
+      loading="lazy"
+      data-markdown-copy={props.copyMarkdown}
+      className={combinedClass}
+      style={combinedStyle}
+      onError={() => setFailedUrl(safeSrc)}
     />
+  );
+
+  if (!props.onImageExpand) return img;
+  return (
+    <button
+      type="button"
+      onClick={handleExpand}
+      aria-label={`Expand ${props.alt || displayName}`}
+      data-markdown-image-expand=""
+      className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
+    >
+      {img}
+    </button>
   );
 });
 
@@ -131,23 +265,34 @@ export const MarkdownEnvironmentContext = createContext<EnvironmentId | null>(nu
 
 export type OpenUrlInPreview = (url: string) => Promise<AtomCommandResult<unknown, unknown>>;
 
-const MEDIA_CLASS = "inline-block! rounded-lg border border-border/40 h-auto w-auto object-contain max-h-[30rem] max-w-[min(100%,30rem)]";
-
 export function ChatMarkdownImageFallback(props: {
   readonly alt: string;
   readonly copyMarkdown?: string | undefined;
   readonly kind?: "image" | "video" | "audio";
   readonly detail?: string | undefined;
+  readonly onRetry?: (() => void) | undefined;
+  readonly retrying?: boolean | undefined;
   readonly [key: string]: unknown;
 }) {
   const what = props.kind === "video" ? "Video" : props.kind === "audio" ? "Audio" : "Image";
   return (
     <span
+      data-markdown-media-state="fallback"
       data-markdown-copy={props.copyMarkdown}
       className="inline-block! inline-flex items-center gap-2 rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
     >
       {props.alt ? `${what} unavailable: ${props.alt}` : `${what} unavailable`}
       {props.detail ? ` (${props.detail})` : null}
+      {props.onRetry ? (
+        <button
+          type="button"
+          disabled={props.retrying}
+          onClick={props.onRetry}
+          className="underline hover:text-foreground disabled:opacity-50"
+        >
+          {props.retrying ? "Retrying…" : "Retry"}
+        </button>
+      ) : null}
     </span>
   );
 }
@@ -165,19 +310,64 @@ export function ChatMarkdownDirectMedia(props: {
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly openInPreview?: OpenUrlInPreview | undefined;
 }) {
-  if (props.kind === "video") {
-    return <video src={props.uri} controls preload="metadata" data-markdown-copy={props.copyMarkdown} className={[MEDIA_CLASS, props.className].filter(Boolean).join(" ")} style={props.style} />;
+  const safeUri = sanitizeMediaUrl(props.uri, props.kind);
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+
+  if (!safeUri || failedUri === safeUri) {
+    return <ChatMarkdownImageFallback alt={props.alt} copyMarkdown={props.copyMarkdown} kind={props.kind} />;
   }
-  return (
+
+  if (props.kind === "video") {
+    return (
+      <video
+        src={safeUri}
+        controls
+        preload="metadata"
+        data-markdown-copy={props.copyMarkdown}
+        className={[MEDIA_CLASS, props.className].filter(Boolean).join(" ")}
+        style={props.style}
+        onError={() => setFailedUri(safeUri)}
+      />
+    );
+  }
+
+  const img = (
     <img
       {...props.imageProps}
-      src={props.uri}
+      src={safeUri}
       alt={props.alt}
       loading="lazy"
       data-markdown-copy={props.copyMarkdown}
-      className={[MEDIA_CLASS, props.className].filter(Boolean).join(" ")}
+      className={[MEDIA_CLASS, props.onImageExpand ? "cursor-zoom-in" : "", props.className]
+        .filter(Boolean)
+        .join(" ")}
       style={props.style}
+      onError={() => setFailedUri(safeUri)}
     />
+  );
+
+  if (!props.onImageExpand) return img;
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        props.onImageExpand?.({
+          images: [
+            {
+              src: safeUri,
+              name: props.alt || safeUri.split("/").at(-1) || "Image",
+              originalUrl: safeUri,
+            },
+          ],
+          index: 0,
+        })
+      }
+      aria-label={`Expand ${props.alt || "image"}`}
+      data-markdown-image-expand=""
+      className="inline-block! border-0 bg-transparent p-0 text-left align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
+    >
+      {img}
+    </button>
   );
 }
 

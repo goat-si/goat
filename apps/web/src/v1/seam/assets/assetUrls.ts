@@ -1,11 +1,13 @@
-// Seam (lane F): replaces v1 apps/web/src/assets/assetUrls.ts @916b5cc. v1 mints asset URLs from the environment's asset server.
-// useAssetUrlState / useAssetUrls still report Failure / null (the lifted rows draw their own fallbacks: app icon tile, no
-// image); useAssetUrlRefresh (P3-R) mints a timeline thread's kept file through the host's create_asset_url.
+// Seam (lane F / Wave 2C): replaces v1 apps/web/src/assets/assetUrls.ts @916b5cc.
+// Mints short-lived asset URLs through GOAT 2's host RPCs (`create_asset_url` for thread attachments,
+// `workspace_asset_url` for workspace/media files), with an in-memory TTL cache cleared on disconnect
+// and subscriber notifications so Retry updates rendered media immediately without disconnect races.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
-import { mintThreadAssetUrl } from "../goat2/timeline/assetUrl.ts";
-import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
+import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
+import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
 
 export type AssetUrlState = (
   | { readonly _tag: "Loading" }
@@ -19,33 +21,304 @@ export type AssetUrlState = (
     }
 ) & { readonly waiting?: boolean };
 
+const LOADING: AssetUrlState = { _tag: "Loading" };
 const UNAVAILABLE: AssetUrlState = { _tag: "Failure" };
+const MIN_LIFE_MS = 60_000;
+const MAX_CACHED = 256;
+
+type CacheEntry =
+  | { readonly kind: "ok"; readonly value: MintedAssetUrl }
+  | { readonly kind: "failed" };
+
+const assetUrlCache = new Map<string, CacheEntry>();
+const cacheListeners = new Set<() => void>();
+let cacheVersion = 0;
+let cacheEpoch = 0;
+const noSubscribe = () => () => {};
+
+function emitCacheChange(): void {
+  cacheVersion += 1;
+  for (const listener of cacheListeners) listener();
+}
+
+function subscribeCache(listener: () => void): () => void {
+  cacheListeners.add(listener);
+  return () => {
+    cacheListeners.delete(listener);
+  };
+}
+
+function getCacheVersion(): number {
+  return cacheVersion;
+}
+
+/** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
+export function clearAssetUrlCache(): void {
+  cacheEpoch += 1;
+  const hadEntries = assetUrlCache.size > 0;
+  assetUrlCache.clear();
+  if (hadEntries) {
+    emitCacheChange();
+  }
+}
+
+/** Test/diagnostic helper returning the number of cached entries currently stored. */
+export function getAssetUrlCacheSize(): number {
+  return assetUrlCache.size;
+}
+
+function resourceCacheKey(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  threadId: string | null,
+  cwd: string | null,
+  revision?: string | null,
+): string {
+  return JSON.stringify([environmentId, threadId ?? "", cwd ?? "", revision ?? "", resource]);
+}
+
+function isSupportedResource(resource: AssetResource): boolean {
+  return (
+    resource._tag === "attachment" ||
+    resource._tag === "workspace-file" ||
+    resource._tag === "media-file" ||
+    resource._tag === "draft-workspace-file"
+  );
+}
+
+function resolveResourceThreadId(resource: AssetResource, fallbackThreadId: string | null): string | null {
+  if ("threadId" in resource && typeof resource.threadId === "string" && resource.threadId.length > 0) {
+    return resource.threadId;
+  }
+  return fallbackThreadId;
+}
+
+function resolveResourceCwd(
+  resource: AssetResource,
+  explicitCwd: string | null | undefined,
+  timelineCwd: string | null,
+): string | null {
+  if (resource._tag === "draft-workspace-file" && resource.cwd) return resource.cwd;
+  return explicitCwd ?? timelineCwd ?? null;
+}
+
+function isFresh(minted: MintedAssetUrl): boolean {
+  return minted.expiresAt - Date.now() > MIN_LIFE_MS;
+}
+
+function readFreshCached(key: string): MintedAssetUrl | null {
+  const hit = assetUrlCache.get(key);
+  if (!hit || hit.kind !== "ok") return null;
+  return isFresh(hit.value) ? hit.value : null;
+}
+
+function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number): boolean {
+  if (expectedEpoch !== cacheEpoch) return false;
+  assetUrlCache.delete(key);
+  assetUrlCache.set(key, entry);
+  if (assetUrlCache.size > MAX_CACHED) {
+    const oldest = assetUrlCache.keys().next().value;
+    if (oldest !== undefined) assetUrlCache.delete(oldest);
+  }
+  emitCacheChange();
+  return true;
+}
+
+function writeCached(key: string, minted: MintedAssetUrl, expectedEpoch: number): boolean {
+  return writeCachedEntry(key, { kind: "ok", value: minted }, expectedEpoch);
+}
+
+function writeFailed(key: string, expectedEpoch: number): boolean {
+  return writeCachedEntry(key, { kind: "failed" }, expectedEpoch);
+}
 
 export function useAssetUrlState(
-  _environmentId: EnvironmentId | null,
-  _resource: AssetResource | null,
-  _revision?: string | null,
+  environmentId: EnvironmentId | null,
+  resource: AssetResource | null,
+  revision?: string | null,
+  workspaceRootOverride?: string | null,
 ): AssetUrlState {
-  return UNAVAILABLE;
+  const client = useOptionalHostClient();
+  const timelineThreadId = useTimelineThreadId();
+  const timelineCwd = useTimelineWorkspaceRoot();
+  const open = useSyncExternalStore(
+    client?.subscribe ?? noSubscribe,
+    () => client?.getSnapshot().connection === "open",
+  );
+
+  // Clear cached URLs and advance epoch in an effect when a connected client closes (never during render).
+  useEffect(() => {
+    if (client && !open) {
+      clearAssetUrlCache();
+    }
+  }, [client, open]);
+
+  const supported = resource !== null && isSupportedResource(resource);
+  const threadId = resource ? resolveResourceThreadId(resource, timelineThreadId) : null;
+  const cwd = resource ? resolveResourceCwd(resource, workspaceRootOverride, timelineCwd) : null;
+  const key =
+    environmentId !== null && resource !== null && supported
+      ? resourceCacheKey(environmentId, resource, threadId, cwd, revision)
+      : null;
+
+  const entry = useSyncExternalStore(
+    subscribeCache,
+    () => (key !== null ? (assetUrlCache.get(key) ?? null) : null),
+  );
+
+  const needsMint =
+    key !== null &&
+    client !== null &&
+    resource !== null &&
+    open &&
+    (entry === null || (entry.kind === "ok" && !isFresh(entry.value)));
+
+  useEffect(() => {
+    if (!needsMint || key === null || client === null || resource === null) {
+      return;
+    }
+    let cancelled = false;
+    const epoch = cacheEpoch;
+    void mintAssetResourceUrl(client, resource, { threadId, cwd }).then(
+      (minted) => {
+        if (cancelled || epoch !== cacheEpoch) return;
+        if (minted !== null) {
+          writeCached(key, minted, epoch);
+        } else {
+          writeFailed(key, epoch);
+        }
+      },
+      () => {
+        if (cancelled || epoch !== cacheEpoch) return;
+        writeFailed(key, epoch);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMint, key, client, resource, threadId, cwd]);
+
+  if (key === null || client === null) return UNAVAILABLE;
+  if (entry?.kind === "ok" && isFresh(entry.value)) {
+    return {
+      _tag: "Success",
+      url: entry.value.url,
+      expiresAt: entry.value.expiresAt,
+      ...(entry.value.sourcePath ? { sourcePath: entry.value.sourcePath } : {}),
+    };
+  }
+  if (entry?.kind === "failed") return UNAVAILABLE;
+  return LOADING;
 }
 
 export function useAssetUrls(
-  _environmentId: EnvironmentId,
+  environmentId: EnvironmentId,
   resources: ReadonlyArray<AssetResource>,
 ): ReadonlyArray<string | null> {
-  return resources.map(() => null);
+  const client = useOptionalHostClient();
+  const timelineThreadId = useTimelineThreadId();
+  const timelineCwd = useTimelineWorkspaceRoot();
+  const open = useSyncExternalStore(
+    client?.subscribe ?? noSubscribe,
+    () => client?.getSnapshot().connection === "open",
+  );
+  const version = useSyncExternalStore(subscribeCache, getCacheVersion);
+
+  useEffect(() => {
+    if (client && !open) {
+      clearAssetUrlCache();
+    }
+  }, [client, open]);
+
+  const keys = useMemo(
+    () =>
+      resources.map((resource) =>
+        isSupportedResource(resource)
+          ? resourceCacheKey(
+              environmentId,
+              resource,
+              resolveResourceThreadId(resource, timelineThreadId),
+              resolveResourceCwd(resource, null, timelineCwd),
+            )
+          : null,
+      ),
+    [environmentId, resources, timelineThreadId, timelineCwd],
+  );
+  const signature = keys.join("\u0000");
+
+  useEffect(() => {
+    if (resources.length === 0 || !client || !open) return;
+
+    const missing = resources.flatMap((resource, index) => {
+      const key = keys[index];
+      if (!key) return [];
+      const hit = assetUrlCache.get(key);
+      if (hit?.kind === "failed") return [];
+      if (hit?.kind === "ok" && isFresh(hit.value)) return [];
+      return [{ key, resource }];
+    });
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    const epoch = cacheEpoch;
+    void Promise.all(
+      missing.map(async ({ key, resource }) => {
+        const minted = await mintAssetResourceUrl(client, resource, {
+          threadId: resolveResourceThreadId(resource, timelineThreadId),
+          cwd: resolveResourceCwd(resource, null, timelineCwd),
+        }).catch(() => null);
+        if (cancelled || epoch !== cacheEpoch) return;
+        if (minted !== null) {
+          writeCached(key, minted, epoch);
+        } else {
+          writeFailed(key, epoch);
+        }
+      }),
+    );
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by serialized resource signature + version
+  }, [signature, client, open, timelineThreadId, timelineCwd, version]);
+
+  return useMemo(
+    () => keys.map((key) => (key ? (readFreshCached(key)?.url ?? null) : null)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- recomputes whenever cache version changes
+    [keys, version],
+  );
 }
 
-/** P3-R: a fresh URL for a timeline thread's kept file (v1 useAssetUrlRefresh :54-70, over GOAT 2's create_asset_url);
- * null when there is no host, thread or attachment. */
+/** Mints a fresh URL for a thread attachment or workspace/media file (bypasses cache and notifies subscribers). */
 export function useAssetUrlRefresh(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
+  workspaceRootOverride?: string | null,
+  revision?: string | null,
 ): () => Promise<string | null> {
   const client = useOptionalHostClient();
-  const threadId = useTimelineThreadId();
-  return async () => {
-    if (environmentId === null || resource?._tag !== "attachment" || client === null || threadId === null) return null;
-    return (await mintThreadAssetUrl(client, threadId, resource.attachmentId))?.url ?? null;
-  };
+  const timelineThreadId = useTimelineThreadId();
+  const timelineCwd = useTimelineWorkspaceRoot();
+  return useCallback(async () => {
+    if (environmentId === null || resource === null || !isSupportedResource(resource) || client === null) {
+      return null;
+    }
+    if (client.getSnapshot().connection !== "open") {
+      return null;
+    }
+    const threadId = resolveResourceThreadId(resource, timelineThreadId);
+    const cwd = resolveResourceCwd(resource, workspaceRootOverride, timelineCwd);
+    const key = resourceCacheKey(environmentId, resource, threadId, cwd, revision);
+    const epoch = cacheEpoch;
+    const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd }).catch(() => null);
+    if (epoch !== cacheEpoch || client.getSnapshot().connection !== "open") {
+      return null;
+    }
+    if (minted !== null) {
+      writeCached(key, minted, epoch);
+      return minted.url;
+    }
+    writeFailed(key, epoch);
+    return null;
+  }, [environmentId, resource, client, timelineThreadId, timelineCwd, workspaceRootOverride, revision]);
 }

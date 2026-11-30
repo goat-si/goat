@@ -3,6 +3,7 @@ import * as P from "../paper/parts.tsx";
 import { useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { duration } from "../lib/format.ts";
 import { WorkFold } from "../threads/ThreadMode.tsx";
+import { V1BotMarkdown } from "@v1/surfaces";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, title: label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -24,7 +25,12 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         {t.entries.map((e) => e.kind === "user" && e.source === "system" ? <P.RoutineLine key={e.key} text={e.text} />
           : e.kind === "user" ? <P.PanelUserBubble key={e.key} text={e.text} />
           : e.kind === "work" ? <div key={e.key}><WorkFold e={e} nowIso={nowIso} /></div>
-          : e.kind === "bot" ? <P.PanelAnswer key={e.key} text={e.text} /> : null)}
+          : e.kind === "bot" ? (
+            <P.PanelAnswer
+              key={e.key}
+              text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />}
+            />
+          ) : null)}
       </div>} />
   );
 }

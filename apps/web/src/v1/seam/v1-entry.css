@@ -14,3 +14,16 @@
 :where([data-v1-portal] *) {
   pointer-events: auto;
 }
+
+/* Wave 2C: calm bot prose mode for BotChat's V1ThreadTimeline, strictly scoped inside [data-v1] so Paper bot-home
+   shell tokens are never affected. Preserves Paper's 700px comfortable reading lane and neutral ink hierarchy. */
+[data-v1] [data-bot-calm-timeline] {
+  --chat-content-max-width: 43.75rem;
+  background-color: #FFFFFF;
+}
+
+[data-v1] [data-bot-calm-timeline] .chat-markdown {
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: #111113;
+}

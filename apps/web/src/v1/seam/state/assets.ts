@@ -1,12 +1,57 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/state/assets.ts @916b5cc. GOAT 2 has no asset route yet.
+// Seam (lane F, wp7 / Wave 2C): replaces v1 apps/web/src/state/assets.ts @916b5cc.
+// Wires assetEnvironment.createUrl through GOAT 2's host asset RPCs (`create_asset_url` / `workspace_asset_url`).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import type { AssetCreateUrlResult, AssetResource, EnvironmentId } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { timelineHostAtom } from "../goat2/timeline/hostItems.ts";
+import { mintAssetResourceUrl } from "../goat2/timeline/assetUrl.ts";
 
-const unavailable = new Error("GOAT 2 has no asset route yet.");
+interface AssetCreateTarget {
+  readonly environmentId: EnvironmentId;
+  readonly input: {
+    readonly resource: AssetResource;
+    readonly cwd?: string | null;
+  };
+}
 
-// Typed loosely: GOAT 2 never runs these queries for real; every call is the same failure.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const failing = Atom.family((_target: any) => Atom.make(AsyncResult.failure<any, Error>(Cause.fail(unavailable))));
+const createUrl = Atom.family((target: AssetCreateTarget) =>
+  Atom.make((get): AsyncResult.AsyncResult<AssetCreateUrlResult, Error> => {
+    const client = appAtomRegistry.get(timelineHostAtom);
+    if (!client) {
+      return AsyncResult.failure(Cause.fail(new Error("Not connected to the host.")));
+    }
+    const resource = target.input.resource;
+    const threadId = "threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null;
+    const cardCwd = threadId ? (client.getSnapshot().state.cards[threadId]?.engine.cwd ?? null) : null;
+    const cwd = target.input.cwd ?? (resource._tag === "draft-workspace-file" ? resource.cwd : cardCwd);
+    let cancelled = false;
+    get.addFinalizer(() => {
+      cancelled = true;
+    });
+    void mintAssetResourceUrl(client, resource, { threadId, cwd }).then(
+      (minted) => {
+        if (cancelled) return;
+        if (minted === null) {
+          get.setSelf(AsyncResult.failure(Cause.fail(new Error("Asset is unavailable."))));
+          return;
+        }
+        get.setSelf(
+          AsyncResult.success({
+            relativeUrl: minted.url,
+            expiresAt: minted.expiresAt,
+          } as AssetCreateUrlResult),
+        );
+      },
+      (error: unknown) => {
+        if (!cancelled) {
+          get.setSelf(AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error)))));
+        }
+      },
+    );
+    return AsyncResult.initial(true);
+  }),
+);
 
-export const assetEnvironment = { createUrl: failing } as const;
+export const assetEnvironment = { createUrl } as const;

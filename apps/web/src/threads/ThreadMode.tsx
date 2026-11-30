@@ -33,6 +33,8 @@ import { createAgentRowsFilter } from "../agents/rowsFilter.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { UsageRing } from "../agents/UsageRing.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
+import { ContextUsageRing } from "./ContextUsageRing.tsx";
+import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import type { LoadAgentDetail } from "../agents/AgentDetail.tsx";
@@ -524,7 +526,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const running = !fenced && !prepFailed && thread.activeRunId !== null;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
+  const snap = useHostSelector((s) => ({
+    outbox: s.outbox,
+    connection: s.connection,
+    everConnected: s.everConnected,
+    disconnectCount: s.disconnectCount,
+    intentionallyClosed: s.intentionallyClosed,
+    demo: s.demo,
+  }));
   const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
   // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
   // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
@@ -554,6 +563,22 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const newSelection = pickedNewSelection ?? defaultSelection(providerEntries);
   const displayedSelection = card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION;
   const usage = useProviderUsage(displayedSelection);
+  const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
+  const statusBanners = useMemo(
+    () =>
+      deriveStatusBanners({
+        connection: snap.connection,
+        everConnected: snap.everConnected,
+        disconnectCount: snap.disconnectCount,
+        intentionallyClosed: snap.intentionallyClosed,
+        demo: snap.demo,
+        fenced,
+        providerUsage: usage,
+        lines: view?.lines,
+        cardStatus: card?.status ?? null,
+      }),
+    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status],
+  );
   // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
   // as v1 applies project defaults to a fresh draft.
   const newTarget = useNewThreadTarget();
@@ -776,9 +801,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         </div>
       )}
       <>
-        {fenced && <div role="alert" data-thread-fenced="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {FENCED_TEXT}
-        </div>}
+        <StatusBanners items={statusBanners} maxWidth={672} paddingInline={48} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
         </div>}
@@ -790,7 +813,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} /></>}
-          picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} /><UsageRing usage={usage} /></>}
+          picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<UsageRing usage={usage} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />

@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
-import { useClient, useHostContext, useHostSelector, useThread } from "./host/HostProvider.tsx";
+import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useComposerDock } from "./requests/useDock.tsx";
-import { botRows, FENCED_TEXT, workerThreads, type BotRowData } from "./host/store.ts";
+import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import type { TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -23,7 +24,10 @@ import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/Settin
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, RailAccountMenu, setV1Location, setV1Navigator, toggleThreadDiffPanel, toggleThreadRightPanel, useV1InboxSummary, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen, V1ThreadTimeline } from "@v1/surfaces";
+import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
+import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
+import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { FleetMode } from "./fleet/FleetMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
@@ -486,18 +490,83 @@ function BotModelPicker({ bot }: { bot: BotRowData }) {
   return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={locked} />;
 }
 
-function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
+const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
+const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
+
+export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
   const client = useClient();
-  const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
+  const snap = useHostSelector((s) => ({
+    outbox: s.outbox,
+    connection: s.connection,
+    everConnected: s.everConnected,
+    disconnectCount: s.disconnectCount,
+    intentionallyClosed: s.intentionallyClosed,
+    demo: s.demo,
+  }));
   const thread = useThread(bot.threadId);
+  const view = useThreadView(bot.threadId);
   const [draft, setDraft] = useState("");
-  const outbox = snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId));
+  const [editing, setEditing] = useState<string | null>(null);
+  const [queueOpen, setQueueOpen] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const outbox = useMemo(
+    () => snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)),
+    [snap.outbox, bot.botId, bot.threadId],
+  );
   // Needs-you dock (structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
-  const dock = useComposerDock({ threadId: bot.threadId, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: thread.hasOlder, draft, setDraft });
+  const dock = useComposerDock({
+    threadId: bot.threadId,
+    openRequests: thread.openRequests,
+    requestItems: thread.requestItems,
+    hasOlder: thread.hasOlder,
+    draft,
+    setDraft,
+    suspended: editing !== null,
+  });
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
   const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
+  const running = !fenced && thread.activeRunId !== null;
+  const queued = bot.threadId && !fenced ? thread.queued : [];
+  const pending = useMemo(
+    () => [
+      ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
+      ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
+    ],
+    [outbox, thread.starting, fenced],
+  );
+  const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
+  const providerUsage = useProviderUsage(modelSelection);
+  const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
+  const statusBanners = useMemo(
+    () =>
+      deriveStatusBanners({
+        connection: snap.connection,
+        everConnected: snap.everConnected,
+        disconnectCount: snap.disconnectCount,
+        intentionallyClosed: snap.intentionallyClosed,
+        demo: snap.demo,
+        fenced,
+        providerUsage,
+        lines: view?.lines,
+        cardStatus: bot.card?.status ?? null,
+      }),
+    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status],
+  );
+  const runCommand = async (body: Parameters<typeof client.command>[0]) => {
+    setError(null);
+    const r = await client.command(body);
+    if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
+    return r;
+  };
   const send = async () => {
     if (fenced) return;
+    if (editing && bot.threadId) {
+      const text = draft.trim();
+      if (!text) return;
+      const r = await runCommand({ type: "edit_queued", threadId: bot.threadId, inputId: editing, text });
+      if (r.ok) { setEditing(null); setDraft(""); }
+      return;
+    }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
@@ -509,46 +578,178 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     // Text typed while the approval was being declined stays.
     setDraft((d) => (d.trim() === text ? "" : d));
   };
-  const items: ReactNode[] = [];
-  for (const e of thread.entries) {
-    if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
-    else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
-    // Gap G8: the bot's answer is markdown, drawn by v1's ChatMarkdown inside the board's gray bubble.
-    // The same streamingId in both states (the bare item id), as v1 keys an assistant message by its id.
-    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
-    else if (e.kind === "child") {
-      const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
-      items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
-    } else if (e.kind === "ask") {
-      // One quiet line per ask (structure/70): answering happens in the dock, the transcript keeps the record.
-      items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
+
+  const childEntries = useMemo(
+    () => thread.entries.filter((e): e is Extract<typeof e, { kind: "child" }> => e.kind === "child"),
+    [thread.entries],
+  );
+
+  // Fallback Paper transcript only when the bot has no thread/view yet (e.g. cold offline before first bot thread).
+  const fallbackTranscript = () => {
+    const items: ReactNode[] = [];
+    for (const e of thread.entries) {
+      if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
+      else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
+      else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
+      else if (e.kind === "child") {
+        const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
+        items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
+      } else if (e.kind === "ask") {
+        items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
+      }
     }
-  }
-  for (const o of outbox) {
-    const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
-    items.push(
-      <P.SentMessage key={o.clientRequestId} text={o.text} status={status}
-        face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
-        actions={o.status === "unconfirmed" || o.status === "failed" ? <>
-          <TextButton label="Resend" onClick={() => client.resend(o.clientRequestId)} />
-          <TextButton label="Delete" onClick={() => client.discard(o.clientRequestId)} />
-        </> : null} />,
+    for (const o of outbox) {
+      const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
+      items.push(
+        <P.SentMessage key={o.clientRequestId} text={o.text} status={status}
+          face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
+          actions={o.status === "unconfirmed" || o.status === "failed" ? <>
+            <TextButton label="Resend" onClick={() => client.resend(o.clientRequestId)} />
+            <TextButton label="Delete" onClick={() => client.discard(o.clientRequestId)} />
+          </> : null} />,
+      );
+    }
+    return <P.Transcript root={{ "data-transcript": "" }}>{items}</P.Transcript>;
+  };
+
+  const timelineFooter =
+    childEntries.length > 0 || outbox.length > 0 ? (
+      <div className="mx-auto flex w-full max-w-[43.75rem] flex-col gap-1.5 px-6 pb-3">
+        {childEntries.map((e) => {
+          const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
+          return (
+            <P.ChildRow
+              key={e.key}
+              text={`${e.task}${worked}`}
+              root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })}
+            />
+          );
+        })}
+        {outbox.map((o) => {
+          const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
+          return (
+            <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
+              <span className="min-w-8 max-w-60 shrink truncate" title={o.text}>{o.text}</span>
+              <span className="min-w-0 truncate" title={status}>{status}</span>
+              {(o.status === "unconfirmed" || o.status === "failed") && <>
+                <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
+                <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
+              </>}
+            </div>
+          );
+        })}
+      </div>
+    ) : null;
+
+  const transcript =
+    bot.threadId && view ? (
+      // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
+      <V1Boundary
+        data-bot-timeline={bot.threadId}
+        data-transcript=""
+        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, width: "100%" }}
+      >
+        <V1ThreadTimeline
+          threadId={bot.threadId}
+          variant="bot"
+          lines={view.lines}
+          streaming={fenced ? BOT_NO_STREAMING : view.streaming}
+          streamKinds={view.streamKinds}
+          running={fenced ? BOT_NO_RUNNING : view.running}
+          stopped={fenced}
+          cwd={bot.card?.engine.cwd}
+          onOpenThread={onOpenTask}
+          awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(bot.threadId!) }}
+          pending={pending}
+          starting={!fenced && thread.starting.length > 0}
+          footer={timelineFooter}
+        />
+      </V1Boundary>
+    ) : (
+      fallbackTranscript()
     );
-  }
+
+  const queueBanner = queued.length > 0 && bot.threadId ? (
+    <div style={{ boxSizing: "border-box", maxWidth: 700, paddingInline: 24, width: "100%" }}>
+      <P.QueueBanner
+        count={queued.length}
+        header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
+        rows={queueOpen ? queued.map((q, i) => (
+          <P.QueueRow
+            key={q.inputId}
+            text={q.text}
+            steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
+            grip={{
+              "aria-label": "Reorder queued message (arrow keys)",
+              tabIndex: 0,
+              role: "button",
+              onKeyDown: (e) => {
+                const ids = queued.map((x) => x.inputId);
+                const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
+                if (j < 0 || j >= ids.length || !bot.threadId) return;
+                e.preventDefault();
+                [ids[i], ids[j]] = [ids[j]!, ids[i]!];
+                void runCommand({ type: "reorder_queued", threadId: bot.threadId, inputIds: ids });
+              },
+            }}
+            edit={btn("Edit queued message", () => { setEditing(q.inputId); setDraft(q.text); })}
+            steer={running || i === 0
+              ? btn(
+                  running ? "Steer now" : "Send now (the queue resumes from the first message)",
+                  () => bot.threadId && void runCommand(running ? { type: "promote_to_steer", threadId: bot.threadId, inputId: q.inputId } : { type: "resume_queue", threadId: bot.threadId }),
+                )
+              : { "aria-hidden": true, "data-hidden": true }}
+            remove={btn("Delete queued message", () => bot.threadId && void runCommand({ type: "cancel_queued", threadId: bot.threadId, inputId: q.inputId }))}
+          />
+        )) : null}
+      />
+    </div>
+  ) : null;
+
+  const sendBtn = (
+    <P.ComposerSend
+      button={btn(
+        editing ? "Save queued message" : running ? "Send (queues behind the running turn)" : "Send",
+        () => void send(),
+        { "aria-disabled": draft.trim() === "" || fenced, "data-send": "" },
+      )}
+    />
+  );
+  const stopAndSend =
+    running && bot.threadId ? (
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        {(draft.trim() !== "" || editing !== null) && sendBtn}
+        <P.ComposerStop
+          button={btn("Stop", () => bot.threadId && void runCommand({ type: "stop_thread", threadId: bot.threadId }), { "data-bot-stop": "" })}
+        />
+      </div>
+    ) : (
+      sendBtn
+    );
+
   return (
     <P.ChatColumn
-      transcript={<P.Transcript root={{ "data-transcript": "" }}>{items}</P.Transcript>}
+      transcript={transcript}
       composer={<>
-        {fenced && <div role="alert" data-thread-fenced="" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px" }}>{FENCED_TEXT}</div>}
-        {dock.error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px" }}>{dock.error}</div>}
+        <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} />
+        {dock.error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
+        {(error || editing) && (
+          <div role={error ? "alert" : undefined} style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
+            {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
+          </div>
+        )}
+        {queueBanner}
         <P.Composer
-        drawer={dock.drawer}
-        input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
-          onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
-          style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
-        plus={plannedProps("attachments")}
-        send={dock.primary ?? <P.ComposerSend button={btn("Send", () => void send(), { "aria-disabled": draft.trim() === "", "data-send": "" })} />}
-        picker={<BotModelPicker bot={bot} />} /></>}
+          drawer={dock.drawer}
+          input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
+            onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
+            style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
+          plus={plannedProps("attachments")}
+          send={dock.primary ?? stopAndSend}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}><BotModelPicker bot={bot} />{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}</div>}
+        />
+      </>}
     />
   );
 }

@@ -76,6 +76,12 @@ export const localStorageCache = (key = "goat2.cards.v1"): CacheStorage => ({
 export interface HostSnapshot {
   state: HostState;
   connection: ConnectionState;
+  /** True once the WebSocket/transport has opened at least once in this session (distinguishes cold offline from drop/crash). */
+  everConnected?: boolean;
+  /** Number of times an open connection dropped unexpectedly (helps surface host restart/crash reconnection banners). */
+  disconnectCount?: number;
+  /** True when the client was intentionally closed via close(); cleared on reconnect so clean shutdowns don't look like crashes. */
+  intentionallyClosed?: boolean;
   /** Cards shown come from the last session's cache until cards_caught_up. */
   fromCache: boolean;
   outbox: ReturnType<Outbox["list"]>;
@@ -118,6 +124,7 @@ function capWatch(directories: readonly string[]): string[] {
 
 export class HostClient {
   private transport: Transport;
+  private intentionallyClosed = false;
   private snapshot: HostSnapshot;
   private listeners = new Set<() => void>();
   /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
@@ -182,7 +189,7 @@ export class HostClient {
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
-    this.snapshot = { state, connection: transport.state, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo };
+    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
@@ -381,7 +388,16 @@ export class HostClient {
 
   private onState(s: ConnectionState) {
     if (this.cardDraft) this.publishCards();
-    this.set({ connection: s });
+    if (s === "open" || s === "connecting") {
+      this.intentionallyClosed = false;
+    }
+    const prev = this.snapshot;
+    const everConnected = prev.everConnected === true || s === "open";
+    const disconnectCount =
+      s === "closed" && prev.connection === "open" && !this.intentionallyClosed
+        ? (prev.disconnectCount ?? 0) + 1
+        : (prev.disconnectCount ?? 0);
+    this.set({ connection: s, everConnected, disconnectCount, intentionallyClosed: this.intentionallyClosed });
     if (s === "open") {
       const cardsSubId = `cards-${++this.subCounter}`;
       let state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false };
@@ -1032,5 +1048,11 @@ export class HostClient {
     return this.command(body as CommandBody, clientRequestId);
   }
 
-  close() { this.transport.close(); }
+  close() {
+    this.intentionallyClosed = true;
+    if (this.snapshot.intentionallyClosed !== true) {
+      this.set({ intentionallyClosed: true });
+    }
+    this.transport.close();
+  }
 }

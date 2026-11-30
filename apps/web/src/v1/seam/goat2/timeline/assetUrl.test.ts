@@ -1,0 +1,388 @@
+// @vitest-environment jsdom
+import { createElement, act, StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EnvironmentId } from "@goat/contracts";
+import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { emptyState } from "../../../../host/store.ts";
+import {
+  mintAssetResourceUrl,
+  mintThreadAssetUrl,
+  mintWorkspaceAssetUrl,
+  resolveSafeWorkspaceRelativePath,
+  sanitizeMediaUrl,
+} from "./assetUrl.ts";
+import { clearAssetUrlCache, getAssetUrlCacheSize } from "../../assets/assetUrls.ts";
+import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "../../components/chat/ChatMarkdownMedia.tsx";
+import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
+import { buildExpandedImagePreview, type ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
+import { TimelineWorkspaceContext } from "./threadContext.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  clearAssetUrlCache();
+  document.body.innerHTML = "";
+});
+
+function render(node: ReturnType<typeof createElement>) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return Object.assign(host, {
+    rerender(next: ReturnType<typeof createElement>) {
+      act(() => root.render(next));
+    },
+  });
+}
+
+describe("assetUrl safety & minting", () => {
+  it("allows safe media schemes and blocks javascript:, file:, vbscript:, protocol-relative, and html/svg data URLs", () => {
+    expect(sanitizeMediaUrl("https://example.com/pic.png")).toBe("https://example.com/pic.png");
+    expect(sanitizeMediaUrl("http://127.0.0.1:4242/api/assets/abc")).toBe("http://127.0.0.1:4242/api/assets/abc");
+    expect(sanitizeMediaUrl("/api/assets/token123")).toBe("/api/assets/token123");
+    expect(sanitizeMediaUrl("blob:https://example.com/1234")).toBe("blob:https://example.com/1234");
+    expect(sanitizeMediaUrl("data:image/png;base64,iVBORw0KGgo=")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(sanitizeMediaUrl("data:video/mp4;base64,AAAA", "video")).toBe("data:video/mp4;base64,AAAA");
+
+    expect(sanitizeMediaUrl("//evil.com/x.png")).toBeNull();
+    expect(sanitizeMediaUrl("/\\evil.com/x.png")).toBeNull();
+    expect(sanitizeMediaUrl("\\/evil.com/x.png")).toBeNull();
+    expect(sanitizeMediaUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeMediaUrl("  JaVaScRiPt:alert(1)")).toBeNull();
+    expect(sanitizeMediaUrl("vbscript:msgbox(1)")).toBeNull();
+    expect(sanitizeMediaUrl("file:///etc/passwd")).toBeNull();
+    expect(sanitizeMediaUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(sanitizeMediaUrl("data:image/svg+xml,<svg onload=alert(1)>")).toBeNull();
+    expect(sanitizeMediaUrl("https://example.com/a\nb.png")).toBeNull();
+  });
+
+  it("normalizes workspace-relative paths and rejects encoded traversal, NUL bytes, malformed escapes, or URL schemes", () => {
+    expect(resolveSafeWorkspaceRelativePath("docs/screens/home.png", "/repo")).toBe("docs/screens/home.png");
+    expect(resolveSafeWorkspaceRelativePath("./docs/shot.png#page=1", "/repo")).toBe("docs/shot.png");
+    expect(resolveSafeWorkspaceRelativePath("/repo/docs/shot.png", "/repo")).toBe("docs/shot.png");
+    expect(resolveSafeWorkspaceRelativePath("docs/my%20shot.png", "/repo")).toBe("docs/my shot.png");
+
+    expect(resolveSafeWorkspaceRelativePath("../etc/passwd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("docs/../../secret.png", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("%2e%2e/%2e%2e/etc/passwd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("..%2f..%2fetc%2fpasswd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("..%5c..%5cetc%5cpasswd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("foo%00.png", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("bad%ZZ.png", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("/repo/%2e%2e/etc/passwd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("/etc/passwd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("file:///repo/docs/shot.png", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("file%3A///etc/passwd", "/repo")).toBeNull();
+    expect(resolveSafeWorkspaceRelativePath("javascript:alert(1)", "/repo")).toBeNull();
+  });
+
+  it("mints thread attachment and workspace asset URLs via HostClient commands", async () => {
+    const command = vi.fn(async (body: Record<string, unknown>) => {
+      if (body.type === "create_asset_url") {
+        return { ok: true, value: { assetUrl: { relativeUrl: "/api/assets/att-1", expiresAt: Date.now() + 60_000 } } };
+      }
+      if (body.type === "workspace_asset_url") {
+        return { ok: true, value: { assetUrl: { relativeUrl: "/api/assets/ws-1", expiresAt: Date.now() + 60_000 } } };
+      }
+      return { ok: false };
+    });
+    const fakeClient = { command } as unknown as HostClient;
+
+    const att = await mintThreadAssetUrl(fakeClient, "t-1", "a-1");
+    expect(att?.url).toContain("/api/assets/att-1");
+
+    const ws = await mintWorkspaceAssetUrl(fakeClient, "/repo", "/repo/docs/shot.png");
+    expect(ws?.url).toContain("/api/assets/ws-1");
+    expect(ws?.sourcePath).toBe("docs/shot.png");
+    expect(command).toHaveBeenCalledWith({
+      type: "workspace_asset_url",
+      cwd: "/repo",
+      relativePath: "docs/shot.png",
+    });
+
+    // Traversal is blocked before reaching the host
+    const blocked = await mintWorkspaceAssetUrl(fakeClient, "/repo", "../../etc/passwd");
+    expect(blocked).toBeNull();
+
+    // mintAssetResourceUrl dispatches media-file to workspace_asset_url
+    const media = await mintAssetResourceUrl(
+      fakeClient,
+      { _tag: "media-file", threadId: "t-1" as never, path: "docs/shot.png" },
+      { threadId: "t-1", cwd: "/repo" },
+    );
+    expect(media?.url).toContain("/api/assets/ws-1");
+  });
+});
+
+describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
+  it("blocks unsafe URLs in ChatMarkdownDirectMedia and expands safe images on click", () => {
+    const onExpand = vi.fn();
+    const blockedHost = render(
+      createElement(ChatMarkdownDirectMedia, {
+        environmentId: EnvironmentId.make("goat2-local"),
+        uri: "javascript:alert(1)",
+        kind: "image",
+        alt: "evil",
+        copyMarkdown: undefined,
+        standalone: true,
+        onImageExpand: onExpand,
+      }),
+    );
+    expect(blockedHost.querySelector("img")).toBeNull();
+    expect(blockedHost.textContent).toContain("Image unavailable: evil");
+
+    cleanup?.();
+    const okHost = render(
+      createElement(ChatMarkdownDirectMedia, {
+        environmentId: EnvironmentId.make("goat2-local"),
+        uri: "https://example.com/chart.png",
+        kind: "image",
+        alt: "Chart",
+        copyMarkdown: "![Chart](https://example.com/chart.png)",
+        standalone: true,
+        onImageExpand: onExpand,
+      }),
+    );
+    const img = okHost.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("https://example.com/chart.png");
+    const button = okHost.querySelector<HTMLButtonElement>("[data-markdown-image-expand]");
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onExpand).toHaveBeenCalledWith({
+      images: [{ src: "https://example.com/chart.png", name: "Chart", originalUrl: "https://example.com/chart.png" }],
+      index: 0,
+    });
+  });
+
+  it("renders ExpandedImageDialog lightbox with gallery navigation and sanitizes unsafe previews", () => {
+    const preview: ExpandedImagePreview = {
+      images: [
+        { src: "https://example.com/one.png", name: "one.png" },
+        { src: "https://example.com/two.png", name: "two.png" },
+      ],
+      index: 0,
+    };
+    const onClose = vi.fn();
+    render(createElement(ExpandedImageDialog, { preview, onClose }));
+
+    const dialog = document.querySelector("[data-expanded-image-dialog]");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("one.png");
+    expect(dialog?.querySelector("[data-expanded-image-counter]")?.textContent).toBe("1 / 2");
+    expect(dialog?.querySelector("img")?.getAttribute("src")).toBe("https://example.com/one.png");
+
+    const nextBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Next image"]');
+    expect(nextBtn).not.toBeNull();
+    act(() => nextBtn!.click());
+    expect(dialog?.textContent).toContain("two.png");
+    expect(dialog?.querySelector("img")?.getAttribute("src")).toBe("https://example.com/two.png");
+
+    const closeBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Close preview"]');
+    act(() => closeBtn!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Unsafe URLs are excluded from buildExpandedImagePreview
+    expect(
+      buildExpandedImagePreview(
+        [{ id: "bad", type: "image", name: "x.png", previewUrl: "file:///etc/passwd" }],
+        "bad",
+      ),
+    ).toBeNull();
+  });
+
+  it("resets ChatMarkdownDirectMedia failed state when uri prop changes", () => {
+    const host = render(
+      createElement(ChatMarkdownDirectMedia, {
+        environmentId: EnvironmentId.make("goat2-local"),
+        uri: "https://example.com/broken.png",
+        kind: "image",
+        alt: "Photo",
+        copyMarkdown: undefined,
+        standalone: true,
+      }),
+    );
+    const img = host.querySelector("img");
+    expect(img).not.toBeNull();
+    act(() => {
+      img!.dispatchEvent(new Event("error"));
+    });
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toContain("Image unavailable: Photo");
+
+    host.rerender(
+      createElement(ChatMarkdownDirectMedia, {
+        environmentId: EnvironmentId.make("goat2-local"),
+        uri: "https://example.com/recovered.png",
+        kind: "image",
+        alt: "Photo",
+        copyMarkdown: undefined,
+        standalone: true,
+      }),
+    );
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("https://example.com/recovered.png");
+  });
+
+  it("refreshes rendered <img src> on Retry and prevents cancelled in-flight mints from poisoning cache on disconnect", async () => {
+    let mintCounter = 0;
+    let deferredResolve: ((val: unknown) => void) | null = null;
+    const listeners = new Set<() => void>();
+    let snapshot: HostSnapshot = {
+      state: emptyState(),
+      connection: "open",
+      everConnected: true,
+      disconnectCount: 0,
+      fromCache: false,
+      outbox: [],
+      demo: null,
+    };
+
+    const command = vi.fn((body: Record<string, unknown>) => {
+      if (body.type === "workspace_asset_url") {
+        mintCounter += 1;
+        if (body.relativePath === "docs/slow.png") {
+          return new Promise((resolve) => {
+            deferredResolve = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          value: { assetUrl: { relativeUrl: `/api/assets/v${mintCounter}`, expiresAt: Date.now() + 300_000 } },
+        });
+      }
+      return Promise.resolve({ ok: false });
+    });
+
+    const fakeClient = {
+      command,
+      getSnapshot: () => snapshot,
+      subscribe: (cb: () => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    } as unknown as HostClient;
+
+    const envId = EnvironmentId.make("goat2-local");
+    const resource = { _tag: "workspace-file" as const, path: "docs/chart.png" };
+
+    const host = render(
+      createElement(
+        HostProvider,
+        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
+        createElement(
+          TimelineWorkspaceContext.Provider,
+          { value: "/repo" },
+          createElement(ChatMarkdownAssetImage, {
+            environmentId: envId,
+            resource,
+            alt: "Chart",
+            workspaceRoot: "/repo",
+          }),
+        ),
+      ),
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const firstImg = host.querySelector("img");
+    expect(firstImg?.getAttribute("src")).toContain("/api/assets/v1");
+
+    // Trigger image error -> Retry button appears -> click Retry -> src updates to v2 immediately
+    act(() => {
+      firstImg!.dispatchEvent(new Event("error"));
+    });
+    const retryBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+    expect(retryBtn).toBeDefined();
+
+    await act(async () => {
+      retryBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const refreshedImg = host.querySelector("img");
+    expect(refreshedImg?.getAttribute("src")).toContain("/api/assets/v2");
+
+    // Now test disconnect cache race: start an in-flight mint, disconnect before it resolves,
+    // then resolve the deferred promise and confirm the cache stays empty.
+    cleanup?.();
+    clearAssetUrlCache();
+    expect(getAssetUrlCacheSize()).toBe(0);
+
+    const slowResource = { _tag: "workspace-file" as const, path: "docs/slow.png" };
+    render(
+      createElement(
+        HostProvider,
+        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
+        createElement(
+          TimelineWorkspaceContext.Provider,
+          { value: "/repo" },
+          createElement(ChatMarkdownAssetImage, {
+            environmentId: envId,
+            resource: slowResource,
+            alt: "Slow",
+            workspaceRoot: "/repo",
+          }),
+        ),
+      ),
+    );
+
+    expect(deferredResolve).not.toBeNull();
+
+    // Disconnect before the mint resolves
+    act(() => {
+      snapshot = { ...snapshot, connection: "closed" };
+      for (const cb of listeners) cb();
+    });
+
+    // Resolve the stale in-flight mint after disconnect
+    await act(async () => {
+      deferredResolve!({
+        ok: true,
+        value: { assetUrl: { relativeUrl: "/api/assets/stale", expiresAt: Date.now() + 300_000 } },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getAssetUrlCacheSize()).toBe(0);
+  });
+
+  it("handles capture-phase Escape with stopImmediatePropagation and guards blob URL revocation under StrictMode", () => {
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const onClose = vi.fn();
+    const bubbleEscape = vi.fn();
+    window.addEventListener("keydown", bubbleEscape);
+    try {
+      const preview: ExpandedImagePreview = {
+        images: [{ src: "blob:https://example.com/strict-1", name: "strict.png", ownsSrc: true }],
+        index: 0,
+      };
+      render(createElement(StrictMode, null, createElement(ExpandedImageDialog, { preview, onClose })));
+
+      // StrictMode double-effect must not have revoked the still-mounted blob URL.
+      expect(revokeSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(bubbleEscape).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", bubbleEscape);
+      revokeSpy.mockRestore();
+    }
+  });
+});

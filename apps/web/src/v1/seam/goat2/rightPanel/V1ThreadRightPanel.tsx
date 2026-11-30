@@ -361,13 +361,20 @@ function PresentRightPanel(
       surfaces={state.surfaces}
       onAsk={props.onAsk}
     />
-  ) : activeSurface.kind === "files" && hasWorkspace ? (
-    // P3-F: the Files tab (tree at the right edge, file on the left). Every thread's Files tab has the id
-    // "files", so the thread scopes the tab's identity, and a new workspace mounts a fresh tree.
+  ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasWorkspace ? (
+    // P3-F / Wave 2C: the Files tab (or a file tab opened via MarkdownFileLink) shows the file viewer on the left
+    // and the tree on the right edge.
     <V1FilesSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
       cwd={props.cwd ?? ""}
       surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
+      {...(activeSurface.kind === "file"
+        ? {
+            initialPath: activeSurface.relativePath,
+            initialLine: activeSurface.revealLine,
+            initialRevealId: activeSurface.revealRequestId,
+          }
+        : {})}
     />
   ) : activeSurface.kind === "diff" && props.threadId !== null ? (
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).

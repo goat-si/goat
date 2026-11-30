@@ -338,6 +338,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
   /** Tool items still running (HostFrame item_started), drawn as v1 running items until their item.completed. */
   running?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+  /** Visual variant: "thread" (default coding timeline) or "bot" (calm bot prose presentation). */
+  variant?: "thread" | "bot" | undefined;
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them (recorded adaptation of v1 MessagesTimeline); keep it a stable reference. */
   rowsFilter?: <R extends { readonly kind: string; readonly id: string }>(rows: R[]) => R[];
   onOpenThread: (threadId: string) => void;
@@ -357,6 +359,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   /** Runs a fenced shell code block in the thread's drawer terminal. */
   onRunShellCommand?: ((command: string) => void) | undefined;
+  /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
+  onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */

@@ -1,36 +1,211 @@
-// GOAT 2 seam (P3-R): mint a URL for one of a thread's kept files through the host (create_asset_url ->
-// assetUrl {relativeUrl, expiresAt}, crates/goat2-host/src/assets). v1: AssetAccess createUrl through the environment
-// (state/assets.ts assetEnvironment.createUrl @916b5ccc1b2) and client-runtime resolveAssetUrl (relative URL against the
-// environment's HTTP base).
+// GOAT 2 seam (P3-R / Wave 2C): mint short-lived URLs for thread attachments (create_asset_url) and workspace files
+// (workspace_asset_url) through the host (crates/goat2-host/src/assets), with strict URL/path scheme validation so
+// javascript:, file:, vbscript:, or path traversal can never be rendered in <img>/<video> or lightbox previews.
+// v1: AssetAccess createUrl through the environment (state/assets.ts @916b5ccc1b2) and resolveAssetUrl.
+import type { AssetResource } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
 
 export interface MintedAssetUrl {
   readonly url: string;
   readonly expiresAt: number;
+  readonly sourcePath?: string;
 }
 
+const UNSAFE_SCHEME_RE = /^\s*(?:javascript|vbscript|file|data:text\/html|data:image\/svg\+xml)/i;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif)(?:;[^,]*)?,/i;
+const SAFE_DATA_VIDEO_RE = /^data:video\/(?:mp4|webm|ogg)(?:;[^,]*)?,/i;
+const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const ENCODED_UNSAFE_PATH_RE = /%(?:00|2f|5c)/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 /** The host's HTTP origin from its WebSocket URL (desktop preload or ?host=); null for the in-page fake host. */
-export function hostHttpBase(loc: Location = window.location): string | null {
-  const ws = window.goat2Host?.wsUrl ?? new URLSearchParams(loc.search).get("host");
+export function hostHttpBase(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
+  const ws =
+    (typeof window !== "undefined" ? window.goat2Host?.wsUrl : undefined) ??
+    (loc ? new URLSearchParams(loc.search).get("host") : null);
   if (!ws) return null;
   try {
     const url = new URL(ws);
-    url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+    if (url.protocol !== "ws:" && url.protocol !== "wss:" && url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    url.protocol = url.protocol === "wss:" || url.protocol === "https:" ? "https:" : "http:";
     return url.origin;
   } catch {
     return null;
   }
 }
 
-/** One fresh URL, or null when the host refuses (gone attachment, not connected). */
+/**
+ * Validates that a URL is safe to bind to <img src> or <video src>.
+ * Allows http(s):, blob:, same-origin /api/assets/... paths, and safe raster image / video data: URLs.
+ * Rejects javascript:, vbscript:, file:, data:text/html, data:image/svg+xml, and malformed inputs.
+ */
+export function sanitizeMediaUrl(raw: string | null | undefined, kind: "image" | "video" = "image"): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (UNSAFE_SCHEME_RE.test(trimmed)) return null;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\/")) {
+    return null;
+  }
+  if (/^data:/i.test(trimmed)) {
+    if (kind === "video") return SAFE_DATA_VIDEO_RE.test(trimmed) ? trimmed : null;
+    return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
+  }
+  if (/^blob:/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "blob:" ? trimmed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (trimmed.startsWith("/")) {
+    return trimmed;
+  }
+  if (!HAS_SCHEME_RE.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hasUnsafeScheme(value: string): boolean {
+  return HAS_SCHEME_RE.test(value) && !/^[a-zA-Z]:[\\/]/.test(value);
+}
+
+/**
+ * Normalizes a workspace file path into a safe relative path within `workspaceRoot`.
+ * Rejects URL schemes (file:, javascript:, etc.), null bytes, control chars, malformed percent-escapes,
+ * encoded path separators (%2f/%5c), absolute paths outside `workspaceRoot`, and `..` escapes (raw or decoded).
+ */
+export function resolveSafeWorkspaceRelativePath(
+  rawPath: string | null | undefined,
+  workspaceRoot: string | null | undefined,
+): string | null {
+  if (typeof rawPath !== "string") return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  // Strip query/hash fragments before validating path segments.
+  const withoutFragment = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (!withoutFragment) return null;
+  if (ENCODED_UNSAFE_PATH_RE.test(withoutFragment) || hasUnsafeScheme(withoutFragment)) {
+    return null;
+  }
+  // Reject raw traversal segments before percent-decoding.
+  if (withoutFragment.replaceAll("\\", "/").split("/").includes("..")) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(withoutFragment);
+  } catch {
+    return null;
+  }
+  if (!decoded || CONTROL_CHAR_RE.test(decoded) || ENCODED_UNSAFE_PATH_RE.test(decoded) || hasUnsafeScheme(decoded)) {
+    return null;
+  }
+  const normalized = decoded.replaceAll("\\", "/");
+  let relative = normalized;
+  const isAbsolute = normalized.startsWith("/") || /^[a-zA-Z]:\//.test(normalized);
+  if (isAbsolute) {
+    if (!workspaceRoot) return null;
+    const normRoot = workspaceRoot.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+    if (!normRoot) return null;
+    if (!normalized.startsWith(`${normRoot}/`)) return null;
+    relative = normalized.slice(normRoot.length + 1);
+  }
+  const segments: string[] = [];
+  for (const part of relative.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") return null;
+    segments.push(part);
+  }
+  if (segments.length === 0) return null;
+  return segments.join("/");
+}
+
+function resolveMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): string | null {
+  const trimmed = relativeUrl.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\/")) {
+    return null;
+  }
+  if (allowHtmlDataUrl && /^data:text\/html\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^data:/i.test(trimmed)) {
+    return sanitizeMediaUrl(trimmed, "image") ?? sanitizeMediaUrl(trimmed, "video");
+  }
+  if (HAS_SCHEME_RE.test(trimmed)) {
+    return sanitizeMediaUrl(trimmed, "image");
+  }
+  const base = hostHttpBase() ?? (typeof window !== "undefined" ? window.location.href : "http://127.0.0.1/");
+  try {
+    const resolved = new URL(trimmed, base);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
+    return resolved.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** One fresh URL for a thread attachment, or null when the host refuses (gone attachment, not connected). */
 export async function mintThreadAssetUrl(client: HostClient, threadId: string, attachmentId: string): Promise<MintedAssetUrl | null> {
   const result = await client.command({ type: "create_asset_url", threadId, attachmentId });
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  try {
-    return { url: new URL(minted.relativeUrl, hostHttpBase() ?? window.location.href).toString(), expiresAt: minted.expiresAt };
-  } catch {
-    return null;
+  const url = resolveMintedUrl(minted.relativeUrl, true);
+  if (!url) return null;
+  return { url, expiresAt: minted.expiresAt };
+}
+
+/** One fresh URL for a workspace file (images/videos in markdown or tool output), or null when unsafe/refused. */
+export async function mintWorkspaceAssetUrl(
+  client: HostClient,
+  cwd: string,
+  rawPath: string,
+): Promise<MintedAssetUrl | null> {
+  const relativePath = resolveSafeWorkspaceRelativePath(rawPath, cwd);
+  if (!relativePath) return null;
+  const result = await client.command({ type: "workspace_asset_url", cwd, relativePath });
+  if (!result.ok) return null;
+  const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
+  if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
+  const url = resolveMintedUrl(minted.relativeUrl, false);
+  if (!url) return null;
+  return { url, expiresAt: minted.expiresAt, sourcePath: relativePath };
+}
+
+/** Resolves any supported v1 AssetResource through GOAT 2's host asset RPCs. */
+export async function mintAssetResourceUrl(
+  client: HostClient,
+  resource: AssetResource,
+  ctx: { readonly threadId?: string | null; readonly cwd?: string | null },
+): Promise<MintedAssetUrl | null> {
+  if (resource._tag === "attachment") {
+    const threadId = ctx.threadId ?? null;
+    if (!threadId) return null;
+    return mintThreadAssetUrl(client, threadId, resource.attachmentId);
   }
+  if (resource._tag === "workspace-file" || resource._tag === "media-file") {
+    const cwd = ctx.cwd ?? null;
+    if (!cwd) return null;
+    return mintWorkspaceAssetUrl(client, cwd, resource.path);
+  }
+  if (resource._tag === "draft-workspace-file") {
+    const cwd = resource.cwd || ctx.cwd || null;
+    if (!cwd) return null;
+    return mintWorkspaceAssetUrl(client, cwd, resource.path);
+  }
+  return null;
 }
