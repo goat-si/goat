@@ -38,7 +38,10 @@ function harness(openWaitMs = 1000) {
   let sendResult: unknown = {};
   let sendFails = false;
   let sources: unknown = null;
-  const captureCalls: Array<(text: string) => boolean> = [];
+  type Learn = (values: ReadonlyArray<string>, cookies: ReadonlyArray<{ name: string; value: string }>) => ((text: string) => boolean) | null;
+  const captureCalls: Learn[] = [];
+  let pageSecrets: { values: string[]; cookies: Array<{ name: string; value: string }> } = { values: [], cookies: [] };
+  const masks: Array<((text: string) => boolean) | null> = [];
   let captureOutcome: unknown = { artifact: { path: "/artifacts/shot.png", mimeType: "image/png", sizeBytes: 10 }, coverage: { fieldsMasked: 1, textsMasked: 2, framesMaskedWhole: 0, framesHidden: 0 } };
   let next = 0;
   const ports = createAutomationPorts({
@@ -53,9 +56,13 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
-      capture: async (id, maskText) => {
-        captureCalls.push(maskText);
-        return tabs.get(id)?.webContentsId ? (captureOutcome as never) : null;
+      capture: async (id, learn) => {
+        captureCalls.push(learn);
+        if (!tabs.get(id)?.webContentsId) return null;
+        const mask = learn(pageSecrets.values, pageSecrets.cookies);
+        masks.push(mask);
+        if (mask === null) return "redaction_refused";
+        return captureOutcome as never;
       },
       observeSources: async (id) => (devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null),
       cdp: async (id) =>
@@ -110,6 +117,8 @@ function harness(openWaitMs = 1000) {
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
     captureCalls,
+    masks,
+    setPageSecrets: (value: typeof pageSecrets) => (pageSecrets = value),
     setCaptureOutcome: (value: unknown) => (captureOutcome = value),
   };
 }
@@ -551,15 +560,15 @@ test("I4a capture: artifact + coverage through the ledger, replay without a seco
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const { ref } = await openTab(h, port);
-  h.setSources(echoPage("Zq8Wn4Tr6Yp"));
-  await port.observe(ref);
+  // No observe() first: the capture learns the page's password field value and cookie before deciding (review P1).
+  h.setPageSecrets({ values: ["Zq8Wn4Tr6Yp"], cookies: [{ name: "sid", value: "CookieVal42xyz" }] });
   const shot = await port.capture(id(5), ref);
   assert.equal(shot.receipt.kind, "dispatched");
   assert.deepEqual(shot.artifact, { path: "/artifacts/shot.png", mimeType: "image/png", sizeBytes: 10 });
   assert.equal(shot.coverage?.textsMasked, 2);
-  // The extra mask knows the secret the thread learned in observe().
-  const maskText = h.captureCalls[0] as (text: string) => boolean;
+  const maskText = h.masks[0] as (text: string) => boolean;
   assert.equal(maskText("you typed Zq8Wn4Tr6Yp"), true);
+  assert.equal(maskText("cookie CookieVal42xyz shown"), true);
   assert.equal(maskText("ordinary words"), false);
   const replay = await port.capture(id(5), ref);
   assert.equal(h.captureCalls.length, 1);
@@ -572,4 +581,15 @@ test("I4a capture: artifact + coverage through the ledger, replay without a seco
   const other = h.ports.portFor(OTHER);
   assert.equal(((await other.capture(id(7), ref)).receipt as { reason?: string }).reason, "not_owner");
   assert.equal(h.captureCalls.length, 2);
+});
+
+test("I4a: a capture whose masking memory cannot learn the page refuses redaction_history_lost and writes nothing", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  h.setPageSecrets({ values: ["v".repeat(20_000)], cookies: [] });
+  const result = await port.capture(id(30), ref);
+  assert.equal((result.receipt as { reason?: string }).reason, "redaction_history_lost");
+  assert.equal(result.artifact, undefined);
+  assert.equal(h.masks.at(-1), null);
 });

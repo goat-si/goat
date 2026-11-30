@@ -104,12 +104,25 @@ export const createPreviewManager = (
         };
       },
       // Agent capture: the person's redacted screenshot path with the thread's dynamic secrets as an extra text mask.
-      capture: async (tabId, maskText) => {
+      capture: async (tabId, learn) => {
         if (store.get().get(tabId)?.webContentsId == null) return null;
+        // The tab's cookies, so the thread's masking memory knows them before any mask decision.
+        const found = await sessionFor(tabId);
+        let cookies: ReadonlyArray<{ name: string; value: string }> = [];
+        if (found !== null && typeof found !== "string") {
+          const read = (await found.session.debugger.sendCommand("Network.getCookies", { urls: [found.wc.getURL()] }).catch(() => ({ cookies: [] }))) as {
+            cookies?: Array<{ name: string; value: string }>;
+          };
+          cookies = (read.cookies ?? []).map(({ name, value }) => ({ name, value }));
+        }
         let coverage: CaptureCoverage | undefined;
         try {
-          const artifact = await screencast.captureScreenshot(tabId, { maskText, onCoverage: (value) => (coverage = value) });
-          if (!coverage) return "redaction_refused";
+          const artifact = await screencast.captureScreenshot(tabId, {
+            prepareMask: (sensitiveValues) => learn(sensitiveValues, cookies),
+            onCoverage: (value) => (coverage = value),
+          });
+          // Screencast reports coverage after both verifications and before it writes: always set here.
+          if (!coverage) throw new Error("capture invariant: no coverage before the artifact was written");
           return { artifact: { path: artifact.path, mimeType: artifact.mimeType, sizeBytes: artifact.sizeBytes }, coverage };
         } catch (error) {
           return error instanceof PreviewCaptureRedactionError ? "redaction_refused" : store.get().get(tabId) ? "unavailable" : null;

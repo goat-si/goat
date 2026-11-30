@@ -132,6 +132,44 @@ describe("prepareCaptureRedaction", () => {
     assert.ok(cdp.commands.some((command) => command.method === "Target.detachFromTarget" && command.params["sessionId"] === "S1"));
   });
 
+  it("agent capture: collects every frame, learns the page's sensitive values, then masks text containing them (review P1 on 09accf0)", async () => {
+    const cdp = makeFakeCdp({
+      frames: [
+        { ...TOP_FRAME, fields: [{ type: "password", value: "Zq8Wn4Tr6Yp" }, { value: "visible-text" }], texts: ["echo Zq8Wn4Tr6Yp"] },
+        { frameId: "child", parentId: "top", ownerBackendNodeId: 9, texts: ["child Zq8Wn4Tr6Yp"] },
+      ],
+    });
+    const learned: string[][] = [];
+    const redaction = await prepareCaptureRedaction({
+      debuggee: cdp.debuggee,
+      tabId: "tab_1",
+      webContentsId: 42,
+      log: () => undefined,
+      token: "t0",
+      prepareMask: (values) => {
+        learned.push([...values]);
+        return (text) => values.some((value) => text.includes(value));
+      },
+    });
+    // Learned once, after both frames were collected and before any apply.
+    assert.deepEqual(learned, [["Zq8Wn4Tr6Yp"]]);
+    const order = cdp.helperCalls.map((call) => call.method).filter((method) => method === "collect" || method === "apply");
+    assert.deepEqual(order, ["collect", "collect", "apply", "apply"]);
+    const applies = cdp.helperCalls.filter((call) => call.method === "apply").map((call) => call.args[0] as { mask: number[] });
+    assert.ok(applies.every((decision) => decision.mask.length === 1));
+    assert.equal(redaction.coverage().textsMasked, 2);
+    await redaction.cleanup();
+  });
+
+  it("agent capture: refuses when the masking memory cannot learn the page", async () => {
+    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, fields: [{ type: "password", value: "x" }] }] });
+    await assert.rejects(
+      prepareCaptureRedaction({ debuggee: cdp.debuggee, tabId: "tab_1", webContentsId: 42, log: () => undefined, token: "t0", prepareMask: () => null }),
+      (error: unknown) => error instanceof PreviewCaptureRedactionError && error.reason === "mask-failed",
+    );
+    assert.equal(cdp.helperCalls.some((call) => call.method === "apply"), false);
+  });
+
   it("splits the text budget across frames", async () => {
     const cdp = makeFakeCdp({
       frames: [{ ...TOP_FRAME, texts: ["abcd"] }, { frameId: "child", parentId: "top", ownerBackendNodeId: 9 }],

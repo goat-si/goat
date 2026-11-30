@@ -100,8 +100,15 @@ export type AgentCaptureOutcome =
 
 /** The Manager surface the port needs (runtime tab ids). */
 export interface AutomationTabSource {
-  /** A redacted screenshot; maskText masks text a known secret of the thread appears in. Nothing is written on refusal. */
-  capture(runtimeTabId: string, maskText: (text: string) => boolean): Promise<AgentCaptureOutcome>;
+  /**
+   * A redacted screenshot. learn is called once the page is collected, with its sensitive field values and the tab's
+   * cookies, before any mask decision; it returns the thread's extra text mask, or null (refuse). Nothing is written
+   * on refusal.
+   */
+  capture(
+    runtimeTabId: string,
+    learn: (sensitiveValues: ReadonlyArray<string>, cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>) => ((text: string) => boolean) | null,
+  ): Promise<AgentCaptureOutcome>;
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   /** The tab's debugger session, "devtools_open" while DevTools holds it, or null without a live guest. */
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
@@ -128,8 +135,8 @@ export function runtimeTabIdFor(threadKey: string, tabId: string): string | null
 /** Agent tabs per thread and per desktop process (review P2 on ba281b4: each one starts a page process at once). */
 export const MAX_AGENT_TABS_PER_THREAD = 6;
 export const MAX_AGENT_TABS = 24;
-/** Agent capture results kept for replay. */
-const MAX_KEPT_CAPTURES = 64;
+/** Agent capture results kept for replay, per thread. */
+const MAX_KEPT_CAPTURES = 32;
 
 /** Requests remembered per tab to name a failed one (url, method) (bounded). */
 const MAX_TRACKED_REQUESTS = 512;
@@ -275,8 +282,8 @@ export function createAutomationPorts(deps: {
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
     return true;
   };
-  /** Capture results by thread + request id, so a replay after a lost reply still gets its artifact (bounded). */
-  const captures = new Map<string, { artifact: NonNullable<CaptureResult["artifact"]>; coverage: NonNullable<CaptureResult["coverage"]> }>();
+  /** Capture results per thread by request id, so a replay after a lost reply still gets its artifact (bounded per thread). */
+  const captures = new Map<string, Map<string, { artifact: NonNullable<CaptureResult["artifact"]>; coverage: NonNullable<CaptureResult["coverage"]> }>>();
   /** Collectors whose debugger detached, kept until the next logs() resumes them. */
   const pendingLogs = new Map<string, LogCollector>();
   /** runtime tab id -> agent tab. */
@@ -622,21 +629,38 @@ export function createAutomationPorts(deps: {
         if ("kind" in checked) return { receipt: checked };
         const reservation = threadLedger().reserve(requestId, `capture|${ref.tabId}`);
         if (reservation.kind !== "new") {
-          const kept = captures.get(`${threadKey}|${requestId}`);
+          const kept = captures.get(threadKey)?.get(requestId);
           return kept && reservation.receipt.kind === "dispatched" ? { receipt: reservation.receipt, ...kept } : { receipt: reservation.receipt };
         }
-        const masking = sessions.masking(threadKey);
-        if ("kind" in masking) return { receipt: threadLedger().settle(requestId, masking) };
-        const outcome = await deps.tabs.capture(ref.tabId, (text) => masking.maskDynamic(text) !== text).catch(() => "unavailable" as const);
+        // The page's current secrets are learned before any mask decision (review P1 on 09accf0): a capture needs no
+        // earlier observe() to mask an echo of a password field or a cookie.
+        let lost = false;
+        const outcome = await deps.tabs
+          .capture(ref.tabId, (sensitiveValues, cookies) => {
+            const masking = sessions.remember(threadKey, sensitiveValues, cookies) ? sessions.masking(threadKey) : null;
+            if (masking === null || "kind" in masking) {
+              lost = true;
+              return null;
+            }
+            return (text) => masking.maskDynamic(text) !== text;
+          })
+          .catch(() => "unavailable" as const);
+        if (lost) return { receipt: threadLedger().settle(requestId, refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds; nothing was captured.")) };
         if (outcome === null) return { receipt: threadLedger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
         // A capture has no effect on the page, so a refusal (nothing written) is final and true.
         if (outcome === "redaction_refused")
           return { receipt: threadLedger().settle(requestId, refusal("redaction_refused", "The page could not be verified as masked; nothing was captured.")) };
         if (outcome === "unavailable") return { receipt: threadLedger().settle(requestId, refusal("unavailable", "The page could not be captured; try again.")) };
-        const receipt = threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
+        // The ref as the tab stands now (a guest replaced during the capture: the pixels are the new page's, masked
+        // all the same) (review P3 on 09accf0).
+        const after = agentTabs.get(ref.tabId);
+        const currentRef = after && !after.closed ? refOf(ref.tabId, after) : ref;
+        const receipt = threadLedger().settle(requestId, { kind: "dispatched", requestId, ref: currentRef, at: now() });
         const kept = { artifact: outcome.artifact, coverage: outcome.coverage };
-        captures.set(`${threadKey}|${requestId}`, kept);
-        if (captures.size > MAX_KEPT_CAPTURES) captures.delete(captures.keys().next().value as string);
+        let mine = captures.get(threadKey);
+        if (!mine) captures.set(threadKey, (mine = new Map()));
+        mine.set(requestId, kept);
+        if (mine.size > MAX_KEPT_CAPTURES) mine.delete(mine.keys().next().value as string);
         return { receipt, ...kept };
       },
       async fillSecret() {

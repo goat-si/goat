@@ -159,4 +159,7 @@ are taken; a refusal writes no file), with one addition: text or a field value t
 delivery session knows (field values seen in observe(), values GOAT filled, cookies) is masked too. The result carries
 what was masked (fields, texts, frames masked whole, frames left blank). Image, canvas and video pixels are not text
 and are never read or masked: a secret drawn into an image reaches the agent's screenshot (accepted residual, as for
-the person's own captures).
+the person's own captures). Text is checked per text node: a secret split across separate text nodes (for example
+<span>Zq8W</span><span>n4Tr6Yp</span>) is painted unmasked (accepted residual, as with page-chosen re-encoding). The
+capture learns the page's current sensitive field values and the tab's cookies before it decides any mask, so it needs
+no earlier observe(). Coverage counts are lower bounds (masks the page adds during the capture are not counted).

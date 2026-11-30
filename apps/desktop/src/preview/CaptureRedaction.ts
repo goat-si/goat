@@ -143,12 +143,15 @@ export const prepareCaptureRedaction = async (input: {
   /** Test seam: the per-capture random token. */
   readonly token?: string;
   /**
-   * Agent capture (automation port): text a known secret of the thread appears in is masked too, besides P3-V's rules
-   * (the delivery session's dynamic secrets); undefined for the person's own captures.
+   * Agent capture (automation port): called once every frame is collected and before anything is decided, with the
+   * values of the page's sensitive fields; the caller teaches them to the thread's masking memory and returns the
+   * extra text mask (the thread's known secrets), or null when the memory could not learn them (the capture is
+   * refused). Undefined for the person's own captures.
    */
-  readonly maskText?: (text: string) => boolean;
+  readonly prepareMask?: (sensitiveValues: ReadonlyArray<string>) => ((text: string) => boolean) | null;
 }): Promise<CaptureRedaction> => {
   const coverage = { fieldsMasked: 0, textsMasked: 0, framesMaskedWhole: 0, framesHidden: 0 };
+  let ownersHidden = 0;
   const { debuggee, tabId, webContentsId, log } = input;
   const token = input.token ?? randomToken();
   const showAttribute = `data-goat2-show-${token}`;
@@ -389,13 +392,34 @@ export const prepareCaptureRedaction = async (input: {
     await adoptShadowRoots();
 
     // Steps 3 and 4: collect, decide with the shared ruleset, apply.
+    // Every frame is collected first, so an agent capture can learn the page's current secrets before any decision
+    // (review P1 on 09accf0); new content stays masked meanwhile (default mask).
     let budget = CAPTURE_TEXT_BUDGET_BYTES;
+    const collectedFrames: Array<{ frame: FrameRecord; collected: CollectedFrame }> = [];
     for (const frame of frames.values()) {
       if (frame.state !== "installed") continue;
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        const decision = decideFrame(collected, input.maskText);
+        collectedFrames.push({ frame, collected });
+      } catch (cause) {
+        failFrame(frame, "collect", cause);
+      }
+    }
+    let maskText: ((text: string) => boolean) | undefined;
+    if (input.prepareMask) {
+      const sensitiveValues = collectedFrames.flatMap(({ collected }) =>
+        collected.fields
+          .filter((field) => field.value !== "" && isSensitiveField({ type: field.type, autocomplete: field.autocomplete, name: field.name, id: field.id }))
+          .map((field) => field.value),
+      );
+      const prepared = input.prepareMask(sensitiveValues);
+      if (prepared === null) throw refuse("mask-failed", new Error("the thread's masking memory could not learn the page's secrets"));
+      maskText = prepared;
+    }
+    for (const { frame, collected } of collectedFrames) {
+      try {
+        const decision = decideFrame(collected, maskText);
         coverage.fieldsMasked += collected.fields.length - decision.show.length;
         coverage.textsMasked += decision.mask.length;
         if (decision.maskAllText) coverage.framesMaskedWhole += 1;
@@ -416,6 +440,7 @@ export const prepareCaptureRedaction = async (input: {
         if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner")))
           throw new Error("frame owner not found");
       } catch (cause) {
+        ownersHidden += 1;
         log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
       }
     }
@@ -425,7 +450,8 @@ export const prepareCaptureRedaction = async (input: {
   }
 
   return {
-    coverage: () => ({ ...coverage, framesHidden: [...frames.values()].filter((frame) => frame.state !== "verified").length }),
+    // Lower bounds: masks the page added during the capture (its MutationObserver) are not counted.
+    coverage: () => ({ ...coverage, framesHidden: [...frames.values()].filter((frame) => frame.state !== "verified").length + ownersHidden }),
     verify: async () => {
       try {
         await verifyFrames();

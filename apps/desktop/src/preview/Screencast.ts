@@ -317,12 +317,16 @@ export const createScreencast = (deps: {
   const artifactDirectory = (): string => path.resolve(requireArtifacts("resolveArtifactPath").directory);
 
   /**
-   * options (agent capture, automation port): maskText masks text a known secret of the thread appears in; onCoverage
-   * receives what was masked, after the second verification and before the file is written.
+   * options (agent capture, automation port): prepareMask learns the page's secrets and returns the thread's extra text
+   * mask (CaptureRedaction); onCoverage receives what was masked, after the second verification and before the file
+   * is written.
    */
   const captureScreenshot = (
     tabId: string,
-    options?: { readonly maskText?: (text: string) => boolean; readonly onCoverage?: (coverage: CaptureCoverage) => void },
+    options?: {
+      readonly prepareMask?: (sensitiveValues: ReadonlyArray<string>) => ((text: string) => boolean) | null;
+      readonly onCoverage?: (coverage: CaptureCoverage) => void;
+    },
   ): Promise<DesktopPreviewScreenshotArtifact> =>
     withCaptureLock(tabId, async () => {
       const artifacts = requireArtifacts("captureScreenshot");
@@ -341,7 +345,7 @@ export const createScreencast = (deps: {
           tabId,
           webContentsId: wc.id,
           log: port.log,
-          ...(options?.maskText ? { maskText: options.maskText } : {}),
+          ...(options?.prepareMask ? { prepareMask: options.prepareMask } : {}),
         });
         try {
           const [confirmed] = await Promise.all([
