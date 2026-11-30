@@ -111,12 +111,19 @@ async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
     assert!(!format!("{all:?}").contains(SENTINEL));
 }
 
-/// C5-15: the UI's project commands answer not_available until lane P5-P wires them, through the
-/// normal dedupe (same key and arguments: the same answer; other arguments: idempotency_conflict),
-/// and neither a refusal nor a malformed frame quotes a title, path or id.
+/// C5-15 on the real host (lane P5-P): the UI's project commands run against projects.json through the
+/// normal dedupe (same key and arguments: the same answer; other arguments: idempotency_conflict), their
+/// changes reach subscribe_projects, refusals carry v1's tags, and a malformed frame quotes nothing.
 #[tokio::test]
-async fn project_commands_are_refused_until_wired_and_never_echo() {
+async fn project_commands_work_on_the_real_host() {
     let dir = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let notes = folders.path().join("notes");
+    let other = folders.path().join("other-app");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let notes = std::fs::canonicalize(&notes).unwrap().display().to_string();
+    let other = std::fs::canonicalize(&other).unwrap().display().to_string();
     let cfg = HostConfig {
         data_dir: dir.path().to_path_buf(),
         port: 0,
@@ -147,61 +154,156 @@ async fn project_commands_are_refused_until_wired_and_never_echo() {
     ws.send(Message::text(malformed.to_string())).await.unwrap();
     let bad = until(&mut ws, &mut all, |f| f["code"] == "bad_frame").await;
     assert_eq!(bad["type"], "error", "{bad}");
-    for (ty, frame, field, different) in [
-        (
-            "create_project",
-            json!({"title":"notes","workspaceRoot":"/Users/me/notes"}),
-            "title",
-            json!(SENTINEL),
-        ),
-        (
-            "update_project",
-            json!({"projectId":"prj_notes","title":"Notes","defaultModelSelection":null}),
-            "title",
-            json!(SENTINEL),
-        ),
-        (
-            "delete_project",
-            json!({"projectId":"prj_notes","force":true}),
-            "projectId",
-            json!(SENTINEL),
-        ),
-        (
-            "open_project_folder",
-            json!({"workspaceRoot":"/Users/me/notes"}),
-            "workspaceRoot",
-            json!(format!("/Users/me/{SENTINEL}")),
-        ),
-    ] {
-        let mut replies = Vec::new();
-        for (n, value) in [
-            (1, frame[field].clone()),
-            (2, frame[field].clone()),
-            (3, different),
-        ] {
-            let req = format!("{ty}-{n}");
-            let mut f = frame.clone();
-            f["type"] = json!(ty);
-            f["reqId"] = json!(req);
-            f["clientRequestId"] = json!(format!("{ty}-key"));
-            f[field] = value;
-            ws.send(Message::text(f.to_string())).await.unwrap();
-            replies.push(
-                until(&mut ws, &mut all, |r| {
-                    r["type"] == "command_result" && r["reqId"] == req
-                })
-                .await,
-            );
-        }
-        assert_eq!(replies[0]["ok"], false, "{ty}");
-        assert_eq!(replies[0]["error"]["reason"], "not_available", "{ty}");
-        assert_eq!(replies[1]["error"], replies[0]["error"], "{ty}");
-        assert_eq!(
-            replies[2]["error"]["reason"], "idempotency_conflict",
-            "{ty}"
-        );
-    }
     assert!(!format!("{all:?}").contains(SENTINEL));
+
+    ws.send(Message::text(
+        json!({"type":"subscribe_projects","subId":"p"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = until(&mut ws, &mut all, |f| f["type"] == "projects").await;
+    assert_eq!(first["projects"], json!([]));
+
+    let mut n = 0;
+    let mut send = async |ws: &mut _, all: &mut Vec<String>, mut f: Value| -> Value {
+        n += 1;
+        let req = format!("r{n}");
+        f["reqId"] = json!(req);
+        ws_send(ws, &f).await;
+        until(ws, all, |r| {
+            r["type"] == "command_result" && r["reqId"] == req
+        })
+        .await
+    };
+
+    // create, its replay, and the key reused with other arguments
+    let create = json!({"type":"create_project","clientRequestId":"k-create","title":"Notes","workspaceRoot":notes});
+    let created = send(&mut ws, &mut all, create.clone()).await;
+    assert_eq!(created["ok"], true, "{created}");
+    let project = created["value"]["projectCreated"].clone();
+    assert_eq!(project["title"], "Notes");
+    assert_eq!(project["workspaceRoot"], notes);
+    let id = project["id"].as_str().unwrap().to_owned();
+    let again = send(&mut ws, &mut all, create.clone()).await;
+    assert_eq!(again["value"]["projectCreated"], project);
+    assert_eq!(again["value"]["deduped"], true);
+    let mut changed = create.clone();
+    changed["title"] = json!("Other");
+    let conflict = send(&mut ws, &mut all, changed).await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_conflict",
+        "{conflict}"
+    );
+    let listed = seen_or_until(&mut ws, &mut all, |f| {
+        f["type"] == "projects" && f["projects"].as_array().is_some_and(|p| p.len() == 1)
+    })
+    .await;
+    assert_eq!(listed["projects"][0]["id"], id);
+
+    // refusals with v1's tags
+    let taken = send(&mut ws, &mut all, json!({"type":"create_project","clientRequestId":"k-taken","title":"Again","workspaceRoot":notes})).await;
+    assert_eq!(taken["error"]["reason"], "project_conflict", "{taken}");
+    let title_only = send(
+        &mut ws,
+        &mut all,
+        json!({"type":"create_project","clientRequestId":"k-title","title":"Scratch"}),
+    )
+    .await;
+    assert_eq!(
+        title_only["error"]["reason"], "not_available",
+        "{title_only}"
+    );
+    let with_model = send(&mut ws, &mut all, json!({"type":"create_project","clientRequestId":"k-model","title":"M","workspaceRoot":other,"defaultModelSelection":{"instanceId":"codex","model":"gpt"}})).await;
+    assert_eq!(
+        with_model["error"]["reason"], "project_invalid",
+        "{with_model}"
+    );
+    let missing = send(&mut ws, &mut all, json!({"type":"update_project","clientRequestId":"k-missing","projectId":"nope","title":"X"})).await;
+    assert_eq!(missing["error"]["reason"], "project_not_found", "{missing}");
+
+    // update, then archive and open again: the same project comes back unarchived
+    let renamed = send(&mut ws, &mut all, json!({"type":"update_project","clientRequestId":"k-rename","projectId":id,"title":"Notebook"})).await;
+    assert_eq!(
+        renamed["value"]["project"]["title"], "Notebook",
+        "{renamed}"
+    );
+    let archived = send(&mut ws, &mut all, json!({"type":"update_project","clientRequestId":"k-archive","projectId":id,"archived":true})).await;
+    assert!(
+        archived["value"]["project"]["archivedAt"].is_string(),
+        "{archived}"
+    );
+    let reopened = send(
+        &mut ws,
+        &mut all,
+        json!({"type":"open_project_folder","clientRequestId":"k-open1","workspaceRoot":notes}),
+    )
+    .await;
+    assert_eq!(
+        reopened["value"]["projectOpened"]["created"], false,
+        "{reopened}"
+    );
+    assert_eq!(reopened["value"]["projectOpened"]["project"]["id"], id);
+    assert!(
+        reopened["value"]["projectOpened"]["project"]
+            .get("archivedAt")
+            .is_none_or(Value::is_null)
+    );
+
+    // open a new folder: created and titled after it
+    let opened = send(&mut ws, &mut all, json!({"type":"open_project_folder","clientRequestId":"k-open2","workspaceRoot":format!("{other}/")})).await;
+    assert_eq!(
+        opened["value"]["projectOpened"]["created"], true,
+        "{opened}"
+    );
+    assert_eq!(
+        opened["value"]["projectOpened"]["project"]["title"],
+        "other-app"
+    );
+
+    // delete (no threads): answered with deletedAt, then gone from the feed
+    let deleted = send(
+        &mut ws,
+        &mut all,
+        json!({"type":"delete_project","clientRequestId":"k-del","projectId":id}),
+    )
+    .await;
+    assert!(
+        deleted["value"]["project"]["deletedAt"].is_string(),
+        "{deleted}"
+    );
+    let after = seen_or_until(&mut ws, &mut all, |f| {
+        f["type"] == "projects"
+            && f["projects"]
+                .as_array()
+                .is_some_and(|p| p.iter().all(|p| p["id"] != id.as_str()))
+    })
+    .await;
+    assert_eq!(after["projects"].as_array().unwrap().len(), 1);
+}
+
+/// A frame already received (feed frames may arrive before the command_result that caused them), or
+/// the next one that matches.
+async fn seen_or_until(
+    ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+    all: &mut Vec<String>,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
+    if let Some(found) = all
+        .iter()
+        .rev()
+        .filter_map(|t| serde_json::from_str::<Value>(t).ok())
+        .find(|f| pred(f))
+    {
+        return found;
+    }
+    until(ws, all, pred).await
+}
+
+async fn ws_send(
+    ws: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    frame: &Value,
+) {
+    ws.send(Message::text(frame.to_string())).await.unwrap();
 }
 
 async fn next_text(

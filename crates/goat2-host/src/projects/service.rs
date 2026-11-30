@@ -764,6 +764,60 @@ impl Projects {
         planned.map_err(|rejection| rejection_error(&project_id, rejection))
     }
 
+    /// Record an accepted receipt for a keyed call that changed nothing (an open of a live project), in
+    /// one atomic write of projects.json, synced like a change. Callers hold the operations lock.
+    fn record_unchanged(
+        &self,
+        project: Project,
+        key: &ProjectKey,
+    ) -> Result<Project, ProjectsError> {
+        let mut file = self.lock();
+        let now = Utc::now();
+        let mut staged = ProjectsFile {
+            version: PROJECTS_FILE_VERSION,
+            projects: file.projects.clone(),
+            receipts: file.receipts.clone(),
+        };
+        staged.receipts.push(ProjectReceipt {
+            client_request_id: key.client_request_id.clone(),
+            tool: ProjectReceiptToolKnown::Update.into(),
+            project_id: project.id.clone(),
+            args_digest: key.args_digest.clone(),
+            at: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            status: ProjectReceiptStatusKnown::Accepted.into(),
+            result: Some(ProjectCreateResult {
+                project: project.clone(),
+                commit_error: None,
+            }),
+            error: None,
+        });
+        prune_receipts(&mut staged.receipts, now);
+        let not_durable = self.write(&staged, "dispatch-project-command", Some(&project.id))?;
+        *file = staged;
+        if let Some(detail) = not_durable {
+            self.undurable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(ProjectsError::NotDurable {
+                operation: "dispatch-project-command",
+                project_id: Some(project.id),
+                detail,
+            });
+        }
+        Ok(project)
+    }
+
+    /// The replay of a keyed call, if its key has an unexpired receipt (see [Self::replay]), under the
+    /// operations lock. For callers that must answer a stored outcome before their own checks.
+    pub fn replayed(
+        &self,
+        key: &ProjectKey,
+        tool: ProjectReceiptToolKnown,
+        project_id: &ProjectId,
+    ) -> Option<Result<Project, ProjectsError>> {
+        let _op = self.op_lock();
+        self.replay(key, tool, project_id)
+    }
+
     /// ProjectService.create (ProjectService.ts:457-480).
     /// A keyed retry replays the first outcome before the folder is looked at again.
     pub fn create(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
@@ -804,6 +858,91 @@ impl Projects {
             return Ok((existing, false));
         }
         Ok((self.create_locked(input)?, true))
+    }
+
+    /// The host step of v1's open-workspace activation (C5-15 `open_project_folder`;
+    /// `apps/web/src/hooks/useOpenLocalWorkspace.ts:55-86` @ 916b5ccc1b2): the live project of that
+    /// folder, unarchived first when it is archived (v1 :80-86), or a new project titled after the folder
+    /// ([infer_project_title_from_path]) with no scripts and no auto-created folder (v1 :55-64). `true` when
+    /// it was created. Lookup, unarchive and create run under one operations lock.
+    ///
+    /// Keyed: the key's receipt is consulted before the folder is looked at, so a retry (also after a
+    /// restart) replays the first outcome through [Self::replay] (argument check, expiry, durability):
+    /// a create receipt for `project_id` is `created: true`, an unarchive receipt is `created: false`,
+    /// anything else refuses the reuse. An open that only finds a live project changes nothing and
+    /// records nothing; its retry answers the same again.
+    pub fn open_folder(
+        &self,
+        workspace_root: &str,
+        project_id: ProjectId,
+        key: Option<ProjectKey>,
+    ) -> Result<(Project, bool), ProjectsError> {
+        let _op = self.op_lock();
+        if let Some(key) = &key {
+            let seen = {
+                let now = Utc::now();
+                let retention = chrono::Duration::hours(PROJECT_RECEIPT_RETENTION_HOURS);
+                self.lock()
+                    .receipts
+                    .iter()
+                    .rev()
+                    .find(|r| {
+                        r.client_request_id == key.client_request_id
+                            && !older_than(&r.at, now, retention)
+                    })
+                    .map(|r| (r.tool.clone(), r.project_id.clone()))
+            };
+            if let Some((tool, receipt_project)) = seen {
+                let (known, created) =
+                    if tool == ProjectReceiptTool::from(ProjectReceiptToolKnown::Create) {
+                        (ProjectReceiptToolKnown::Create, true)
+                    } else {
+                        (ProjectReceiptToolKnown::Update, false)
+                    };
+                // A create receipt must be this open's own project; replay refuses any other tool,
+                // project or arguments.
+                let expected = if created {
+                    &project_id
+                } else {
+                    &receipt_project
+                };
+                if let Some(replayed) = self.replay(key, known, expected) {
+                    return replayed.map(|p| (p, created));
+                }
+            }
+        }
+        if let Some(existing) = self.get_by_workspace_root(workspace_root, false)? {
+            if existing.archived_at.is_none() {
+                // Nothing changes, but a keyed open still records its answer (as an accepted update
+                // receipt), written and synced like any change: a retry replays it even after the
+                // project was archived or deleted, and the key cannot be reused for other arguments.
+                let project = match &key {
+                    Some(key) => self.record_unchanged(existing, key)?,
+                    None => existing,
+                };
+                return Ok((project, false));
+            }
+            let mut patch = ProjectPatch::new(existing.id.clone());
+            patch.archived = Some(false);
+            let project = self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())?;
+            return Ok((project, false));
+        }
+        let title =
+            ProjectText::parse(&infer_project_title_from_path(workspace_root)).map_err(|_| {
+                ProjectsError::Invalid {
+                    project_id: project_id.clone(),
+                    detail: "Workspace roots must not be empty.".to_owned(),
+                }
+            })?;
+        let project = self.create_locked(ProjectCreate {
+            project_id,
+            title,
+            workspace_root: workspace_root.to_owned(),
+            create_workspace_root_if_missing: false,
+            scripts: None,
+            key,
+        })?;
+        Ok((project, true))
     }
 
     /// ProjectService.update (ProjectService.ts:482-529). A new root is normalized here; whether it is
@@ -896,4 +1035,15 @@ impl Projects {
             key,
         )
     }
+}
+
+/// v1 inferProjectTitleFromPath (packages/client-runtime/src/state/projects.ts:149-157 @ 916b5ccc1b2): the
+/// last non-empty path segment (`/` or `\` separated) of the trimmed path, or the whole path when it has none.
+pub fn infer_project_title_from_path(value: &str) -> String {
+    let trimmed = value.trim();
+    trimmed
+        .split(['/', '\\'])
+        .rfind(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_owned()
 }
