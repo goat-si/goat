@@ -186,7 +186,10 @@ Newest at the bottom.
   `apps/web/src/components/sidebar/SidebarThreadRow.tsx` `variant="card"` @916b5ccc1b2 (already lifted; variant chosen as v1
   Sidebar.tsx `resolveNestedRowVariant`): line 1 provider icon, title, hover actions (PR, snooze, settle), blue needs-you dot;
   line 2 project folder name, origin, PR badge, globe + short device name for remote rows; "▸ N threads" under a parent.
-  **Mobile** = GOAT 1 mobile `ThreadListV2` card (thread-list-v2-items.tsx) as is. Neither gets a preview line or extra badges.
+  **Mobile** = GOAT 1 mobile `ThreadListV2` card (thread-list-v2-items.tsx) as is, with one deliberate change (Jun 20:55): the
+  status slot is icon-only like desktop (spinner for working, v1 desktop's icons for waiting/failed/done; no 'Working 3m' text,
+  no live duration); visible text stays only for Approval and Input, as on desktop. The two rows differ, but are equally simple.
+  Neither gets a preview line or extra badges.
 - **Home gets a "Now" strip on top** (owner decision on Jun's "홈은 위에 하나 더", 2026-11-30): above the pinned bots on the
   desktop bot home and the mobile Bots tab, one row of up to 3 compact cards across all machines: things that need you first
   (blue dot, the question in one line, Answer), then running threads (live "Working 3m", machine, provider logo). Tap opens it.
