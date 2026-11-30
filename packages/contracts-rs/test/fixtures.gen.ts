@@ -495,6 +495,13 @@ export const client_frame__delete_project = {
   "type": "delete_project"
 } satisfies ClientFrame;
 
+export const client_frame__delete_provider_instance = {
+  "clientRequestId": "c",
+  "instanceId": "codex-2",
+  "reqId": "r",
+  "type": "delete_provider_instance"
+} satisfies ClientFrame;
+
 export const client_frame__delete_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -988,6 +995,19 @@ export const client_frame__start_thread = {
     "instanceId": "codex",
     "model": "example"
   },
+  "reqId": "example",
+  "runtimeMode": "auto",
+  "type": "start_thread"
+} satisfies ClientFrame;
+
+export const client_frame__start_thread_project = {
+  "clientRequestId": "example",
+  "kind": "user",
+  "modelSelection": {
+    "instanceId": "codex",
+    "model": "example"
+  },
+  "projectId": "proj-1",
   "reqId": "example",
   "runtimeMode": "auto",
   "type": "start_thread"
@@ -1878,6 +1898,33 @@ export const host_frame__attention = {
       "threadId": "thr-worker-1"
     }
   ],
+  "subId": "s",
+  "type": "attention"
+} satisfies HostFrame;
+
+export const host_frame__attention_gap = {
+  "events": [
+    {
+      "botId": "bot-goat",
+      "botName": "GOAT",
+      "eventId": "att-1",
+      "generation": 3,
+      "kind": "question",
+      "occurredAt": "2026-11-28T13:00:00Z",
+      "request": {
+        "kind": "runtime",
+        "requestId": "req-7",
+        "threadId": "thr-worker-1"
+      },
+      "requestId": "req-7",
+      "sequence": 12,
+      "threadId": "thr-worker-1"
+    }
+  ],
+  "gap": {
+    "from": 3,
+    "to": 11
+  },
   "subId": "s",
   "type": "attention"
 } satisfies HostFrame;

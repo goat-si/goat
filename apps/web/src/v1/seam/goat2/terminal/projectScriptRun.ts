@@ -20,8 +20,7 @@
 // - v1 also sets GOAT_PROJECT_ROOT / GOAT_WORKTREE_PATH in the script's shell (projectScriptRuntimeEnv); terminal_open has
 //   no env field on the wire (goat2-contracts ClientFrame), so they are not set until lane C adds one.
 // - A failed run shows one alert line under the chat (v1 setThreadError shows it in the thread's error banner).
-// - Saving a script (the control's bundled editor) needs a project write command the wire does not have (lane P5-P):
-//   the editor shows the host's refusal of the projects feed, or v1's own "This connection cannot change project actions."
+// - Saving a script uses the project update command in projectScriptActions.ts.
 import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from "@goat/contracts";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";

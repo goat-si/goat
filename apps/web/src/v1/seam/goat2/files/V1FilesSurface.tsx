@@ -331,6 +331,7 @@ export function V1FilesSurface({
                 onPendingChange={markPending}
                 selectedFilePending={pending.has(selected.path)}
                 workspaceMutationId={viewerMutationId}
+                hideExplorerBesideFile
               />
             </Suspense>
           </div>

@@ -129,6 +129,7 @@ export type CatalogAction =
   | { kind: "enable"; instanceId: string; driver: string }
   | { kind: "install"; instanceId: string; driver: string }
   | { kind: "registry"; agentId: string; name: string }
+  | { kind: "localPreset"; presetId: string; name: string; text: string; docsUrl: string }
   | { kind: "copy"; text: string; docsUrl: string }
   | { kind: "none"; reason: string };
 export interface CatalogItem {
@@ -180,8 +181,11 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
       action: { kind: "none", reason: `This GOAT build does not include the ${name} driver yet.` }, cloud: false, installed: false });
   }
   for (const p of PRESETS) {
-    items.push({ key: `preset:${p.id}`, name: p.label, blurb: `Install it with one command, then add it as a custom agent.`, badge: "Install command",
-      section: "more", icon: { url: p.iconUrl }, action: { kind: "copy", text: p.installHint, docsUrl: p.docsUrl }, cloud: false, installed: false });
+    const have = entries.some((e) => e.driver === "acpRegistry" && e.acpAgentId === p.id && isAdded(e, keptOff, hidden));
+    items.push({ key: `preset:${p.id}`, name: p.label, blurb: have ? "Already added." : "Local ACP agent. Install with one command, then add directly.",
+      badge: have ? "Added" : "Local preset", section: have ? "mac" : "more", icon: { url: p.iconUrl },
+      action: have ? { kind: "none", reason: "" } : { kind: "localPreset", presetId: p.id, name: p.label, text: p.installHint, docsUrl: p.docsUrl },
+      cloud: false, installed: have });
   }
   for (const a of registry) {
     const have = entries.some((e) => e.acpAgentId === a.id && isAdded(e, keptOff, hidden));
@@ -221,16 +225,20 @@ export function detectedLine(e: ServerProviderEntry): string {
 
 /**
  * Drivers whose instances keep separate sign-ins and limits. The host gives every non-default instance its own home
- * (goat2 6919a56); a driver must wire `target.home` before a second instance is a second account:
+ * (goat2 6919a56); a driver must isolate credentials per instance before a second instance is a second account:
  * - `codex`: shadow-home overlay (`CODEX_HOME`, goat2 0005ccb / `goat2-engine-codex/src/home_layout.rs`)
  * - `claudeAgent`: per-instance `CLAUDE_CONFIG_DIR` (`goat2-engine-claude/src/engine.rs`)
  * - `antigravity`: per-instance `AntigravityProfile` (`AcpFlavor::with_home`, `goat2-engine-acp/src/agents/antigravity.rs`)
+ * - `grok`: per-instance xAI API key file (`GrokAuth::credential_path`, `goat2-engine-acp/src/agents/grok_auth.rs`)
+ * - `cursor`: per-instance isolated home & credential storage (`goat2-engine-sdk/src/helper.rs`)
  * Until other drivers isolate credentials per home, "Add another account" stays disabled for them with the reason.
  */
 export const SEPARATE_ACCOUNT_DRIVERS: ReadonlySet<string> = new Set<string>([
   "codex",
   "claudeAgent",
   "antigravity",
+  "grok",
+  "cursor",
 ]);
 
 /** set_provider_instance turning an instance on with what the host already stores for it (it replaces the whole instance). */
@@ -262,6 +270,18 @@ export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, 
   const caseless = { has: (id: string) => taken.has(id.toLowerCase()) } as ReadonlySet<string>;
   // A name with no latin letters or digits slugs to nothing: fall back to the agent id, then to "agent".
   const label = [name, agentId].find((l) => deriveInstanceId("acpRegistry", l) !== "") ?? "agent";
+  return deriveAvailableInstanceId((l) => deriveInstanceId("acpRegistry", l), label, caseless);
+}
+
+/** Instance id for a custom local ACP agent, case-insensitively unique and matching the host's id rule. */
+export function customAcpInstanceId(
+  entries: ReadonlyArray<ServerProviderEntry>,
+  name: string,
+  handedOut: ReadonlySet<string> = new Set(),
+): string {
+  const taken = new Set([...entries.map((e) => e.instanceId), ...handedOut].map((id) => id.toLowerCase()));
+  const caseless = { has: (id: string) => taken.has(id.toLowerCase()) } as ReadonlySet<string>;
+  const label = deriveInstanceId("acpRegistry", name) !== "" ? name : "custom-agent";
   return deriveAvailableInstanceId((l) => deriveInstanceId("acpRegistry", l), label, caseless);
 }
 

@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
-import { catalog, enableBody, registryInstanceId, type CatalogFilter, type CatalogItem } from "./view.ts";
-import { Button, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
+import { catalog, customAcpInstanceId, enableBody, registryInstanceId, type CatalogFilter, type CatalogItem } from "./view.ts";
+import { Button, ErrorLine, FAINT, INK, LINE, LinkButton, Logo, MUTED, Plus, Row, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
 
 const FILTERS: Array<[CatalogFilter, string]> = [["all", "All"], ["ready", "Ready on this Mac"], ["cloud", "Cloud"]];
@@ -39,6 +39,10 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
   const [registry, setRegistry] = useState<AcpRegistrySearchAgent[]>([]);
   const [registryError, setRegistryError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [customCommand, setCustomCommand] = useState("");
+  const [customArgs, setCustomArgs] = useState("");
   useEffect(() => {
     let live = true;
     const timer = setTimeout(() => {
@@ -51,13 +55,47 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
   const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden]);
   const mac = items.filter((i) => i.section === "mac");
   const more = items.filter((i) => i.section === "more");
-  const firstAction = items.find((i) => i.action.kind === "enable" || i.action.kind === "install" || i.action.kind === "registry")?.key;
+  const firstAction = items.find((i) => i.action.kind === "enable" || i.action.kind === "install" || i.action.kind === "registry" || i.action.kind === "localPreset")?.key;
 
   const perform = (i: CatalogItem) => {
     if (action.running !== null) return; // one at a time, across remounts too
     setAction({ running: i.key, error: null });
     performNow(i).then(
       () => setAction({ running: null, error: null }),
+      (e: unknown) => setAction({ running: null, error: e instanceof Error ? e.message : String(e) }),
+    );
+  };
+  const copyHint = (key: string, hint: string) => {
+    void navigator.clipboard?.writeText(hint).then(() => setCopied(key)).catch(() => {});
+  };
+  const addCustomAgent = () => {
+    if (action.running !== null) return;
+    const name = customName.trim();
+    const commandPath = customCommand.trim();
+    const commandArgs = customArgs.trim();
+    if (!name || !commandPath) return;
+    setAction({ running: "custom-acp", error: null });
+    const instanceId = customAcpInstanceId(entries, name, HANDED_OUT);
+    HANDED_OUT.add(instanceId);
+    call("goat2.setProviderInstance", {
+      instanceId,
+      driver: "acpRegistry",
+      enabled: true,
+      displayName: name,
+      config: {
+        source: "local",
+        commandPath,
+        ...(commandArgs ? { commandArgs } : {}),
+      },
+    }).then(
+      () => {
+        setAction({ running: null, error: null });
+        setCustomName("");
+        setCustomCommand("");
+        setCustomArgs("");
+        setCustomOpen(false);
+        onAdded(instanceId);
+      },
       (e: unknown) => setAction({ running: null, error: e instanceof Error ? e.message : String(e) }),
     );
   };
@@ -79,6 +117,22 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
       AGENT_IDS.set(a.agentId, instanceId);
       await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
       await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
+      onAdded(instanceId);
+    } else if (a.kind === "localPreset") {
+      const instanceId = registryInstanceId(entries, a.presetId, a.name, AGENT_IDS, HANDED_OUT);
+      HANDED_OUT.add(instanceId);
+      AGENT_IDS.set(a.presetId, instanceId);
+      await call("goat2.setProviderInstance", {
+        instanceId,
+        driver: "acpRegistry",
+        acpAgentId: a.presetId,
+        enabled: true,
+        displayName: a.name,
+        config: {
+          source: "local",
+          ...(a.presetId === "minimax-code" ? { readMiniMaxCodeQuota: "true" } : {}),
+        },
+      });
       onAdded(instanceId);
     } else if (a.kind === "copy") {
       await navigator.clipboard?.writeText(a.text);
@@ -105,20 +159,46 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
         ))}
       </div>
       <ErrorLine error={error} />
-      {mac.length > 0 ? <Group title="On this Mac" first items={mac} primary={firstAction} busy={busy} copied={copied} onAct={perform} /> : null}
-      {more.length > 0 ? <Group title="More" items={more} primary={firstAction} busy={busy} copied={copied} onAct={perform} /> : null}
+      {mac.length > 0 ? <Group title="On this Mac" first items={mac} primary={firstAction} busy={busy} copied={copied} onAct={perform} onCopy={copyHint} /> : null}
+      {more.length > 0 ? <Group title="More" items={more} primary={firstAction} busy={busy} copied={copied} onAct={perform} onCopy={copyHint} /> : null}
       {items.length === 0 ? <div style={{ ...text(13, MUTED), marginTop: 16 }}>Nothing matches {query ? `\u201c${query}\u201d` : "this filter"}.</div> : null}
       {registryError ? <div style={{ ...text(12, FAINT), marginTop: 8 }}>Registry agents are not available: {registryError}</div> : null}
-      <div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 14, paddingInline: 4 }} title="Adding an agent by its own command needs a host command GOAT 2 does not have yet.">
-        <Plus /><span style={{ ...text(13, INK, 500), opacity: 0.5 }}>Add a custom agent</span>
-        <span style={text(12, FAINT)}>for any agent that speaks ACP: you give the command (coming later)</span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14, paddingInline: 4 }}>
+        <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+          <LinkButton onClick={() => setCustomOpen((o) => !o)} expanded={customOpen} disabled={busy !== null}>
+            <Plus /><span style={text(13, INK, 500)}>Add a custom agent</span>
+          </LinkButton>
+          <span style={text(12, FAINT)}>for any local agent that speaks ACP</span>
+        </div>
+        {customOpen ? (
+          <div data-custom-acp-form="" style={{ borderRadius: 10, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, padding: 14 }}>
+            <Row label="Display name">
+              <input aria-label="Custom agent name" placeholder="My ACP Agent" value={customName} onChange={(e) => setCustomName(e.target.value)} disabled={busy !== null}
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+            </Row>
+            <Row label="Command path">
+              <input aria-label="Custom agent command" placeholder="my-agent or /usr/local/bin/my-agent" value={customCommand} onChange={(e) => setCustomCommand(e.target.value)} disabled={busy !== null}
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+            </Row>
+            <Row label="Arguments">
+              <input aria-label="Custom agent arguments" placeholder="acp --stdio (optional)" value={customArgs} onChange={(e) => setCustomArgs(e.target.value)} disabled={busy !== null}
+                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+            </Row>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Button primary disabled={busy !== null || !customName.trim() || !customCommand.trim()} onClick={addCustomAgent}>
+                {busy === "custom-acp" ? "Adding\u2026" : "Add custom agent"}
+              </Button>
+              <Button disabled={busy !== null} onClick={() => setCustomOpen(false)}>Cancel</Button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function Group({ title, items, first, primary, busy, copied, onAct }: {
-  title: string; items: CatalogItem[]; first?: boolean; primary: string | undefined; busy: string | null; copied: string | null; onAct: (i: CatalogItem) => void;
+function Group({ title, items, first, primary, busy, copied, onAct, onCopy }: {
+  title: string; items: CatalogItem[]; first?: boolean; primary: string | undefined; busy: string | null; copied: string | null; onAct: (i: CatalogItem) => void; onCopy: (key: string, text: string) => void;
 }) {
   return (
     <section aria-label={title} style={{ marginTop: first ? 16 : 14 }}>
@@ -133,7 +213,7 @@ function Group({ title, items, first, primary, busy, copied, onAct }: {
             <div style={text(12, MUTED)}>{i.blurb}</div>
           </div>
           <div style={text(12, i.badge === "Added" ? FAINT : MUTED, 500)}>{i.badge}</div>
-          <ItemAction i={i} primary={primary === i.key} busy={busy === i.key} locked={busy !== null} copied={copied === i.key} onAct={onAct} />
+          <ItemAction i={i} primary={primary === i.key} busy={busy === i.key} locked={busy !== null} copied={copied === i.key} onAct={onAct} onCopy={onCopy} />
         </div>
       ))}
     </section>
@@ -142,13 +222,20 @@ function Group({ title, items, first, primary, busy, copied, onAct }: {
 
 // locked: any catalog action is running. One at a time, so two registry agents whose names slug alike never pick the
 // same instance id from the same list (the host would treat the second as an update of the first).
-function ItemAction({ i, primary, busy, locked, copied, onAct }: { i: CatalogItem; primary: boolean; busy: boolean; locked: boolean; copied: boolean; onAct: (i: CatalogItem) => void }) {
+function ItemAction({ i, primary, busy, locked, copied, onAct, onCopy }: { i: CatalogItem; primary: boolean; busy: boolean; locked: boolean; copied: boolean; onAct: (i: CatalogItem) => void; onCopy: (key: string, text: string) => void }) {
   const a = i.action;
   if (a.kind === "none") return a.reason ? <Button disabled title={a.reason}>Add</Button> : null;
   if (a.kind === "copy") return (
     <>
       <Button onClick={() => openUrl(a.docsUrl)}>Docs</Button>
       <Button onClick={() => onAct(i)} disabled={locked}>{copied ? "Copied" : "Copy install command"}</Button>
+    </>
+  );
+  if (a.kind === "localPreset") return (
+    <>
+      <Button onClick={() => openUrl(a.docsUrl)}>Docs</Button>
+      <Button onClick={() => onCopy(i.key, a.text)} disabled={locked}>{copied ? "Copied" : "Copy install"}</Button>
+      <Button primary={primary} onClick={() => onAct(i)} disabled={locked}>{busy ? "Adding\u2026" : "Add"}</Button>
     </>
   );
   const label = a.kind === "enable" ? "Add" : "Install and add";

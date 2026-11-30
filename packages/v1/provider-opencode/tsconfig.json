@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["src"],
+  // M-0: these two server tests import v1 apps/server (MemoryGenerationHold, OpenCode2AdapterV2.testkit),
+  // which goat2 does not lift; the mobile app uses only @goat/provider-opencode/client. Listed NOT RUN in docs/lanes/PART9.md.
+  "exclude": ["src/server/driver.memory.test.ts", "src/server/mcpRouting.test.ts"]
+}

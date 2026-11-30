@@ -1,0 +1,410 @@
+import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@goat/client-runtime/text-paste";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@goat/contracts";
+import {
+  collectComposerInlineTokens,
+  type ComposerInlineToken,
+} from "@goat/shared/composerInlineTokens";
+import { composerContextEditorTokens, composerSkillLabels } from "../lib/composerContext";
+import { useComposerModelTokens } from "./useComposerModelTokens";
+import { requireNativeView } from "expo";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
+import type { NativeSyntheticEvent, StyleProp, ViewProps, ViewStyle } from "react-native";
+import { StyleSheet } from "react-native";
+
+import {
+  composerChipSizeSuffix,
+  contextChipIcon,
+  contextChipAccent,
+  contextChipPresentation,
+  contextRecordFileName,
+} from "../lib/composerChipPresentation";
+import { contextChipIconUri } from "../lib/contextChipIconSource";
+import { useUniwindTheme } from "../lib/useUniwindTheme";
+import { createNativeComposerTheme } from "../lib/nativeComposerTheme";
+import { FONT_FAMILIES } from "../lib/fontFamilies";
+import { useComposerTextRole } from "../features/settings/appearance/useScaledTextRole";
+import {
+  acknowledgeComposerNativeEvent,
+  assumeComposerControlledState,
+  isComposerNativeEcho,
+  pruneAcknowledgedComposerNativeEvents,
+  resolveComposerControlledEventCount,
+  type ComposerNativeEventSnapshot,
+} from "./composerEditorRevision";
+import { DEFAULT_COMPOSER_ENTER_BEHAVIOR } from "../lib/composerEnterBehavior";
+import type { ComposerEditorProps, ComposerEditorSelection } from "./GoatComposerEditor.types";
+
+const NATIVE_MODULE_NAME = "GoatComposerEditor";
+const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
+
+type NativeEdit = Omit<ComposerNativeEventSnapshot, "selection"> & {
+  readonly selection: ComposerEditorSelection;
+};
+type NativeEditorEvent = NativeSyntheticEvent<NativeEdit>;
+
+type NativePasteImagesEvent = NativeSyntheticEvent<{
+  readonly uris: ReadonlyArray<string>;
+}>;
+
+type NativePasteTextEvent = NativeSyntheticEvent<NativeEdit & { readonly text: string }>;
+
+interface NativeComposerEditorRef {
+  focus: () => Promise<void>;
+  blur: () => Promise<void>;
+  setSelection: (start: number, end: number) => Promise<void>;
+}
+
+interface NativeComposerEditorProps extends ViewProps {
+  readonly ref?: Ref<NativeComposerEditorRef>;
+  readonly controlledDocumentJson: string;
+  readonly clipboardFragment: string;
+  readonly themeJson: string;
+  readonly placeholder: string;
+  readonly fontFamily: string;
+  readonly fontSize: number;
+  readonly lineHeight: number;
+  readonly contentInsetVertical: number;
+  readonly editable: boolean;
+  readonly readOnly: boolean;
+  readonly enterBehavior: string;
+  readonly submitTitle: string;
+  readonly alternateSubmitTitle: string;
+  readonly scrollEnabled: boolean;
+  readonly autoFocus: boolean;
+  readonly autoCorrect: boolean;
+  readonly spellCheck: boolean;
+  readonly onComposerChange: (event: NativeEditorEvent) => void;
+  readonly onComposerSelectionChange?: (event: NativeEditorEvent) => void;
+  readonly onComposerPasteImages?: (event: NativePasteImagesEvent) => void;
+  readonly onComposerContextPress?: (
+    event: NativeSyntheticEvent<{ source: string; start: number; end: number }>,
+  ) => void;
+  readonly onComposerPasteContext?: (
+    event: NativePasteTextEvent & NativeSyntheticEvent<{ fragment: string; html: string }>,
+  ) => void;
+  readonly textPasteThresholdBytes: number;
+  readonly maxInputChars: number;
+  readonly onComposerPasteText?: (event: NativePasteTextEvent) => void;
+  readonly onComposerFocus?: () => void;
+  readonly onComposerBlur?: () => void;
+  readonly onComposerSubmit?: (event: NativeSyntheticEvent<{ alternate: boolean }>) => void;
+  readonly onComposerContentSizeChange?: (
+    event: NativeSyntheticEvent<{ readonly width: number; readonly height: number }>,
+  ) => void;
+}
+
+const NativeView = requireNativeView<NativeComposerEditorProps>(NATIVE_MODULE_NAME);
+
+// A view command rejects with "Unable to find the view" when the composer's native view is
+// unmounted, which can happen while an open question hides the composer slot. There is nothing
+// to act on then.
+function settleViewCommand(command: Promise<void> | undefined): void {
+  command?.catch(() => undefined);
+}
+
+function basename(path: string): string {
+  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return separator >= 0 ? path.slice(separator + 1) : path;
+}
+
+function confirmedTrailingToken(
+  value: string,
+  source: ComposerNativeEventSnapshot["trailingInlineSource"],
+) {
+  if (!source || !value.endsWith(source)) return undefined;
+  const [token] = collectComposerInlineTokens(source + " ");
+  if (token?.source !== source) return undefined;
+  return { ...token, start: value.length - source.length, end: value.length };
+}
+
+export function ComposerEditor({
+  ref,
+  skills = EMPTY_SKILLS,
+  selection,
+  style,
+  textStyle,
+  onChangeText,
+  onSelectionChange,
+  onPasteImages,
+  onPasteText,
+  onFocus,
+  onBlur,
+  onSubmit,
+  onContentSizeChange,
+  contentInsetVertical = 0,
+  ...props
+}: ComposerEditorProps) {
+  const nativeRef = useRef<NativeComposerEditorRef>(null);
+  const mostRecentEventCountRef = useRef(0);
+  const [mostRecentEventCount, setMostRecentEventCount] = useState(0);
+  const [, forceNativeEventRender] = useState(0);
+  // Start history empty so restored drafts or recycled views receive a non-echo controlled payload.
+  const nativeEventSnapshotsRef = useRef<ComposerNativeEventSnapshot[]>([]);
+  // oxlint-disable-next-line react/refs -- Only evidence paired with the current native revision and text can confirm a restored chip.
+  const latestNativeEdit = nativeEventSnapshotsRef.current.at(-1);
+  const trailingInlineSource =
+    latestNativeEdit?.eventCount === mostRecentEventCount && latestNativeEdit.value === props.value
+      ? latestNativeEdit.trailingInlineSource
+      : undefined;
+  // Render-phase state keeps an abandoned render from confirming a trailing token.
+  const [confirmedTokens, setConfirmedTokens] = useState<{
+    readonly value: string;
+    readonly tokens: ReadonlyArray<ComposerInlineToken>;
+    readonly trailingInlineSource?: ComposerNativeEventSnapshot["trailingInlineSource"];
+  }>(() => ({ value: props.value, tokens: collectComposerInlineTokens(props.value) }));
+  let tokens = confirmedTokens.tokens;
+  if (
+    confirmedTokens.value !== props.value ||
+    confirmedTokens.trailingInlineSource !== trailingInlineSource
+  ) {
+    // Older native builds omit the field and rely on the last confirmed tokens.
+    const preserveTrailingFrom = trailingInlineSource === null ? [] : tokens;
+    const restored = confirmedTrailingToken(props.value, trailingInlineSource);
+    tokens = collectComposerInlineTokens(props.value, {
+      preserveTrailingFrom: restored ? [...preserveTrailingFrom, restored] : preserveTrailingFrom,
+    });
+    setConfirmedTokens({ value: props.value, tokens, trailingInlineSource });
+  }
+  const bodyText = useComposerTextRole();
+  const theme = useUniwindTheme();
+  const fontFamily = FONT_FAMILIES.regular;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => settleViewCommand(nativeRef.current?.focus()),
+      blur: () => settleViewCommand(nativeRef.current?.blur()),
+      setSelection: (nextSelection) =>
+        settleViewCommand(nativeRef.current?.setSelection(nextSelection.start, nextSelection.end)),
+    }),
+    [],
+  );
+
+  const skillLabels = useMemo(() => composerSkillLabels(skills), [skills]);
+  const modelTokens = useComposerModelTokens(props.value);
+  const chipTextColor = createNativeComposerTheme(theme).text;
+  const tokensJson = useMemo(() => {
+    return JSON.stringify(
+      composerContextEditorTokens(props.value, tokens, skillLabels, modelTokens).map((token) => {
+        const record =
+          token.type === "context"
+            ? props.context?.records.find((record) => record.contextId === token.contextId)
+            : undefined;
+        const presentation = contextChipPresentation(
+          token.type === "context" ? token.kind : token.type === "model" ? "skill" : token.type,
+          record,
+        );
+        const icon = contextChipIcon(
+          presentation,
+          token.type === "mention" ? token.value : contextRecordFileName(record),
+        );
+        const appIconUri =
+          token.type === "context" ? props.appChipIconUris?.get(token.contextId) : undefined;
+        return {
+          type: token.type,
+          source: token.source,
+          start: token.start,
+          end: token.end,
+          accent: contextChipAccent(presentation.accent, theme, chipTextColor),
+          label:
+            token.type === "skill"
+              ? (skillLabels.get(token.value) ?? token.value)
+              : token.type === "model"
+                ? `${token.instanceId}/${token.model}`
+                : token.type === "context"
+                  ? `${token.label}${props.context?.records.some((record) => record.contextId === token.contextId) ? "" : " · unavailable"}`
+                  : basename(token.value).normalize("NFC"),
+          detail: token.type === "context" ? composerChipSizeSuffix(record) : "",
+          iconUri: appIconUri ?? contextChipIconUri(icon),
+          tintsIcon: appIconUri === undefined && icon.kind === "chip",
+        };
+      }),
+    );
+  }, [
+    props.value,
+    modelTokens,
+    tokens,
+    props.context,
+    props.appChipIconUris,
+    skillLabels,
+    theme,
+    chipTextColor,
+  ]);
+  // Every render resolves against the snapshot history, so a render whose
+  // (value, selection) lags the acknowledged native state is stamped behind
+  // the native revision and rejected by the editor instead of re-applying a
+  // stale caret or stale text mid-typing.
+  /* oxlint-disable react/refs -- Native controlled edits must reconcile against the last acknowledged native event before sending the next payload. */
+  const controlledEventCount = resolveComposerControlledEventCount(
+    props.value,
+    selection ?? null,
+    mostRecentEventCount,
+    nativeEventSnapshotsRef.current,
+  );
+  const acknowledgesLatestNativeEvent = isComposerNativeEcho(
+    props.value,
+    selection ?? null,
+    mostRecentEventCount,
+    nativeEventSnapshotsRef.current,
+  );
+  /* oxlint-enable react/refs */
+  const isNativeEcho =
+    controlledEventCount === mostRecentEventCount && acknowledgesLatestNativeEvent;
+  const controlledDocumentJson = JSON.stringify({
+    value: props.value,
+    selection: isNativeEcho ? null : (selection ?? null),
+    tokensJson,
+    mostRecentEventCount: controlledEventCount,
+    isNativeEcho,
+  });
+  useEffect(() => {
+    if (!acknowledgesLatestNativeEvent) return;
+    nativeEventSnapshotsRef.current = pruneAcknowledgedComposerNativeEvents(
+      nativeEventSnapshotsRef.current,
+      mostRecentEventCount,
+    );
+  }, [acknowledgesLatestNativeEvent, mostRecentEventCount, nativeEventSnapshotsRef]);
+  const assumedValue = props.value;
+  useEffect(() => {
+    // Newer native events make this payload stale; do not record it as applied.
+    if (isNativeEcho || controlledEventCount !== mostRecentEventCountRef.current) return;
+    nativeEventSnapshotsRef.current = assumeComposerControlledState(
+      nativeEventSnapshotsRef.current,
+      controlledEventCount,
+      assumedValue,
+    );
+  }, [
+    assumedValue,
+    controlledEventCount,
+    isNativeEcho,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Every changed native payload, including selection-only changes, must update the assumed native snapshot.
+    controlledDocumentJson,
+    nativeEventSnapshotsRef,
+  ]);
+  const acceptNativeEvent = useCallback(
+    ({ eventCount, value, selection, trailingInlineSource }: NativeEdit) => {
+      const acknowledgedEventCount = acknowledgeComposerNativeEvent(
+        mostRecentEventCountRef.current,
+        eventCount,
+      );
+      if (acknowledgedEventCount === null) {
+        return false;
+      }
+      mostRecentEventCountRef.current = acknowledgedEventCount;
+      nativeEventSnapshotsRef.current.push({
+        eventCount: acknowledgedEventCount,
+        value,
+        selection,
+        trailingInlineSource,
+      });
+      return acknowledgedEventCount;
+    },
+    [nativeEventSnapshotsRef],
+  );
+  const themeJson = JSON.stringify(createNativeComposerTheme(theme));
+  const resolvedTextStyle = StyleSheet.flatten(textStyle) ?? {};
+  return (
+    <NativeView
+      ref={nativeRef}
+      controlledDocumentJson={controlledDocumentJson}
+      clipboardFragment={props.clipboardFragment ?? ""}
+      themeJson={themeJson}
+      placeholder={props.placeholder ?? ""}
+      fontFamily={
+        typeof resolvedTextStyle.fontFamily === "string" ? resolvedTextStyle.fontFamily : fontFamily
+      }
+      fontSize={
+        typeof resolvedTextStyle.fontSize === "number"
+          ? resolvedTextStyle.fontSize
+          : bodyText.fontSize
+      }
+      lineHeight={
+        typeof resolvedTextStyle.lineHeight === "number"
+          ? resolvedTextStyle.lineHeight
+          : bodyText.lineHeight
+      }
+      contentInsetVertical={contentInsetVertical}
+      editable={props.editable ?? true}
+      readOnly={props.readOnly ?? false}
+      enterBehavior={props.enterBehavior ?? DEFAULT_COMPOSER_ENTER_BEHAVIOR}
+      submitTitle={props.submitTitle ?? "Send Message"}
+      alternateSubmitTitle={props.alternateSubmitTitle ?? props.submitTitle ?? "Send Message"}
+      scrollEnabled={props.scrollEnabled ?? true}
+      autoFocus={props.autoFocus ?? false}
+      autoCorrect={props.autoCorrect ?? true}
+      spellCheck={props.spellCheck ?? true}
+      textPasteThresholdBytes={onPasteText ? PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES : 0}
+      maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
+      style={style as StyleProp<ViewStyle>}
+      onComposerChange={(event) => {
+        const acknowledgedEventCount = acceptNativeEvent(event.nativeEvent);
+        if (acknowledgedEventCount === false) return;
+        onChangeText(event.nativeEvent.value);
+        onSelectionChange?.(event.nativeEvent.selection);
+        setMostRecentEventCount(acknowledgedEventCount);
+        forceNativeEventRender((sequence) => sequence + 1);
+      }}
+      onComposerSelectionChange={(event) => {
+        const acknowledgedEventCount = acceptNativeEvent(event.nativeEvent);
+        if (acknowledgedEventCount === false) return;
+        // Selection events may carry post-edit text; publish it with its revision or stale drafts can overwrite native text.
+        if (event.nativeEvent.value !== props.value) {
+          onChangeText(event.nativeEvent.value);
+        }
+        onSelectionChange?.(event.nativeEvent.selection);
+        setMostRecentEventCount(acknowledgedEventCount);
+        forceNativeEventRender((sequence) => sequence + 1);
+      }}
+      onComposerPasteImages={(event) => onPasteImages?.(event.nativeEvent.uris)}
+      onComposerContextPress={(event) => props.onContextPress?.(event.nativeEvent)}
+      onComposerPasteContext={(event) => {
+        const paste = event.nativeEvent;
+        const acknowledgedEventCount = acceptNativeEvent(paste);
+        if (acknowledgedEventCount === false) return;
+        onChangeText(paste.value);
+        onSelectionChange?.(paste.selection);
+        props.onPasteContext?.(paste);
+        setMostRecentEventCount(acknowledgedEventCount);
+        forceNativeEventRender((sequence) => sequence + 1);
+      }}
+      onComposerPasteText={(event) => {
+        const paste = event.nativeEvent;
+        const acknowledgedEventCount = acceptNativeEvent(paste);
+        if (acknowledgedEventCount === false) return;
+        // Sync before capturing async paste targets; props may lag the last native keystroke.
+        onChangeText(paste.value);
+        onSelectionChange?.(paste.selection);
+        onPasteText?.(paste);
+        setMostRecentEventCount(acknowledgedEventCount);
+        forceNativeEventRender((sequence) => sequence + 1);
+      }}
+      onComposerFocus={onFocus}
+      onComposerBlur={onBlur}
+      onComposerContentSizeChange={
+        onContentSizeChange === undefined
+          ? undefined
+          : (event) => onContentSizeChange(event.nativeEvent)
+      }
+      onComposerSubmit={
+        onSubmit === undefined
+          ? undefined
+          : (event) => onSubmit(event.nativeEvent.alternate === true)
+      }
+    />
+  );
+}
+
+export type {
+  ComposerEditorHandle,
+  ComposerEditorProps,
+  ComposerEditorSelection,
+  ComposerTextPaste,
+} from "./GoatComposerEditor.types";

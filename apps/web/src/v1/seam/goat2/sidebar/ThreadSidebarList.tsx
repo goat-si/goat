@@ -68,6 +68,7 @@ import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
+import { useClientSettings } from "../../hooks/useSettings.ts";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
 
@@ -495,6 +496,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     props.onUnpin(threadIdOf(ref));
   }, [props.onUnpin]);
   const providerEntries = providerEntriesOf(props.providers);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
 
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string): ReactNode => {
     const key = keyOf(thread);
@@ -521,6 +523,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         reorderable={false}
         dropPending={false}
         openSubagent={null}
+        mobileCard
         childAttention={liftedChildAttention(fold.liftByKey.get(key))}
         launchGroup={
           children === undefined ? undefined : (
@@ -562,7 +565,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         environmentMachine="server"
         {...rowProject(thread, card)}
         providerEntryByInstanceId={providerEntries}
-        timestampFormat="locale"
+        timestampFormat={timestampFormat}
         onThreadClick={handleThreadClick}
         onThreadActivate={handleOpenThreadRef}
         onStartRename={handleStartRename}

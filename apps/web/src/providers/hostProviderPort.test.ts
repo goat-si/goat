@@ -295,3 +295,27 @@ describe("hostProviderPort: several ports on one client (review on 766a0529)", (
     port.dispose();
   });
 });
+
+describe("delete_provider_instance (W3-1)", () => {
+  it("deletes extra accounts and ACP agents, emits updated list, and refuses built-in defaults", async () => {
+    const { fake, port } = setup();
+    await tick(5);
+    let latest: ServerProviderEntry[] = [];
+    port.subscribe((list) => { latest = list as ServerProviderEntry[]; });
+    await tick(5);
+    expect(latest.some((e) => e.instanceId === "codex-2")).toBe(true);
+    await port.call("goat2.deleteProviderInstance", { instanceId: "codex-2" });
+    expect(fake.received.at(-1)).toMatchObject({ type: "delete_provider_instance", instanceId: "codex-2" });
+    await tick(5);
+    expect(latest.some((e) => e.instanceId === "codex-2")).toBe(false);
+    await expect(port.call("goat2.deleteProviderInstance", { instanceId: "codex" }))
+      .rejects.toThrow("The built-in codex provider cannot be deleted");
+    await expect(port.call("goat2.deleteProviderInstance", { instanceId: "codex-2" }))
+      .rejects.toThrow("No provider instance codex-2.");
+    // P1-2: Re-adding the deleted instance id restores it visibly in the provider list.
+    await port.call("goat2.setProviderInstance", { instanceId: "codex-2", driver: "codex", enabled: true, displayName: "Account 2" });
+    await tick(5);
+    expect(latest.find((e) => e.instanceId === "codex-2")).toMatchObject({ enabled: true, displayName: "Account 2" });
+    port.dispose();
+  });
+});

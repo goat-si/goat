@@ -9,7 +9,7 @@
 //! Hangul particle stripping); the v1 "(asked in <inputId>)" source names the asking MCP call.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// v1 NOTES_HEADER.
@@ -611,78 +611,110 @@ pub fn select(text: &str, query: &str, budget: usize) -> NotesSnapshot {
     }
 }
 
-/// The whole notes file, read once; None when there is no file. A non-regular file is refused
-/// (v1 channelBotNotesTail).
-fn read_whole(path: &Path) -> std::io::Result<Option<String>> {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if !meta.is_file() {
-        return Err(std::io::Error::other("notes file is not a regular file"));
+/// [revision_of] fed in pieces: the same FNV digest as `util::stable_id(&[text])`, over the
+/// file's bytes (identical for UTF-8 text), so the whole file never has to be in memory.
+struct RevisionHasher([u64; 2]);
+
+impl RevisionHasher {
+    fn new() -> Self {
+        Self([0xcbf2_9ce4_8422_2325, 0x8422_2325_cbf2_9ce4])
     }
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+
+    fn update(&mut self, bytes: &[u8]) {
+        for h in &mut self.0 {
+            for b in bytes {
+                *h ^= u64::from(*b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        self.update(&[0xff]);
+        format!("{:016x}{:016x}", self.0[0], self.0[1])
     }
 }
 
-/// The newest `NOTES_SCAN_BYTES` of a notes text, from a whole line.
-fn tail_of(text: &str) -> &str {
-    if text.len() as u64 <= NOTES_SCAN_BYTES {
-        return text;
+/// One pass over the notes file.
+struct Scan {
+    /// The newest `NOTES_SCAN_BYTES`, from a whole line (v1 channelBotNotesTail).
+    tail: String,
+    /// Digest of the whole file ([revision_of]).
+    revision: String,
+    /// The file is longer than the tail.
+    truncated: bool,
+}
+
+/// Read the notes file once, from one opened handle (a rename that replaces it mid-read cannot
+/// mix two versions): the revision is streamed over every byte and only the last
+/// `NOTES_SCAN_BYTES` (+1, to find the first whole line) are kept, so a large file costs a scan,
+/// never its size in memory. None when there is no file; a non-regular file is refused.
+fn scan(path: &Path) -> std::io::Result<Option<Scan>> {
+    // Checked before opening too: opening a FIFO would block.
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => {
+            return Err(std::io::Error::other("notes file is not a regular file"));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     }
-    let mut start = text.len() - NOTES_SCAN_BYTES as usize - 1;
-    while !text.is_char_boundary(start) {
-        start += 1;
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("notes file is not a regular file"));
     }
-    match text[start..].find('\n') {
-        Some(end) => &text[start + end + 1..],
-        None => "",
+    let keep = NOTES_SCAN_BYTES as usize + 1;
+    let mut hasher = RevisionHasher::new();
+    let mut kept: Vec<u8> = Vec::new();
+    let mut total: u64 = 0;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let n = match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        hasher.update(&chunk[..n]);
+        total += n as u64;
+        kept.extend_from_slice(&chunk[..n]);
+        if kept.len() > 2 * keep {
+            kept.drain(..kept.len() - keep);
+        }
     }
+    let truncated = total > NOTES_SCAN_BYTES;
+    if truncated {
+        kept.drain(..kept.len() - keep);
+        match kept.iter().position(|b| *b == b'\n') {
+            Some(end) => kept.drain(..=end),
+            None => kept.drain(..),
+        };
+    }
+    Ok(Some(Scan {
+        tail: String::from_utf8_lossy(&kept).into_owned(),
+        revision: hasher.finish(),
+        truncated,
+    }))
 }
 
 /// The newest `NOTES_SCAN_BYTES` of the file from a whole line; None when there is no file.
 /// A non-regular file is refused (v1 channelBotNotesTail).
 pub fn read_tail(path: &Path) -> std::io::Result<Option<String>> {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if !meta.is_file() {
-        return Err(std::io::Error::other("notes file is not a regular file"));
-    }
-    let mut file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
-    let truncated = size > NOTES_SCAN_BYTES;
-    let start = if truncated {
-        size - NOTES_SCAN_BYTES - 1
-    } else {
-        0
-    };
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    if truncated {
-        match bytes.iter().position(|b| *b == b'\n') {
-            Some(end) => bytes.drain(..=end),
-            None => bytes.drain(..),
-        };
-    }
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    Ok(scan(path)?.map(|s| s.tail))
 }
 
 /// The notes to show for `query` (v1 readChannelBotNotesSnapshot). Err = unreadable.
 pub fn snapshot(path: &Path, query: &str) -> std::io::Result<NotesSnapshot> {
     // One read: the notes shown and the revision describe the same file.
-    let Some(whole) = read_whole(path)? else {
+    let Some(file) = scan(path)? else {
         return Ok(NotesSnapshot::default());
     };
-    let mut snap = select(tail_of(&whole), query, NOTES_SECTION_CHARS);
-    snap.revision = Some(revision_of(&whole));
+    let mut snap = select(&file.tail, query, NOTES_SECTION_CHARS);
+    snap.revision = Some(file.revision);
     Ok(snap)
 }
 
@@ -867,14 +899,14 @@ fn replace_file(path: &Path, body: &str) -> std::io::Result<()> {
 /// checks.
 pub fn list(path: &Path) -> std::io::Result<goat2_contracts::ChannelListBotNotesResult> {
     // One read: the lines and the revision describe the same file.
-    let Some(whole) = read_whole(path)? else {
+    let Some(file) = scan(path)? else {
         return Ok(goat2_contracts::ChannelListBotNotesResult {
             revision: None,
             notes: Vec::new(),
             truncated: false,
         });
     };
-    let notes = parse_lines(tail_of(&whole))
+    let notes = parse_lines(&file.tail)
         .into_iter()
         .map(|l| goat2_contracts::ChannelBotNote {
             index: l.index as u32,
@@ -885,9 +917,9 @@ pub fn list(path: &Path) -> std::io::Result<goat2_contracts::ChannelListBotNotes
         })
         .collect();
     Ok(goat2_contracts::ChannelListBotNotesResult {
-        revision: Some(revision_of(&whole)),
+        revision: Some(file.revision),
         notes,
-        truncated: whole.len() as u64 > NOTES_SCAN_BYTES,
+        truncated: file.truncated,
     })
 }
 
@@ -911,15 +943,11 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
     if text.len() as u64 > NOTES_SCAN_BYTES {
         return Err(WriteError::TooLarge);
     }
-    let current = match std::fs::read(path) {
-        Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(WriteError::Io(e)),
-    };
+    let current = scan(path).map_err(WriteError::Io)?.map(|s| s.revision);
     // The edit must start from the file as it is now: a revision names that file, and no
     // revision means the person edited while there was no file (list gave revision null), so a
     // note saved since then is never overwritten silently.
-    if current.as_deref().map(revision_of).as_deref() != expected {
+    if current.as_deref() != expected {
         return Err(WriteError::Changed);
     }
     if let Some(dir) = path.parent() {
@@ -936,6 +964,54 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file four times the tail: list keeps only the newest whole lines, the revision covers
+    /// the whole file and equals the one-shot digest, and a write checks against it.
+    #[test]
+    fn a_large_file_is_read_as_its_tail_with_a_whole_file_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        let mut text = String::new();
+        let mut i = 0;
+        while (text.len() as u64) < 4 * NOTES_SCAN_BYTES {
+            text.push_str(&format!("- 2026-11-30: note number {i} é\n"));
+            i += 1;
+        }
+        std::fs::write(&path, &text).unwrap();
+        let listed = list(&path).unwrap();
+        assert!(listed.truncated);
+        assert_eq!(
+            listed.revision.as_deref(),
+            Some(revision_of(&text).as_str())
+        );
+        let last = listed.notes.last().unwrap();
+        assert_eq!(last.text, format!("note number {} é", i - 1));
+        let first = &listed.notes[0].text;
+        let shown: usize = listed.notes.len();
+        assert!(shown < i && first.starts_with("note number "), "{first}");
+        let tail = read_tail(&path).unwrap().unwrap();
+        assert!(tail.len() as u64 <= NOTES_SCAN_BYTES);
+        assert!(tail.starts_with("- 2026-11-30: note number "));
+        let snap = snapshot(&path, "").unwrap();
+        assert_eq!(snap.revision, listed.revision);
+        assert!(matches!(
+            write(&path, "- a\n", Some("stale")),
+            Err(WriteError::Changed)
+        ));
+        write(&path, "- a\n", listed.revision.as_deref()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "- a\n");
+    }
+
+    #[test]
+    fn the_streamed_revision_is_the_one_shot_digest() {
+        for text in ["", "a", "- 2026-11-30: tea\n", &"x".repeat(200_000)] {
+            let mut h = RevisionHasher::new();
+            for piece in text.as_bytes().chunks(7) {
+                h.update(piece);
+            }
+            assert_eq!(h.finish(), revision_of(text));
+        }
+    }
 
     #[test]
     fn the_note_cap_counts_utf16_units_like_v1() {

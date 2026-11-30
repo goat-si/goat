@@ -1,5 +1,5 @@
 # P3-F Files tab tree (docs/lanes/PART3.md P3-F, PRD part3/files.md). v1 @ 916b5ccc1b2, verbatim.
-apps/web/src/components/files/FileBrowserPanel.tsx
+adapted:apps/web/src/components/files/FileBrowserPanel.tsx 4dac5ea2ceb326c064194bee4088e233d8215366c4c34b80a67d0feae1b481f9
 apps/web/src/components/files/FileShortcutsHelp.tsx
 apps/web/src/components/files/fileContentsCopy.ts
 apps/web/src/components/files/filePath.ts
@@ -24,7 +24,7 @@ apps/web/src/components/files/fileTreeExpansion.test.ts
 apps/web/src/components/files/fileTreePathReconciliation.test.ts
 apps/web/src/diffFileActions.test.ts
 # P3-F viewers (S14: md, image, large file first page). v1 @ 916b5ccc1b2, verbatim.
-apps/web/src/components/files/FilePreviewPanel.tsx
+adapted:apps/web/src/components/files/FilePreviewPanel.tsx 276bc97ab70c348f81672132057d542c2c7c58af3b7f3d3056a246f547e3acbf
 apps/web/src/components/files/LargeTextViewer.tsx
 apps/web/src/components/files/largeText.worker.ts
 apps/web/src/components/files/largeTextProtocol.ts

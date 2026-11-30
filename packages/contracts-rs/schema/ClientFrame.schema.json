@@ -1397,7 +1397,7 @@
       "description": "Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with\nevery open item and again on each change, whole or (with `acceptParts`) in parts.",
       "properties": {
         "acceptParts": {
-          "description": "`true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is\ninvalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and\nnever a `part`; an inbox too large for one frame (the host chooses its outgoing message\nlimit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and\nnever cut: the subscription gets one `error` frame for this `subId` (code\n`not_available`) and stays open, the client keeps its previous list, and the host sends\nthe whole list again once one fits. A client that wants the list anyway subscribes again\nwith a new `subId` and `acceptParts: true`.",
+          "description": "`true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is\ninvalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and\nnever a `part`; an inbox too large for one frame (the host chooses its outgoing message\nlimit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and\nnever cut: the subscription gets an `error` frame for this `subId` (code\n`not_available`, sent once until a list fits again) and stays open, the client keeps its\nprevious list, and the host sends the whole list again once one fits. A client that\nwants the list anyway unsubscribes and subscribes again with a new `subId` and\n`acceptParts: true`.",
           "type": "boolean"
         },
         "subId": {
@@ -1417,7 +1417,7 @@
       "type": "object"
     },
     {
-      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats.",
+      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats. Sequences are contiguous; ones the host no longer keeps (it keeps\na bounded recent window) are reported as an `attention` frame's `gap` (C5-22).",
       "properties": {
         "afterSequence": {
           "format": "uint64",
@@ -2479,6 +2479,35 @@
       "type": "object"
     },
     {
+      "description": "Remove a user-added provider instance (extra account or ACP agent), its stored settings\nand its per-instance credentials. Refused for built-in default instances.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_provider_instance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Start `subscribeCards`. No cursor means \"from the start\".",
       "properties": {
         "after": {
@@ -3520,6 +3549,12 @@
               "type": "null"
             }
           ]
+        },
+        "projectId": {
+          "description": "The project the thread belongs to (C5-22, P5-W; v1 `thread.create` `projectId`).\nAbsent-only (null is invalid), same id rule as the MCP inputs' `projectId`. The host\nrefuses an unknown project with `not_found` / `project_not_found` (the reason the\nproject frames use) and an archived one with `failed_precondition` /\n`project_archived` (a GOAT 2 reason, new with this field); when `cwd` is absent the\nthread starts in the project's `workspaceRoot`. The thread records it as\n`thread.created` `projectId`. A host\nbuild without that wiring answers a frame carrying it with `unavailable` /\n`not_available` (passing: a resend with the same `clientRequestId` runs again),\nnever by starting a thread without its project.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
         },
         "reqId": {
           "maxLength": 256,

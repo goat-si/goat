@@ -1,3 +1,4 @@
+import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
@@ -7,6 +8,8 @@ import type { AgentEntry, AgentProjection } from '../../../../agents/model'
 import type { AgentDetailData } from '../../../../agents/AgentDetail'
 import type { StopResult } from '../../../../agents/stopAgents'
 import { V1Boundary } from '../../V1Boundary'
+
+const hostContext = createHostFromLocation()
 
 function fixture(total: number): AgentProjection {
   const entries: AgentEntry[] = Array.from({ length: total }, (_, i) => ({ key: `agent-${String(i).padStart(3, '0')}`, origin: i % 2 ? 'provider_native' : 'app_owned', parentThreadId: 'parent', childThreadId: i % 2 ? null : `child-${i}`, itemId: i % 2 ? `item-${i}` : null, runId: `run-${i}`, driver: i % 2 ? 'engine' : null, subagentId: i % 2 ? `native-${i}` : null, title: `Agent ${String(i).padStart(3, '0')}`, task: `Inspect task ${i}`, providerInstanceId: null, model: 'Model', effort: null, lifecycle: i === 1 ? 'failed' : 'running', needsYou: i === 2, createdAt: i, updatedAt: i, summary: 'summary must not be copied', canOpen: i % 2 === 0, canStop: true, canOpenDetail: true }))
@@ -21,7 +24,7 @@ it('virtualizes 100 rows, scrolls to the end, and preserves list state after det
   const load = vi.fn(async (): Promise<AgentDetailData> => ({ kind: 'available', activity: 'Reading files', finalResponse: 'Completed review' }))
   const open = vi.fn()
   try {
-    flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(100)} providers={[]} visible onOpenThread={open} loadDetail={load} /></V1Boundary>))
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(100)} providers={[]} visible onOpenThread={open} loadDetail={load} /></V1Boundary></HostProvider>))
     await frame()
     expect(host.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
     expect(host.querySelectorAll('[data-agent-row]').length).toBeLessThan(100)
@@ -58,7 +61,7 @@ it('filters, selects across filters, opens child threads and displays mixed stop
   let finish!: (results: StopResult[]) => void
   const stop = vi.fn(() => new Promise<StopResult[]>(resolve => { finish = resolve }))
   try {
-    flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(30)} providers={[]} visible onOpenThread={open} loadDetail={load} stopAgents={stop} /></V1Boundary>))
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(30)} providers={[]} visible onOpenThread={open} loadDetail={load} stopAgents={stop} /></V1Boundary></HostProvider>))
     await frame()
     await userEvent.click(page.getByRole('checkbox', { name: 'Select all shown' }))
     expect(host.textContent).toContain('30 selected')
@@ -93,7 +96,7 @@ it('disables stopping without a run and retries a failed detail read', async () 
   const stop = vi.fn(async () => [])
   const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ kind: 'available', activity: 'Recovered', finalResponse: null })
   try {
-    flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible onOpenThread={() => {}} loadDetail={load} stopAgents={stop} /></V1Boundary>))
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible onOpenThread={() => {}} loadDetail={load} stopAgents={stop} /></V1Boundary></HostProvider>))
     await frame()
     expect((host.querySelector('[aria-label="Stop Agent 000"]') as HTMLButtonElement).disabled).toBe(true)
     expect(host.textContent).toContain('No active run is known')
@@ -112,7 +115,7 @@ it('aborts detail reads on selection change and hide; missing native item is exp
   projection.entries = projection.entries.map((entry, i) => i === 3 ? { ...entry, itemId: null } : entry)
   const signals: AbortSignal[] = []
   const load = vi.fn((_agent: AgentEntry, signal: AbortSignal) => { signals.push(signal); return new Promise<AgentDetailData>(() => {}) })
-  const render = (visible: boolean) => flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible={visible} onOpenThread={() => {}} loadDetail={load} /></V1Boundary>))
+  const render = (visible: boolean) => flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible={visible} onOpenThread={() => {}} loadDetail={load} /></V1Boundary></HostProvider>))
   try {
     render(true); await frame()
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
@@ -143,7 +146,7 @@ it('clears old detail immediately when the selected agent or its run changes', a
       : new Promise(() => {})
   })
   const onOpenThread = () => {}
-  const render = () => flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible onOpenThread={onOpenThread} loadDetail={load} /></V1Boundary>))
+  const render = () => flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible onOpenThread={onOpenThread} loadDetail={load} /></V1Boundary></HostProvider>))
   try {
     render(); await frame()
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
@@ -171,7 +174,7 @@ it('applies live detail updates only while the selected detail is visible', asyn
     updates.push(update!)
     return { kind: 'available', activity: null, finalResponse: null }
   })
-  const render = (visible: boolean) => flushSync(() => root.render(<V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible={visible} onOpenThread={() => {}} loadDetail={load} /></V1Boundary>))
+  const render = (visible: boolean) => flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible={visible} onOpenThread={() => {}} loadDetail={load} /></V1Boundary></HostProvider>))
   try {
     render(true); await frame()
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
@@ -185,5 +188,24 @@ it('applies live detail updates only while the selected detail is visible', asyn
     render(false)
     flushSync(() => updates[1]!({ kind: 'available', activity: null, finalResponse: 'Hidden answer' }))
     expect(host.textContent).not.toContain('Hidden answer')
+  } finally { root.unmount(); host.remove() }
+})
+
+it('shows the full recorded task and the agent source in detail', async () => {
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  const full = 'Shared scope preamble. '.repeat(12) + 'Name the prime 5.'
+  const load = vi.fn(async (agent: AgentEntry): Promise<AgentDetailData> => agent.origin === 'provider_native'
+    ? { kind: 'available', activity: null, finalResponse: '5 is a prime number.', task: full }
+    : { kind: 'available', activity: null, finalResponse: null })
+  try {
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible onOpenThread={() => {}} loadDetail={load} /></V1Boundary></HostProvider>))
+    await frame()
+    await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
+    await expect.element(page.getByText('Name the prime 5.', { exact: false })).toBeVisible()
+    await expect.element(page.getByText('Provider subagent · Inspect task 1')).toBeVisible()
+    await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
+    await expect.element(page.getByLabelText('Agent detail').getByText('GOAT thread · Inspect task 0')).toBeVisible()
   } finally { root.unmount(); host.remove() }
 })

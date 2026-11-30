@@ -58,14 +58,31 @@ export function useLocation<T = Goat2Location>(options?: { readonly select?: (lo
 export function useNavigate() {
   return (options: NavigateOptions) => {
     navigator(withParams(options));
+    scrollToHash(options);
     return Promise.resolve();
   };
+}
+
+/** TanStack Router scrolls a navigation's hash target into view unless hashScrollIntoView is false (v1 relied on it, e.g.
+ * CustomSnoozeDialog's "Edit snooze options" -> /settings/general#snooze-options). The GOAT 2 frame renders the target
+ * after the navigation, so this waits a few frames (at most ~1 s) for the element, then scrolls it to the top. */
+function scrollToHash(options: NavigateOptions): void {
+  const hash = options.hash?.replace(/^#/, "");
+  if (!hash || options.hashScrollIntoView === false || typeof document === "undefined") return;
+  let frames = 60;
+  const tick = () => {
+    const target = document.getElementById(hash);
+    if (target) target.scrollIntoView({ block: "start" });
+    else if (--frames > 0) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 /** v1 <Navigate>: navigates once when shown (lane F, gap G6: the inbox's targeted-handoff redirect). */
 export function Navigate(props: NavigateOptions): null {
   useEffect(() => {
     navigator(withParams(props));
+    scrollToHash(props);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return null;

@@ -2,10 +2,11 @@
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { confirmDialog } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, titleParts, iconOf } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -15,8 +16,10 @@ export interface DetailProps {
   now: number;
   /** Turned off from here: stays in the list (ui-state); turned on or removed: leaves that list. */
   onKeptOff: (instanceId: string, kept: boolean) => void;
-  /** Removed from the list: switched off and hidden here until it is added again (the wire has no delete). */
+  /** Removed from the list: switched off and hidden here until it is added again (built-in defaults). */
   onRemoved: (instanceId: string) => void;
+  /** Deleted on the host: clears local keptOff/hidden markers without adding to hidden. */
+  onDeleted?: (instanceId: string) => void;
   onSelect: (instanceId: string) => void;
 }
 
@@ -28,7 +31,7 @@ const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: boolean;
   };
 };
 
-export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onSelect }: DetailProps) {
+export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted, onSelect }: DetailProps) {
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
@@ -38,6 +41,8 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onSelect }
   const [details, setDetails] = useState(false);
   useEffect(() => { setMenu(false); setDetails(false); act.setError(null); }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const isDeletable = e.driver === "acpRegistry" || e.instanceId !== e.driver;
+  const deleting = act.busy === "delete";
   const setEnabled = (on: boolean) => act.run("toggle", async () => {
     await call("goat2.setProviderInstance", wireInstance(e, { enabled: on }));
     onKeptOff(e.instanceId, !on);
@@ -47,11 +52,24 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onSelect }
     if (e.enabled) await call("goat2.setProviderInstance", wireInstance(e, { enabled: false }));
     onRemoved(e.instanceId);
   });
+  const deleteInstance = () => act.run("delete", async () => {
+    setMenu(false);
+    const kind = e.driver === "acpRegistry" ? "agent" : "account";
+    const confirmed = await confirmDialog(
+      `Delete ${title(e)}?\nThis removes this ${kind}'s settings and stored credentials from GOAT.`,
+      { variant: "destructive", initialFocus: "cancel" },
+    );
+    if (!confirmed) return;
+    await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: e.instanceId });
+    if (onDeleted) onDeleted(e.instanceId);
+    else onKeptOff(e.instanceId, false);
+  });
   const refresh = () => act.run("refresh", async () => { setMenu(false); await call("server.refreshProviders", { instanceId: e.instanceId }); });
   const addAccount = () => act.run("account", async () => {
     const instanceId = nextInstanceId(entries, e.driver);
     const n = entries.filter((x) => x.driver === e.driver).length + 1;
     await call("goat2.setProviderInstance", { instanceId, driver: e.driver, enabled: true, displayName: `Account ${n}` });
+    onKeptOff(instanceId, false);
     onSelect(instanceId);
   });
   const install = () => act.run("install", () => call("providerInstall.start", { instanceId: e.instanceId }));
@@ -70,15 +88,19 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onSelect }
         </div>
         <div style={{ alignItems: "center", display: "flex", gap: 8, position: "relative" }}>
           <span style={text(12, MUTED)}>{e.enabled ? "On" : "Off"}</span>
-          <Toggle on={e.enabled} label={`${t.name} on`} disabled={act.busy === "toggle"} onChange={(on) => void setEnabled(on)} />
-          <button type="button" aria-label="More" aria-expanded={menu} onClick={() => setMenu((m) => !m)}
-            style={{ all: "unset", alignItems: "center", display: "flex", height: 28, justifyContent: "center", width: 28, cursor: "pointer" }}>
+          <Toggle on={e.enabled} label={`${t.name} on`} disabled={act.busy === "toggle" || deleting} onChange={(on) => void setEnabled(on)} />
+          <button type="button" aria-label="More" aria-expanded={menu} disabled={deleting} onClick={() => setMenu((m) => !m)}
+            style={{ all: "unset", alignItems: "center", display: "flex", height: 28, justifyContent: "center", width: 28, cursor: deleting ? "default" : "pointer", opacity: deleting ? 0.5 : 1 }}>
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill={MUTED} /><circle cx="12" cy="12" r="1.5" fill={MUTED} /><circle cx="19" cy="12" r="1.5" fill={MUTED} /></svg>
           </button>
           {menu ? (
             <div role="menu" style={{ position: "absolute", right: 0, top: 32, zIndex: 10, background: "#FFFFFF", borderRadius: 10, boxShadow: "0 8px 24px rgba(13,13,13,0.12), #ECECEC 0px 0px 0px 1px inset", padding: 4, minWidth: 180, display: "flex", flexDirection: "column" }}>
-              <MenuItem onClick={() => void refresh()}>Check again</MenuItem>
-              <MenuItem onClick={() => void remove()}>Remove from list</MenuItem>
+              <MenuItem disabled={deleting} onClick={() => void refresh()}>Check again</MenuItem>
+              {isDeletable ? (
+                <MenuItem destructive disabled={deleting} onClick={() => void deleteInstance()}>{e.driver === "acpRegistry" ? "Delete agent" : "Delete account"}</MenuItem>
+              ) : (
+                <MenuItem disabled={deleting} onClick={() => void remove()}>Remove from list</MenuItem>
+              )}
             </div>
           ) : null}
         </div>
@@ -105,10 +127,10 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onSelect }
   );
 }
 
-function MenuItem({ children, onClick }: { children: string; onClick: () => void }) {
+function MenuItem({ children, onClick, destructive, disabled }: { children: string; onClick: () => void; destructive?: boolean; disabled?: boolean }) {
   return (
-    <button type="button" role="menuitem" onClick={onClick}
-      style={{ all: "unset", boxSizing: "border-box", padding: "6px 10px", borderRadius: 6, cursor: "pointer", ...text(13) }}>{children}</button>
+    <button type="button" role="menuitem" disabled={disabled} onClick={onClick}
+      style={{ all: "unset", boxSizing: "border-box", padding: "6px 10px", borderRadius: 6, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.5 : 1, ...text(13, destructive ? "#D83A3A" : INK) }}>{children}</button>
   );
 }
 
@@ -400,25 +422,71 @@ function CloudSection({ cloud }: { cloud: string }) {
   );
 }
 
+const ANTIGRAVITY_AUTH_MODES: ReadonlyArray<readonly [string, string]> = [
+  ["oauth-personal", "Google account"],
+  ["oauth-business", "Gemini Enterprise"],
+  ["gemini-api-key", "Gemini API key"],
+  ["agent-platform", "Agent Platform"],
+];
+
+const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, string]> = [
+  ["auto", "Auto"],
+  ["binary", "Binary"],
+  ["npx", "npx"],
+  ["uvx", "uvx"],
+];
+
 function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boolean; onToggle: () => void }) {
   const call = useProviderCall();
   const act = useAction();
   const [name, setName] = useState(e.displayName ?? "");
   const [program, setProgram] = useState("");
+  const [launchArgs, setLaunchArgs] = useState("");
   const [home, setHome] = useState("");
+  const [shadowHome, setShadowHome] = useState("");
+  const [agyMethod, setAgyMethod] = useState(() => {
+    const t = e.probe.auth.type;
+    return t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t) ? t : "oauth-personal";
+  });
+  const [agyApiKey, setAgyApiKey] = useState("");
+  const [agyGcpProject, setAgyGcpProject] = useState("");
+  const [agyGcpLocation, setAgyGcpLocation] = useState("");
+  const [acpCommandPath, setAcpCommandPath] = useState("");
+  const [acpCommandArgs, setAcpCommandArgs] = useState("");
+  const [acpAuthMethodId, setAcpAuthMethodId] = useState("");
+  const [acpDistribution, setAcpDistribution] = useState("auto");
   const [varName, setVarName] = useState("");
   const [varValue, setVarValue] = useState("");
   useEffect(() => setName(e.displayName ?? ""), [e.displayName, e.instanceId]);
-  useEffect(() => { setProgram(""); setHome(""); setVarName(""); setVarValue(""); }, [e.instanceId]);
+  // Only adopt a reported Antigravity auth mode when the probe reports one; when signed out
+  // (`auth.type === undefined`), keep the user's selected mode (e.g. `oauth-business`) intact.
+  useEffect(() => {
+    const t = e.probe.auth.type;
+    if (t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t)) setAgyMethod(t);
+  }, [e.probe.auth.type]);
+  useEffect(() => {
+    const t = e.probe.auth.type;
+    setAgyMethod(t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t) ? t : "oauth-personal");
+    setProgram(""); setLaunchArgs(""); setHome(""); setShadowHome("");
+    setAgyApiKey(""); setAgyGcpProject(""); setAgyGcpLocation("");
+    setAcpCommandPath(""); setAcpCommandArgs(""); setAcpAuthMethodId(""); setAcpDistribution("auto");
+    setVarName(""); setVarValue("");
+  }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps
   const config = e.config ?? [];
   const variables = e.environment ?? [];
   const homeKey = HOME_KEYS[e.driver];
   const customHome = homeKey ? config.includes(homeKey) : false;
+  const isCodexExtra = e.driver === "codex" && e.instanceId !== e.driver;
+  const isAntigravity = e.driver === "antigravity";
+  const isAcp = e.driver === "acpRegistry";
+  const showMiniMaxQuota = isAcp && (e.acpAgentId === "minimax-code" || config.includes("source") || config.includes("readMiniMaxCodeQuota"));
   // Board 1PBB-2 / principle 5: the collapsed row prints what is inside.
   const summary = [
     e.probe.binaryPath ? `Program ${e.probe.binaryPath}` : null,
+    config.includes("launchArgs") ? "custom args" : null,
     variables.length ? `${variables.length} variable${variables.length === 1 ? "" : "s"}` : null,
     customHome ? "custom home" : null,
+    config.includes("shadowHomePath") ? "shadow home" : null,
     `id ${e.instanceId}`,
   ].filter(Boolean).join(" · ");
   // Settings go to the host with set_provider_instance (lane E: config keys per driver, variables write-only; the
@@ -432,6 +500,12 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
       disabled={act.busy !== null}
       style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
   );
+  const selectStyle = {
+    boxSizing: "border-box" as const, height: 28, paddingInline: 8, borderRadius: 8, border: "1px solid #DFDFDF",
+    backgroundColor: "#FFFFFF", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
+  };
+  const showAgyApiKey = agyMethod === "gemini-api-key" || agyMethod === "agent-platform" || config.includes("apiKey");
+  const showAgyGcp = agyMethod === "oauth-business" || agyMethod === "agent-platform" || config.includes("gcpProject") || config.includes("gcpLocation");
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
@@ -448,12 +522,102 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
               {!config.includes("binaryPath") ? field("Program path", program, setProgram, "/path/to/program or ~/...") : null}
             </div>
           </Row>
+          <Row label="Launch arguments" actions={config.includes("launchArgs")
+            ? <Button onClick={() => void patch("launch-args-clear", { config: { launchArgs: null } })} disabled={act.busy !== null}>Use the default</Button>
+            : <Button onClick={() => void patch("launch-args", { config: { launchArgs: launchArgs.trim() } }).then((ok) => { if (ok) setLaunchArgs(""); })} disabled={act.busy !== null || !launchArgs.trim()}>Set</Button>}>
+            {config.includes("launchArgs") ? "Custom launch arguments set" : field("Launch arguments", launchArgs, setLaunchArgs, "Extra CLI flags, e.g. --flag value")}
+          </Row>
           {homeKey ? (
             <Row label="Home folder" actions={customHome
               ? <Button onClick={() => void patch("home-clear", { config: { [homeKey]: null } })} disabled={act.busy !== null}>Use the default</Button>
               : <Button onClick={() => void patch("home", { config: { [homeKey]: home.trim() } }).then((ok) => { if (ok) setHome(""); })} disabled={act.busy !== null || !home.trim()}>Set</Button>}>
               {customHome ? "Custom home set" : field("Home folder", home, setHome, "Default; or an absolute path or ~/...")}
             </Row>
+          ) : null}
+          {isCodexExtra ? (
+            <Row label="Shadow home" actions={config.includes("shadowHomePath")
+              ? <Button onClick={() => void patch("shadow-home-clear", { config: { shadowHomePath: null } })} disabled={act.busy !== null}>Use the default</Button>
+              : <Button onClick={() => void patch("shadow-home", { config: { shadowHomePath: shadowHome.trim() } }).then((ok) => { if (ok) setShadowHome(""); })} disabled={act.busy !== null || !shadowHome.trim()}>Set</Button>}>
+              {config.includes("shadowHomePath") ? "Custom shadow home set" : field("Shadow home", shadowHome, setShadowHome, "Default isolated overlay; or an absolute path or ~/...")}
+            </Row>
+          ) : null}
+          {isAntigravity ? (
+            <>
+              <Row label="Authentication mode">
+                <select aria-label="Authentication mode" value={agyMethod} disabled={act.busy !== null} style={selectStyle}
+                  onChange={(ev) => {
+                    const prev = agyMethod;
+                    const next = ev.target.value;
+                    setAgyMethod(next);
+                    void patch("agy-method", { config: { authMethod: next } }).then((ok) => { if (!ok) setAgyMethod(prev); });
+                  }}>
+                  {ANTIGRAVITY_AUTH_MODES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </Row>
+              {showAgyApiKey ? (
+                <Row label="API key" actions={config.includes("apiKey")
+                  ? <Button onClick={() => void patch("agy-key-clear", { config: { apiKey: null } })} disabled={act.busy !== null}>Clear</Button>
+                  : <Button onClick={() => { const val = agyApiKey.trim(); setAgyApiKey(""); void patch("agy-key", { config: { apiKey: val } }); }} disabled={act.busy !== null || !agyApiKey.trim()}>Set</Button>}>
+                  {config.includes("apiKey") ? "API key stored" : field("Gemini API key", agyApiKey, setAgyApiKey, "API key (kept private)", true)}
+                </Row>
+              ) : null}
+              {showAgyGcp ? (
+                <>
+                  <Row label="GCP project" actions={config.includes("gcpProject")
+                    ? <Button onClick={() => void patch("agy-project-clear", { config: { gcpProject: null } })} disabled={act.busy !== null}>Clear</Button>
+                    : <Button onClick={() => void patch("agy-project", { config: { gcpProject: agyGcpProject.trim() } }).then((ok) => { if (ok) setAgyGcpProject(""); })} disabled={act.busy !== null || !agyGcpProject.trim()}>Set</Button>}>
+                    {config.includes("gcpProject") ? "GCP project set" : field("GCP project", agyGcpProject, setAgyGcpProject, "my-gcp-project")}
+                  </Row>
+                  <Row label="GCP location" actions={config.includes("gcpLocation")
+                    ? <Button onClick={() => void patch("agy-location-clear", { config: { gcpLocation: null } })} disabled={act.busy !== null}>Clear</Button>
+                    : <Button onClick={() => void patch("agy-location", { config: { gcpLocation: agyGcpLocation.trim() } }).then((ok) => { if (ok) setAgyGcpLocation(""); })} disabled={act.busy !== null || !agyGcpLocation.trim()}>Set</Button>}>
+                    {config.includes("gcpLocation") ? "GCP location set" : field("GCP location", agyGcpLocation, setAgyGcpLocation, "us-central1")}
+                  </Row>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {isAcp ? (
+            <>
+              <Row label="Command path" actions={config.includes("commandPath")
+                ? <Button onClick={() => void patch("acp-cmd-clear", { config: { commandPath: null } })} disabled={act.busy !== null}>Use the default</Button>
+                : <Button onClick={() => void patch("acp-cmd", { config: { commandPath: acpCommandPath.trim() } }).then((ok) => { if (ok) setAcpCommandPath(""); })} disabled={act.busy !== null || !acpCommandPath.trim()}>Set</Button>}>
+                {config.includes("commandPath") ? "Custom command set" : field("ACP command path", acpCommandPath, setAcpCommandPath, "mcode or /path/to/agent")}
+              </Row>
+              <Row label="Command arguments" actions={config.includes("commandArgs")
+                ? <Button onClick={() => void patch("acp-args-clear", { config: { commandArgs: null } })} disabled={act.busy !== null}>Use the default</Button>
+                : <Button onClick={() => void patch("acp-args", { config: { commandArgs: acpCommandArgs.trim() } }).then((ok) => { if (ok) setAcpCommandArgs(""); })} disabled={act.busy !== null || !acpCommandArgs.trim()}>Set</Button>}>
+                {config.includes("commandArgs") ? "Custom command arguments set" : field("ACP command arguments", acpCommandArgs, setAcpCommandArgs, "acp --stdio")}
+              </Row>
+              <Row label="Auth method" actions={config.includes("authMethodId")
+                ? <Button onClick={() => void patch("acp-auth-clear", { config: { authMethodId: null } })} disabled={act.busy !== null}>Use the default</Button>
+                : <Button onClick={() => void patch("acp-auth", { config: { authMethodId: acpAuthMethodId.trim() } }).then((ok) => { if (ok) setAcpAuthMethodId(""); })} disabled={act.busy !== null || !acpAuthMethodId.trim()}>Set</Button>}>
+                {config.includes("authMethodId") ? "Preferred auth method set" : field("ACP auth method id", acpAuthMethodId, setAcpAuthMethodId, "Agent auth method id")}
+              </Row>
+              <Row label="Distribution" actions={config.includes("distribution")
+                ? <Button onClick={() => {
+                  const prev = acpDistribution;
+                  setAcpDistribution("auto");
+                  void patch("acp-dist-clear", { config: { distribution: null } }).then((ok) => { if (!ok) setAcpDistribution(prev); });
+                }} disabled={act.busy !== null}>Use Auto</Button>
+                : null}>
+                <select aria-label="Distribution preference" value={acpDistribution} disabled={act.busy !== null} style={selectStyle}
+                  onChange={(ev) => {
+                    const prev = acpDistribution;
+                    const next = ev.target.value;
+                    setAcpDistribution(next);
+                    void patch("acp-dist", { config: { distribution: next } }).then((ok) => { if (!ok) setAcpDistribution(prev); });
+                  }}>
+                  {ACP_DISTRIBUTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </Row>
+              {showMiniMaxQuota ? (
+                <Row label="MiniMax Code quota">
+                  <Toggle on={config.includes("readMiniMaxCodeQuota")} label="Read MiniMax Code quota" disabled={act.busy !== null}
+                    onChange={(on) => void patch("minimax-quota", { config: { readMiniMaxCodeQuota: on ? "true" : "false" } })} />
+                </Row>
+              ) : null}
+            </>
           ) : null}
           <Row label="Variables">
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

@@ -1,6 +1,6 @@
 // Seam (adapted from GOAT v1 apps/web/src/components/sidebar/SidebarSnoozeMenuButton.tsx @916b5ccc1b2, MIT;
-// docs/PROVENANCE.md bridge table): renders the hover snooze menu button using v1 presets (omitting Custom… until
-// CustomSnoozeDialog lands in GOAT 2).
+// docs/PROVENANCE.md bridge table): renders the hover snooze menu button backed by persisted snoozePresets
+// (generalSnoozePrefs.ts) and v1's CustomSnoozeDialog.
 import type { EnvironmentId } from "@goat/contracts";
 import type { TimestampFormat } from "@goat/contracts/settings";
 import {
@@ -9,13 +9,22 @@ import {
   type SnoozePreset,
 } from "@goat/client-runtime/state/thread-settled";
 
+import { requestCustomSnooze } from "../../../components/CustomSnoozeDialog";
 import { ClockIcon } from "../../../components/solar";
-import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../../../components/ui/menu";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuShortcut,
+  MenuTrigger,
+} from "../../../components/ui/menu";
 import { toastManager } from "../../../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { formatShortTimestamp } from "../../../timestampFormat";
+import { useSnoozeSettings } from "../../goat2/generalSnoozePrefs";
 
-/** A thread row's snooze button: resolves presets lazily when the menu opens. */
+/** A thread row's snooze button: resolves persisted presets lazily when the menu opens. */
 export function SnoozeMenuButton(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -24,8 +33,11 @@ export function SnoozeMenuButton(props: {
   environmentId: EnvironmentId;
 }) {
   const { open, onOpenChange, onSnooze, timestampFormat } = props;
+  const { snoozePresets } = useSnoozeSettings();
   const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
-  const presets = open ? resolveSnoozePresets(new Date(), { formatTime }) : [];
+  const presets = open
+    ? resolveSnoozePresets(new Date(), { presets: snoozePresets, formatTime })
+    : [];
   return (
     <Menu open={open} onOpenChange={onOpenChange}>
       <Tooltip>
@@ -58,6 +70,7 @@ export function SnoozeMenuButton(props: {
                 shown: presets,
                 id: preset.id,
                 now: new Date(),
+                presets: snoozePresets,
                 formatTime,
               });
               if (picked) {
@@ -75,6 +88,16 @@ export function SnoozeMenuButton(props: {
             <MenuShortcut>{preset.whenLabel}</MenuShortcut>
           </MenuItem>
         ))}
+        {presets.length > 0 ? <MenuSeparator /> : null}
+        <MenuItem
+          onClick={async (event) => {
+            event.stopPropagation();
+            const choice = await requestCustomSnooze();
+            if (choice) onSnooze(choice);
+          }}
+        >
+          Custom…
+        </MenuItem>
       </MenuPopup>
     </Menu>
   );

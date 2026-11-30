@@ -504,6 +504,21 @@ impl AcpFlavor for Antigravity {
         self.accounts
             .session_started(&self.profile_key(), setup, resumed, agent_version);
     }
+    fn session_started_with_logout(
+        &self,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+        can_logout: bool,
+    ) {
+        self.accounts.session_started_with_logout(
+            &self.profile_key(),
+            setup,
+            resumed,
+            agent_version,
+            can_logout,
+        );
+    }
     fn config_options_updated(&self, options: &[Value]) {
         self.accounts
             .config_options_updated(&self.profile_key(), options);

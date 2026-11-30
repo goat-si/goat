@@ -147,6 +147,8 @@ test("identity alerts (R-D): Fleet warns in red, Trust asks first, Settings › 
   await mini.click();
   await expect(settings.getByRole("heading", { name: "Mac mini" })).toBeVisible();
   await expect(settings.locator("[data-identity-alert]")).toHaveCount(1);
+  // One action state per host: the refusal of the Trust sent from Fleet shows here too.
+  await expect(settings.locator("[data-identity-alert]").getByRole("alert")).toHaveText("Remote machines are not available in this demo.");
   await settings.getByRole("button", { name: "Forget device…" }).click();
   await expect(page.getByRole("alertdialog")).toContainText('Forget "Mac mini"?');
   await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();

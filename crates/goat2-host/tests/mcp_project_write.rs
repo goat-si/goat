@@ -1,9 +1,9 @@
 use goat2_contracts::{ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadId, ThreadKind};
-use goat2_host::api::{Caller, McpHost, ProjectCreateArgs, SurfaceResult};
+use goat2_host::api::{Caller, McpHost, ProjectCreateArgs, SurfaceResult, WsHost};
 use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{LaneAStore, ThreadStore};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -97,11 +97,66 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     assert_eq!(model["error"]["reason"], "project_invalid");
 }
 
+async fn live_caller(host: &Host, fake: &FakeEngine, id: &str) -> Caller {
+    let thread_id = ThreadId::new(id);
+    host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"r", "clientRequestId":format!("live-{id}"), "threadId":thread_id, "text":"go", "mode":"followup"})).unwrap()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let token = fake.calls().into_iter().find_map(|call| match call {
+                FakeCall::Start {
+                    thread_id: id,
+                    mcp_token,
+                    ..
+                } if id == thread_id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(grant) = token.as_deref().and_then(|token| host.grant(token))
+                && let Ok(caller) = host.caller(&grant).await
+            {
+                break caller;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn updates_use_bot_scoped_receipts_and_project_frames() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let (store, _) = LaneAStore::open(root).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    for id in ["bot", "other"] {
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &ThreadId::new(id),
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::Bot,
+                    title: id.into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+    }
     let host = Host::open(
         HostOptions::new(
             root.to_path_buf(),
@@ -110,12 +165,13 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
             root.display().to_string(),
         ),
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        Arc::new(fake.clone()),
         StallRecorder::open(root).unwrap(),
     )
     .unwrap();
-    let bot = caller("bot", ThreadKind::Bot);
-    let other = caller("other", ThreadKind::Bot);
+    host.start(&[]).await.unwrap();
+    let bot = live_caller(&host, &fake, "bot").await;
+    let other = live_caller(&host, &fake, "other").await;
     let worker = caller("worker", ThreadKind::Worker);
     let created = value(
         host.project_create(
@@ -130,6 +186,18 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     let decode = |v: Value| serde_json::from_value(v).unwrap();
     let denied = value(host.project_update(&worker, decode(update.clone())).await);
     assert_eq!(denied["error"]["reason"], "not_allowed");
+    let ended = Caller {
+        run_id: "run:ended".into(),
+        ..bot.clone()
+    };
+    let read_input = || ProjectReadInput {
+        project_id: ProjectId::new(id),
+        host: None,
+    };
+    let before = value(host.project_read(&bot, read_input()).await);
+    let refused = value(host.project_update(&ended, decode(update.clone())).await);
+    assert_eq!(refused["error"]["reason"], "no_active_run", "{refused}");
+    assert_eq!(value(host.project_read(&bot, read_input()).await), before);
     let first = value(host.project_update(&bot, decode(update.clone())).await);
     assert_eq!(first["status"], "ok", "{first}");
     assert_eq!(

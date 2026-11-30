@@ -1,0 +1,398 @@
+import { WsRpcGroup, WS_METHODS } from "./rpc.ts";
+import { MemoryCurrentAccess, MemoryTaskGrantCeilingField } from "./memory.ts";
+import { describe, expect, it } from "vite-plus/test";
+import * as Schema from "effect/Schema";
+
+import {
+  ForwardCompatibleArray,
+  ForwardCompatibleOptional,
+  IsoDateTime,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "./orchestrationV2.ts";
+import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
+import {
+  MIN_SCHEDULED_TASK_INTERVAL_MS,
+  ScheduledTask,
+  ScheduledTaskListResult,
+  ScheduledTaskRun,
+  ScheduledTaskRunStatus,
+  ScheduledTaskUpsertInput,
+  ScheduledTaskSchedule,
+  ScheduledTaskUpsertSchedule,
+  ScheduledTaskWebhookEndpoint,
+} from "./scheduledTask.ts";
+
+import { ScheduledTaskRecentRun } from "./scheduledTaskRecentRuns.ts";
+
+// ScheduledTask as clients shipped before recentRuns decode it, frozen at f74894c1a2e.
+const ShippedScheduledTask = Schema.Struct({
+  memoryGrantCeiling: MemoryTaskGrantCeilingField,
+  currentMemoryAccess: Schema.optionalKey(MemoryCurrentAccess),
+  id: ScheduledTaskId,
+  title: TrimmedNonEmptyString,
+  prompt: TrimmedNonEmptyString,
+  enabled: Schema.Boolean,
+  notificationPolicy: Schema.optional(Schema.String),
+  schedule: ScheduledTaskSchedule,
+  projectId: ProjectId,
+  threadId: Schema.NullOr(ThreadId),
+  workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  createdBy: OrchestrationV2Actor,
+  creationSource: OrchestrationV2CreationSource,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  nextRunAt: Schema.NullOr(IsoDateTime),
+  lastRunAt: Schema.NullOr(IsoDateTime),
+  lastRunStatus: ScheduledTaskRunStatus,
+  lastRun: ForwardCompatibleOptional(ScheduledTaskRun),
+  lastRunError: Schema.NullOr(Schema.String),
+  runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
+  goatBotRoutine: Schema.optionalKey(Schema.Literal(true)),
+});
+const decodeShippedList = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      tasks: ForwardCompatibleArray(ShippedScheduledTask),
+      timeZone: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
+);
+
+const decodeSchedule = Schema.decodeUnknownSync(ScheduledTaskSchedule);
+const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
+
+describe("ScheduledTaskSchedule", () => {
+  it("keeps legacy sub-minute persisted schedules readable", () => {
+    expect(
+      decodeSchedule({
+        type: "interval",
+        everyMs: MIN_SCHEDULED_TASK_INTERVAL_MS - 1,
+      }),
+    ).toEqual({
+      type: "interval",
+      everyMs: MIN_SCHEDULED_TASK_INTERVAL_MS - 1,
+    });
+  });
+});
+
+it.each(["literal", " ", "\t\n", "{{body.bad", "{{unknown.field}}"])(
+  "rejects invalid dedupe template %s",
+  (replayKey) => {
+    expect(() => decodeUpsertSchedule({ type: "webhook", dedupe: { replayKey } })).toThrow();
+    expect(() =>
+      decodeUpsertSchedule({ type: "webhook", dedupe: { coalesceKey: replayKey } }),
+    ).toThrow();
+  },
+);
+describe("webhook filters", () => {
+  const accepts = (filters: unknown) => {
+    try {
+      decodeUpsertSchedule({ type: "webhook", filters });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("rejects empty or unknown paths, unknown ops, and values that do not fit the op", () => {
+    expect(accepts([{ path: "", op: "exists" }])).toBe(false);
+    expect(accepts([{ path: "  ", op: "exists" }])).toBe(false);
+    expect(accepts([{ path: "request", op: "exists" }])).toBe(false);
+    expect(accepts([{ path: "header.x-github-event", op: "exists" }])).toBe(false);
+    expect(accepts([{ path: "body.action", op: "in", value: "opened" }])).toBe(false);
+    expect(accepts([{ path: "body.action", op: "in", value: [] }])).toBe(false);
+    for (const value of ["", " opened", "opened ", "a,b"]) {
+      expect(accepts([{ path: "body.action", op: "in", value: [value] }])).toBe(false);
+    }
+    expect(accepts([{ path: "body.label.name", op: "in", value: ["needs review"] }])).toBe(true);
+    expect(accepts([{ path: "body.action", op: "equals" }])).toBe(false);
+    expect(accepts([{ path: "body.action", op: "matches", value: "^opened$" }])).toBe(false);
+  });
+});
+
+describe("persisted task memory ceiling", () => {
+  it("omits default ceilings from JSON and preserves explicit access ceilings", () => {
+    const row = {
+      id: "task",
+      title: "Synthetic schedule",
+      prompt: "Synthetic prompt",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 60000 },
+      projectId: "project",
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: "codex", model: "model" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+      createdAt: "2026-10-15T00:00:00.000Z",
+      updatedAt: "2026-10-15T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const persisted = Schema.decodeUnknownSync(ScheduledTask)(row);
+    expect(persisted.memoryGrantCeiling).toBe("none");
+    expect(persisted).not.toHaveProperty("currentMemoryAccess");
+    const assessment = { access: "read", reason: "read_only_destination" } as const;
+    const current = Schema.decodeUnknownSync(ScheduledTask)({
+      ...row,
+      currentMemoryAccess: assessment,
+    });
+    expect(
+      Schema.decodeSync(Schema.fromJsonString(ScheduledTask))(
+        Schema.encodeSync(Schema.fromJsonString(ScheduledTask))(current),
+      ).currentMemoryAccess,
+    ).toEqual(assessment);
+    expect(() =>
+      Schema.decodeUnknownSync(ScheduledTask)({
+        ...row,
+        currentMemoryAccess: { access: "write", reason: "ceiling" },
+      }),
+    ).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(ScheduledTask)({
+        ...row,
+        currentMemoryAccess: { access: "none", reason: "/private/path" },
+      }),
+    ).toThrow();
+    expect(
+      Schema.decodeSync(Schema.fromJsonString(ScheduledTask))(
+        Schema.encodeSync(Schema.fromJsonString(ScheduledTask))(persisted),
+      ).memoryGrantCeiling,
+    ).toBe("none");
+    expect(() =>
+      Schema.decodeSync(ScheduledTaskUpsertInput)({
+        ...row,
+        memoryGrantCeiling: "read_write",
+      }),
+    ).toThrow();
+    const codec = Schema.Struct({ memoryGrantCeiling: MemoryTaskGrantCeilingField });
+    expect(Schema.decodeSync(codec)({})).toEqual({ memoryGrantCeiling: "none" });
+    expect(Schema.encodeSync(codec)({})).toEqual({});
+    expect(
+      JSON.parse(Schema.encodeSync(Schema.fromJsonString(ScheduledTask))(persisted)),
+    ).not.toHaveProperty("memoryGrantCeiling");
+    for (const memoryGrantCeiling of ["none", "read", "read_write"] as const) {
+      expect(Schema.decodeSync(codec)({ memoryGrantCeiling })).toEqual({
+        memoryGrantCeiling,
+      });
+      expect(Schema.encodeSync(codec)({ memoryGrantCeiling })).toEqual(
+        memoryGrantCeiling === "none" ? {} : { memoryGrantCeiling },
+      );
+      const json = Schema.fromJsonString(ScheduledTask);
+      const task = Schema.decodeUnknownSync(ScheduledTask)({ ...row, memoryGrantCeiling });
+      const encoded = Schema.encodeSync(json)(task);
+      if (memoryGrantCeiling === "none") {
+        expect(JSON.parse(encoded)).not.toHaveProperty("memoryGrantCeiling");
+      } else {
+        expect(JSON.parse(encoded)).toHaveProperty("memoryGrantCeiling", memoryGrantCeiling);
+      }
+      expect(Schema.decodeSync(json)(encoded).memoryGrantCeiling).toBe(memoryGrantCeiling);
+    }
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.scheduledTasksUpsert)!;
+    const decodeRpc = Schema.decodeUnknownSync(Schema.fromJsonString(rpc.payloadSchema));
+    const publicInput = {
+      title: row.title,
+      prompt: row.prompt,
+      enabled: true,
+      schedule: row.schedule,
+      projectId: row.projectId,
+      workspaceStrategy: row.workspaceStrategy,
+      modelSelection: row.modelSelection,
+      runtimeMode: row.runtimeMode,
+      interactionMode: row.interactionMode,
+    };
+    expect(decodeRpc(JSON.stringify(publicInput))).toHaveProperty("title", row.title);
+    for (const memoryGrantCeiling of ["none", "read", "read_write"])
+      expect(() => decodeRpc(JSON.stringify({ ...publicInput, memoryGrantCeiling }))).toThrow();
+    expect(() => Schema.decodeUnknownSync(codec)({ memoryGrantCeiling: "full-access" })).toThrow();
+  });
+});
+
+describe("scheduled run outcomes", () => {
+  const task = {
+    id: "task",
+    title: "Synthetic schedule",
+    prompt: "Synthetic prompt",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 60000 },
+    projectId: "project",
+    threadId: null,
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "model" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: "2026-10-15T00:00:00.000Z",
+    updatedAt: "2026-10-15T00:00:00.000Z",
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: "running",
+    lastRunError: null,
+    runCount: 1,
+  };
+  const codec = Schema.fromJsonString(ScheduledTask);
+  it("accepts a legacy task without lastRun", () => {
+    expect(Schema.decodeUnknownSync(ScheduledTask)(task)).not.toHaveProperty("lastRun");
+  });
+  it.each([
+    "dispatching",
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "interrupted",
+    "cancelled",
+    "rolled_back",
+    "unknown",
+  ])("round-trips scheduled outcome %s through task JSON", (status) => {
+    const lastRun = {
+      firingId: "firing",
+      dispatchStatus: "accepted",
+      status,
+      threadId: "thread",
+      runId: "run",
+      requestedAt: task.createdAt,
+      dispatchedAt: task.createdAt,
+      startedAt: null,
+      completedAt: null,
+    };
+    const decoded = Schema.decodeUnknownSync(ScheduledTask)({ ...task, lastRun });
+    const old = ScheduledTask.mapFields(({ lastRun: _lastRun, ...fields }) => fields);
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(old))(Schema.encodeSync(codec)(decoded))
+        .lastRunStatus,
+    ).toBe("running");
+    expect(Schema.decodeUnknownSync(codec)(Schema.encodeSync(codec)(decoded)).lastRun).toEqual(
+      lastRun,
+    );
+  });
+  it("keeps a task when a future nested outcome is unknown", () => {
+    expect(
+      Schema.decodeUnknownSync(ScheduledTask)({ ...task, lastRun: { status: "future" } }).lastRun,
+    ).toBeUndefined();
+  });
+  it("ignores client-supplied lastRun on task mutation", () => {
+    const input = Schema.decodeUnknownSync(ScheduledTaskUpsertInput)({
+      ...task,
+      lastRun: { status: "completed" },
+      firingId: "forged",
+    });
+    expect(input).not.toHaveProperty("lastRun");
+    expect(input).not.toHaveProperty("firingId");
+  });
+  it("old schema decodes new-server output", () => {
+    const old = ScheduledTask.mapFields(({ lastRun: _lastRun, ...fields }) => fields);
+    const output = Schema.decodeUnknownSync(ScheduledTask)(task);
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(old))(Schema.encodeSync(codec)(output))
+        .lastRunStatus,
+    ).toBe("running");
+  });
+
+  const run = (index: number, overrides: Record<string, unknown> = {}) => ({
+    firingId: `scheduled-task:goat-bot-check-in:thread:${index}:manual`,
+    status: "completed",
+    requestedAt: task.createdAt,
+    completedAt: task.updatedAt,
+    ...overrides,
+  });
+  const routine = {
+    ...task,
+    goatBotRoutine: true,
+    recentRuns: [
+      run(2, { quiet: true, conversation: { threadId: "bot-thread", inputId: "input-2" } }),
+      run(1, { status: "failed", dispatchFailed: true }),
+    ],
+  };
+  const decodeList = Schema.decodeUnknownSync(Schema.fromJsonString(ScheduledTaskListResult));
+  it("a routine's recent runs decode, and older clients ignore them", () => {
+    const wire = JSON.stringify({ tasks: [routine], timeZone: "Asia/Seoul" });
+    const [decoded] = decodeList(wire).tasks;
+    expect(decoded?.recentRuns).toEqual(routine.recentRuns);
+    const { recentRuns: _recent, ...shipped } = decoded ?? {};
+    expect(decodeShippedList(wire).tasks).toEqual([shipped]);
+  });
+  it("preserves base run fields across versions with and without provenance", () => {
+    const baseRun = ScheduledTaskRecentRun.mapFields(
+      ({ origin: _origin, taskThreadId: _taskThreadId, ...fields }) => fields,
+    );
+    const oldRun = routine.recentRuns[0];
+    const newRun = { ...oldRun, origin: "event", taskThreadId: "work" };
+
+    expect(Schema.decodeUnknownSync(baseRun)(newRun)).toEqual(oldRun);
+    expect(Schema.decodeUnknownSync(ScheduledTaskRecentRun)(oldRun)).toEqual(oldRun);
+    expect(
+      decodeList(
+        JSON.stringify({
+          tasks: [{ ...routine, recentRuns: [newRun], recentRunsIncomplete: true }],
+        }),
+      ).tasks[0],
+    ).toMatchObject({ recentRuns: [newRun], recentRunsIncomplete: true });
+  });
+  it("a recentRuns that is not an array drops the history and keeps the routine", () => {
+    const [decoded] = decodeList(
+      JSON.stringify({ tasks: [{ ...routine, recentRuns: { firingId: "firing" } }] }),
+    ).tasks;
+    expect(decoded).toHaveProperty("id", "task");
+    expect(decoded).not.toHaveProperty("recentRuns");
+  });
+  it("keeps every readable run: more than seven, and a status added later", () => {
+    const runs = Array.from({ length: 9 }, (_, index) => run(index));
+    const future = run(9, { status: "paused_by_policy" });
+    const [decoded] = decodeList(
+      JSON.stringify({
+        tasks: [
+          {
+            ...routine,
+            recentRuns: [future, { status: 1 }, { ...run(10), dispatchFailed: false }, ...runs],
+          },
+        ],
+      }),
+    ).tasks;
+    expect(decoded?.recentRuns).toEqual([future, ...runs]);
+  });
+});
+
+it("accepts only known policy writes and keeps future policies on task reads", () => {
+  const base = {
+    title: "Task",
+    prompt: "Run",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 60000 },
+    projectId: "project",
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "model" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+  };
+  const decode = Schema.decodeUnknownSync(ScheduledTaskUpsertInput);
+  for (const notificationPolicy of ["all_runs", "failed_runs_only", "important_updates"])
+    expect(decode({ ...base, notificationPolicy })).toHaveProperty(
+      "notificationPolicy",
+      notificationPolicy,
+    );
+  for (const notificationPolicy of [null, "future"])
+    expect(() => decode({ ...base, notificationPolicy })).toThrow();
+  expect(Schema.decodeUnknownSync(ScheduledTask.fields.notificationPolicy)("future")).toBe(
+    "future",
+  );
+});

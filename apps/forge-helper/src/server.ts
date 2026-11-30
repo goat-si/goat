@@ -1,0 +1,403 @@
+import {
+  errorFrame, ForgeError, HelperCredentialFence, hasOnlyKeys, isId, isObject, MAX_FRAME_LENGTH, MAX_PENDING,
+  MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
+  type CredentialSnapshot, type PullRequestKey,
+} from "./protocol.ts";
+import { isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest } from "./validation.ts";
+
+export interface ServerOptions {
+  /** Writes a protocol line without LF; done runs after it is flushed or fails. */
+  readonly write: (line: string, done: (error?: Error | null) => void) => void;
+  readonly diagnostic: (message: string) => void;
+  readonly exit: (code: number) => void;
+  readonly stopInput?: () => void;
+  /** No production driver is implicit. Fixture factories may interpret their own seed data. */
+  readonly makeDriver: (name: string, seed: unknown, settings: unknown) => ForgeDriver | undefined;
+  readonly shutdownGraceMs?: number;
+}
+
+interface Pending {
+  readonly id: number;
+  readonly method: string;
+  readonly abort: AbortController;
+  readonly done: Promise<void>;
+  readonly operationSettled: Promise<void>;
+  readonly finish: (frame: object) => void;
+  readonly release: () => void;
+  readonly releaseOperation: () => void;
+  settled: boolean;
+  operationDone: boolean;
+  /** A cancel acknowledgement is already waiting on this request. */
+  cancelAcked: boolean;
+}
+interface WriteItem {
+  readonly line: string;
+  readonly bytes: number;
+  readonly done: () => void;
+}
+
+function safeCode(cause: unknown): ErrorCode {
+  if (cause instanceof ForgeError && ["bad_request", "unavailable", "not_found", "transport", "cancelled", "busy", "rate_limited", "payload_too_large", "origin_viewer_unavailable"].includes(cause.code)) return cause.code;
+  return "transport";
+}
+
+// Run before serialization and before success can leave the helper. Inspect keys too; never redact
+// individual fields or stringify the result to look for the secret.
+function containsCredential(value: unknown, credential: CredentialSnapshot | undefined): boolean {
+  if (credential === undefined || credential.value.length === 0) return false;
+  const secret = credential.value;
+  const stack: unknown[] = [value];
+  const seen = new Set<object>();
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === "string" && current.includes(secret)) return true;
+    if (typeof current !== "object" || current === null || seen.has(current)) continue;
+    seen.add(current);
+    for (const [key, item] of Object.entries(current)) {
+      if (key.includes(secret)) return true;
+      stack.push(item);
+    }
+  }
+  return false;
+}
+
+function sameIdentity(value: { host: string; repository: string; number: number }, key: PullRequestKey): boolean {
+  return value.host === key.host && value.repository === key.repository && value.number === key.number;
+}
+
+export function createServer(options: ServerOptions) {
+  let driver: ForgeDriver | undefined;
+  let state: "open" | "closing" | "ended" = "open";
+  let closing: Promise<void> | undefined;
+  let disposal: Promise<void> | undefined;
+  const credentialFence = new HelperCredentialFence();
+  const dispose = (): Promise<void> => {
+    if (disposal !== undefined) return disposal;
+    try { disposal = Promise.resolve(driver?.dispose?.()).then(() => {}, () => {}); }
+    catch { disposal = Promise.resolve(); }
+    return disposal;
+  };
+  const pending = new Map<number, Pending>();
+  const operations = new Set<Pending>();
+  // Cancelled operations remain accounted for until their underlying promise settles.
+  const late = new Set<number>();
+  const direct = new Map<number, number>();
+  const queue: WriteItem[] = [];
+  let active: WriteItem | undefined;
+  let queuedBytes = 0;
+  let idle: (() => void) | undefined;
+  const ended = () => state === "ended";
+
+  const terminate = (code: number, diagnostic?: string) => {
+    if (state === "ended") return;
+    state = "ended";
+    void dispose();
+    credentialFence.clear();
+    if (diagnostic !== undefined) options.diagnostic(diagnostic);
+    options.stopInput?.();
+    for (const entry of pending.values()) { entry.abort.abort(); entry.release(); }
+    pending.clear();
+    for (const entry of operations) { entry.abort.abort(); entry.releaseOperation(); }
+    operations.clear();
+    late.clear();
+    direct.clear();
+    queue.length = 0;
+    queuedBytes = 0;
+    idle?.();
+    idle = undefined;
+    options.exit(code);
+  };
+
+  const pump = () => {
+    if (active !== undefined || state === "ended") return;
+    const item = queue.shift();
+    if (item === undefined) { idle?.(); idle = undefined; return; }
+    active = item;
+    let called = false;
+    try {
+      options.write(item.line, (error) => {
+        if (called) return;
+        called = true;
+        active = undefined;
+        queuedBytes -= item.bytes;
+        if (error != null) { terminate(1, "Output stream failed"); return; }
+        item.done();
+        pump();
+      });
+    } catch {
+      terminate(1, "Output stream failed");
+    }
+  };
+
+  const sendDirect = (id: number, frame: object): Promise<void> => {
+    direct.set(id, (direct.get(id) ?? 0) + 1);
+    return send(id, frame, () => {
+      const count = direct.get(id);
+      if (count === 1) direct.delete(id);
+      else if (count !== undefined) direct.set(id, count - 1);
+    });
+  };
+  const flush = (): Promise<void> => active === undefined && queue.length === 0
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => { idle = resolve; });
+
+  const send = (id: number, frame: object, afterFlush?: () => void): Promise<void> => {
+    let line: string;
+    try {
+      line = JSON.stringify(frame);
+      if (typeof line !== "string" || Buffer.byteLength(line, "utf8") > MAX_FRAME_LENGTH) throw new Error();
+    } catch {
+      line = JSON.stringify({ id, error: errorFrame("transport") });
+    }
+    if (state === "ended") { afterFlush?.(); return Promise.resolve(); }
+    const bytes = Buffer.byteLength(line, "utf8") + 1;
+    if (queue.length + (active === undefined ? 0 : 1) >= MAX_WRITER_FRAMES || queuedBytes + bytes > MAX_WRITER_BYTES) {
+      terminate(1, "Output queue full");
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      queue.push({ line, bytes, done: () => { afterFlush?.(); resolve(); } });
+      queuedBytes += bytes;
+      pump();
+    });
+  };
+
+  const start = (id: number, method: string, operation: (signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void) => unknown) => {
+    const releaseCredentials: Array<() => void> = [];
+    let heldCredential: CredentialSnapshot | undefined;
+    const hold = (credential: CredentialSnapshot | undefined) => {
+      if (credential !== undefined) {
+        heldCredential = credential;
+        if (credential.source === "glab-cli") releaseCredentials.push(credentialFence.retainCliForRequest(new URL(credential.origin).host));
+        releaseCredentials.push(credentialFence.retain(credential.value));
+      }
+    };
+    let resolveDone: () => void = () => {};
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    let resolveOperation: () => void = () => {};
+    const operationSettled = new Promise<void>((resolve) => { resolveOperation = resolve; });
+    const entry: Pending = {
+      id, method, abort: new AbortController(), done, operationSettled, settled: false, operationDone: false, cancelAcked: false,
+      release: resolveDone, releaseOperation: resolveOperation,
+      finish: (frame) => {
+        if (entry.settled || state === "ended") return;
+        entry.settled = true;
+        void send(id, frame).then(() => {
+          if (pending.get(id) === entry) pending.delete(id);
+          entry.release();
+        });
+      },
+    };
+    pending.set(id, entry);
+    operations.add(entry);
+    const complete = (frame: object) => {
+      for (const release of releaseCredentials) release();
+      entry.operationDone = true;
+      operations.delete(entry);
+      entry.releaseOperation();
+      late.delete(id);
+      entry.finish(entry.abort.signal.aborted ? { id, error: errorFrame("cancelled") } : frame);
+    };
+    const respond = async (result: unknown, cause?: unknown) => {
+      let pauses: unknown[] = [];
+      try {
+        if (heldCredential !== undefined && driver?.pauseUpdates && !entry.abort.signal.aborted) {
+          const updates = parsePauses(await driver.pauseUpdates(heldCredential, entry.abort.signal));
+          const identity = {
+            provider: heldCredential.provider, origin: heldCredential.origin, account: heldCredential.account,
+            sourceFingerprint: heldCredential.sourceFingerprint,
+            ...(heldCredential.credentialId === undefined ? {} : { credentialId: heldCredential.credentialId, generation: heldCredential.generation }),
+          };
+          pauses = updates.map((update) => ({ identity, ...update }));
+          if (credentialFence.contains(pauses)) throw new ForgeError("transport");
+        }
+        const code = safeCode(cause);
+        const retryAt = cause instanceof ForgeError ? cause.retryAt : undefined;
+        const observed = pauses.map((pause) => (pause as { until: number }).until);
+        const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
+        const extra = pauses.length ? { pauses } : {};
+        complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
+          : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame("transport"), ...extra }
+          : { id, result, ...extra });
+      } catch { complete({ id, error: errorFrame("transport") }); }
+    };
+    try {
+      Promise.resolve(credentialFence.run(() => operation(entry.abort.signal, hold), releaseCredentials)).then(
+        (result: unknown) => { void respond(result); },
+        (cause: unknown) => { void respond(undefined, cause); },
+      );
+    } catch (cause) { void respond(undefined, cause); }
+  };
+
+  const restore = async (params: unknown, credential: CredentialSnapshot | undefined, signal: AbortSignal) => {
+    if (!isObject(params) || !Object.hasOwn(params, "pauses")) return;
+    const pauses = parsePauses(params.pauses);
+    if (pauses.length && (!credential || !driver?.restorePauses)) throw new ForgeError("bad_request");
+    if (credential && pauses.length) await driver!.restorePauses!(credential, pauses, signal);
+  };
+
+  const dispatch = (method: string, params: unknown, signal: AbortSignal, hold: (credential: CredentialSnapshot | undefined) => void): unknown => {
+    switch (method) {
+      case "initialize": {
+        if (driver !== undefined || !isObject(params) || !hasOnlyKeys(params, ["protocol", "driver", "fake", "settings"]) ||
+            params.protocol !== PROTOCOL_VERSION || typeof params.driver !== "string" || params.driver.length === 0) {
+          throw new ForgeError("bad_request");
+        }
+        if (params.driver !== "fake" && Object.hasOwn(params, "fake")) throw new ForgeError("bad_request");
+        if (params.driver !== "v1" && Object.hasOwn(params, "settings")) throw new ForgeError("bad_request");
+        // Seed data is restricted to the fixture-only fake and cannot carry a credential snapshot.
+        if (params.driver === "fake") parseFakeOptions(params.fake);
+        const selected = options.makeDriver(params.driver, params.fake, params.settings);
+        if (selected === undefined) throw new ForgeError("unavailable");
+        driver = selected;
+        return { protocol: PROTOCOL_VERSION, driver: params.driver };
+      }
+      case "pr.get":
+      case "pr.detail": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const { key, context } = parsePullRequestRequest(params);
+        hold(context.credential);
+        const run = (): Promise<unknown> => {
+          const operation = method === "pr.get"
+            ? driver!.getPullRequest(key, signal, context)
+            : driver!.getPullRequestDetail?.(key, signal, context);
+          if (operation === undefined) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (containsCredential(result, context.credential) ||
+              (method === "pr.get" ? !isSummary(result) || !sameIdentity(result, key)
+                : !isDetail(result) || !sameIdentity(result.summary, key))) {
+            throw new ForgeError("transport");
+          }
+          return result;
+        });
+      }
+      case "credential.gitlab_cli": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const input = parseGitLabCliRequest(params);
+        const operation = driver.resolveGitLabCliCredential?.(input, signal);
+        if (operation === undefined) throw new ForgeError("unavailable");
+        return operation.then((result) => {
+          if (!isObject(result) || !hasOnlyKeys(result, ["provider", "origin", "account", "sourceFingerprint"]) ||
+              result.provider !== "gitlab" || result.origin !== input.origin || typeof result.account !== "string" ||
+              !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(result.account) ||
+              (input.account !== null && input.account !== result.account) ||
+              typeof result.sourceFingerprint !== "string" || !/^glab-cli:[0-9a-f]{64}$/.test(result.sourceFingerprint)) throw new ForgeError("transport");
+          return result;
+        });
+      }
+      case "forge.providers": {
+        if (driver === undefined) throw new ForgeError("bad_request");
+        const context = parseProviderRequest(params);
+        hold(context.credential);
+        const run = () => {
+          const operation = driver!.getProviderStatus?.(context, signal);
+          if (operation === undefined) throw new ForgeError("unavailable");
+          return operation;
+        };
+        return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
+          const result: unknown = structuredClone(value);
+          if (containsCredential(result, context.credential) || !Array.isArray(result) || !result.every(isProviderStatus)) {
+            throw new ForgeError("transport");
+          }
+          return result;
+        });
+      }
+      default: throw new ForgeError("bad_request");
+    }
+  };
+
+  const beginClose = (shutdownId?: number): Promise<void> => {
+    if (closing !== undefined) return closing;
+    state = "closing";
+    options.stopInput?.();
+    closing = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<"deadline">((resolve) => { timer = setTimeout(() => resolve("deadline"), options.shutdownGraceMs ?? 5_000); });
+      // Frames already in the current stdin chunk are observed before taking the snapshot.
+      await Promise.resolve();
+      while (!ended() && (pending.size > 0 || operations.size > 0)) {
+        const outstanding = [
+          ...[...pending.values()].map((entry) => entry.done),
+          ...[...operations].map((entry) => entry.operationSettled),
+        ];
+        const outcome = await Promise.race([Promise.all(outstanding).then(() => "done" as const), deadline]);
+        if (outcome === "deadline") {
+          for (const entry of pending.values()) {
+            const alreadyCancelled = entry.abort.signal.aborted;
+            entry.abort.abort();
+            if (!alreadyCancelled) entry.finish({ id: entry.id, error: errorFrame("transport") });
+          }
+          if (shutdownId !== undefined) void sendDirect(shutdownId, { id: shutdownId, result: {} });
+          void dispose();
+          // A blocked write must not hold shutdown beyond this deadline.
+          await Promise.resolve();
+          if (timer !== undefined) clearTimeout(timer);
+          terminate(active === undefined && queue.length === 0 ? 0 : 1);
+          return;
+        }
+      }
+      if (!ended()) {
+        await Promise.race([dispose(), deadline]);
+        if (shutdownId !== undefined) void sendDirect(shutdownId, { id: shutdownId, result: {} });
+        const outcome = await Promise.race([flush().then(() => "done" as const), deadline]);
+        if (outcome === "deadline") { if (timer !== undefined) clearTimeout(timer); terminate(1); return; }
+      }
+      if (timer !== undefined) clearTimeout(timer);
+      terminate(0);
+    })();
+    return closing;
+  };
+
+  const handleLine = (raw: string): void => {
+    if (state === "ended") return;
+    if (Buffer.byteLength(raw, "utf8") > MAX_FRAME_LENGTH) { options.diagnostic("Dropping oversized frame"); return; }
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line.trim() === "") return;
+    let frame: unknown;
+    try { frame = JSON.parse(line); }
+    catch { options.diagnostic("Dropping malformed JSON frame"); return; }
+    if (!isObject(frame) || !isId(frame.id)) { options.diagnostic("Dropping frame without safe numeric id"); return; }
+    const id = frame.id;
+    if (pending.has(id) || late.has(id) || direct.has(id)) { void sendDirect(id, { id, error: errorFrame("bad_request") }); return; }
+    if (state === "closing" || !hasOnlyKeys(frame, ["id", "method", "params"]) || typeof frame.method !== "string") {
+      void sendDirect(id, { id, error: errorFrame("bad_request") });
+      return;
+    }
+    if (frame.method === "shutdown") {
+      if (frame.params !== undefined && (!isObject(frame.params) || !hasOnlyKeys(frame.params, []))) {
+        void sendDirect(id, { id, error: errorFrame("bad_request") });
+      } else void beginClose(id);
+      return;
+    }
+    if (frame.method === "cancel") {
+      if (!isObject(frame.params) || !hasOnlyKeys(frame.params, ["targetId"]) || !isId(frame.params.targetId) || frame.params.targetId === id) {
+        void sendDirect(id, { id, error: errorFrame("bad_request") });
+        return;
+      }
+      const target = pending.get(frame.params.targetId);
+      if (target !== undefined && ["pr.get", "pr.detail", "forge.providers", "credential.gitlab_cli"].includes(target.method) && !target.settled) {
+        // One waiting acknowledgement per target keeps reservations bounded by the
+        // admission limit; a repeated cancel is refused instead of queued.
+        if (target.cancelAcked) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }
+        target.cancelAcked = true;
+        if (!target.operationDone) late.add(target.id);
+        // Reserve the cancel ID while cleanup runs; send both responses only after
+        // the underlying operation has completed and the target response flushed.
+        direct.set(id, 1);
+        void target.done.then(() => { direct.delete(id); return sendDirect(id, { id, result: {} }); });
+        target.abort.abort();
+        return;
+      }
+      void sendDirect(id, { id, result: {} });
+      return;
+    }
+    const occupied = new Set([...pending.keys(), ...late]);
+    if (occupied.size >= MAX_PENDING) { void sendDirect(id, { id, error: errorFrame("busy") }); return; }
+    start(id, frame.method, (signal, hold) => dispatch(frame.method as string, frame.params, signal, hold));
+  };
+
+  return { handleLine, close: () => state === "ended" ? Promise.resolve() : beginClose() };
+}

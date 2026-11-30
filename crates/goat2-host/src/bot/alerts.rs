@@ -37,6 +37,88 @@ pub struct Alerts {
     events: Vec<ChannelAttentionEvent>,
     ids: HashSet<String>,
     next: u64,
+    /// The file writer (one thread, in order): the publish path never touches the disk.
+    writer: Option<std::sync::mpsc::Sender<FileWrite>>,
+}
+
+/// A change to attention.jsonl, done by the writer thread.
+#[derive(Debug)]
+enum FileWrite {
+    Append(Vec<ChannelAttentionEvent>),
+    Rewrite(Vec<ChannelAttentionEvent>),
+    /// Answered once every earlier write is done (host shutdown).
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+fn start_writer(path: PathBuf) -> std::sync::mpsc::Sender<FileWrite> {
+    let (tx, rx) = std::sync::mpsc::channel::<FileWrite>();
+    let spawned = std::thread::Builder::new()
+        .name("goat2-attention-writer".into())
+        .spawn(move || {
+            for write in rx {
+                let result = match write {
+                    FileWrite::Append(events) => append_events(&path, &events),
+                    FileWrite::Rewrite(events) => rewrite_events(&path, &events),
+                    FileWrite::Flush(done) => {
+                        let _ = done.send(());
+                        Ok(())
+                    }
+                };
+                if let Err(err) = result {
+                    tracing::warn!(%err, "attention events not written");
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "attention writer not started");
+    }
+    tx
+}
+
+fn append_events(path: &std::path::Path, events: &[ChannelAttentionEvent]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    for e in events {
+        writeln!(
+            f,
+            "{}",
+            serde_json::to_string(e).map_err(std::io::Error::other)?
+        )?;
+    }
+    Ok(())
+}
+
+fn rewrite_events(path: &std::path::Path, events: &[ChannelAttentionEvent]) -> std::io::Result<()> {
+    let mut out = String::new();
+    for e in events {
+        out.push_str(&serde_json::to_string(e).map_err(std::io::Error::other)?);
+        out.push('\n');
+    }
+    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Wait (at most 2 s) until every queued event is on disk (host shutdown).
+pub fn flush(host: &Host) {
+    let writer = host.inner.bot.alerts.lock().expect("alerts").writer.clone();
+    let Some(writer) = writer else { return };
+    let (done, wait) = std::sync::mpsc::channel();
+    if writer.send(FileWrite::Flush(done)).is_ok()
+        && wait
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_err()
+    {
+        tracing::warn!("attention events not all written before shutdown");
+    }
+}
+
+/// Load the events once at host start (reads attention.jsonl), so the publish path never does.
+pub(crate) fn preload(host: &Host) {
+    let mut a = host.inner.bot.alerts.lock().expect("alerts");
+    load(host, &mut a);
 }
 
 fn file(host: &Host) -> PathBuf {
@@ -77,19 +159,12 @@ fn prune(a: &mut Alerts) -> bool {
         let drop = a.events.len() - EVENT_LIMIT;
         a.events.drain(..drop);
     }
-    a.events.len() != before
-}
-
-fn rewrite(host: &Host, a: &Alerts) -> std::io::Result<()> {
-    let mut out = String::new();
-    for e in &a.events {
-        out.push_str(&serde_json::to_string(e).map_err(std::io::Error::other)?);
-        out.push('\n');
+    let changed = a.events.len() != before;
+    if changed {
+        // Dedupe ids go with their events (the id set never outgrows what is kept).
+        a.ids = a.events.iter().map(|e| e.event_id.clone()).collect();
     }
-    let target = file(host);
-    let tmp = target.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(tmp, target)
+    changed
 }
 
 /// The bot a thread works for: its own bot thread, or the bot thread that started this worker.
@@ -218,26 +293,17 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
         return;
     }
     let pruned = prune(&mut a);
-    let result = if pruned {
-        rewrite(host, &a)
+    let write = if pruned {
+        FileWrite::Rewrite(a.events.clone())
     } else {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file(host))
-            .and_then(|mut f| {
-                for e in &written {
-                    writeln!(
-                        f,
-                        "{}",
-                        serde_json::to_string(e).map_err(std::io::Error::other)?
-                    )?;
-                }
-                Ok(())
-            })
+        FileWrite::Append(written)
     };
-    if let Err(err) = result {
-        tracing::warn!(%err, "attention events not written");
+    let writer = a
+        .writer
+        .get_or_insert_with(|| start_writer(file(host)))
+        .clone();
+    if writer.send(write).is_err() {
+        tracing::warn!("attention writer stopped: events kept in memory only");
     }
     let last = a.next - 1;
     drop(a);

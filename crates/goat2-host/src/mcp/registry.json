@@ -155,6 +155,154 @@
     }
   },
   {
+    "path": "thread.fork",
+    "name": "goat_thread_fork",
+    "summary": "Fork a thread from a stable run using the existing fork command.",
+    "description": "Create a local fork from a stable run as your child. The source must be this thread or its direct child. Worker callers cannot fork. The child counts against the caller’s four-child budget and its runtime mode cannot exceed either source or caller.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "sourcePoint": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "latest_stable"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "run"
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "runId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "checkpoint"
+                },
+                "checkpointId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "checkpointId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "current"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "worktree"
+                },
+                "includeUncommitted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "sourcePoint",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "args": {
+          "threadId": "child",
+          "sourcePoint": {
+            "type": "run",
+            "runId": "run"
+          },
+          "title": "Fork",
+          "workspace": {
+            "type": "worktree",
+            "includeUncommitted": true
+          },
+          "clientRequestId": "fork-1"
+        }
+      }
+    ],
+    "idempotency": "domain",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit threadId to fork this thread. Choose latest_stable, a run, or a checkpoint as sourcePoint; checkpoint forks are not available yet. workspace {type:'worktree'} starts the fork on a new branch in a new GOAT-managed worktree at the source checkout's current HEAD and carries its uncommitted changes, except ignored files, unless includeUncommitted is false. Reuse clientRequestId for retries; the created thread retains the fork receipt while it exists. Acceptance does not mean a provider turn has completed.",
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "idempotencyReason": "P5-K fork receipts retain the caller-namespaced request key and reconcile retries."
+  },
+  {
     "path": "thread.merge_back",
     "name": "goat_thread_merge_back",
     "summary": "Merge context from a thread back to a related thread in the same project.",

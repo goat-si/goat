@@ -33,6 +33,9 @@ use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::agents::grok_auth::GrokAuth;
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
+use goat2_engine_acp::probe::minimax::{
+    MiniMaxCodeQuotaReader, QuotaHttp, QuotaReading, ReqwestQuotaHttp, UsageLimits,
+};
 use goat2_engine_acp::probe::registry::{
     Inspection as ProbeInspection, ProbeAuthMethod, RegistryStatus, checked_registry_snapshot,
 };
@@ -87,10 +90,12 @@ pub fn acp_factories(
 /// injected into sessions and probes when `XAI_API_KEY` is not already set in the environment.
 pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactory {
     let auth = Arc::new(GrokAuth::new(data_dir.join("providers").join(GROK)));
-    let stored_api_key = Some(auth.stored_key_reader(GROK));
     let flavor = Grok {
         binary_path: grok_bin.map(Path::to_path_buf),
-        stored_api_key,
+        // Leave `stored_api_key` unset on the shared factory so `Grok::with_target` and
+        // `Grok::launch` resolve each instance's own stored key via `auth` instead of pinning the
+        // default `"grok"` instance's key across accounts.
+        stored_api_key: None,
         auth: Some(auth),
         ..Grok::default()
     };
@@ -149,6 +154,12 @@ static ANTIGRAVITY_AUTH_CONFIGS: std::sync::LazyLock<
     Mutex<HashMap<(PathBuf, String), AntigravityAuthConfig>>,
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Live per-dataDir `AntigravityAccounts` caches so deleting an instance clears its cached
+/// `SignedIn` state immediately without waiting for host restart.
+static ANTIGRAVITY_ACCOUNTS: std::sync::LazyLock<
+    Mutex<HashMap<PathBuf, goat2_engine_acp::agents::antigravity_account::AntigravityAccounts>>,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 pub(crate) fn update_antigravity_auth(
     data_dir: &Path,
     instance_id: &str,
@@ -156,6 +167,21 @@ pub(crate) fn update_antigravity_auth(
 ) {
     let auth = antigravity_auth_config(config);
     lock(&ANTIGRAVITY_AUTH_CONFIGS).insert((data_dir.to_path_buf(), instance_id.to_owned()), auth);
+}
+
+pub(crate) fn remove_antigravity_auth(
+    data_dir: &Path,
+    instance_id: &str,
+    extra_home: Option<&Path>,
+) {
+    lock(&ANTIGRAVITY_AUTH_CONFIGS).remove(&(data_dir.to_path_buf(), instance_id.to_owned()));
+    if let Some(accounts) = lock(&ANTIGRAVITY_ACCOUNTS).get(data_dir).cloned() {
+        let dirs = instance_directories(data_dir, instance_id);
+        accounts.remove_profile(&dirs.profile);
+        if let Some(home) = extra_home {
+            accounts.remove_profile(home);
+        }
+    }
 }
 
 fn lookup_antigravity_auth(data_dir: &Path, instance_id: &str) -> Option<AntigravityAuthConfig> {
@@ -250,6 +276,7 @@ fn antigravity_factory_inner(
     flavor.accounts.on_change(Arc::new(|instance_id: &str| {
         let _ = ANTIGRAVITY_CHANGES.send(instance_id.to_owned());
     }));
+    lock(&ANTIGRAVITY_ACCOUNTS).insert(data_dir.to_path_buf(), flavor.accounts.clone());
     // The probe checks the configured program itself, so a wrong `GOAT2_ANTIGRAVITY_BIN` shows
     // v1's custom-executable message.
     let probe = ProbeConfig {
@@ -435,6 +462,13 @@ struct SourceInner {
     /// Where an env_var sign-in's values are kept: the instance's environment variables in the
     /// host's provider settings (v1 keeps them there). Set by the host.
     environment_store: OnceLock<Arc<dyn SignInEnvironment>>,
+    /// Where probe-derived usage readings (MiniMax Code quota) are forwarded to the host's
+    /// providers state (`ServerProviderEntry.usage`). Set by the host.
+    usage_sink: OnceLock<Arc<dyn RegistryUsageSink>>,
+    /// Shared HTTP transport for MiniMax Code quota reads (reqwest in production, mock in tests).
+    quota_http: Option<Arc<dyn QuotaHttp>>,
+    /// Per-instance MiniMax quota readers so `KeepLast` / `SignedOut` tracks each instance's account.
+    quota_readers: Mutex<HashMap<String, Arc<MiniMaxCodeQuotaReader>>>,
     /// Instance ids whose detached probe ended (the host refreshes them to show its result).
     probe_done: tokio::sync::broadcast::Sender<String>,
     /// One forced index reload at a time ([SourceInner::reload_index]), holding the refresh
@@ -488,6 +522,14 @@ impl IndexReloads {
     }
 }
 
+/// Receives probe-computed usage readings (MiniMax Code quota) so they reach
+/// `ServerProviderEntry.usage`, guarded by the pre-probe `usage_epoch`.
+pub trait RegistryUsageSink: Send + Sync {
+    fn usage_epoch(&self, instance_id: &str) -> u64;
+    fn record(&self, epoch: u64, usage: goat2_contracts::ProviderUsageSnapshot);
+    fn clear(&self, instance_id: &str, epoch: u64);
+}
+
 /// The instance environment variables a credentials sign-in keeps (the host's secrets file).
 pub trait SignInEnvironment: Send + Sync {
     /// Keep `values` as instance `instance_id`'s environment variables and remember that a
@@ -527,6 +569,10 @@ impl RegistrySource {
                 instance_settings: Mutex::new(HashMap::new()),
                 host_environment,
                 environment_store: OnceLock::new(),
+                usage_sink: OnceLock::new(),
+                quota_http: ReqwestQuotaHttp::new()
+                    .map(|http| Arc::new(http) as Arc<dyn QuotaHttp>),
+                quota_readers: Mutex::new(HashMap::new()),
                 probe_done: tokio::sync::broadcast::channel(64).0,
                 index_reload: Arc::default(),
                 #[cfg(test)]
@@ -559,6 +605,11 @@ impl RegistrySource {
     /// Where env_var sign-ins keep their values (the host's provider secrets). Set once.
     pub fn set_environment_store(&self, store: Arc<dyn SignInEnvironment>) {
         let _ = self.inner.environment_store.set(store);
+    }
+
+    /// Where MiniMax Code quota readings from registry probes are published. Set once.
+    pub fn set_usage_sink(&self, sink: Arc<dyn RegistryUsageSink>) {
+        let _ = self.inner.usage_sink.set(sink);
     }
 
     /// v1 `server.searchAcpRegistry` (ws.ts:2062, AcpRegistrySupport.ts:1478-1529): compatible
@@ -707,6 +758,43 @@ fn engine_cache_key(instance_id: &str, settings: &RegistrySettings) -> String {
     }
 }
 
+/// Convert MiniMax Code quota windows from `probe_minimax` into a wire-safe
+/// [goat2_contracts::ProviderUsageSnapshot] for `ServerProviderEntry.usage`.
+fn minimax_usage_snapshot(
+    instance_id: &goat2_contracts::ProviderInstanceId,
+    limits: UsageLimits,
+) -> goat2_contracts::ProviderUsageSnapshot {
+    use goat2_contracts::{ProviderUsageSnapshot, ProviderUsageWindow, UsageWindowKind};
+    let windows = limits
+        .windows
+        .into_iter()
+        .map(|w| ProviderUsageWindow {
+            id: w.id,
+            kind: match w.kind.as_str() {
+                "session" => UsageWindowKind::Session,
+                "weekly" => UsageWindowKind::Weekly,
+                "monthly" => UsageWindowKind::Monthly,
+                "other" => UsageWindowKind::Other,
+                other => UsageWindowKind::Unknown(other.to_owned()),
+            },
+            label: w.label,
+            model_ids: None,
+            used_percent: w.used_percent,
+            resets_at: w.resets_at,
+            window_duration_mins: Some(u64::from(w.window_duration_mins)),
+            exhausted: None,
+            observed_at: Some(limits.checked_at.clone()),
+        })
+        .collect();
+    ProviderUsageSnapshot {
+        provider_instance_id: instance_id.clone(),
+        account_id: None,
+        checked_at: limits.checked_at,
+        windows,
+        status: None,
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -774,6 +862,34 @@ impl crate::providers::RegistryAgents for RegistrySource {
         ) {
             engine.clear_instance_setup(&instance.instance_id);
         }
+    }
+    fn remove_instance(&self, instance: &crate::providers::ProviderInstance) {
+        // Look up existing engine entries without calling `factory_for_instance`, which would
+        // re-insert into `instance_settings` and `agents`.
+        let local_key = format!("local:{}", instance.instance_id);
+        let shared_key = instance
+            .acp_agent_id
+            .as_deref()
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned);
+        let engines: Vec<Arc<RegistryAgentEngine>> = {
+            let mut agents = lock(&self.inner.agents);
+            let mut found = Vec::new();
+            if let Some(local) = agents.remove(&local_key) {
+                found.push(local);
+            }
+            if let Some(ref key) = shared_key
+                && let Some(shared) = agents.get(key)
+            {
+                found.push(Arc::clone(shared));
+            }
+            found
+        };
+        for engine in engines {
+            engine.clear_deleted_instance(&instance.instance_id);
+        }
+        lock(&self.inner.instance_settings).remove(&instance.instance_id);
+        lock(&self.inner.quota_readers).remove(&instance.instance_id);
     }
 }
 
@@ -1019,6 +1135,16 @@ impl RegistryAgentEngine {
     pub fn clear_instance_setup(&self, instance_id: &str) {
         lock(&self.setup).per_instance.remove(instance_id);
     }
+
+    /// Forget all cached per-instance setup, advertised methods, active flows, and detached probes.
+    pub fn clear_deleted_instance(&self, instance_id: &str) {
+        self.clear_instance_setup(instance_id);
+        self.clear_instance_methods(instance_id);
+        self.flows.end(instance_id);
+        if let Some(Detached::Running { abort, .. }) = lock(&self.detached).remove(instance_id) {
+            abort.abort();
+        }
+    }
 }
 
 /// Setup flags per instance, and the ones noted last.
@@ -1193,7 +1319,10 @@ impl EngineFactory for RegistryAgentEngine {
         {
             let mut detached = lock(&self.detached);
             match detached.remove(&instance_id) {
-                Some(Detached::Done(status)) => {
+                Some(Detached::Done {
+                    status,
+                    usage_epoch,
+                }) => {
                     drop(detached);
                     return Ok(self.checked_row(
                         &source,
@@ -1201,6 +1330,7 @@ impl EngineFactory for RegistryAgentEngine {
                         target,
                         (*status)?,
                         documentation_url,
+                        usage_epoch,
                     ));
                 }
                 Some(Detached::Running { abort, row }) => {
@@ -1211,6 +1341,12 @@ impl EngineFactory for RegistryAgentEngine {
                 None => {}
             }
         }
+        // Capture usage_epoch BEFORE launching the probe so a probe that races a credential
+        // change, disable, or delete cannot publish stale quota into the new account.
+        let usage_epoch = source
+            .usage_sink
+            .get()
+            .map_or(0, |sink| sink.usage_epoch(instance_id.as_str()));
         let version = factory.probe_config().registry_version.clone();
         // v1 probe.ts:466-487: the agent's URL sign-in waits for consent through the coordinator,
         // open as long as the probe itself runs (its deadline from now), unless a provider
@@ -1245,10 +1381,25 @@ impl EngineFactory for RegistryAgentEngine {
                 })
             }))
         };
+        let quota_reader = if settings.read_mini_max_code_quota {
+            source.quota_http.as_ref().map(|http| {
+                lock(&source.quota_readers)
+                    .entry(instance_id.clone())
+                    .or_insert_with(|| Arc::new(MiniMaxCodeQuotaReader::new(Arc::clone(http))))
+                    .clone()
+            })
+        } else {
+            None
+        };
         let probing = target.clone();
         let mut task = tokio::spawn(async move {
             let _launch = launch;
-            goat2_engine_acp::probe::probe_registry_instance(&factory, &probing).await
+            goat2_engine_acp::probe::probe_registry_instance_with_quota(
+                &factory,
+                &probing,
+                quota_reader.as_deref(),
+            )
+            .await
         });
         // Dropped with this future (the host's probe deadline): the probe ends with it.
         let mut abort = AbortOnDrop(Some(task.abort_handle()));
@@ -1260,7 +1411,7 @@ impl EngineFactory for RegistryAgentEngine {
         tokio::select! {
             joined = &mut task => {
                 let status = joined.map_err(|_| stopped())??;
-                Ok(self.checked_row(&source, &settings, target, status, documentation_url))
+                Ok(self.checked_row(&source, &settings, target, status, documentation_url, usage_epoch))
             }
             () = asked => {
                 // Consent requested: the list shows the sign-in now (v1 publishes it on its first
@@ -1278,7 +1429,13 @@ impl EngineFactory for RegistryAgentEngine {
                     let status = task.await.unwrap_or_else(|_| Err(stopped()));
                     let mut entries = lock(&detached);
                     if matches!(entries.get(&instance_id), Some(Detached::Running { .. })) {
-                        entries.insert(instance_id.clone(), Detached::Done(Box::new(status)));
+                        entries.insert(
+                            instance_id.clone(),
+                            Detached::Done {
+                                status: Box::new(status),
+                                usage_epoch,
+                            },
+                        );
                         drop(entries);
                         if let Some(source) = done.upgrade() {
                             let _ = source.probe_done.send(instance_id);
@@ -1464,6 +1621,7 @@ impl RegistryAgentEngine {
         target: &ProviderTarget,
         status: RegistryStatus,
         documentation_url: Option<String>,
+        usage_epoch: u64,
     ) -> ProviderProbeResult {
         let mut row = status.provider;
         let methods = match (&status.probe, &status.error) {
@@ -1508,6 +1666,20 @@ impl RegistryAgentEngine {
                 row.auth.status = ServerProviderAuthStatus::Authenticated;
             }
             _ => {}
+        }
+        if let Some(sink) = source.usage_sink.get() {
+            match status.usage {
+                Some(QuotaReading::Reading(limits)) => {
+                    sink.record(
+                        usage_epoch,
+                        minimax_usage_snapshot(&target.instance_id, limits),
+                    );
+                }
+                Some(QuotaReading::SignedOut) => {
+                    sink.clear(target.instance_id.as_str(), usage_epoch);
+                }
+                Some(QuotaReading::KeepLast) | None => {}
+            }
         }
         row
     }
@@ -1588,7 +1760,10 @@ enum Detached {
         /// What the list shows meanwhile.
         row: Box<ProviderProbeResult>,
     },
-    Done(Box<Result<RegistryStatus, EngineError>>),
+    Done {
+        status: Box<Result<RegistryStatus, EngineError>>,
+        usage_epoch: u64,
+    },
 }
 
 /// Aborts the task unless taken.
@@ -2073,6 +2248,73 @@ mod tests {
         let methods = factory.auth_methods(&target).await.unwrap();
         assert_eq!(methods.len(), 1);
         assert_eq!(methods[0].id, "api-key");
+
+        // Per-instance stored key isolation: saving a key for "grok" must not leak into "grok-2".
+        let auth = factory.flavor().grok_auth().expect("grok auth");
+        auth.save_key("grok", "xai-key-default").unwrap();
+        auth.save_key("grok-2", "xai-key-second").unwrap();
+        let make_spec = |id: &str| SessionSpec {
+            thread_id: "t".into(),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: id.into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: id.into(),
+                    model: "default".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+            host_generation: 0,
+            process_generation: 0,
+            instructions: None,
+            instance: None,
+        };
+        let target_2 = ProviderTarget {
+            instance_id: "grok-2".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let target_3 = ProviderTarget {
+            instance_id: "grok-3".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let cmd_default = factory
+            .for_target(Some(&target))
+            .unwrap()
+            .flavor()
+            .launch(&make_spec("grok"))
+            .unwrap();
+        let cmd_second = factory
+            .for_target(Some(&target_2))
+            .unwrap()
+            .flavor()
+            .launch(&make_spec("grok-2"))
+            .unwrap();
+        let cmd_third = factory
+            .for_target(Some(&target_3))
+            .unwrap()
+            .flavor()
+            .launch(&make_spec("grok-3"))
+            .unwrap();
+        fn key_in(cmd: &LaunchCommand) -> Option<&str> {
+            cmd.env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "XAI_API_KEY")
+                .map(|(_, v)| v.as_str())
+        }
+        assert_eq!(key_in(&cmd_default), Some("xai-key-default"));
+        assert_eq!(key_in(&cmd_second), Some("xai-key-second"));
+        assert_eq!(key_in(&cmd_third), None);
     }
 
     #[tokio::test]
@@ -2209,5 +2451,160 @@ for line in sys.stdin:
         let probed = engine.probe_instance(&target).await.unwrap();
         assert!(probed.installed, "{probed:?}");
         assert_eq!(probed.status, ServerProviderState::Ready, "{probed:?}");
+    }
+
+    #[test]
+    fn checked_row_forwards_minimax_usage_to_sink_and_clears_on_sign_out() {
+        use goat2_engine_acp::probe::minimax::UsageWindow;
+
+        #[derive(Default)]
+        struct RecordingSink {
+            epoch: u64,
+            recorded: Mutex<Vec<(u64, goat2_contracts::ProviderUsageSnapshot)>>,
+            cleared: Mutex<Vec<(String, u64)>>,
+        }
+        impl RegistryUsageSink for RecordingSink {
+            fn usage_epoch(&self, _instance_id: &str) -> u64 {
+                self.epoch
+            }
+            fn record(&self, epoch: u64, usage: goat2_contracts::ProviderUsageSnapshot) {
+                self.recorded.lock().unwrap().push((epoch, usage));
+            }
+            fn clear(&self, instance_id: &str, epoch: u64) {
+                self.cleared
+                    .lock()
+                    .unwrap()
+                    .push((instance_id.to_owned(), epoch));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+        let sink = Arc::new(RecordingSink {
+            epoch: 7,
+            ..Default::default()
+        });
+        source.set_usage_sink(sink.clone());
+
+        let engine = source.factory("minimax-code");
+        let settings = RegistrySettings {
+            source: Source::Local,
+            command_path: "mcode".into(),
+            command_args: vec!["acp".into()],
+            read_mini_max_code_quota: true,
+            ..RegistrySettings::default()
+        };
+        let target = ProviderTarget {
+            instance_id: "acpRegistry_minimax_code".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let base_provider = ProviderProbeResult {
+            installed: true,
+            version: Some("1.0.0".into()),
+            installed_version: None,
+            cli: None,
+            binary_path: Some("/usr/local/bin/mcode".into()),
+            status: ServerProviderState::Ready,
+            auth: goat2_contracts::ServerProviderAuth {
+                status: ServerProviderAuthStatus::Authenticated,
+                auth_type: None,
+                label: None,
+                email: None,
+                action: None,
+                can_logout: Some(false),
+                subscription_sharing: None,
+                profile_id: None,
+                workspace_id: None,
+                endpoint: None,
+            },
+            models: Vec::new(),
+            checked_at: "2026-11-30T00:00:00Z".into(),
+            message: None,
+        };
+
+        // 1. Reading forwards snapshot with converted windows to the usage sink.
+        let reading = RegistryStatus {
+            provider: base_provider.clone(),
+            inspection: ProbeInspection::Ready {
+                version: Some("1.0.0".into()),
+            },
+            probe: None,
+            error: None,
+            usage: Some(QuotaReading::Reading(UsageLimits {
+                checked_at: "2026-11-30T00:00:01Z".into(),
+                windows: vec![
+                    UsageWindow {
+                        id: "5h".into(),
+                        kind: "session".into(),
+                        label: "5h window".into(),
+                        used_percent: 42.5,
+                        window_duration_mins: 300,
+                        resets_at: Some("2026-11-30T05:00:00Z".into()),
+                    },
+                    UsageWindow {
+                        id: "weekly".into(),
+                        kind: "weekly".into(),
+                        label: "Weekly".into(),
+                        used_percent: 12.0,
+                        window_duration_mins: 10080,
+                        resets_at: None,
+                    },
+                ],
+            })),
+        };
+        let _ = engine.checked_row(&source.inner, &settings, &target, reading, None, 7);
+        {
+            let recorded = sink.recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, 7);
+            assert_eq!(
+                recorded[0].1.provider_instance_id.as_str(),
+                "acpRegistry_minimax_code"
+            );
+            assert_eq!(recorded[0].1.checked_at, "2026-11-30T00:00:01Z");
+            assert_eq!(recorded[0].1.windows.len(), 2);
+            assert_eq!(
+                recorded[0].1.windows[0].kind,
+                goat2_contracts::UsageWindowKind::Session
+            );
+            assert_eq!(recorded[0].1.windows[0].used_percent, 42.5);
+            assert_eq!(recorded[0].1.windows[0].window_duration_mins, Some(300));
+            assert_eq!(
+                recorded[0].1.windows[1].kind,
+                goat2_contracts::UsageWindowKind::Weekly
+            );
+        }
+
+        // 2. KeepLast neither records nor clears.
+        let keep_last = RegistryStatus {
+            provider: base_provider.clone(),
+            inspection: ProbeInspection::Ready {
+                version: Some("1.0.0".into()),
+            },
+            probe: None,
+            error: None,
+            usage: Some(QuotaReading::KeepLast),
+        };
+        let _ = engine.checked_row(&source.inner, &settings, &target, keep_last, None, 7);
+        assert_eq!(sink.recorded.lock().unwrap().len(), 1);
+        assert!(sink.cleared.lock().unwrap().is_empty());
+
+        // 3. SignedOut clears usage for that instance with the captured epoch.
+        let signed_out = RegistryStatus {
+            provider: base_provider,
+            inspection: ProbeInspection::Ready {
+                version: Some("1.0.0".into()),
+            },
+            probe: None,
+            error: None,
+            usage: Some(QuotaReading::SignedOut),
+        };
+        let _ = engine.checked_row(&source.inner, &settings, &target, signed_out, None, 7);
+        assert_eq!(
+            sink.cleared.lock().unwrap().as_slice(),
+            [("acpRegistry_minimax_code".to_owned(), 7)]
+        );
     }
 }

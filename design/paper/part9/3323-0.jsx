@@ -279,9 +279,9 @@
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '4px', height: '52px' }}>
             <div style={{ alignItems: 'center', borderRadius: '26px', boxSizing: 'border-box', display: 'flex', flexBasis: '0px', flexGrow: '1', height: '52px', justifyContent: 'center' }}>
-              <svg width="22" height="22" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                <rect x="4" y="7" width="16" height="12" rx="4" fill="none" stroke="#0B0B0C" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M12 7V4M9 12.5v1M15 12.5v1" fill="none" stroke="#0B0B0C" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+              <svg width="24" height="24" viewBox="2 2 20 20" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ width: '24px', height: '24px', flexShrink: '0', display: 'inline-block', overflow: 'visible' }}>
+                <path d="M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z" fill="#0B0B0C" />
+                <path d="M8.017 12.487 A0.9 0.9 0 0 1 9.808 12.675 L9.783 12.913 A0.9 0.9 0 0 1 7.992 12.725 Z M14.192 12.675 A0.9 0.9 0 0 1 15.983 12.487 L16.008 12.725 A0.9 0.9 0 0 1 14.217 12.913 Z" fill="#FFFFFF" />
               </svg>
             </div>
             <div style={{ alignItems: 'center', backgroundColor: '#EFEFF0', borderRadius: '26px', boxSizing: 'border-box', display: 'flex', flexBasis: '0px', flexGrow: '1', height: '52px', justifyContent: 'center' }}>

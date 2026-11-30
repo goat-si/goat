@@ -1,0 +1,32 @@
+import type { PullRequestSummary } from "@goat2/contracts-rs";
+
+import type {
+  CredentialSnapshot, ForgeProviderStatus, PullRequestDetail, PullRequestKey, Pause,
+} from "../protocol.ts";
+import type { ProviderRuntime } from "./runtime.ts";
+
+export interface ProviderStatusRequest {
+  readonly cwd?: string;
+  readonly credential?: CredentialSnapshot;
+}
+
+/**
+ * One pinned v1 provider behind the helper's private wire. Every read receives the admitted
+ * snapshot for that call and must use exactly that value: no ambient environment token, CLI
+ * account or provider-local credential cache may replace it, and a 401 never retries with
+ * another credential. Failures throw ForgeError with a fixed code; anything else becomes
+ * "transport" with no provider text. A provider that has not passed its activation proof
+ * throws ForgeError("unavailable") from every read.
+ */
+export interface ProviderAdapter {
+  /** v1 SourceControlProviderKind, for example "github". */
+  readonly kind: string;
+  pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
+  restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
+  status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;
+  getPullRequest(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestSummary>;
+  getPullRequestDetail(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDetail>;
+}
+
+/** Called once per helper generation; build the v1 driver through runtime.build. */
+export type ProviderAdapterFactory = (runtime: ProviderRuntime, generation?: AbortSignal) => Promise<ProviderAdapter>;

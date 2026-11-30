@@ -803,6 +803,11 @@ export class HostClient {
     return this.command({ type: "workspace_list_entries", cwd, directoryPath });
   }
 
+  /** The workspace's changed paths for the Files tree's git colours (lane P3-F). */
+  workspaceGitStatus(cwd: string) {
+    return this.command({ type: "workspace_git_status", cwd });
+  }
+
   /** A workspace file, whole or one page (lane P3-F file viewer; v1 projects.readFile). A read: never replayed. */
   workspaceReadFile(input: Omit<CommandBody<"workspace_read_file">, "type">) {
     return this.command({ type: "workspace_read_file", ...input });
@@ -1059,7 +1064,10 @@ export class HostClient {
   }
 
   /** A provider command (docs/part2/provider-wire.md); resolves with its command_result like command(). */
-  providerCommand(body: ProviderCommandBody, clientRequestId = newId()): Promise<CommandResult> {
+  providerCommand(
+    body: ProviderCommandBody | CommandBody<"delete_provider_instance">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
     return this.command(body as CommandBody, clientRequestId);
   }
 

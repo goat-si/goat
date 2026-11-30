@@ -508,6 +508,18 @@ impl AntigravityAccounts {
         resumed: bool,
         agent_version: Option<&str>,
     ) {
+        self.session_started_with_logout(profile, setup, resumed, agent_version, false);
+    }
+
+    /// [Self::session_started] recording whether `initialize` advertised `agentCapabilities.auth.logout`.
+    pub fn session_started_with_logout(
+        &self,
+        profile: &Path,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+        can_logout: bool,
+    ) {
         let authoritative = !resumed;
         self.with(profile, |p| {
             if authoritative && let Some(slug) = session_model_slug(setup) {
@@ -531,6 +543,7 @@ impl AntigravityAccounts {
                     .filter(|v| !v.is_empty())
                     .map(str::to_owned)
                     .or(previous_version),
+                can_logout,
             });
         });
     }
@@ -578,6 +591,20 @@ impl AntigravityAccounts {
             .expect("antigravity accounts")
             .get(profile)
             .and_then(|p| p.account.clone())
+    }
+
+    /// Drop every cached observation, auth config, and run lock for a deleted instance's profile,
+    /// waking any in-flight catalog check so it ends without reviving the deleted account's state.
+    pub fn remove_profile(&self, profile: &Path) {
+        self.profiles
+            .lock()
+            .expect("antigravity accounts")
+            .remove(profile);
+        self.runs
+            .lock()
+            .expect("antigravity accounts")
+            .remove(profile);
+        self.takeovers.notify_waiters();
     }
 
     /// Record the profile's current auth configuration; when the auth mode or credentials change,
@@ -863,9 +890,14 @@ mod tests {
         accounts.session_started(profile, &setup, false, Some("1.5.15"));
         accounts.config_options_updated(profile, &[model_select("a", &[("a", "A"), ("b", "B")])]);
         match accounts.observed(profile) {
-            Some(ObservedAccount::SignedIn { models, version }) => {
+            Some(ObservedAccount::SignedIn {
+                models,
+                version,
+                can_logout,
+            }) => {
                 assert_eq!(models.len(), 2);
                 assert_eq!(version.as_deref(), Some("1.5.15"));
+                assert!(!can_logout);
             }
             other => panic!("{other:?}"),
         }

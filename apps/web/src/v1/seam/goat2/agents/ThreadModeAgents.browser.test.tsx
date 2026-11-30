@@ -72,12 +72,12 @@ it.each([0, 1, 3, 30])('integrates %i agents with the real thread column', async
   const { host, root, client } = await mount(count)
   try {
     await vi.waitFor(() => expect(host.querySelector('[data-goat2-dock]')?.textContent).toContain('Merge PR #7712'))
-    if (count) await vi.waitFor(() => expect(host.textContent).toContain(count >= 4 ? `${count} agents` : 'Integration agent 0'))
+    if (count) await vi.waitFor(() => expect(host.textContent).toContain(count >= 4 ? `${count} subagents` : 'Integration agent 0'))
     expect(host.querySelectorAll('[data-testid="agent-summary"]')).toHaveLength(count >= 4 ? 1 : 0)
     expect(host.querySelectorAll('[data-goat2-composer] [data-agent-row]')).toHaveLength(0)
     if (count) expect(host.querySelector('[data-needs-you-dot]')).not.toBeNull()
     else expect(host.querySelector('[data-testid="agent-running-chip"]')).toBeNull()
-    if (count >= 4) expect(host.textContent).toContain('Stop all')
+    if (count >= 4) expect(host.querySelector('[aria-label="Stop all"]')).not.toBeNull()
     if (count >= 4) expect(host.textContent).toContain(`View all ${count}`)
     else expect(host.textContent).not.toContain('View all')
     expect(host.querySelector('[data-goat2-dock]')?.textContent).toContain('Merge PR #7712')
@@ -105,8 +105,8 @@ it.each([0, 1, 3, 30])('integrates %i agents with the real thread column', async
 it('shows mixed unsupported and failed stop outcomes through ThreadMode and HostClient', async () => {
   const { host, root, client } = await mount(4, true, true)
   try {
-    await vi.waitFor(() => expect(host.textContent).toContain('4 agents'))
-    ;[...host.querySelectorAll('button')].find(b => b.textContent === 'Stop all')!.click()
+    await vi.waitFor(() => expect(host.textContent).toContain('4 subagents'))
+    ;host.querySelector<HTMLButtonElement>('[aria-label="Stop all"]')!.click()
     await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-summary"] [role="status"]')?.textContent).toContain(': unsupported'))
     const status = host.querySelector('[data-testid="agent-summary"] [role="status"]')!.textContent!
     expect(status).toContain(': failed')
@@ -145,8 +145,8 @@ it('stops all thirty distinct children through the mounted summary and demo host
   const { host, root, client } = await mount(30)
   const command = vi.spyOn(client, 'command')
   try {
-    await vi.waitFor(() => expect(host.textContent).toContain('30 agents'))
-    const button = [...host.querySelectorAll('button')].find(b => b.textContent === 'Stop all')!
+    await vi.waitFor(() => expect(host.textContent).toContain('30 subagents'))
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="Stop all"]')!
     expect(button.disabled).toBe(false)
     button.click()
     await vi.waitFor(() => expect(command).toHaveBeenCalled())

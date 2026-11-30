@@ -1,0 +1,417 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Scope from "effect/Scope";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
+import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
+import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
+import { makeGitHubAdapter } from "../../src/drivers/github.ts";
+import { createServer } from "../../src/server.ts";
+import { HostRequestContext, makeHost } from "../../src/host/index.ts";
+import type { CredentialSnapshot } from "../../src/protocol.ts";
+import type { ProviderRuntime } from "../../src/drivers/runtime.ts";
+
+const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
+const signal = () => new AbortController().signal;
+const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
+const node = (title = "Pull request 7") => ({
+  number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
+  mergeable: "MERGEABLE", reviewDecision: null, additions: 12, deletions: 3, changedFiles: 2,
+  updatedAt: "2026-07-02T00:00:00Z", mergedAt: null, closedAt: null,
+  headRefName: "feature", baseRefName: "main", author: null, latestReviews: { nodes: [] }, commits: { nodes: [] },
+});
+
+type Incoming = { url: string; authorization: string | undefined; query: string; method: string };
+type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
+function harness(answer: (request: Incoming) => Reply, missingGh = false) {
+  const requests: Incoming[] = [];
+  const processes: string[][] = [];
+  let interrupted = false;
+  let started: (() => void) | undefined;
+  const onStart = new Promise<void>((resolve) => { started = resolve; });
+  const client = HttpClient.make((request, url) => {
+    const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+    let query = "";
+    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; }
+    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method };
+    requests.push(incoming);
+    const reply = answer(incoming);
+    if (reply === "hang") {
+      started?.();
+      return Effect.callback((_) => Effect.sync(() => { interrupted = true; }));
+    }
+    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(JSON.stringify(reply.body ?? {}), {
+      status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
+    })));
+  });
+  const baseHost = makeHost({ get: () => ({ sourceControlHosts: {} } as any) });
+  const host = SourceControlHost.of({ ...baseHost, process: { run: (input: any) => {
+    processes.push([input.command, ...input.args]);
+    if (input.command !== "gh") throw new Error("Unexpected process");
+    if (missingGh) return Effect.fail(new Error("gh missing")) as any;
+    if (input.args.join(" ") === "config get http_unix_socket") return Effect.succeed({ stdout: "" } as any);
+    if (input.args.join(" ") === "--version") return Effect.succeed({ stdout: "gh version 2.80.0\n" } as any);
+    throw new Error("Unexpected gh invocation");
+  } } });
+  const layers = Layer.mergeAll(Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, client),
+    SourceControlRateLimit.layer, NodeFileSystem.layer, NodeCrypto.layerDigest);
+  const managed = ManagedRuntime.make(layers);
+  const scope = Scope.makeUnsafe();
+  const runtime: ProviderRuntime = {
+    build: (effect) => managed.runPromise(Scope.provide(scope)(effect)),
+    run: (effect, { signal, credential }) => managed.runPromise(Effect.provideService(effect, HostRequestContext, credential ? { credential } : {}), { signal }),
+    dispose: async () => { await managed.runPromise(Scope.close(scope, Exit.void)); await managed.dispose(); },
+  };
+  return { runtime, requests, processes, onStart, wasInterrupted: () => interrupted };
+}
+
+const response = (request: Incoming, title = "Pull request 7", extra: Record<string, unknown> = {}): Reply => {
+  assert.equal(request.url, "https://api.github.com/graphql");
+  if (request.query.includes("PullRequestSummary")) return { body: { data: { repository: { pullRequest: node(title) } } } };
+  if (request.query.includes("PullRequestCore")) return { body: coreResponse({ title, state: "CLOSED", headRefOid: "", ...extra }) };
+  throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
+};
+
+test("real driver normalizes summary and detail, including nullable author and head SHA", async () => {
+  const h = harness((request) => response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const before = Date.now();
+    const summary = await adapter.getPullRequest(key, credential("synthetic-one"), signal());
+    assert.equal(summary.title, "Pull request 7"); assert.equal(summary.host, key.host); assert.equal(summary.repository, key.repository);
+    assert.equal(summary.number, 7); assert.equal(summary.author, undefined); assert.equal(summary.changedFiles, 2);
+    assert.ok(Date.parse(summary.syncedAt) >= before);
+    const detail = await adapter.getPullRequestDetail(key, credential("synthetic-one"), signal());
+    assert.equal(detail.summary.title, "Pull request 7"); assert.equal(detail.summary.author, undefined);
+    assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
+    assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
+    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one"]);
+    assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("concurrent accounts and same-account rotation use the admitted token without replay", async () => {
+  const h = harness((request) => response(request, request.authorization!));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const [a, b] = await Promise.all([
+      adapter.getPullRequest(key, credential("synthetic-a", "a"), signal()),
+      adapter.getPullRequest(key, credential("synthetic-b", "b"), signal()),
+    ]);
+    assert.equal(a.title, "Bearer synthetic-a"); assert.equal(b.title, "Bearer synthetic-b");
+    const rotated = await adapter.getPullRequest(key, credential("synthetic-rotated", "a"), signal());
+    assert.equal(rotated.title, "Bearer synthetic-rotated");
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-a", "Bearer synthetic-b", "Bearer synthetic-rotated"].sort());
+  } finally { await h.runtime.dispose(); }
+});
+
+test("authentication, permission, missing and rate-limit errors are fixed and never retry", async () => {
+  for (const [status, expected] of [[401, "unavailable"], [403, "unavailable"], [404, "not_found"], [429, "rate_limited"]] as const) {
+    const h = harness(() => ({ status, body: { message: "synthetic-credential should never escape" } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      await assert.rejects(adapter.getPullRequest(key, credential("synthetic-credential"), signal()), (error: any) => {
+        assert.equal(error.code, expected); assert.ok(!error.message.includes("synthetic-credential")); return true;
+      });
+      assert.equal(h.requests.length, 1); assert.equal(h.requests[0]!.authorization, "Bearer synthetic-credential");
+      assert.equal(h.processes.length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("abort interrupts the provider's in-flight HTTP effect", async () => {
+  const h = harness(() => "hang");
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const controller = new AbortController();
+    const pending = adapter.getPullRequest(key, credential("synthetic-abort"), controller.signal);
+    await h.onStart;
+    controller.abort();
+    await assert.rejects(pending, (error: any) => error.code === "cancelled");
+    assert.equal(h.wasInterrupted(), true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("status probes the CLI and rechecks the exact snapshot rather than a cached or ambient login", async () => {
+  let revoked = false;
+  const h = harness((request) => {
+    assert.equal(request.url, "https://api.github.com/user");
+    assert.equal(request.authorization, "Bearer synthetic-status");
+    return revoked ? { status: 401, body: { message: "private" } } : { body: { id: 123, login: "verified-user" } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const first = await adapter.status({ cwd: "/synthetic", credential: credential("synthetic-status") }, signal());
+    assert.equal(first.status, "available"); assert.equal(first.version, "2.80.0");
+    assert.deepEqual(first.auth, { status: "authenticated", account: "verified-user", host: "github.com", detail: null });
+    revoked = true;
+    const second = await adapter.status({ cwd: "/synthetic", credential: credential("synthetic-status") }, signal());
+    assert.equal(second.auth.status, "unauthenticated"); assert.equal(second.auth.account, null);
+    assert.equal(h.requests.length, 2);
+    const unknown = await adapter.status({ cwd: "/synthetic" }, signal());
+    assert.equal(unknown.auth.status, "unknown"); assert.equal(unknown.auth.account, null);
+    assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"], ["gh", "--version"], ["gh", "--version"], ["gh", "--version"]]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("quota reserve and rate-limit backoff are separate and scoped to the admitted identity", async () => {
+  let rateLimited = false;
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const h = harness((request) => {
+    if (request.authorization === "Bearer synthetic-quota") {
+      return { ...(response(request) as object), headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "499", "x-ratelimit-reset": String(reset) } };
+    }
+    if (request.authorization === "Bearer synthetic-backoff" && !rateLimited) {
+      rateLimited = true;
+      return { status: 429, headers: { "retry-after": "120" }, body: { message: "rate limited" } };
+    }
+    return response(request);
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const quota = credential("synthetic-quota", "one"), backoff = credential("synthetic-backoff", "two"), other = credential("synthetic-other", "three");
+    await adapter.getPullRequest(key, quota, signal());
+    await assert.rejects(adapter.getPullRequest(key, quota, signal()), (error: any) => error.code === "rate_limited");
+    const observed = await adapter.quotaState(quota, signal());
+    assert.deepEqual(observed, { primary: [{ resource: "graphql", limit: 5000, remaining: 499, resetAtMs: reset * 1000 }], backoffRetryAt: null });
+    await assert.rejects(adapter.getPullRequest(key, backoff, signal()), (error: any) => error.code === "rate_limited");
+    await assert.rejects(adapter.getPullRequest(key, backoff, signal()), (error: any) => error.code === "rate_limited");
+    const paused = await adapter.quotaState(backoff, signal());
+    assert.deepEqual(paused.primary, []); assert.ok((paused.backoffRetryAt ?? 0) > Date.now());
+    assert.deepEqual(await adapter.quotaState(other, signal()), { primary: [], backoffRetryAt: null });
+    await adapter.getPullRequest(key, other, signal());
+    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-quota", "Bearer synthetic-backoff", "Bearer synthetic-other"]);
+    assert.ok(!JSON.stringify([observed, paused]).includes("synthetic-"));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("rejects wrong provider, origin, returned PR identity and non-TLS snapshot before disclosure", async () => {
+  const h = harness((request) => {
+    const result = response(request) as { body: { data: { repository: { pullRequest: { url: string } } } } };
+    result.body.data.repository.pullRequest.url = "https://github.com/acme/other/pull/7";
+    return result;
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    for (const bad of [
+      { ...credential("synthetic-bad"), provider: "gitlab" },
+      { ...credential("synthetic-bad"), origin: "https://other.test" },
+      { ...credential("synthetic-bad"), origin: "http://github.com" },
+    ]) await assert.rejects(adapter.getPullRequest(key, bad, signal()), (error: any) => error.code === "bad_request");
+    assert.equal(h.requests.length, 0);
+    await assert.rejects(adapter.getPullRequest(key, credential("synthetic-good"), signal()), (error: any) => error.code === "transport");
+    assert.equal(h.requests.length, 1);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("real adapter through server refuses canaries in title, body and URL", async () => {
+  const secret = "synthetic-content-canary";
+  let field: "title" | "body" | "url" = "title";
+  const h = harness((request) => response(request, field === "title" ? `title ${secret}` : "safe", {
+    body: field === "body" ? `body ${secret}` : "safe",
+    url: field === "url" ? `https://github.com/acme/web/pull/7?${secret}` : "https://github.com/acme/web/pull/7",
+  }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const frames: any[] = [];
+    const waiters = new Map<number, (frame: any) => void>();
+    const server = createServer({
+      makeDriver: () => ({
+        getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+        getPullRequestDetail: (input, abort, context) => adapter.getPullRequestDetail(input, context.credential!, abort),
+      }),
+      write: (line, done) => { const frame = JSON.parse(line); frames.push(frame); waiters.get(frame.id)?.(frame); done(); },
+      diagnostic: () => {}, exit: () => {},
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiters.set(id, resolve); server.handleLine(JSON.stringify({ id, method, params }));
+    });
+    await send(1, "initialize", { protocol: 1, driver: "real" });
+    for (const [id, name] of [[2, "title"], [3, "body"], [4, "url"]] as const) {
+      field = name;
+      const frame = await send(id, "pr.detail", { ...key, credential: credential(secret) });
+      assert.deepEqual(frame.error, { code: "transport", message: "Forge request failed" });
+      assert.equal(Object.hasOwn(frame, "result"), false);
+    }
+    assert.ok(!JSON.stringify(frames).includes(secret));
+    await server.close();
+  } finally { await h.runtime.dispose(); }
+});
+
+test("a missing gh construction probe does not prevent token-backed reads", async () => {
+  const h = harness((request) => response(request), true);
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    assert.equal((await adapter.getPullRequest(key, credential("synthetic-token"), signal())).number, 7);
+    assert.equal(h.requests[0]!.authorization, "Bearer synthetic-token");
+    assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("concurrent detail reads and rotation remain isolated on the same PR", async () => {
+  const h = harness((request) => response(request, request.authorization!));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const [a, b] = await Promise.all([
+      adapter.getPullRequestDetail(key, credential("synthetic-detail-a", "same"), signal()),
+      adapter.getPullRequestDetail(key, credential("synthetic-detail-b", "other"), signal()),
+    ]);
+    assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
+    const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
+    assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c"].sort());
+  } finally { await h.runtime.dispose(); }
+});
+
+test("abort interrupts detail and status HTTP work", async () => {
+  for (const operation of ["detail", "status"] as const) {
+    const h = harness(() => "hang");
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const controller = new AbortController();
+      const pending = operation === "detail"
+        ? adapter.getPullRequestDetail(key, credential("synthetic-abort"), controller.signal)
+        : adapter.status({ cwd: "/synthetic", credential: credential("synthetic-abort") }, controller.signal);
+      await h.onStart;
+      controller.abort();
+      await assert.rejects(pending, (error: any) => error.code === "cancelled");
+      assert.equal(h.wasInterrupted(), true, operation);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("ambient synthetic GH tokens cannot override a refused admitted credential", async () => {
+  const oldGh = process.env.GH_TOKEN, oldGithub = process.env.GITHUB_TOKEN;
+  process.env.GH_TOKEN = "synthetic-ambient-gh"; process.env.GITHUB_TOKEN = "synthetic-ambient-github";
+  const h = harness(() => ({ status: 401, body: { message: "synthetic error" } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.getPullRequest(key, credential("synthetic-admitted"), signal()), (error: any) => error.code === "unavailable");
+    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-admitted"]);
+    assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
+  } finally {
+    if (oldGh === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = oldGh;
+    if (oldGithub === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = oldGithub;
+    await h.runtime.dispose();
+  }
+});
+
+test("a forbidden status lookup reports unknown rather than asserting the token is invalid", async () => {
+  const h = harness(() => ({ status: 403, body: { message: "permission denied" } }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const status = await adapter.status({ cwd: "/synthetic", credential: credential("synthetic-permission") }, signal());
+    assert.equal(status.auth.status, "unknown"); assert.equal(status.auth.account, null);
+    assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-permission"));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("quota reserve survives adapter restart and remains scoped", async () => {
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const first = harness((request) => ({ ...(response(request) as object), headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "499", "x-ratelimit-reset": String(reset) } }));
+  const second = harness((request) => response(request));
+  try {
+    const a = credential("synthetic-a", "a"), b = credential("synthetic-b", "b");
+    const old = await makeGitHubAdapter(first.runtime), fresh = await makeGitHubAdapter(second.runtime);
+    await old.getPullRequest(key, a, signal());
+    const pauses = await old.pauseUpdates(a, signal());
+    assert.deepEqual(pauses, [{ mechanism: "primary-quota-reserve", until: reset * 1000 }]);
+    await fresh.restorePauses(a, pauses, signal());
+    await assert.rejects(fresh.getPullRequest(key, a, signal()), (error: any) => error.code === "rate_limited");
+    await fresh.getPullRequest(key, b, signal());
+    assert.deepEqual(second.requests.map((r) => r.authorization), ["Bearer synthetic-b"]);
+    assert.ok(!JSON.stringify(pauses).includes("synthetic-a"));
+  } finally { await first.runtime.dispose(); await second.runtime.dispose(); }
+});
+
+test("rate-limit backoff survives adapter restart and remains scoped", async () => {
+  const first = harness(() => ({ status: 429, headers: { "retry-after": "120" }, body: { message: "synthetic-secret" } }));
+  const second = harness((request) => response(request));
+  try {
+    const a = credential("synthetic-a", "a"), b = credential("synthetic-b", "b");
+    const old = await makeGitHubAdapter(first.runtime), fresh = await makeGitHubAdapter(second.runtime);
+    await assert.rejects(old.getPullRequest(key, a, signal()), (error: any) => error.code === "rate_limited");
+    const pauses = await old.pauseUpdates(a, signal());
+    assert.equal(pauses.length, 1); assert.equal(pauses[0]!.mechanism, "rate-limit-backoff");
+    assert.ok(pauses[0]!.until > Date.now());
+    await fresh.restorePauses(a, pauses, signal());
+    await assert.rejects(fresh.getPullRequest(key, a, signal()), (error: any) => error.code === "rate_limited");
+    await fresh.getPullRequest(key, b, signal());
+    assert.deepEqual(second.requests.map((r) => r.authorization), ["Bearer synthetic-b"]);
+    assert.ok(!JSON.stringify(pauses).includes("synthetic-a"));
+  } finally { await first.runtime.dispose(); await second.runtime.dispose(); }
+});
+
+test("real GitHub observations travel over the helper wire and restore into a new server", async () => {
+  for (const mechanism of ["primary-quota-reserve", "rate-limit-backoff"] as const) {
+    const reset = Math.floor(Date.now() / 1000) + 120;
+    const first = harness((request) => mechanism === "rate-limit-backoff"
+      ? { status: 429, headers: { "retry-after": "120" }, body: { message: "synthetic-provider-text" } }
+      : { ...(response(request) as object), headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "499", "x-ratelimit-reset": String(reset) } });
+    const second = harness((request) => response(request));
+    const servers: ReturnType<typeof createServer>[] = [];
+    try {
+      const old = await makeGitHubAdapter(first.runtime), fresh = await makeGitHubAdapter(second.runtime);
+      const makeServer = (adapter: typeof old) => {
+        const waiters = new Map<number, (frame: any) => void>();
+        const server = createServer({
+          makeDriver: () => ({
+            getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+            pauseUpdates: (snapshot, abort) => adapter.pauseUpdates(snapshot, abort),
+            restorePauses: (snapshot, pauses, abort) => adapter.restorePauses(snapshot, pauses, abort),
+          }),
+          write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
+          diagnostic: () => {}, exit: () => {},
+        });
+        servers.push(server);
+        return (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+          waiters.set(id, resolve); server.handleLine(JSON.stringify({ id, method, params }));
+        });
+      };
+      const before = makeServer(old), after = makeServer(fresh);
+      await before(1, "initialize", { protocol: 1, driver: "real" });
+      const a = credential("synthetic-wire-a", "a"), b = credential("synthetic-wire-b", "b");
+      const observed = await before(2, "pr.get", { ...key, credential: a });
+      assert.equal(observed.pauses.length, 1);
+      assert.equal(observed.pauses[0].mechanism, mechanism);
+      assert.equal(observed.pauses[0].identity.account, "a");
+      if (mechanism === "primary-quota-reserve") assert.ok(observed.result);
+      else assert.equal(observed.error.code, "rate_limited");
+      assert.doesNotMatch(JSON.stringify(observed), /synthetic-wire-a|synthetic-provider-text/);
+      const pauses = observed.pauses.map(({ mechanism: kind, until }: { mechanism: string; until: number }) => ({ mechanism: kind, until }));
+      await after(3, "initialize", { protocol: 1, driver: "real" });
+      const blocked = await after(4, "pr.get", { ...key, credential: a, pauses });
+      assert.equal(blocked.error.code, "rate_limited");
+      assert.equal(blocked.error.retryAt, pauses[0].until);
+      assert.ok((await after(5, "pr.get", { ...key, credential: b })).result);
+      assert.deepEqual(second.requests.map((request) => request.authorization), ["Bearer synthetic-wire-b"]);
+    } finally { for (const server of servers) await server.close(); await first.runtime.dispose(); await second.runtime.dispose(); }
+  }
+});
+
+test("GitHub preserves a provider-reported retry deadline for PR and status reads", async () => {
+  const h = harness((request) => response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const snapshot = credential("synthetic-retry-deadline");
+    const retryAt = Date.now() + 120_000;
+    await adapter.restorePauses(snapshot, [{ mechanism: "rate-limit-backoff", until: retryAt }], signal());
+    await assert.rejects(adapter.getPullRequest(key, snapshot, signal()), (error: any) => {
+      assert.equal(error.code, "rate_limited"); assert.equal(error.retryAt, retryAt); return true;
+    });
+  } finally { await h.runtime.dispose(); }
+  const statusRetryAt = (Math.floor(Date.now() / 1000) + 120) * 1000;
+  const statusHarness = harness(() => ({ status: 429, headers: { "retry-after": new Date(statusRetryAt).toUTCString() }, body: { message: "synthetic-provider-message" } }));
+  try {
+    const adapter = await makeGitHubAdapter(statusHarness.runtime);
+    await assert.rejects(adapter.status({ cwd: key.cwd, credential: credential("synthetic-status-rate") }, signal()), (error: any) => {
+      assert.equal(error.code, "rate_limited"); assert.equal(error.retryAt, statusRetryAt); return true;
+    });
+  } finally { await statusHarness.runtime.dispose(); }
+});

@@ -106,15 +106,21 @@ pub struct ToolState {
 impl ToolState {
     /// Merge one `tool_call` / `tool_call_update` payload. ACP v2 clears a field set to null.
     pub fn merge(&mut self, update: &Value) {
-        // A generic proxy often arrives before its input. Do not permanently classify it
-        // until the route is known; direct screen names still match this non-screen sentinel.
-        let absent_input = json!({"server":"other", "tool":"other", "path":"thread.read"});
-        let input = update
-            .get("rawInput")
-            .filter(|v| !v.is_null())
-            .unwrap_or(&absent_input);
+        // Without input, only a direct screen name is conclusive. A dispatcher remains
+        // unresolved until its input arrives, without making the redaction sticky.
         self.is_screen |= ["name", "title"].iter().any(|key| {
-            goat2_contracts::is_screen_tool_call(update.get(key).and_then(Value::as_str), input)
+            update.get(key).and_then(Value::as_str).is_some_and(|name| {
+                name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|part| {
+                        matches!(
+                            part,
+                            "goat_screen_run"
+                                | "goat__goat_screen_run"
+                                | "mcp__goat__goat_screen_run"
+                                | "mcp_goat_goat_screen_run"
+                        )
+                    })
+            })
         });
         fn set_str(slot: &mut Option<String>, update: &Value, key: &str) {
             match update.get(key) {
@@ -139,10 +145,11 @@ impl ToolState {
         set_value(&mut self.content, update, "content");
         set_value(&mut self.locations, update, "locations");
         set_value(&mut self.meta, update, "_meta");
-        let input = self.raw_input.as_ref().unwrap_or(&absent_input);
-        self.is_screen |= [self.name.as_deref(), self.title.as_deref()]
-            .into_iter()
-            .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+        if let Some(input) = self.raw_input.as_ref() {
+            self.is_screen |= [self.name.as_deref(), self.title.as_deref()]
+                .into_iter()
+                .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+        }
         // v1 runtimeModel.ts:932,982 (final review finding 2): auto-accept reads all of them.
         self.changed_paths = merge_changed_paths(
             self.changed_paths.take(),

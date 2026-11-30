@@ -61,9 +61,9 @@ impl McpHost for Fake {
             caller,
             &api::ThreadForkArgs {
                 thread_id: None,
-                run_id: None,
+                source_point: api::MergeBackSourcePoint::LatestStable,
                 title: None,
-                worktree: None,
+                workspace: None,
                 client_request_id: "key".into(),
             },
         )
@@ -341,9 +341,9 @@ impl McpHost for Fake {
             caller,
             &api::ThreadForkArgs {
                 thread_id: None,
-                run_id: None,
+                source_point: api::MergeBackSourcePoint::LatestStable,
                 title: None,
-                worktree: None,
+                workspace: None,
                 client_request_id: "key".into(),
             },
         )
@@ -2159,16 +2159,51 @@ async fn workspace_write_validates_and_authorizes_before_replay() {
 async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    // thread.fork remains unregistered pending P5-M, even though forks can now be children under
-    // child admission (lane E P1: a parentless agent fork escapes the child budget and depth).
-    let fork = call(
-        &url,
-        "good",
-        "goat_call",
-        json!({"path":"thread.fork","args":{"clientRequestId":"k"}}),
-    )
-    .await;
-    assert_eq!(fork["error"]["reason"], "unknown_path", "{fork}");
+    let invoke_fork = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.fork", "args":args}),
+        )
+    };
+    let args = json!({"threadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"key"});
+    let before = host.routes.lock().unwrap().len();
+    assert_eq!(
+        invoke_fork(json!({})).await["error"]["reason"],
+        "invalid_params"
+    );
+    for invalid_args in [
+        json!({"sourcePoint":{"type":"latest_stable"},"clientRequestId":"k","runId":"r"}),
+        json!({"sourcePoint":{"type":"latest_stable"},"clientRequestId":"k","worktree":{}}),
+        json!({"sourcePoint":{"type":"latest_stable"},"clientRequestId":"k","workspace":null}),
+        json!({"sourcePoint":{"type":"latest_stable"},"clientRequestId":"k","workspace":{"type":"worktree","branch":"custom"}}),
+        json!({"sourcePoint":{"type":"latest_stable"},"clientRequestId":"k","title":""}),
+        json!({"sourcePoint":{"type":"latest_stable"},"clientRequestId":"k","title":"   "}),
+    ] {
+        assert_eq!(
+            invoke_fork(invalid_args).await["error"]["reason"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        invoke_fork(
+            json!({"sourcePoint":{"type":"checkpoint","checkpointId":"c"},"clientRequestId":"k"})
+        )
+        .await["error"]["reason"],
+        "not_available"
+    );
+    assert_eq!(host.routes.lock().unwrap().len(), before);
+    assert_eq!(invoke_fork(args.clone()).await["status"], "ok");
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke_fork(args).await;
+    assert_eq!(
+        invoke_fork(json!({"threadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"fresh"})).await,
+        denied
+    );
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.routes.lock().unwrap().len(), before + 1);
+    host.deny_organize.store(false, Ordering::SeqCst);
     for path in ["thread.merge_back"] {
         let invoke =
             |args: Value| call(&url, "good", "goat_call", json!({"path":path, "args":args}));
@@ -2228,7 +2263,7 @@ async fn interrupt_validates_authorizes_and_replays_before_dispatch() {
     );
     // runId is required: a retry must never select a later run (final approval review P1).
     assert_eq!(
-        invoke(json!({"threadId":"child", "clientRequestId":"key"})).await["error"]["reason"],
+        invoke(json!({"threadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"key"})).await["error"]["reason"],
         "invalid_params"
     );
     assert_eq!(

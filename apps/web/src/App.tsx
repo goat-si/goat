@@ -6,7 +6,7 @@ import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
-import type { TurnItem } from "./host/wire.ts";
+import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -15,12 +15,15 @@ import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
 import { Face } from "./bot-home/Face.tsx";
+import { NowStrip } from "./bot-home/NowStrip.tsx";
+import { nowItems } from "./bot-home/nowItems.ts";
 import { cardNeedsYouCount } from "./requests/needsYouCount.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./settings/SettingsMode.tsx";
+import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
@@ -35,7 +38,7 @@ import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
-import { ProvidersProvider } from "./providers/context.tsx";
+import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
@@ -349,6 +352,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                 main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
           : ui.settingsPath === SETTINGS_ARCHIVED_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ArchivedThreadsMain />} />
+          : ui.settingsPath === SETTINGS_PROJECTS_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ProjectsSettingsMain />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}
@@ -384,6 +389,14 @@ function BotSidebar({ rows, ui, setUi, onNewBot }: { rows: BotRowData[]; ui: Ret
   const [dragging, setDragging] = useState<string | null>(null);
   const { now } = useHostContext();
   const select = (id: string) => setUi({ mode: "bots", botId: id, panelThreadId: null });
+  // The 'Now' strip (owner 2026-11-30): what needs the person, then what runs, across every machine.
+  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  const providerEntries = useProviderEntries();
+  const now3 = useMemo(() => nowItems(cards), [cards]);
+  const openNow = (card: ThreadCard) => {
+    if (card.kind === "bot" && card.botId) select(card.botId);
+    else setUi({ mode: "threads", threadId: card.id });
+  };
   const drag = (id: string): P.El => ({
     draggable: true,
     onDragStart: (e) => { e.dataTransfer.setData("text/x-goat2-bot", id); e.dataTransfer.effectAllowed = "move"; setDragging(id); },
@@ -418,6 +431,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot }: { rows: BotRowData[]; ui: Ret
   return (
     <P.Sidebar>
       <P.SidebarSearch search={plannedProps("search")} compose={btn("New bot", onNewBot, { title: "New bot" })} />
+      <NowStrip items={now3} providers={providerEntries} onOpen={openNow} />
       {showTiles && (pinned.length > 0 ? (
         <P.PinnedGrid root={{ ...dropOnTiles(), "data-pinned-grid": "" }}>
           {pinned.map((r, i) => (

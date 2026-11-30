@@ -60,6 +60,7 @@ async fn started_thread(host: &Host) -> ThreadId {
         text: Some("hello".into()),
         mode: None,
         workspace_strategy: None,
+        project_id: None,
     })
     .await
     .unwrap()
@@ -152,6 +153,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
             text: None,
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -226,6 +228,7 @@ async fn an_empty_thread_does_not_move_to_a_turned_off_instance() {
             text: None,
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()
@@ -500,6 +503,7 @@ async fn a_move_with_a_model_only_another_driver_lists_is_refused() {
             text: None,
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

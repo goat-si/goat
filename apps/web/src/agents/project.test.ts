@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { blankCard, item } from '../host/fakeHost.ts'
-import { emptyState, emptyThread } from '../host/store.ts'
+import { apply, emptyState, emptyThread } from '../host/store.ts'
 import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 import { projectAgents } from './project.ts'
 import { filterAgents } from './select.ts'
@@ -79,7 +79,7 @@ describe('projectAgents', () => {
     expect(result.entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'next-item', runId: 'new-run', needsYou: true })
     expect(result.counts).toMatchObject({ running: 1, done: 0 })
     expect(project(current, old, { epoch: 'e', items: { live: { ...live, runId: 'stale' } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
-    expect(project(current, old, { epoch: 'e', items: { live: { ...live, id: 'old-item', runId: 'old-run' } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
+    expect(project(current, old, { epoch: 'e', items: { live: { ...live, id: 'old-item', runId: 'old-run', updatedAt: at } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
     expect(project(current, old, { epoch: 'e', items: { live: { ...live, id: 'old-item' } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
     for (const updatedAt of [at, '2020-01-01T00:00:00Z']) {
       expect(project(current, old, { epoch: 'e', items: { live: { ...live, updatedAt } } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'new-item', runId: 'new-run' })
@@ -239,5 +239,46 @@ describe('projectAgents', () => {
     const result = project(s, snapshot([record({ lastSeq: 2 })], 'e', false, 1))
     expect(result).toMatchObject({ counts: { total: 1, done: 1 }, nativeAgentsDropped: 1, complete: false })
     expect(result.entries).toHaveLength(1)
+  })
+})
+
+describe('reopened native agents through the host store', () => {
+  const first = '2026-11-30T00:00:01Z'
+  const reopened = '2026-11-30T00:00:02Z'
+  const last = '2026-11-30T00:00:03Z'
+  const native = (updatedAt: string, status: 'running' | 'completed', result: string | null = null) => ({
+    ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result }), status, updatedAt,
+  })
+  const setup = (idle: boolean) => {
+    const parent = { ...blankCard('p', 'user', 'Parent', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', status: idle ? 'idle' as const : 'running' as const, ...(idle ? {} : { activeRunId: 'r' }), appliedSeq: 2 }
+    let s: import('../host/store.ts').HostState = { ...state(), cardsSubId: 'cards', cards: { p: parent } }
+    s = apply(s, { type: 'thread_event', subId: 'sub', threadId: 'p', line: { v: 1, seq: 1, at: first, type: 'item.completed', runId: 'r', engineLocator: null, item: native(first, 'completed', 'old') } }).state
+    if (idle) s = apply(s, { type: 'thread_event', subId: 'sub', threadId: 'p', line: { v: 1, seq: 2, at: first, type: 'run.finished', runId: 'r', outcome: 'completed' } }).state
+    return s
+  }
+  const start = (s: import('../host/store.ts').HostState, updatedAt: string) => apply(s, { type: 'item_started', subId: 'sub', threadId: 'p', item: native(updatedAt, 'running') }).state
+  const view = (s: import('../host/store.ts').HostState) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative: snapshot([]), running: { epoch: 'e', items: s.threads.p!.running } })
+  it('shows a reopened item while its parent is active', () => {
+    expect(view(start(setup(false), reopened))).toMatchObject({ entries: [{ lifecycle: 'running', summary: null }], counts: { running: 1, done: 0 } })
+  })
+  it('shows a reopened item after its parent is idle, including after an idle card update', () => {
+    let s = start(setup(true), reopened)
+    s = apply(s, { type: 'card_changed', subId: 'cards', card: { ...s.cards.p!, cardSeq: s.cards.p!.cardSeq + 1 } }).state
+    expect(view(s)).toMatchObject({ entries: [{ lifecycle: 'running' }], counts: { running: 1, done: 0 } })
+  })
+  it('ignores the original stale start replay', () => {
+    expect(view(start(setup(true), at))).toMatchObject({ entries: [{ lifecycle: 'done', summary: 'old' }], counts: { running: 0, done: 1 } })
+  })
+  it('shows the new result after the reopened item completes', () => {
+    let s = start(setup(true), reopened)
+    expect(view(s).counts.running).toBe(1)
+    s = apply(s, { type: 'thread_event', subId: 'sub', threadId: 'p', line: { v: 1, seq: 3, at: last, type: 'item.completed', runId: 'r', engineLocator: null, item: native(last, 'completed', 'new') } }).state
+    expect(view(s)).toMatchObject({ entries: [{ lifecycle: 'done', summary: 'new' }], counts: { running: 0, done: 1 } })
+  })
+  it('counts reopened and completed native agents correctly', () => {
+    const before = view(setup(false)).counts
+    const after = view(start(setup(false), reopened)).counts
+    expect(before).toMatchObject({ total: 1, running: 0, done: 1 })
+    expect(after).toMatchObject({ total: 1, running: 1, done: 0 })
   })
 })

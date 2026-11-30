@@ -28,10 +28,23 @@ use crate::store::ThreadStore;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadForkArgs {
     pub thread_id: Option<ThreadId>,
-    pub run_id: Option<RunId>,
+    pub source_point: MergeBackSourcePoint,
     pub title: Option<String>,
-    pub worktree: Option<goat2_contracts::ForkWorktreeOptions>,
+    pub workspace: Option<ForkWorkspace>,
     pub client_request_id: String,
+}
+
+/// Workspace selection supported by the fork command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ForkWorkspace {
+    Current,
+    Worktree { include_uncommitted: Option<bool> },
 }
 
 /// Arguments for transferring a fork's completed run to its origin.
@@ -257,6 +270,16 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
         None
+    }
+    /// The bot attention feed (`subscribe_attention`, structure/71 I-2): wakes with the newest
+    /// event sequence on every new event; None = this host serves no attention feed.
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+    /// One page of attention events after `sequence`, oldest first (empty when caught up). May
+    /// block on disk (call it from spawn_blocking).
+    fn attention_after(&self, _sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+        Vec::new()
     }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.

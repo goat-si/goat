@@ -818,7 +818,8 @@ mod review_round_1 {
             .unwrap();
         assert!(wait_for(|| !alive(pid)).await, "hook {pid} still running");
         let mut unlocked = false;
-        for _ in 0..100 {
+        // Up to 30 s: the cancelled create releases its lock in the background.
+        for _ in 0..600 {
             let records = list_worktrees(&git, "t", &root).await.unwrap();
             let rec = records
                 .iter()
@@ -1048,11 +1049,34 @@ mod review_round_2 {
         let (_l, sink) = collect();
         PAUSE_AFTER_ADD.lock().unwrap().insert("late/cancel".into());
         let inp = input(&root, dir.path(), "late/cancel");
-        let r =
-            tokio::time::timeout(Duration::from_secs(3), create_worktree(&git, &inp, &sink)).await;
-        assert!(r.is_err(), "the create was paused after git worktree add");
+        // Drive the create until it proves it reached the pause after `git worktree add`
+        // (bounded), then cancel it: no fixed deadline races a slow add on a loaded host.
+        {
+            let create = create_worktree(&git, &inp, &sink);
+            tokio::pin!(create);
+            let started = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    _ = &mut create => panic!("the create was paused after git worktree add"),
+                    () = tokio::time::sleep(Duration::from_millis(25)) => {
+                        if crate::worktree::create::test_hooks::PAUSED_AFTER_ADD
+                            .lock()
+                            .unwrap()
+                            .contains("late/cancel")
+                        {
+                            break;
+                        }
+                        assert!(
+                            started.elapsed() < Duration::from_secs(30),
+                            "git worktree add never finished"
+                        );
+                    }
+                }
+            }
+        }
         let mut unlocked = false;
-        for _ in 0..100 {
+        // Up to 30 s: the cancelled create releases its lock in the background.
+        for _ in 0..600 {
             let records = list_worktrees(&git, "t", &root).await.unwrap();
             let rec = records
                 .iter()

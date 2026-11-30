@@ -1,0 +1,1095 @@
+import {
+  InspectorPaneRoleActivation,
+  type ThreadInspectorSelection,
+  type ThreadRouteScreenProps,
+} from "./thread-route-types";
+import { useDelayedStatus } from "../../lib/useDelayedStatus";
+import { RECONNECT_ERROR_DELAY_MS } from "./threadDetailTiming";
+import { connectionRetryLabel } from "./thread-connection-retry";
+import { firstRouteParam } from "../terminal/terminalRouteHelpers.ts";
+import { useRememberThreadProject } from "./useRememberThreadProject";
+import { useThreadHistoryControls } from "./useThreadHistoryControls";
+import * as Dialog from "../../components/ui/Dialog";
+import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
+import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
+import { useWorktreeSetup } from "./use-worktree-setup";
+import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
+import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import * as Option from "effect/Option";
+import {
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  type ProjectScript,
+} from "@goat/contracts";
+import {
+  projectScriptCwd,
+  projectScriptRuntimeEnv,
+  projectScriptTerminalInput,
+  resolveProjectScripts,
+} from "@goat/shared/projectScripts";
+import { Platform } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useConnectionsReady } from "../../state/workspace";
+import { useEnvironmentShellReadiness } from "../../state/shell";
+import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
+import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
+import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
+import { useEnvironmentQuery } from "../../state/query";
+import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
+import { vcsEnvironment } from "../../state/vcs";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { connectionTone } from "../connection/connectionTone";
+import {
+  useRemoteConnections,
+  useRemoteConnectionStatus,
+  useRemoteEnvironmentRuntime,
+} from "../../state/use-remote-environment-registry";
+import { useKnownTerminalSessions } from "../../state/use-terminal-session";
+import { uuidv4 } from "../../lib/uuid";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@goat/client-runtime/state/runtime";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { useSelectedThreadDetailState } from "../../state/use-thread-detail";
+import { useThreadSelection } from "../../state/use-thread-selection";
+import { GitActionProgressOverlay } from "./GitActionProgressOverlay";
+import {
+  buildTerminalMenuSessions,
+  nextOpenTerminalId,
+  resolveProjectScriptTerminalId,
+} from "../terminal/terminalMenu";
+import {
+  resolvePreferredThreadWorktreePath,
+  stagePendingTerminalLaunch,
+} from "../terminal/terminalLaunchContext";
+import { terminalDebugLog } from "../terminal/terminalDebugLog";
+import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
+import { ThreadScreenBinding, ThreadScreenHost } from "./ThreadScreenHost";
+import { draftRouteIdentity } from "./thread-route-state";
+import { NewTaskDraftRouteScreen } from "./NewTaskDraftRouteScreen";
+import { GitOverviewSheet } from "./git/GitOverviewSheet";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
+import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
+import { useSelectedThreadRequests } from "../../state/use-selected-thread-requests";
+import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
+import { useThreadComposerState } from "../../state/use-thread-composer-state";
+import { resolveMergeBackTargetThreadId } from "@goat/client-runtime/state/thread-relationships";
+import { resolveLatestMergeBackRun } from "@goat/client-runtime/state/thread-workflows";
+import { threadEnvironment } from "../../state/threads";
+import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@goat/client-runtime/state/threads";
+import {
+  projectThreadContentPresentation,
+  THREAD_CONTENT_READY,
+  threadSyncStatusLabel,
+} from "./threadContentPresentation";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  useAdaptiveWorkspaceLayout,
+  useRegisterWorkspaceInspector,
+} from "../layout/AdaptiveWorkspaceLayout";
+import { ThreadFileNavigatorPane } from "../files/thread-file-navigator-pane";
+import { ThreadInspectorContentStack } from "./thread-inspector-content-stack";
+import {
+  threadDetailErrorIsCurrent,
+  threadRouteIsHydrating,
+  threadRouteOpensDraft,
+} from "./thread-route-hydration";
+import { resumeThread } from "./resume-thread";
+import {
+  OpeningThreadLoadingScreen,
+  ThreadUnavailableScreen,
+  UnavailableThreadDraftRedirect,
+} from "./thread-route-fallback";
+import { useThreadPromptLink } from "../prompt-links/useThreadPromptLink";
+import { ThreadHeader } from "./ThreadHeader";
+import { useAndroidWorkspaceBack } from "../workspace/useAndroidWorkspaceNavigation";
+import { openSettings } from "../settings/settings-navigation";
+import { ThreadInspectorHeader, ThreadInspectorPreview } from "./thread-inspector-preview";
+import { routeThreadIdentity } from "./thread-inspector-navigation";
+import { useOpenThreadStatusAnnouncements } from "./useOpenThreadStatusAnnouncements";
+import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
+
+export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
+  return (
+    <ThreadScreenHost>
+      {props.route.params?.draft ? (
+        <NewTaskDraftRouteScreen
+          key={draftRouteIdentity(props.route.params.draft)}
+          route={{ ...props.route, params: props.route.params.draft }}
+        />
+      ) : (
+        <LiveThreadRouteController {...props} />
+      )}
+    </ThreadScreenHost>
+  );
+}
+
+function LiveThreadRouteController(props: ThreadRouteScreenProps) {
+  useAndroidWorkspaceBack();
+  const connectionsReady = useConnectionsReady();
+  const { connectionState } = useRemoteConnectionStatus();
+  const { selectedThread } = useThreadSelection();
+  const params = props.route.params ?? {};
+  const environmentIdRaw = firstRouteParam(params.environmentId);
+  const threadIdRaw = firstRouteParam(params.threadId);
+  const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
+  const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
+  const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
+  const { onReconnectEnvironment } = useRemoteConnections();
+  const navigation = useNavigation();
+  const routeName = useRoute().name;
+  const routeConnectionState =
+    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeThreadKey = routeThreadIdentity(environmentId, threadIdRaw);
+  const selectedThreadKey =
+    selectedThread === null
+      ? null
+      : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+  const selectedThreadDetailState = useSelectedThreadDetailState();
+  useThreadPromptLink(params, routeThreadKey);
+  const detailError = selectedThreadDetailState.error;
+  const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
+    routeConnectionState === "connected" ? Option.none<string>() : detailError,
+  );
+  if (routeConnectionState !== "connected" && errorBeforeConnected !== detailError) {
+    setErrorBeforeConnected(detailError);
+  }
+  const withInspectorHeader = (content: ReactNode) => (
+    <>
+      {props.inspectorPresentation ? (
+        <ThreadInspectorHeader
+          title={selectedThread?.title ?? "Thread"}
+          {...{ environmentId, threadId: threadIdRaw === null ? null : ThreadId.make(threadIdRaw) }}
+          {...props.inspectorPresentation}
+        />
+      ) : null}
+      {content}
+    </>
+  );
+
+  if (environmentId === null || threadIdRaw === null) {
+    return withInspectorHeader(<OpeningThreadLoadingScreen />);
+  }
+
+  if (selectedThread !== null && selectedThreadKey === routeThreadKey) {
+    return <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />;
+  }
+
+  const stillHydrating = threadRouteIsHydrating({
+    isLoadingConnections: !connectionsReady,
+    environmentRegistered: routeEnvironmentRuntime !== null,
+    localCacheRead:
+      routeEnvironmentShellState.cacheRead &&
+      selectedThreadDetailState !== EMPTY_ENVIRONMENT_THREAD_STATE,
+    connectionState: routeConnectionState,
+    shellStatus: routeEnvironmentShellState.status,
+    shellHasError: routeEnvironmentShellState.hasError,
+    detailStatus: selectedThreadDetailState.status,
+    detailHasError: threadDetailErrorIsCurrent({
+      connectionState: routeConnectionState,
+      error: detailError,
+      errorBeforeConnected,
+    }),
+  });
+
+  if (stillHydrating) {
+    return withInspectorHeader(<OpeningThreadLoadingScreen />);
+  }
+
+  if (
+    routeName === "Thread" &&
+    !props.inspectorPresentation &&
+    threadRouteOpensDraft({
+      connectionState: routeConnectionState,
+      detailStatus: selectedThreadDetailState.status,
+    })
+  ) {
+    return <UnavailableThreadDraftRedirect environmentId={environmentId} />;
+  }
+
+  return withInspectorHeader(
+    <ThreadUnavailableScreen
+      actionLabel={
+        routeEnvironmentRuntime === null ? "Manage environments" : "Reconnect environment"
+      }
+      onAction={() => {
+        if (routeEnvironmentRuntime !== null) {
+          onReconnectEnvironment(environmentId);
+          return;
+        }
+        openSettings(navigation, "SettingsEnvironments");
+      }}
+    />,
+  );
+}
+
+function ThreadRouteContent(
+  props: ThreadRouteScreenProps & {
+    readonly selectedThreadDetailState: ReturnType<typeof useSelectedThreadDetailState>;
+  },
+) {
+  const { themeVariables } = useAppearancePreferences();
+  const headerColor = themeVariables["--color-header"];
+  const { fileInspector, layout, panes, showAuxiliaryPane, toggleAuxiliaryPane } =
+    useAdaptiveWorkspaceLayout();
+  const { connectionState } = useRemoteConnectionStatus();
+  const { onReconnectEnvironment } = useRemoteConnections();
+  const {
+    selectedThread,
+    selectedThreadCreation,
+    selectedThreadDetailRef,
+    selectedThreadProject,
+    selectedEnvironmentConnection,
+  } = useThreadSelection();
+  useRememberThreadProject(selectedThreadProject);
+  const canOperateThread = useEnvironmentScope(
+    selectedThread?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
+  const canReadTerminal = useEnvironmentScope(
+    selectedThread?.environmentId ?? null,
+    AuthTerminalReadScope,
+  );
+  const canOperateTerminal = useEnvironmentScope(
+    selectedThread?.environmentId ?? null,
+    AuthTerminalOperateScope,
+  );
+  const selectedThreadDetailState = props.selectedThreadDetailState;
+  const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const { selectedThreadCwd } = useSelectedThreadWorktree();
+  const composer = useThreadComposerState();
+  const gitState = useSelectedThreadGitState();
+  const gitActions = useSelectedThreadGitActions();
+  const requests = useSelectedThreadRequests();
+  useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
+  const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");
+  const resumeThreadQueue = useAtomCommand(threadEnvironment.resumeThreadQueue, {
+    label: "resume queue",
+    reportFailure: false,
+  });
+  const continueThreadRun = useAtomCommand(threadEnvironment.startTurn, {
+    label: "continue thread",
+    reportFailure: false,
+  });
+  const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, {
+    label: "set thread runtime mode",
+    reportFailure: false,
+  });
+  const setThreadInteractionMode = useAtomCommand(threadEnvironment.setInteractionMode, {
+    label: "set thread interaction mode",
+    reportFailure: false,
+  });
+  const historyControls = useThreadHistoryControls(
+    selectedThread,
+    selectedThreadDetailState.history,
+  );
+  const navigation = useNavigation();
+  const selectDetail = useSelectWorkspaceDetail();
+  const openPullRequest = useOpenPullRequest();
+  const mergeBack = useAtomCommand(threadEnvironment.mergeBack, "merge thread back");
+  const mergeBackTargetThreadId = resolveMergeBackTargetThreadId(selectedThreadDetail);
+  const mergeBackRun =
+    selectedThreadDetail === null ? null : resolveLatestMergeBackRun(selectedThreadDetail);
+  const mergeBackBusyRef = useRef(false);
+  const handleMergeBack = async () => {
+    if (
+      !composer.cloudState.showLocalWorkspace ||
+      mergeBackBusyRef.current ||
+      !selectedThread ||
+      mergeBackTargetThreadId === null ||
+      mergeBackRun === null
+    ) {
+      return;
+    }
+    mergeBackBusyRef.current = true;
+    try {
+      const result = await mergeBack({
+        environmentId: selectedThread.environmentId,
+        input: {
+          sourceThreadId: selectedThread.id,
+          targetThreadId: mergeBackTargetThreadId,
+          runId: mergeBackRun.id,
+          creationSource: "mobile",
+        },
+      });
+      if (result._tag !== "Success") return;
+      selectDetail({
+        name: "Thread",
+        params: { environmentId: selectedThread.environmentId, threadId: mergeBackTargetThreadId },
+      });
+    } finally {
+      mergeBackBusyRef.current = false;
+    }
+  };
+  const params = props.route.params ?? {};
+  const environmentIdRaw = firstRouteParam(params.environmentId);
+  const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
+  const threadId = firstRouteParam(params.threadId);
+  const routeThreadIdentity =
+    environmentIdRaw !== null && threadId !== null ? `${environmentIdRaw}:${threadId}` : null;
+  const [inspectorSelection, setInspectorSelection] = useState<ThreadInspectorSelection | null>(
+    () => (props.renderInspector ? { routeThreadIdentity, mode: "route" } : null),
+  );
+  const previewTarget = props.inspectorPresentation ? undefined : params.inspector;
+  const inspectorMode = (() => {
+    if (previewTarget) return "preview";
+    if (inspectorSelection?.routeThreadIdentity === routeThreadIdentity) {
+      if (inspectorSelection.mode === "git" && !composer.cloudState.showLocalWorkspace) {
+        return null;
+      }
+      if (inspectorSelection.mode === "files" && selectedThreadCwd === null) {
+        return null;
+      }
+      return inspectorSelection.mode;
+    }
+    return null;
+  })();
+  useEffect(() => {
+    if (
+      props.inspectorPresentation === undefined &&
+      fileInspector.supported &&
+      selectedThreadCwd === null &&
+      inspectorMode === null &&
+      panes.auxiliaryPaneVisible
+    ) {
+      toggleAuxiliaryPane();
+    }
+  }, [
+    fileInspector.supported,
+    inspectorMode,
+    panes.auxiliaryPaneVisible,
+    props.inspectorPresentation,
+    selectedThreadCwd,
+    toggleAuxiliaryPane,
+  ]);
+
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Inspector selection follows route ownership but keeps an inspector the user opened.
+    setInspectorSelection((current) => {
+      if (props.renderInspector === undefined) {
+        if (current === null || current.mode === "route") {
+          return null;
+        }
+        return { ...current, routeThreadIdentity };
+      }
+
+      if (current === null || current.mode === "route") {
+        return { routeThreadIdentity, mode: "route" };
+      }
+
+      return { ...current, routeThreadIdentity };
+    });
+  }, [props.renderInspector, routeThreadIdentity]);
+
+  const revealPreview = useEffectEvent(() => showAuxiliaryPane("inspector"));
+  useEffect(() => {
+    if (previewTarget) revealPreview();
+  }, [previewTarget]);
+  const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
+  const routeConnectionState =
+    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionError = routeEnvironmentRuntime?.connectionError ?? null;
+  const selectedThreadWithDraftSettings = selectedThread
+    ? {
+        ...selectedThread,
+        modelSelection: composer.modelSelection ?? selectedThread.modelSelection,
+        runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
+        interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
+      }
+    : null;
+
+  const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
+  const headerSubtitle = [
+    selectedThreadProject?.title ?? null,
+    selectedEnvironmentConnection?.environmentLabel ?? null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const gitStatus = useEnvironmentQuery(
+    selectedThread !== null && selectedThreadCwd !== null
+      ? vcsEnvironment.status({
+          environmentId: selectedThread.environmentId,
+          input: { cwd: selectedThreadCwd },
+        })
+      : null,
+  );
+  const { sessions: knownTerminalSessions } = useKnownTerminalSessions({
+    environmentId: selectedThread?.environmentId ?? null,
+    threadId: selectedThread?.id ?? null,
+  });
+  const terminalMenuSessions = buildTerminalMenuSessions({
+    knownSessions: knownTerminalSessions ?? [],
+    workspaceRoot: selectedThreadProject?.workspaceRoot ?? null,
+  });
+  const selectedThreadDetailWorktreePath = selectedThreadDetail?.thread.worktreePath ?? null;
+  const handleReconnectEnvironment = () => {
+    if (!environmentId) {
+      return;
+    }
+    onReconnectEnvironment(environmentId);
+  };
+
+  const gitActionProgressTarget = {
+    environmentId: selectedThread?.environmentId ?? null,
+    cwd: selectedThreadCwd,
+  };
+  const gitActionProgress = useGitActionProgress(gitActionProgressTarget);
+
+  const handleOpenGitInspector = () => {
+    if (!composer.cloudState.showLocalWorkspace) return;
+    if (!fileInspector.supported) {
+      if (selectedThread === null) {
+        return;
+      }
+      navigation.navigate("GitOverview", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: String(selectedThread.id),
+      });
+      return;
+    }
+    navigation.setParams({ inspector: undefined });
+    setInspectorSelection({ routeThreadIdentity, mode: "git" });
+    showAuxiliaryPane("inspector");
+  };
+  const handleOpenFilesInspector = () => {
+    if (selectedThread === null || selectedThreadCwd === null) {
+      return;
+    }
+    if (!fileInspector.supported) {
+      navigation.navigate("ThreadFiles", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: String(selectedThread.id),
+      });
+      return;
+    }
+    navigation.setParams({ inspector: undefined });
+    setInspectorSelection({
+      routeThreadIdentity,
+      mode: props.renderInspector === undefined ? "files" : "route",
+    });
+    showAuxiliaryPane("inspector");
+  };
+  const handleToggleInspector = () => {
+    if (inspectorMode === null) {
+      handleOpenFilesInspector();
+      return;
+    }
+    toggleAuxiliaryPane();
+  };
+  const handleSelectInspectorFile = (path: string) => {
+    if (selectedThread === null) {
+      return;
+    }
+    const params = {
+      environmentId: String(selectedThread.environmentId),
+      threadId: String(selectedThread.id),
+      path: path.split("/").filter((segment) => segment.length > 0),
+    };
+    if (fileInspector.supported) {
+      navigation.navigate("ThreadFile", params);
+      return;
+    }
+    navigation.navigate("ThreadFile", params);
+  };
+  const safeAreaInsets = useSafeAreaInsets();
+  const inspectorHeaderInset = Platform.OS === "ios" ? 0 : safeAreaInsets.top;
+  const renderGitInspector = () => (
+    <GitOverviewSheet
+      headerInset={inspectorHeaderInset}
+      presentation="inspector"
+      route={{ params: { environmentId: environmentId!, threadId: threadId! } }}
+    />
+  );
+  const renderFilesInspector = () =>
+    selectedThread !== null && selectedThreadCwd !== null ? (
+      <ThreadFileNavigatorPane
+        cwd={selectedThreadCwd}
+        environmentId={selectedThread.environmentId}
+        headerInset={inspectorHeaderInset}
+        projectName={selectedThreadProject?.title ?? "Files"}
+        selectedPath={null}
+        onSelectFile={handleSelectInspectorFile}
+      />
+    ) : null;
+  const renderRouteInspector = () => props.renderInspector?.(inspectorHeaderInset);
+  const renderPreviewInspector = () =>
+    previewTarget && panes.auxiliaryPaneVisible ? (
+      <ThreadInspectorPreview
+        target={previewTarget}
+        renderThread={(screen) => <ThreadRouteScreen {...screen} />}
+        onClose={toggleAuxiliaryPane}
+        onOpen={(inspector) => {
+          if (
+            inspector.type === "thread" &&
+            inspector.environmentId === environmentId &&
+            inspector.threadId === threadId
+          ) {
+            toggleAuxiliaryPane();
+            return;
+          }
+          navigation.setParams({ inspector });
+        }}
+      />
+    ) : null;
+  const renderInspectorStack = () =>
+    inspectorMode === null ? null : (
+      <ThreadInspectorContentStack
+        renderPreview={renderPreviewInspector}
+        renderFiles={renderFilesInspector}
+        renderGit={composer.cloudState.showLocalWorkspace ? renderGitInspector : undefined}
+        mode={inspectorMode}
+        resetKeys={[routeThreadIdentity, selectedThreadCwd]}
+        renderRoute={props.renderInspector ? renderRouteInspector : undefined}
+      />
+    );
+  const activeInspectorRenderer =
+    props.inspectorPresentation || inspectorMode === null ? undefined : renderInspectorStack;
+  useRegisterWorkspaceInspector(activeInspectorRenderer);
+
+  const handleOpenConnectionEditor = () => {
+    void navigation.navigate("Connections");
+  };
+  const handleStopThread = () => {
+    if (
+      !selectedThread ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope) ||
+      composer.interruptibleRunId === null
+    ) {
+      return;
+    }
+    return interruptThreadTurn({
+      environmentId: selectedThread.environmentId,
+      input: {
+        threadId: selectedThread.id,
+        runId: composer.interruptibleRunId,
+      },
+    });
+  };
+
+  const handleResumeQueue = async () => {
+    if (!selectedThread) return;
+    const result = await resumeThread({
+      thread: selectedThread,
+      resumableRunId: composer.resumableRunId,
+      queueHeld: composer.queueHeld,
+      runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
+      interactionMode: composer.interactionMode ?? selectedThread.interactionMode,
+      modelSelection: composer.modelSelection,
+      messageId: MessageId.make(uuidv4()),
+      createdAt: new Date().toISOString(),
+      setRuntimeMode: setThreadRuntimeMode,
+      setInteractionMode: setThreadInteractionMode,
+      startTurn: continueThreadRun,
+      resumeQueue: resumeThreadQueue,
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      Dialog.alert(
+        "Could not resume thread",
+        error instanceof Error ? error.message : "Try again.",
+      );
+    }
+  };
+
+  const handleOpenTerminal = (nextTerminalId?: string | null) => {
+    terminalDebugLog("terminal-menu:open-existing", {
+      terminalId: nextTerminalId ?? null,
+      hasThread: Boolean(selectedThread),
+      hasWorkspaceRoot: Boolean(selectedThreadProject?.workspaceRoot),
+    });
+
+    if (
+      !selectedThread ||
+      !selectedThreadProject?.workspaceRoot ||
+      (!readEnvironmentScope(selectedThread.environmentId, AuthTerminalReadScope) &&
+        !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope))
+    ) {
+      return;
+    }
+
+    void navigation.navigate("ThreadTerminal", {
+      environmentId: String(selectedThread.environmentId),
+      threadId: String(selectedThread.id),
+      ...(nextTerminalId ? { terminalId: nextTerminalId } : {}),
+    });
+  };
+
+  const handleOpenNewTerminal = () => {
+    terminalDebugLog("terminal-menu:open-new", {
+      hasThread: Boolean(selectedThread),
+      hasWorkspaceRoot: Boolean(selectedThreadProject?.workspaceRoot),
+      listedTerminalIds: terminalMenuSessions.map((session) => session.terminalId),
+    });
+
+    if (
+      !selectedThread ||
+      !selectedThreadProject?.workspaceRoot ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)
+    ) {
+      return;
+    }
+
+    const nextId = nextOpenTerminalId({
+      listedTerminalIds: terminalMenuSessions.map((session) => session.terminalId),
+      ...(knownTerminalSessions === null ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthTerminalReadScope)
+        ? { uniqueSuffix: uuidv4() }
+        : {}),
+    });
+    void navigation.navigate("ThreadTerminal", {
+      environmentId: String(selectedThread.environmentId),
+      threadId: String(selectedThread.id),
+      terminalId: nextId,
+    });
+  };
+
+  const handleRunProjectScript = async (script: ProjectScript) => {
+    terminalDebugLog("project-script:press", {
+      scriptId: script.id,
+      command: script.command,
+      hasThread: Boolean(selectedThread),
+      hasWorkspaceRoot: Boolean(selectedThreadProject?.workspaceRoot),
+    });
+
+    if (
+      !selectedThread ||
+      !selectedThreadProject?.workspaceRoot ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)
+    ) {
+      terminalDebugLog("project-script:abort", {
+        scriptId: script.id,
+        reason: "no-thread-workspace-or-terminal-access",
+      });
+      return;
+    }
+
+    const targetTerminalId = resolveProjectScriptTerminalId({
+      existingTerminalIds: terminalMenuSessions.map((session) => session.terminalId),
+      ...(knownTerminalSessions === null ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthTerminalReadScope)
+        ? { uniqueSuffix: uuidv4() }
+        : {}),
+      hasRunningTerminal: terminalMenuSessions.some(
+        (session) => session.status === "running" || session.status === "starting",
+      ),
+    });
+    const preferredWorktreePath = resolvePreferredThreadWorktreePath({
+      threadShellWorktreePath: selectedThread.worktreePath ?? null,
+      threadDetailWorktreePath: selectedThreadDetailWorktreePath,
+    });
+    const cwd = projectScriptCwd({
+      project: { cwd: selectedThreadProject.workspaceRoot },
+      worktreePath: preferredWorktreePath,
+    });
+    const env = projectScriptRuntimeEnv({
+      project: { cwd: selectedThreadProject.workspaceRoot },
+      worktreePath: preferredWorktreePath,
+    });
+    stagePendingTerminalLaunch({
+      target: {
+        environmentId: selectedThread.environmentId,
+        threadId: selectedThread.id,
+        terminalId: targetTerminalId,
+      },
+      launch: {
+        cwd,
+        worktreePath: preferredWorktreePath,
+        env,
+        initialInput: projectScriptTerminalInput(script.command),
+        stopOnSettle: script.stopOnSettle ?? false,
+      },
+    });
+    terminalDebugLog("project-script:staged", {
+      scriptId: script.id,
+      terminalId: targetTerminalId,
+      cwd,
+      worktreePath: preferredWorktreePath,
+    });
+
+    void navigation.navigate("ThreadTerminal", {
+      environmentId: String(selectedThread.environmentId),
+      threadId: String(selectedThread.id),
+      terminalId: targetTerminalId,
+    });
+  };
+  const threadGitControlProps = {
+    environmentId: environmentIdRaw ?? "",
+    threadId: threadId ?? "",
+    auxiliaryPaneControl:
+      !layout.usesSplitView && fileInspector.supported && selectedThreadCwd !== null
+        ? {
+            accessibilityLabel: "Toggle inspector",
+            onPress: handleToggleInspector,
+          }
+        : undefined,
+    onOpenFilesInspector:
+      fileInspector.supported && selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
+    onOpenGitInspector: fileInspector.supported ? handleOpenGitInspector : undefined,
+    onMergeBack:
+      mergeBackTargetThreadId !== null && mergeBackRun !== null
+        ? () => void handleMergeBack()
+        : undefined,
+    currentBranch: selectedThread?.branch ?? null,
+    gitStatus: gitStatus.data,
+    gitOperationLabel: gitState.gitOperationLabel,
+    canOpenTerminal:
+      Boolean(selectedThreadProject?.workspaceRoot) && (canReadTerminal || canOperateTerminal),
+    canOperateTerminal,
+    canOpenFiles: Boolean(selectedThreadProject?.workspaceRoot),
+    projectScripts: selectedThreadProject
+      ? resolveProjectScripts(
+          routeEnvironmentRuntime?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+          selectedThreadProject,
+        )
+      : [],
+    terminalSessions: terminalMenuSessions,
+    showDirectFileControl: layout.usesSplitView,
+    onOpenTerminal: handleOpenTerminal,
+    onOpenNewTerminal: handleOpenNewTerminal,
+    onRunProjectScript: handleRunProjectScript,
+    onPull: gitActions.onPullSelectedThreadBranch,
+    onRunAction: gitActions.onRunSelectedThreadGitAction,
+  };
+  const handleEditFailedCreation = async () => {
+    const creation = selectedThreadCreation?.message;
+    if (!creation?.creation || routeThreadIdentity === null) {
+      return;
+    }
+    // Open recovery by draft id or the sheet creates an empty draft and strands restored content.
+    try {
+      await recoverFailedThreadDraft(creation);
+    } catch (error) {
+      Dialog.alert(
+        "Could not restore draft",
+        error instanceof Error ? error.message : String(error),
+      );
+      return;
+    }
+    clearPendingThreadCreationOutcome(routeThreadIdentity);
+    navigation.dispatch(
+      StackActions.replace("Thread", {
+        draft: {
+          draftId: restoredNewTaskDraftKey(creation.messageId),
+          environmentId: String(creation.environmentId),
+          projectId: String(creation.creation.projectId),
+          ...(selectedThreadProject ? { title: selectedThreadProject.title } : {}),
+        },
+      }),
+    );
+  };
+  const setupTurnStartedAt = composer.selectedThreadActivityRun?.startedAt ?? null;
+  const { snapshot: worktreeSetupSnapshot, visible: worktreeSetup } = useWorktreeSetup({
+    environmentId: selectedThread?.environmentId ?? null,
+    threadId: selectedThread?.id ?? null,
+    preparing:
+      composer.selectedThreadActivityRun?.status === "preparing" ||
+      selectedThread?.runtime?.status === "preparing" ||
+      selectedThread?.worktreePath != null ||
+      (selectedThreadCreation?.message.creation?.workspaceMode === "worktree" &&
+        selectedThreadCreation.outcome == null),
+    runs: selectedThreadDetail?.runs ?? [],
+    followUpSent:
+      composer.selectedThreadFeed.filter(
+        (entry) => entry.type === "message" && entry.message.role === "user",
+      ).length +
+        composer.selectedThreadQueueCount >
+      1,
+  });
+  const awaitingBootstrapTurn =
+    worktreeSetup !== null
+      ? worktreeSetup.phase === "running" && !worktreeSetupAgentStarted(worktreeSetup)
+      : (selectedThreadDetail?.runs.some((run) => run.status === "preparing") ?? false);
+  const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup);
+  const handleCancelWorktreeSetup = () => {
+    if (!selectedThread) return;
+    void cancelWorktreeSetup({
+      environmentId: selectedThread.environmentId,
+      input: { threadId: selectedThread.id },
+    });
+  };
+  const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
+  const retryCloudRunCommand = useAtomCommand(threadEnvironment.startTurn, "retry the cloud run");
+  const retryingCloudRun = useRef(false);
+  const cloudRetry = composer.cloudRun?.retry ?? null;
+  // Operate scope here; the run's own provider must be usable and accept a follow-up.
+  const handleRetryCloudRun =
+    selectedThread && cloudRetry && canOperateThread && composer.cloudRunRetryAllowed
+      ? async () => {
+          if (retryingCloudRun.current) return;
+          retryingCloudRun.current = true;
+          const metadata = makeTurnCommandMetadata();
+          await retryCloudRunCommand({
+            environmentId: selectedThread.environmentId,
+            input: {
+              commandId: CommandId.make(metadata.commandId),
+              creationSource: "mobile",
+              threadId: selectedThread.id,
+              message: {
+                messageId: MessageId.make(metadata.messageId),
+                role: "user",
+                text: cloudRetry.text,
+                attachments: cloudRetry.attachments,
+              },
+              modelSelection: cloudRetry.modelSelection,
+              runtimeMode: selectedThread.runtimeMode,
+              interactionMode: selectedThread.interactionMode,
+              dispatchMode: "start",
+            },
+          }).finally(() => {
+            retryingCloudRun.current = false;
+          });
+        }
+      : null;
+  const localResendBusy = useRef(false);
+  const setupMessage = selectedThreadDetail?.messages.find((message) => message.role === "user");
+  const handleWorkLocally = async () => {
+    if (!selectedThread || !selectedThreadProject || !setupMessage || localResendBusy.current)
+      return;
+    localResendBusy.current = true;
+    const result = await cancelWorktreeSetup({
+      environmentId: selectedThread.environmentId,
+      input: { threadId: selectedThread.id },
+    });
+    if (result._tag !== "Success" || !result.value.cancelled) {
+      localResendBusy.current = false;
+      return;
+    }
+    // V2 accepts launch before setup; cancellation cannot reject that delivery, so reuse server-owned prompt and uploads.
+    const metadata = makeTurnCommandMetadata();
+    const launched = await startLocalThread({
+      environmentId: selectedThread.environmentId,
+      input: buildProjectThreadStartTurnInput({
+        ...metadata,
+        projectId: selectedThread.projectId,
+        projectCwd: selectedThreadProject.workspaceRoot,
+        text: setupMessage.text,
+        titleText: selectedThread.title,
+        ...(setupMessage.context ? { context: setupMessage.context } : {}),
+        uploadedAttachments: setupMessage.attachments,
+        modelSelection: selectedThread.modelSelection,
+        runtimeMode: selectedThread.runtimeMode,
+        interactionMode: selectedThread.interactionMode,
+        workspaceMode: "local",
+        branch: null,
+        worktreePath: null,
+        startFromOrigin: false,
+        worktreeBranchName: "",
+      }),
+    });
+    localResendBusy.current = false;
+    if (launched._tag !== "Success") return;
+    navigation.dispatch(
+      StackActions.replace("Thread", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: metadata.threadId,
+      }),
+    );
+  };
+  const creationState = ((): ThreadDetailScreenProps["creationState"] => {
+    if (selectedThreadCreation === null) {
+      return awaitingBootstrapTurn
+        ? { kind: "preparing", preparingWorktree: true, serverOwned: true }
+        : null;
+    }
+    if (selectedThreadCreation.outcome?.kind === "failed") {
+      return {
+        kind: "failed",
+        reason: selectedThreadCreation.outcome.reason,
+        onEditTask: handleEditFailedCreation,
+      };
+    }
+    return {
+      kind: "preparing",
+      preparingWorktree: selectedThreadCreation.message.creation?.workspaceMode === "worktree",
+      serverOwned: false,
+    };
+  })();
+  // Queued creation displays its prompt before server creation; temporary not-found is expected.
+  const contentPresentation =
+    creationState !== null
+      ? THREAD_CONTENT_READY
+      : projectThreadContentPresentation({
+          hasDetail: selectedThreadDetail !== null,
+          detailError: Option.getOrNull(selectedThreadDetailState.error),
+          detailDeleted: selectedThreadDetailState.status === "deleted",
+          connectionState: routeConnectionState,
+        });
+  const connectionRetrying =
+    routeConnectionState === "connecting" || routeConnectionState === "reconnecting";
+  const retryConnectionError = useDelayedStatus(
+    `${environmentId}:${connectionRetrying && routeConnectionError !== null}`,
+    connectionRetrying ? routeConnectionError : null,
+    RECONNECT_ERROR_DELAY_MS,
+  );
+  const retryLabel = connectionRetryLabel({
+    connectionError: retryConnectionError,
+    connectionState: routeConnectionState,
+  });
+  const threadSyncLabel = useDelayedStatus(
+    selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
+    retryLabel ??
+      (creationState === null
+        ? threadSyncStatusLabel(selectedThreadDetailState.status, contentPresentation.kind)
+        : null),
+  );
+  const inspectorHeader = props.inspectorPresentation ? (
+    <ThreadInspectorHeader
+      title={selectedThread?.title ?? "Thread"}
+      subtitle={threadSyncLabel ?? undefined}
+      environmentId={environmentId}
+      threadId={selectedThread?.id ?? null}
+      {...props.inspectorPresentation}
+    />
+  ) : null;
+  if (!environmentId || !threadId || !selectedThread)
+    return (
+      <>
+        {inspectorHeader}
+        <OpeningThreadLoadingScreen />
+      </>
+    );
+  const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+
+  return (
+    <>
+      {inspectorHeader}
+      {activeInspectorRenderer ? <InspectorPaneRoleActivation /> : null}
+      <GitActionProgressOverlay
+        progress={gitActionProgress}
+        onDismiss={dismissGitActionResult}
+        onOpenPullRequest={openPullRequest}
+      />
+      <ThreadScreenBinding
+        header={
+          props.inspectorPresentation ? null : (
+            <ThreadHeader
+              title={selectedThread.title}
+              subtitle={threadSyncLabel ?? headerSubtitle}
+              headerColor={headerColor}
+              usesNativeHeaderGlass={usesNativeHeaderGlass}
+              localWorkspaceAvailable={composer.cloudState.showLocalWorkspace}
+              gitControls={threadGitControlProps}
+              hasThreadCwd={selectedThreadCwd !== null}
+              hasWorkspaceRoot={Boolean(selectedThreadProject?.workspaceRoot)}
+              fileInspectorSupported={fileInspector.supported}
+              inspectorMode={inspectorMode}
+              onToggleInspector={handleToggleInspector}
+              onOpenGitInspector={handleOpenGitInspector}
+              onOpenFilesInspector={handleOpenFilesInspector}
+              onReturnToThread={props.onReturnToThread}
+            />
+          )
+        }
+        canOperateThread={canOperateThread}
+        selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+        selectedThreadDetailRef={selectedThreadDetailRef}
+        contentPresentation={contentPresentation}
+        screenTone={connectionTone(routeConnectionState)}
+        connectionError={routeConnectionError}
+        environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
+        feedbackSubmissions={composer.feedbackSubmissions}
+        onDismissFeedback={composer.dismissFeedback}
+        cloudState={composer.cloudState}
+        cloudRun={composer.cloudRun}
+        onRetryCloudRun={handleRetryCloudRun}
+        selectedThreadFeed={composer.selectedThreadFeed}
+        pendingHandoff={composer.pendingHandoff}
+        activityRun={composer.selectedThreadActivityRun}
+        activeWorkStartedAt={
+          creationState?.kind === "preparing" ||
+          (worktreeSetup !== null && setupTurnStartedAt === null)
+            ? null
+            : composer.activeWorkStartedAt
+        }
+        isCompacting={composer.isCompacting}
+        compactBeforeSend={composer.compactBeforeSend}
+        runlessWorkActive={composer.runlessWorkActive}
+        extensionStatuses={composer.extensionStatuses}
+        providerSubagentStatus={composer.providerSubagentStatus}
+        creationState={creationState}
+        worktreeSetupDetails={
+          worktreeSetupSnapshot
+            ? {
+                snapshot: worktreeSetupSnapshot,
+                turnStarted: setupTurnStartedAt !== null,
+                onCancel: handleCancelWorktreeSetup,
+                onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
+              }
+            : null
+        }
+        worktreeSetup={
+          worktreeSetup
+            ? {
+                snapshot: worktreeSetup,
+                turnStarted: setupTurnStartedAt !== null,
+                onCancel: handleCancelWorktreeSetup,
+                onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
+              }
+            : null
+        }
+        activePendingApproval={requests.activePendingApproval}
+        activePendingApprovals={requests.activePendingApprovals}
+        respondingApprovalId={requests.respondingApprovalId}
+        activePendingUserInput={requests.activePendingUserInput}
+        activePendingUserInputDrafts={requests.activePendingUserInputDrafts}
+        activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
+        respondingUserInputId={requests.respondingUserInputId}
+        connectionStateLabel={routeConnectionState}
+        historyControls={historyControls}
+        activeThreadBusy={composer.activeThreadBusy}
+        canStopThread={awaitingBootstrapTurn || composer.canStopTurn}
+        queuedRunEdit={composer.queuedRunEdit}
+        composerDraftKey={composer.composerDraftKey}
+        followUpBehavior={composer.followUpBehavior}
+        canSteerActiveTurn={composer.canSteerActiveTurn}
+        isSavingQueuedEdit={composer.isSavingQueuedEdit}
+        onCancelQueuedRunEdit={composer.cancelQueuedRunEdit}
+        onRemoveQueuedEditAttachment={composer.onRemoveQueuedEditAttachment}
+        environmentId={selectedThread.environmentId}
+        projectWorkspaceRoot={selectedThreadProject?.workspaceRoot ?? null}
+        threadCwd={selectedThreadCwd}
+        selectedThreadQueueCount={composer.selectedThreadQueueCount}
+        queuedMessages={
+          selectedThreadCreation && selectedThreadCreation.outcome?.kind !== "delivered"
+            ? [selectedThreadCreation.message, ...composer.selectedThreadQueuedMessages]
+            : composer.selectedThreadQueuedMessages
+        }
+        dispatchingMessageId={composer.dispatchingQueuedMessageId}
+        layoutVariant={layout.variant}
+        usesAutomaticContentInsets={usesNativeHeaderGlass}
+        onOpenConnectionEditor={handleOpenConnectionEditor}
+        onChangeDraftMessage={composer.onChangeDraftMessage}
+        onPickDraftMedia={composer.onPickDraftMedia}
+        onPickDraftFiles={composer.onPickDraftFiles}
+        onNativePasteImages={composer.onNativePasteImages}
+        onNativePasteText={composer.onNativePasteText}
+        onRemoveDraftImage={composer.onRemoveDraftImage}
+        serverConfig={serverConfig}
+        onStopThread={awaitingBootstrapTurn ? handleCancelWorktreeSetup : handleStopThread}
+        onResumeQueue={composer.canResume ? handleResumeQueue : null}
+        onSendMessage={composer.onSendMessage}
+        onReconnectEnvironment={handleReconnectEnvironment}
+        canSwitchThreadProvider={composer.canSwitchThreadProvider}
+        onUpdateThreadModelSelection={composer.onUpdateModelSelection}
+        onUpdateThreadRuntimeMode={composer.onUpdateRuntimeMode}
+        onUpdateThreadInteractionMode={composer.onUpdateInteractionMode}
+        onRespondToApproval={requests.onRespondToApproval}
+        onSelectUserInputOption={requests.onSelectUserInputOption}
+        onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}
+        onSubmitUserInput={requests.onSubmitUserInput}
+        onDismissUserInput={requests.onDismissUserInput}
+      />
+    </>
+  );
+}

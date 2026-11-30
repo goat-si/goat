@@ -46,16 +46,27 @@ back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
 # pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
 pen_gate() {
-  git diff --name-only "${BASE:-HEAD~1}" HEAD | grep -q '^pen/' || return 0
+  grep -q '^pen/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
   ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
+}
+# apps/mobile (Part 9, Expo/RN, v1 toolchain package-local) and packages/v1/* (the v1 closure only mobile imports):
+# pnpm -r typecheck below already covers them; this adds the mobile unit tests (vite-plus, ~1 min) when the
+# candidate changes them or the shared pnpm manifests (M-0, 2026-11-30). Native iOS/Android builds stay in
+# the mobile lanes and EAS, not here.
+mobile_gate() {
+  # Inputs the mobile tests read besides the two trees (pen-cc-01 r1 finding 5): node-runtime.ts (vitest globalSetup) and
+  # the other scripts/lib helpers, root package.json (engines.node), the tsconfig bases, license and brand inputs.
+  grep -Eq '^(apps/mobile/|packages/v1/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  [ -d apps/mobile ] || return 0
+  pnpm --filter @goat/mobile test
 }
 # Affected scope (owner 2026-11-30 "too slow"): test only the crates the squash touches plus every workspace crate
 # that depends on them. Root Cargo.toml/Cargo.lock/rust-toolchain.toml -> whole workspace. TS-only / docs-only -> no
 # cargo. The full workspace still runs in lane G's Dev build gate after every merge. GOAT2_MERGE_FULL=1 forces full.
 rust_scope() {
   local changed; changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
-  if [ -n "${GOAT2_MERGE_FULL:-}" ] || printf '%s\n' "$changed" | grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/)'; then echo FULL; return; fi
+  if [ -n "${GOAT2_MERGE_FULL:-}" ] || grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/)' <<<"$changed"; then echo FULL; return; fi
   cargo metadata --format-version 1 --no-deps | CHANGED="$changed" python3 -c '
 import json, os, sys
 meta = json.load(sys.stdin); root = meta["workspace_root"]
@@ -97,10 +108,10 @@ gates() {
   else
     echo "gate scope: no Rust crate touched (cargo skipped)"
   fi
-  if printf '%s\n' "$changed" | grep -Eq '^(apps/|packages/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' || [ "$scope" = FULL ]; then
+  if grep -Eq '^(apps/|packages/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$scope" = FULL ]; then
     pnpm -r typecheck || return 1
   fi
-  pen_gate && markers
+  pen_gate && mobile_gate && markers
 }
 lock() {
   until mkdir "$L" 2>/dev/null; do sleep 3; done; echo "$ME" > "$L/owner"
@@ -156,8 +167,8 @@ for round in 1 2 3 4; do
   # cherry-pick below must still apply cleanly (PROVENANCE/structure appends merge as union via .gitattributes).
   OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^(docs/|structure/)|\.md$|(^|/)AGENTS\.md$' || true)
   RISK=""
-  printf '%s\n' "$THEIRS" | grep -Eq "$SHARED" && printf '%s\n' "$MINE" | grep -Eq "$SHARED" && RISK="both touch a manifest/lockfile"
-  printf '%s\n' "$THEIRS" | grep -Eq '^crates/goat2-contracts/' && printf '%s\n' "$MINE" | grep -Eq '^crates/goat2-contracts/' && RISK="both touch goat2-contracts"
+  grep -Eq "$SHARED" <<<"$THEIRS" && grep -Eq "$SHARED" <<<"$MINE" && RISK="both touch a manifest/lockfile"
+  grep -Eq '^crates/goat2-contracts/' <<<"$THEIRS" && grep -Eq '^crates/goat2-contracts/' <<<"$MINE" && RISK="both touch goat2-contracts"
   if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$CAND" >/dev/null && markers; then
     if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; break; fi
   fi
@@ -166,6 +177,11 @@ for round in 1 2 3 4; do
   echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2"
 done
 [ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
+# Owner rule 2026-11-30: host changes get a post-merge run on the other OS.
+if grep -q '^crates/goat2-host/' <<<"$(git diff --name-only "$BASE" HEAD 2>/dev/null)"; then
+  if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo test -p goat2-host' on mac-studio at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
+  else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo test -p goat2-host' on a Linux lane machine at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
+fi
 echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
 
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then

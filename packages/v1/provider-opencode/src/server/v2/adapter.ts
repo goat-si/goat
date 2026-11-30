@@ -1,0 +1,4226 @@
+import { deliver, REQUEST_REPLY_TIMEOUT } from "./requestDelivery.ts";
+import { takeMemoryReceipt } from "../memoryReceipt.ts";
+import { makeRequestTurn } from "./requestRouting.ts";
+import { subagentResultPreview } from "../subagentResult.ts";
+import { makeSubagentReports, subagentAnswer } from "./subagentReports.ts";
+import { makeNestedHtmlRenderEmitter } from "./nestedHtmlRenders.ts";
+import { makeSessionInventory } from "./sessionInventory.ts";
+import type {
+  EventOf,
+  NativeForm,
+  ActiveTurn,
+  TurnOwner,
+  SubagentCall,
+  Wake,
+  ThreadState,
+  TurnTerminal,
+  PendingRequest,
+} from "./adapterState.ts";
+export type { ActiveTurn } from "./adapterState.ts";
+import { makeNewThreadState, trackImageJob } from "./adapterState.ts";
+import { makeTurnStatusItems } from "./turnStatusItems.ts";
+import { whileAlive, isPermanentRecoveryError } from "./ownedRecovery.ts";
+import { recordString } from "../records.ts";
+import { OpenCode2ProviderCapabilities } from "./capabilities.ts";
+import {
+  RECONNECT_ATTEMPTS,
+  RECONNECT_DELAY,
+  RECONCILE_TIMEOUT,
+  RECONNECT_WAIT,
+  LOST_BACKGROUND,
+  INVENTORY_TIMEOUT,
+  ACTIVE_CHECK_TIMEOUT,
+  CLEAR_PROMPT_REJECTIONS,
+} from "./connectionConstants.ts";
+import { turnPromptId, steerPromptId } from "./promptIds.ts";
+import { malformedModel, sameModel, type ModelRef } from "./modelRef.ts";
+import { goatMcpServerName, cuaMcpServerName } from "./mcpNames.ts";
+export { goatMcpServerName, cuaMcpServerName } from "./mcpNames.ts";
+import { NativeGoal, decodeGoal, isMissingGoal } from "./nativeGoal.ts";
+import { makeShellJobs } from "./shellJobs.ts";
+import { validateOpenCodeCompatibility } from "../validateCompatibility.ts";
+import { finishIdleCommand, runOpenCode2Command } from "./commandCompletion.ts";
+import { makeExternalPrompts } from "./externalPrompts.ts";
+import {
+  agentFor,
+  resolveSkillMentions,
+  formQuestions,
+  formAnswer,
+  approves,
+  permissionGone,
+  formGone,
+  ref,
+  sessionIdOf,
+  textOf,
+  stringField,
+  subagentOutput,
+  isContinuation,
+  wakeTurnId,
+  providerUsageLimit,
+  boundaryAfter,
+  promptOf,
+  sessionOfEvent,
+  executionEnd,
+} from "./adapterUtilities.ts";
+import {
+  wakeReportNotification,
+  commandOf,
+  declinedNote,
+  reportOutcome,
+  sessionGrantLabel,
+} from "./adapterHelpers.ts";
+import * as Path from "effect/Path";
+import * as Option from "effect/Option";
+import * as NodeURL from "node:url";
+
+import {
+  AbsolutePath,
+  Agent,
+  Form,
+  Location,
+  Permission,
+  Session,
+  SessionMessage,
+  Skill,
+} from "@opencode/client/effect";
+import { Mcp } from "@opencode/schema/mcp";
+import {
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  isOrchestrationV2WorkActive,
+  parseGoalCommand,
+  type ChatAttachment,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderSession,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
+  type ModelSelection,
+  type ProviderInstanceId,
+  type RuntimeRequestId,
+} from "@goat/contracts";
+import type * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import * as ProviderHost from "@goat/provider-core/server/ProviderHost";
+import * as OpenCode2Client from "./OpenCode2Client.ts";
+import * as OpenCode2Server from "./OpenCode2Server.ts";
+import { borrowConnection } from "./borrowConnection.ts";
+import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
+import * as McpProviderSession from "@goat/provider-core/server/mcpSession";
+import * as MemoryContext from "@goat/provider-core/server/memoryContext";
+import * as McpProviderSessions from "@goat/provider-core/server/McpProviderSessions";
+import { deniesSubagents, type Rule } from "./sessionRules.ts";
+import { buildRuntimeInstructions } from "@goat/provider-core/server/runtimeInstructions";
+import { goatOrchestrationSystemPrompt } from "@goat/provider-core/server/orchestrationInstructions";
+import * as KeyedLock from "@goat/shared/KeyedLock";
+import { modelSelectionsEqual } from "@goat/shared/model";
+import { causeErrorTag } from "@goat/shared/observability";
+import { compareSemverVersions } from "@goat/shared/semver";
+
+import {
+  isProviderNativeImageAttachment,
+  providerMessageTextWithAttachmentPaths,
+} from "@goat/provider-core/server/attachmentPrompt";
+import * as IdAllocator from "@goat/provider-core/server/IdAllocator";
+import {
+  backgroundWorkNotification,
+  type BackgroundWorkReport,
+} from "@goat/provider-core/server/notification";
+import * as ProviderContinuationRequests from "@goat/provider-core/server/ProviderContinuationRequests";
+import { makeProviderFailure } from "@goat/provider-core/server/failure";
+import {
+  makeSubagentChildThread,
+  makeSubagentConversationArtifacts,
+  subagentThreadTitle,
+} from "@goat/provider-core/server/subagentProjection";
+import * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
+import { turnScopedSelectionTransition } from "@goat/provider-core/server/selectionTransition";
+import { OPENCODE_PROVIDER, openCodePermissionRequestKind } from "../adapter.ts";
+import {
+  openCodeCommandFailed,
+  openCodeFileUris,
+  openCodeToolTurnItem,
+  type OpenCodeToolResult,
+} from "../toolItems.ts";
+import { goatRemoteMcpConfig } from "../goatMcpConfig.ts";
+import { openCodeLiveWork } from "../liveWork.ts";
+import {
+  isNativeTodoList,
+  todoSteps,
+  turnTokenUsage,
+  type NativeTodoList,
+} from "./todoProjection.ts";
+
+// Rejection without a message stops the whole execution, meaning Cancel.
+const DECLINED = "The user declined this request.";
+const DISMISSED = "The user dismissed this question. Continue without an answer.";
+
+const INTERRUPT_TIMEOUT = 10_000;
+const INSTRUCTIONS_KEY = "goat";
+const MEMORY_INSTRUCTIONS_KEY = "goat_memory";
+export const OPENCODE_2_STILL_STOPPING =
+  "OpenCode is still stopping the previous turn. Send the message again in a moment.";
+const MCP_TOOL_RELOAD_SETTLE = "250 millis";
+
+const isProviderAdapterError = Schema.is(ProviderAdapter.ProviderAdapterV2Error);
+
+export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
+  const server = yield* OpenCode2Server.OpenCode2Server;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const host = yield* ProviderHost.ProviderHost;
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+  const crypto = yield* Digest.Digest;
+  const driver = OPENCODE_PROVIDER;
+  let nativeGoalSupport: boolean | undefined;
+  const mcpServerNameFor = (threadId: string) =>
+    goatMcpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
+  const cuaServerNameFor = (threadId: string) =>
+    cuaMcpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
+
+  const openSession = Effect.fn("OpenCode2Adapter.openSession")(function* (
+    input: Parameters<ProviderAdapter.ProviderAdapterV2["Service"]["openSession"]>[0],
+    initial: {
+      readonly connection: OpenCode2Server.OpenCode2Connection;
+      readonly scope: Scope.Closeable;
+      readonly launch?: import("../OpenCodeServerOwner.ts").OpenCodeServerLaunch;
+    },
+  ) {
+    let connection = initial.connection;
+    const supportsNativeGoals = () => compareSemverVersions(connection.version, "2.2.5") >= 0;
+    const nativeGoals = supportsNativeGoals();
+    nativeGoalSupport = nativeGoals;
+    const goalHoldsTurn = (state: ThreadState) =>
+      supportsNativeGoals() &&
+      (state.goalRefreshing || (state.goalFresh && state.providerThread.goal?.status === "active"));
+    let client = connection.client;
+    const sessionScope = yield* Effect.scope;
+    const now = yield* DateTime.now;
+    let session: OrchestrationV2ProviderSession = {
+      id: input.providerSessionId,
+      driver,
+      providerInstanceId: instanceId,
+      status: "ready",
+      cwd: input.runtimePolicy.cwd ?? host.paths.cwd,
+      model: input.modelSelection.model,
+      capabilities: {
+        ...OpenCode2ProviderCapabilities,
+        turns: { ...OpenCode2ProviderCapabilities.turns, supportsNativeGoals: nativeGoals },
+      },
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    };
+    const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>();
+    const threads = new Map<string, ThreadState>();
+    const subagentReports = makeSubagentReports();
+    const childOwners = new Map<string, ThreadState>();
+    const announced = new Map<string, EventOf<"session.created">["data"]>();
+    const strays = new Map<string, ThreadState>();
+    const busy = new Set<string>();
+    const commandStarts = new Map<string, Deferred.Deferred<void>>();
+    const pending = new Map<RuntimeRequestId, PendingRequest>();
+    const lock = yield* Semaphore.make(1);
+    const clearing = new Map<string, Deferred.Deferred<void>>();
+    const stagedReverts = new Set<string>();
+    const sessionGates = yield* KeyedLock.make<string>();
+    const exclusive =
+      (providerThread: OrchestrationV2ProviderThread) =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+        const sessionId = providerThread.nativeThreadRef?.nativeId;
+        if (sessionId == null) return effect;
+        return sessionGates.withLock(sessionId, effect);
+      };
+    const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      Queue.offer(events, event).pipe(Effect.asVoid);
+    const ownerOf = (sessionId: string) => childOwners.get(sessionId) ?? threads.get(sessionId);
+    const markUnsettled = (state: ThreadState) => {
+      state.unsettled = true;
+      state.unsettledStarted = busy.has(state.sessionId);
+    };
+    const newThreadState = makeNewThreadState(input);
+    const rootOf = (state: ThreadState): ThreadState => {
+      let current = state;
+      while (current.subagent !== undefined) current = current.subagent.call.state;
+      return current;
+    };
+    const {
+      directoryOf,
+      windowOf,
+      listedModelRef,
+      readModels,
+      readModelsOnce,
+      rulesFor,
+      writeRules,
+    } = makeSessionInventory({
+      client: () => client,
+      defaultDirectory: host.paths.cwd,
+      appThreadIdOf: (state) => rootOf(state).providerThread.appThreadId,
+      mcpSessions,
+      mcpServerNameFor,
+      cuaServerNameFor,
+    });
+    const sessionsOf = (thread: ThreadState): ReadonlyArray<ThreadState> => [
+      thread,
+      ...[...threads.values()].filter((state) => {
+        for (let above = state.subagent?.call.state; above; above = above.subagent?.call.state) {
+          if (above === thread) return true;
+        }
+        return false;
+      }),
+    ];
+    const runningCalls = (thread: ThreadState): ReadonlyArray<SubagentCall> =>
+      sessionsOf(thread).flatMap((state) => [...state.calls.values()]);
+
+    /**
+     * The calls a subagent session answers for: the one that launched it and
+     * the ones that joined it while it ran.
+     */
+    const callsAttachedTo = (child: ThreadState): ReadonlyArray<SubagentCall> => {
+      const parent = child.subagent?.call.state;
+      if (parent === undefined) return [];
+      return [...parent.calls.values()].filter((candidate) => candidate.child === child);
+    };
+    const callsAbove = (sessionId: string) => {
+      const calls: Array<SubagentCall> = [];
+      let current = threads.get(sessionId);
+      while (current?.subagent !== undefined) {
+        calls.push(current.subagent.call);
+        current = current.subagent.call.state;
+      }
+      return calls;
+    };
+    const requestTurn = makeRequestTurn({
+      ownerOf,
+      callsAbove,
+      callsAttachedTo,
+      isExecuting: (sessionId) =>
+        busy.has(sessionId) || threads.get(sessionId)?.active !== undefined,
+    });
+    const owesWork = (state: ThreadState) =>
+      shellJobs.owes(state) ||
+      [...state.imageJobs.values()].some((job) => job.status === "running") ||
+      state.wakes.length > 0 ||
+      state.reports.size > 0 ||
+      (state.subagent !== undefined && busy.has(state.sessionId)) ||
+      [...state.calls.values()].some((call) => call.background);
+    const hasBackground = (thread: ThreadState) => sessionsOf(thread).some(owesWork);
+    const emitProviderThread = Effect.fnUntraced(function* (state: ThreadState) {
+      const pendingBackgroundWork = hasBackground(state);
+      state.publishedBackgroundWork = pendingBackgroundWork;
+      yield* emit({
+        type: "provider_thread.updated",
+        driver,
+        providerThread: state.providerThread,
+        pendingBackgroundWork,
+        ...(state.sessionScopedBackground === true ? { sessionScoped: true } : {}),
+      });
+    });
+
+    // Goal changes share the event stream, so do not create a span per notification.
+    const updateGoal = Effect.fnUntraced(function* (
+      state: ThreadState,
+      goal: typeof NativeGoal.Type,
+    ) {
+      state.goalRevision += 1;
+      state.goalFresh = true;
+      state.goalRefreshing = false;
+      state.providerThread = {
+        ...state.providerThread,
+        goal:
+          goal === null
+            ? null
+            : {
+                objective: goal.objective,
+                status: goal.status,
+                checks: goal.rounds,
+                ...(goal.reason === undefined ? {} : { lastCheck: goal.reason }),
+              },
+        updatedAt: yield* DateTime.now,
+      };
+      yield* emitProviderThread(state);
+    });
+    const readGoal = Effect.fn("OpenCode2Adapter.readGoal")(function* (
+      state: ThreadState,
+      revision = state.goalRevision,
+    ) {
+      const result = yield* client.rpc.call({
+        rpcID: "opencode.goal",
+        method: "get",
+        location: { directory: state.directory },
+        input: { sessionID: state.sessionId },
+      });
+      const goal = yield* decodeGoal(result.output);
+      return yield* lock.withPermit(
+        Effect.gen(function* () {
+          if (state.goalRevision !== revision) return false;
+          yield* updateGoal(state, goal);
+          return true;
+        }),
+      );
+    });
+    const setSessionStatus =
+      /* Provider events include streaming deltas; avoid a span for each update. */
+      Effect.fnUntraced(function* (
+        status: OrchestrationV2ProviderSession["status"],
+        lastError: string | null,
+      ) {
+        // The session is shared by every thread on this instance and is persisted
+        // once per attached thread, so a repeat of the same state is not worth a write.
+        if (session.status === status && session.lastError === lastError) return;
+        session = { ...session, status, lastError, updatedAt: yield* DateTime.now };
+        yield* emit({ type: "provider_session.updated", driver, providerSession: session });
+      });
+    const ordinalOf = (turn: ActiveTurn, nativeId: string) => {
+      const known = turn.ordinals.get(nativeId);
+      if (known !== undefined) return known;
+      const next = turn.nextOrdinal++;
+      turn.ordinals.set(nativeId, next);
+      return next;
+    };
+
+    const itemBase = (
+      state: ThreadState,
+      turn: ActiveTurn,
+      nativeId: string,
+      status: OrchestrationV2TurnItem["status"],
+      startedAt: DateTime.Utc,
+      completedAt: DateTime.Utc | null,
+      updatedAt: DateTime.Utc,
+    ) => ({
+      id: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId: nativeId }),
+      threadId: turn.input.threadId,
+      runId: turn.input.runId,
+      nodeId: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: nativeId }),
+      providerThreadId: state.providerThread.id,
+      providerTurnId: turn.providerTurn.id,
+      nativeItemRef: ref(nativeId),
+      parentItemId: null,
+      ordinal: ordinalOf(turn, nativeId),
+      status,
+      title: null,
+      startedAt,
+      completedAt,
+      updatedAt,
+    });
+    const externalPrompts = makeExternalPrompts({ driver, idAllocator, emit, itemBase });
+
+    const emitNode = (
+      state: ThreadState,
+      turn: ActiveTurn,
+      nativeId: string,
+      kind: OrchestrationV2ExecutionNode["kind"],
+      status: OrchestrationV2ExecutionNode["status"],
+      startedAt: DateTime.Utc,
+      completedAt: DateTime.Utc | null,
+    ) =>
+      emit({
+        type: "node.updated",
+        driver,
+        node: {
+          id: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: nativeId }),
+          threadId: turn.input.threadId,
+          runId: turn.input.runId,
+          parentNodeId: turn.input.rootNodeId,
+          rootNodeId: turn.input.rootNodeId,
+          kind,
+          status,
+          countsForRun: false,
+          providerThreadId: state.providerThread.id,
+          providerTurnId: turn.providerTurn.id,
+          nativeItemRef: ref(nativeId),
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt,
+          completedAt,
+        },
+      });
+
+    const emitText = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      data: {
+        readonly assistantMessageID: string;
+        readonly ordinal: number;
+        readonly text?: string;
+      },
+      kind: "text" | "reasoning",
+      update: (current: string) => string,
+      completed = "text" in data,
+      phase?: "final_answer",
+    ) {
+      const nativeId = `${data.assistantMessageID}:${kind}:${data.ordinal}`;
+      const updatedAt = yield* DateTime.now;
+      const entry = turn.texts.get(nativeId) ?? {
+        block: data,
+        kind,
+        startedAt: updatedAt,
+        text: "",
+      };
+      entry.text = update(entry.text);
+      if (completed) turn.texts.delete(nativeId);
+      else turn.texts.set(nativeId, entry);
+      if (entry.text.length === 0) return;
+      if (completed && kind === "text") {
+        if (state.subagent !== undefined)
+          turn.answer = subagentAnswer(data.assistantMessageID, entry.text);
+        turn.closingText = entry;
+      }
+      const status = completed ? "completed" : "running";
+      const completedAt = completed ? updatedAt : null;
+      const nodeKind = kind === "text" ? "assistant_message" : "reasoning";
+      yield* emitNode(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
+      const base = itemBase(state, turn, nativeId, status, entry.startedAt, completedAt, updatedAt);
+      if (kind === "reasoning") {
+        yield* emit({
+          type: "turn_item.updated",
+          driver,
+          turnItem: { ...base, type: "reasoning", text: entry.text, streaming: !completed },
+        });
+        return;
+      }
+      const messageId = idAllocator.derive.messageFromProviderItem({
+        driver,
+        nativeItemId: nativeId,
+      });
+      const message: OrchestrationV2ConversationMessage = {
+        createdBy: "agent",
+        creationSource: "provider",
+        id: messageId,
+        threadId: turn.input.threadId,
+        runId: turn.input.runId,
+        nodeId: base.nodeId,
+        role: "assistant",
+        text: entry.text,
+        attachments: [],
+        streaming: !completed,
+        createdAt: entry.startedAt,
+        updatedAt,
+      };
+      yield* emit({ type: "message.updated", driver, message });
+      yield* emit({
+        type: "turn_item.updated",
+        driver,
+        turnItem: {
+          ...base,
+          type: "assistant_message",
+          messageId,
+          text: entry.text,
+          streaming: !completed,
+          ...(phase === undefined ? {} : { phase }),
+        },
+      });
+    });
+
+    // Background reports delivered into a running turn never reach a wake, so show them here.
+    const emitDeliveredReport = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      inboxId: string,
+      report: BackgroundWorkReport,
+    ) {
+      // A report can land right after the answer; the reply to it must not fold the answer away.
+      const answer = turn.closingText;
+      if (answer !== undefined) {
+        const nativeId = `${answer.block.assistantMessageID}:text:${answer.block.ordinal}`;
+        turn.texts.set(nativeId, answer);
+        yield* emitText(state, turn, answer.block, "text", (text) => text, true, "final_answer");
+        turn.closingText = undefined;
+      }
+      const now = yield* DateTime.now;
+      yield* emit({
+        type: "turn_item.updated",
+        driver,
+        turnItem: {
+          ...itemBase(state, turn, inboxId, "completed", now, now, now),
+          nodeId: turn.input.rootNodeId,
+          type: "notification",
+          ...backgroundWorkNotification([report]),
+        },
+      });
+    });
+
+    // Todo updates share the provider event span.
+    const emitTodo = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      todos: typeof NativeTodoList.Type.todos,
+    ) {
+      turn.todoPlanId ??= yield* idAllocator.allocate.plan({
+        threadId: turn.input.threadId,
+        ...(turn.input.runId === null ? {} : { runId: turn.input.runId }),
+        driver,
+      });
+      const nativeId = `${state.sessionId}:todo:${turn.providerTurn.id}`;
+      const now = yield* DateTime.now;
+      const startedAt = turn.startedAt.get(nativeId) ?? now;
+      turn.startedAt.set(nativeId, startedAt);
+      const steps = todoSteps(todos, nativeId);
+      const base = itemBase(state, turn, nativeId, "completed", startedAt, now, now);
+      yield* emitNode(state, turn, nativeId, "todo_list", "completed", startedAt, now);
+      yield* emit({
+        type: "plan.updated",
+        driver,
+        plan: {
+          id: turn.todoPlanId,
+          threadId: turn.input.threadId,
+          runId: turn.input.runId,
+          nodeId: base.nodeId,
+          kind: "todo_list",
+          status: steps.every((step) => step.status === "completed") ? "completed" : "active",
+          steps,
+        },
+      });
+      yield* emit({
+        type: "turn_item.updated",
+        driver,
+        turnItem: {
+          ...base,
+          type: "todo_list",
+          title: "Todo list",
+          planId: turn.todoPlanId,
+          steps,
+        },
+      });
+    });
+
+    const emitNestedHtmlRenders = makeNestedHtmlRenderEmitter({
+      driver,
+      mcpSessions,
+      mcpServerNameFor,
+      emit,
+      emitNode,
+      itemBase,
+    });
+    const emitTool = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      id: string,
+      status: "running" | "completed" | "failed" | "interrupted",
+      result?: OpenCodeToolResult,
+    ) {
+      const tool = turn.tools.get(id);
+      if (tool === undefined) return;
+      if (tool.name === "todowrite") {
+        if (status === "running") return;
+        if (status === "completed" && isNativeTodoList(result?.metadata)) {
+          const projected = yield* emitTodo(state, turn, result.metadata.todos).pipe(
+            Effect.as(true),
+            Effect.catchTags({
+              IdAllocatorV2AllocationError: (error) =>
+                Effect.logWarning("Could not allocate an OpenCode todo list.", error).pipe(
+                  Effect.as(false),
+                ),
+            }),
+          );
+          if (projected) return;
+        }
+      }
+      if (tool.name === "experimental_image_generate" && status === "completed") {
+        const jobID = recordString(result?.metadata, "jobID");
+        const path = recordString(result?.metadata, "path");
+        const model = recordString(result?.metadata, "model");
+        if (jobID !== undefined && path !== undefined && model !== undefined) {
+          // Tool success acknowledges launch, not the background image's outcome.
+          if (
+            state.imageJobs.get(jobID)?.status !== undefined &&
+            state.imageJobs.get(jobID)?.status !== "running"
+          )
+            return;
+          trackImageJob(state.imageJobs, jobID, {
+            turn,
+            toolId: id,
+            tool,
+            previewed: false,
+            path,
+            model,
+            status: "running",
+          });
+          status = "running";
+          yield* syncRosterAncestors(state);
+        }
+      }
+      const updatedAt = yield* DateTime.now;
+      const startedAt = turn.startedAt.get(id) ?? updatedAt;
+      const completedAt = status === "running" ? null : updatedAt;
+      const nativeId = `${turn.scope}${id}`;
+      const settled =
+        status === "completed" && openCodeCommandFailed(tool.name, result?.metadata)
+          ? "failed"
+          : status;
+      yield* emitNode(state, turn, nativeId, "tool_call", settled, startedAt, completedAt);
+      const item = openCodeToolTurnItem(
+        {
+          ...itemBase(state, turn, nativeId, settled, startedAt, completedAt, updatedAt),
+          ...(result?.nativeTaskId === undefined
+            ? {}
+            : { nativeItemRef: ref(result.nativeTaskId) }),
+        },
+        {
+          name: tool.name,
+          input: tool.input,
+          output: result?.output,
+          fileUrls: result?.fileUrls,
+          completedMetadata:
+            status === "completed" || result?.nativeTaskId !== undefined
+              ? result?.metadata
+              : undefined,
+        },
+      );
+      yield* emit({ type: "turn_item.updated", driver, turnItem: item });
+      if (settled !== "running") {
+        yield* emitNestedHtmlRenders(
+          state,
+          turn,
+          nativeId,
+          item,
+          result?.metadata,
+          startedAt,
+          updatedAt,
+        );
+      }
+    });
+
+    const { emitCompaction, emitRetry, updateRetry } = makeTurnStatusItems({
+      emitProviderThread,
+      driver,
+      emit,
+      ordinalOf,
+      itemBase,
+    });
+    const retainedRequestsOf = (turn: ActiveTurn) => {
+      const ids = [...pending.values()].flatMap((entry) =>
+        entry.turn === turn ? [entry.request.id] : [],
+      );
+      return ids.length === 0 ? {} : { retainedRuntimeRequestIds: ids };
+    };
+
+    const emitProviderTurn = (turn: ActiveTurn, providerTurn: OrchestrationV2ProviderTurn) =>
+      emit({
+        type: "provider_turn.updated",
+        driver,
+        threadId: turn.input.threadId,
+        providerTurn,
+        ...(providerTurn.completedAt === null ? {} : retainedRequestsOf(turn)),
+      });
+
+    const makeTurn = (
+      owner: TurnOwner,
+      providerTurn: OrchestrationV2ProviderTurn,
+      options: { readonly scope: string; readonly awaitingStart: boolean },
+    ): ActiveTurn => ({
+      // A background subagent can keep this owner after its parent settles.
+      // Copy the routing fields so a wider ordinary input cannot retain memory or its closure.
+      input: {
+        appThread: owner.appThread,
+        threadId: owner.threadId,
+        runId: owner.runId,
+        runOrdinal: owner.runOrdinal,
+        rootNodeId: owner.rootNodeId,
+        modelSelection: owner.modelSelection,
+        runtimePolicy: owner.runtimePolicy,
+      },
+      providerTurn,
+      texts: new Map(),
+      answer: undefined,
+      closingText: undefined,
+      tools: new Map(),
+      startedAt: new Map(),
+      ordinals: new Map(),
+      nextOrdinal: providerTurn.ordinal * 100 + 1,
+      usage: { input: 0, cached: 0, cacheWrite: 0, output: 0, reasoning: 0 },
+      startedSteps: 0,
+      missedEvents: false,
+      steps: 0,
+      models: new Set(),
+      lastStep: undefined,
+      before: undefined,
+      compaction: undefined,
+      compactions: 0,
+      todoPlanId: undefined,
+      retry: undefined,
+      interrupted: false,
+      unsent: false,
+      steers: new Set(),
+      settledInbox: new Set(),
+      takenPages: new Set(),
+      heldEnd: undefined,
+      awaitingStart: options.awaitingStart,
+      scope: options.scope,
+      usedSubagents: false,
+    });
+
+    const emitSubagent = Effect.fnUntraced(function* (call: SubagentCall, sessionScoped = false) {
+      const updatedAt = yield* DateTime.now;
+      const { turn, state } = call;
+      const scope = sessionScoped ? { sessionScoped: true } : {};
+      const nodeId = idAllocator.derive.nodeFromProviderItem({
+        driver,
+        nativeItemId: call.nativeId,
+      });
+      const completedAt = isOrchestrationV2WorkActive(call.status)
+        ? null
+        : (call.completedAt ?? updatedAt);
+      const childProviderThreadId = call.child?.providerThread.id ?? null;
+      const childThreadId = call.child?.subagent?.appThread.id ?? null;
+      yield* emit({
+        type: "node.updated",
+        ...scope,
+        driver,
+        node: {
+          id: nodeId,
+          threadId: turn.input.threadId,
+          runId: turn.input.runId,
+          parentNodeId: turn.input.rootNodeId,
+          rootNodeId: turn.input.rootNodeId,
+          kind: "subagent",
+          status: call.status,
+          countsForRun: false,
+          providerThreadId: childProviderThreadId ?? state.providerThread.id,
+          providerTurnId: turn.providerTurn.id,
+          nativeItemRef: ref(call.nativeId),
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: call.startedAt,
+          completedAt,
+        },
+      });
+      yield* emit({
+        type: "subagent.updated",
+        ...scope,
+        driver,
+        subagent: {
+          id: nodeId,
+          threadId: turn.input.threadId,
+          runId: turn.input.runId,
+          parentNodeId: turn.input.rootNodeId,
+          origin: "provider_native",
+          createdBy: "agent",
+          driver,
+          providerInstanceId: instanceId,
+          providerThreadId: childProviderThreadId,
+          childThreadId,
+          nativeTaskRef: ref(call.nativeId),
+          prompt: call.prompt,
+          title: call.title,
+          model: call.model,
+          status: call.status,
+          result: call.result,
+          startedAt: call.startedAt,
+          completedAt,
+          updatedAt,
+        },
+      });
+      yield* emit({
+        type: "turn_item.updated",
+        ...scope,
+        driver,
+        turnItem: {
+          id: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId: call.nativeId }),
+          threadId: turn.input.threadId,
+          runId: turn.input.runId,
+          nodeId,
+          providerThreadId: state.providerThread.id,
+          providerTurnId: turn.providerTurn.id,
+          nativeItemRef: ref(call.nativeId),
+          parentItemId: null,
+          ordinal: call.ordinal,
+          status: call.status,
+          title: call.title,
+          startedAt: call.startedAt,
+          completedAt,
+          updatedAt,
+          type: "subagent",
+          subagentId: nodeId,
+          origin: "provider_native",
+          driver,
+          providerInstanceId: instanceId,
+          childThreadId,
+          prompt: call.prompt,
+          result: call.result,
+        },
+      });
+      yield* syncRosterAncestors(call.state);
+    });
+
+    const syncRoster = Effect.fnUntraced(function* (state: ThreadState) {
+      const roster: Array<OrchestrationV2PendingBackgroundTask> = [
+        ...runningCalls(state)
+          .filter((call) => call.background)
+          .map((call) => ({
+            taskId: call.nativeId,
+            kind: "subagent" as const,
+            ...(call.title?.trim() ? { description: call.title.trim() } : {}),
+            ...(call.child?.subagent === undefined
+              ? {}
+              : { childThreadId: call.child.subagent.appThread.id }),
+          })),
+        ...shellJobs.rosterTasks(state),
+      ];
+      const imageTasks = sessionsOf(state).flatMap((session) =>
+        [...session.imageJobs.entries()].flatMap(([taskId, job]) =>
+          job.status === "running"
+            ? [
+                {
+                  taskId,
+                  kind: "background_task" as const,
+                  description: `Image generation (${job.model})`,
+                },
+              ]
+            : [],
+        ),
+      );
+      const allTasks = roster.concat(imageTasks);
+      const current = state.providerThread.pendingBackgroundTasks ?? [];
+      if (
+        state.publishedBackgroundWork === hasBackground(state) &&
+        current.length === allTasks.length &&
+        current.every(
+          (task, index) =>
+            task.taskId === allTasks[index]?.taskId &&
+            task.description === allTasks[index]?.description &&
+            task.awaited === allTasks[index]?.awaited &&
+            (task.kind === "subagent" ? task.childThreadId : undefined) ===
+              (allTasks[index]?.kind === "subagent" ? allTasks[index]?.childThreadId : undefined),
+        )
+      ) {
+        return;
+      }
+      state.providerThread = {
+        ...state.providerThread,
+        pendingBackgroundTasks: allTasks,
+        updatedAt: yield* DateTime.now,
+      };
+      yield* emitProviderThread(state);
+    });
+
+    const syncRosterAncestors = Effect.fnUntraced(function* (state: ThreadState) {
+      let current: ThreadState | undefined = state;
+      while (current !== undefined) {
+        yield* syncRoster(current);
+        current = current.subagent?.call.state;
+      }
+    });
+    const shellJobs = makeShellJobs({
+      connection: () => connection,
+      driver,
+      threadId: input.threadId,
+      idAllocator,
+      lock,
+      threads,
+      ownerOf,
+      sessionsOf,
+      requestTurn,
+      hasBackground,
+      emit,
+      emitTool,
+      syncRosterAncestors,
+    });
+
+    const withReportedModel = (
+      providerThread: OrchestrationV2ProviderThread,
+      model: ModelRef | undefined,
+    ): OrchestrationV2ProviderThread => {
+      if (model === undefined) return providerThread;
+      const modelSelection: ModelSelection = {
+        instanceId,
+        model: `${model.providerID}/${model.id}`,
+        options: model.variant === undefined ? [] : [{ id: "variant", value: model.variant }],
+      };
+      if (
+        providerThread.nativeMetadata?.modelSelection !== undefined &&
+        modelSelectionsEqual(providerThread.nativeMetadata.modelSelection, modelSelection)
+      )
+        return providerThread;
+      return {
+        ...providerThread,
+        nativeMetadata: { ...providerThread.nativeMetadata, modelSelection },
+      };
+    };
+
+    const attachChild = Effect.fnUntraced(function* (call: SubagentCall, childId: string) {
+      if (call.child !== undefined) return;
+      const info = announced.get(childId);
+      announced.delete(childId);
+      const now = yield* DateTime.now;
+      const nodeId = idAllocator.derive.nodeFromProviderItem({
+        driver,
+        nativeItemId: call.nativeId,
+      });
+      const childThreadId = idAllocator.derive.subagentThread({
+        driver,
+        nativeThreadId: childId,
+        providerInstanceId: instanceId,
+      });
+      const providerThreadId = idAllocator.derive.providerThread({
+        driver,
+        nativeThreadId: childId,
+        providerInstanceId: instanceId,
+      });
+      if (info?.model !== undefined) call.model = `${info.model.providerID}/${info.model.id}`;
+      call.title = call.title ?? info?.title ?? null;
+      const parentThread = call.turn.input.appThread;
+      const appThread = makeSubagentChildThread({
+        parentThread,
+        childThreadId,
+        parentNodeId: nodeId,
+        activeProviderThreadId: providerThreadId,
+        providerInstanceId: instanceId,
+        modelSelection: {
+          instanceId,
+          model: call.model ?? call.turn.input.modelSelection.model,
+        },
+        title: subagentThreadTitle({
+          parentTitle: parentThread.title,
+          title: call.title,
+          prompt: call.prompt,
+          ordinal: call.ordinal,
+        }),
+        now,
+        createdBy: "agent",
+        creationSource: "provider",
+      });
+      const providerThread: OrchestrationV2ProviderThread = {
+        id: providerThreadId,
+        driver,
+        providerInstanceId: instanceId,
+        providerSessionId: input.providerSessionId,
+        appThreadId: childThreadId,
+        ownerNodeId: nodeId,
+        nativeThreadRef: ref(childId),
+        nativeConversationHeadRef: null,
+        status: "active",
+        firstRunOrdinal: null,
+        lastRunOrdinal: null,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const previous = threads.get(childId);
+      const prior = previous?.subagent;
+      // A call to a running child steers that same run.
+      if (previous?.active !== undefined) call.run = prior?.turns;
+      const subagent = {
+        call,
+        appThread,
+        turns: prior?.turns ?? 0,
+        fresh: prior === undefined ? info !== undefined : prior.fresh && prior.turns > 0,
+        prompt: call.prompt,
+        queued: undefined,
+      };
+      const child =
+        previous ?? newThreadState(childId, providerThread, call.state.directory, subagent);
+      child.subagent = subagent;
+      child.sessionScopedBackground = false;
+      child.model = info?.model ?? child.model;
+      child.providerThread = withReportedModel(providerThread, child.model);
+      child.directory = call.state.directory;
+      child.agent = info?.agent ?? call.agent ?? child.agent;
+      child.rules = info?.permissions ?? child.rules;
+      threads.set(childId, child);
+      childOwners.set(childId, rootOf(call.state));
+      call.child = child;
+      yield* emit({ type: "app_thread.created", driver, appThread });
+      yield* emitProviderThread(child);
+      yield* emitSubagent(call);
+      // Reused child sessions may retain old mode rules; refresh policy as soon as the call identifies them.
+      if (info === undefined) {
+        yield* writeRules(child, rootOf(call.state).policy).pipe(
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+          Effect.ignore({ log: true }),
+        );
+      }
+    });
+
+    const settleCall: (
+      call: SubagentCall,
+      status: OrchestrationV2Subagent["status"],
+      result?: string,
+      unexecuted?: boolean,
+    ) => Effect.Effect<void> = Effect.fnUntraced(function* (call, status, result, unexecuted) {
+      const recovering = subagentReports.isRecoverable(call);
+      if (!recovering && !isOrchestrationV2WorkActive(call.status)) return;
+      call.status = status;
+      call.completedAt = yield* DateTime.now;
+      if (result !== undefined) call.result = subagentResultPreview(result);
+      subagentReports.forget(call);
+      if (!recovering) call.state.calls.delete(call.toolId);
+      const child = call.child;
+      if (!recovering && !unexecuted && child?.subagent?.call === call) {
+        for (const nested of Array.from(child.calls.values())) {
+          if (nested.background && status !== "failed") continue;
+          yield* settleCall(nested, status === "completed" ? "interrupted" : status);
+        }
+        if (child.active !== undefined && status !== "completed") {
+          yield* finishTurn(child, { status: "interrupted" });
+        }
+        child.sessionScopedBackground = false;
+        child.providerThread = {
+          ...child.providerThread,
+          status: "idle",
+          updatedAt: call.completedAt,
+        };
+        yield* emitProviderThread(child);
+      }
+      yield* emitSubagent(call, recovering);
+      if (unexecuted && child !== undefined)
+        yield* subagentReports.rejectUnexecuted(call, callsAttachedTo(child), emitSubagent);
+    });
+
+    const startChildTurn = Effect.fnUntraced(function* (child: ThreadState) {
+      const subagent = child.subagent;
+      if (subagent === undefined || child.active !== undefined) return;
+      subagent.turns += 1;
+      subagentReports.bindStart(callsAttachedTo(child), subagent.turns);
+      const startedAt = yield* DateTime.now;
+      const nativeTurnId = `${child.sessionId}:turn:${subagent.turns}`;
+      const rootNodeId = idAllocator.derive.nodeFromProviderItem({
+        driver,
+        nativeItemId: `${nativeTurnId}:root`,
+      });
+      const providerTurn: OrchestrationV2ProviderTurn = {
+        id: idAllocator.derive.providerTurn({ driver, nativeTurnId }),
+        providerThreadId: child.providerThread.id,
+        nodeId: rootNodeId,
+        runAttemptId: null,
+        nativeTurnRef: ref(nativeTurnId, "weak"),
+        ordinal: subagent.turns,
+        status: "running",
+        startedAt,
+        completedAt: null,
+      };
+      const turn = makeTurn(
+        {
+          appThread: subagent.appThread,
+          threadId: subagent.appThread.id,
+          runId: null,
+          runOrdinal: subagent.call.turn.input.runOrdinal,
+          rootNodeId,
+          modelSelection: subagent.appThread.modelSelection,
+          runtimePolicy: subagent.call.turn.input.runtimePolicy,
+        },
+        providerTurn,
+        { scope: `${child.sessionId}:`, awaitingStart: false },
+      );
+      turn.before = subagent.queued;
+      subagent.queued = undefined;
+      child.active = turn;
+      child.sessionScopedBackground = false;
+      yield* emit({
+        type: "node.updated",
+        driver,
+        node: {
+          id: rootNodeId,
+          threadId: turn.input.threadId,
+          runId: null,
+          parentNodeId: null,
+          rootNodeId,
+          kind: "root_turn",
+          status: "running",
+          countsForRun: false,
+          providerThreadId: child.providerThread.id,
+          providerTurnId: providerTurn.id,
+          nativeItemRef: ref(nativeTurnId, "weak"),
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt,
+          completedAt: null,
+        },
+      });
+      yield* emitProviderTurn(turn, providerTurn);
+      const prompt = subagent.prompt;
+      subagent.prompt = undefined;
+      if (prompt !== undefined && prompt.length > 0) {
+        const nativeId = `${nativeTurnId}:prompt`;
+        const artifacts = makeSubagentConversationArtifacts({
+          messageId: idAllocator.derive.messageFromProviderItem({ driver, nativeItemId: nativeId }),
+          senderThreadId: subagent.call.turn.input.threadId,
+          turnItemId: idAllocator.derive.turnItemFromProviderItem({
+            driver,
+            nativeItemId: nativeId,
+          }),
+          threadId: turn.input.threadId,
+          rootNodeId,
+          providerThreadId: child.providerThread.id,
+          providerTurnId: providerTurn.id,
+          nativeItemRef: ref(nativeId, "weak"),
+          role: "user",
+          text: prompt,
+          ordinal: ordinalOf(turn, nativeId),
+          now: startedAt,
+        });
+        yield* emit({ type: "message.updated", driver, message: artifacts.message });
+        yield* emit({ type: "turn_item.updated", driver, turnItem: artifacts.turnItem });
+      }
+    });
+
+    const offerWake = Effect.fnUntraced(function* (state: ThreadState, wake: Wake) {
+      const route = state.providerThread.appThreadId;
+      if (route === null || wake.messageId === undefined) return;
+      yield* ProviderContinuationRequests.offerWithBackpressure(continuationRequests, {
+        threadId: route,
+        providerThreadId: state.providerThread.id,
+        driver,
+        detail: wake.detail,
+        messageId: wake.messageId,
+        ...(wake.notification === null ? {} : { notification: wake.notification }),
+        dispatchIfCurrent: (dispatch) =>
+          wake.dropped ? Effect.succeedNone : Effect.asSome(dispatch),
+      });
+    });
+
+    const finishTurn = Effect.fnUntraced(function* (
+      state: ThreadState,
+      terminal: TurnTerminal,
+      threadDisposition: "reusable" | "broken" = "reusable",
+    ) {
+      const turn = state.active;
+      if (turn === undefined) return;
+      state.active = undefined;
+      yield* takeMemoryReceipt(turn, turn.pendingMemoryReceipt?.id ?? "", false);
+      for (const inboxID of turn.steers) state.strandedSteers.add(inboxID);
+      for (const entry of pending.values()) {
+        const background = callsAbove(entry.sessionId).some((call) => call.background);
+        if (
+          entry.sessionId === state.sessionId ||
+          (entry.turn === turn && !(background && terminal.status !== "failed"))
+        ) {
+          yield* settleRequest(entry, "cancelled");
+        }
+      }
+      const completedAt = yield* DateTime.now;
+      for (const open of turn.texts.values()) {
+        yield* emitText(state, turn, open.block, open.kind, (text) => text, true);
+      }
+      turn.closingText = undefined;
+      for (const id of turn.tools.keys()) {
+        if ([...state.imageJobs.values()].some((job) => job.turn === turn && job.toolId === id))
+          continue;
+        yield* emitTool(
+          state,
+          turn,
+          id,
+          terminal.status === "completed" ? "completed" : "interrupted",
+        );
+      }
+      for (const call of Array.from(state.calls.values())) {
+        if (call.turn !== turn) continue;
+        if (call.background && terminal.status !== "failed") continue;
+        yield* settleCall(call, terminal.status === "completed" ? "completed" : terminal.status);
+      }
+      if (state.subagent !== undefined) {
+        yield* emit({
+          type: "node.updated",
+          driver,
+          node: {
+            id: turn.input.rootNodeId,
+            threadId: turn.input.threadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: turn.input.rootNodeId,
+            kind: "root_turn",
+            status: terminal.status,
+            countsForRun: false,
+            providerThreadId: state.providerThread.id,
+            providerTurnId: turn.providerTurn.id,
+            nativeItemRef: turn.providerTurn.nativeTurnRef,
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt: turn.providerTurn.startedAt,
+            completedAt,
+          },
+        });
+      }
+      yield* emitCompaction(state, turn, terminal.status === "failed" ? "failed" : "interrupted");
+      yield* emitRetry(
+        state,
+        turn,
+        terminal.status,
+        terminal.status === "failed" ? terminal.failure : undefined,
+      );
+      const window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
+      const lastStep = turn.lastStep;
+      yield* emitProviderTurn(turn, {
+        ...turn.providerTurn,
+        status: terminal.status,
+        completedAt,
+        turnTokenUsage: turnTokenUsage(turn, terminal.status),
+        ...(lastStep === undefined
+          ? {}
+          : {
+              tokenUsage: {
+                usedTokens:
+                  lastStep.input + lastStep.cache.read + lastStep.cache.write + lastStep.output,
+                maxTokens: window ?? null,
+                inputTokens: lastStep.input + lastStep.cache.read + lastStep.cache.write,
+                cachedInputTokens: lastStep.cache.read,
+                outputTokens: lastStep.output,
+                reasoningOutputTokens: lastStep.reasoning,
+                updatedAt: DateTime.formatIso(completedAt),
+              },
+            }),
+      });
+      if (state.subagent !== undefined) {
+        return yield* subagentReports.finishChild(
+          turn,
+          terminal,
+          state.subagent,
+          callsAttachedTo(state),
+          settleCall,
+          emitSubagent,
+        );
+      }
+      state.providerThread = {
+        ...state.providerThread,
+        status: threadDisposition === "broken" ? "error" : "idle",
+        updatedAt: completedAt,
+      };
+      yield* emitProviderThread(state);
+      const anyActive = [...threads.values()].some(
+        (candidate) => candidate.subagent === undefined && candidate.active !== undefined,
+      );
+      yield* setSessionStatus(pending.size > 0 ? "waiting" : anyActive ? "running" : "ready", null);
+      const base = {
+        type: "turn.terminal" as const,
+        driver,
+        // Native forks change thread IDs; terminal events must retain the recorded start identity.
+        providerThreadId: turn.providerTurn.providerThreadId,
+        providerTurnId: turn.providerTurn.id,
+        runOrdinal: turn.input.runOrdinal,
+        threadDisposition,
+        ...retainedRequestsOf(turn),
+      };
+      yield* emit(
+        terminal.status === "failed"
+          ? {
+              ...base,
+              status: "failed",
+              failure: terminal.failure,
+              failureItemOrdinal: ordinalOf(turn, `terminal-failure:${turn.providerTurn.id}`),
+              ...(turn.retry === undefined
+                ? {}
+                : { retry: turn.retry.retry, retryStartedAt: turn.retry.startedAt }),
+            }
+          : { ...base, status: terminal.status, failure: null },
+      );
+      // Cold servers list models lazily; refresh unknown windows off-stream for the next turn.
+      if (window === undefined) {
+        yield* Effect.forkIn(readModels(directoryOf(turn.input.runtimePolicy.cwd)), sessionScope);
+      }
+    });
+
+    // OpenCode waits forever on unanswered requests; stop that run and keep its end from settling the next.
+    const abandonRequest = Effect.fnUntraced(function* (state: ThreadState, reason: string) {
+      yield* Effect.logWarning("Could not answer an OpenCode request; ending its turn.", {
+        reason,
+      });
+      if (state.active === undefined) return;
+      markUnsettled(state);
+      yield* finishTurn(state, {
+        status: "failed",
+        failure: makeProviderFailure({
+          message: "OpenCode is waiting on a request GOAT couldn't answer.",
+          class: "provider_error",
+        }),
+      });
+      yield* client.session
+        .interrupt({ sessionID: Session.ID.make(state.sessionId) })
+        .pipe(Effect.timeout("2 seconds"), Effect.ignore({ log: true }));
+    });
+
+    const forgetRequest = Effect.fnUntraced(function* (entry: PendingRequest) {
+      if (!pending.delete(entry.request.id)) return false;
+      if (pending.size === 0 && session.status === "waiting") {
+        yield* setSessionStatus("running", null);
+      }
+      return true;
+    });
+
+    // The orchestrator already recorded GOAT-owned answers; only forget them here.
+    const settleRequest = Effect.fnUntraced(function* (
+      entry: PendingRequest,
+      status: "resolved" | "cancelled",
+    ) {
+      if (!(yield* forgetRequest(entry)) || entry.answering) return;
+      const now = yield* DateTime.now;
+      const itemStatus = status === "resolved" ? "completed" : "cancelled";
+      yield* emit({
+        type: "runtime_request.updated",
+        driver,
+        threadId: entry.turn.input.threadId,
+        runtimeRequest: { ...entry.request, status, resolvedAt: now },
+      });
+      yield* emit({
+        type: "node.updated",
+        driver,
+        node: { ...entry.node, status: itemStatus, completedAt: now },
+      });
+      yield* emit({
+        type: "turn_item.updated",
+        driver,
+        turnItem: { ...entry.item, status: itemStatus, completedAt: now, updatedAt: now },
+      });
+    });
+
+    const stopStaleRequest = (
+      sessionId: string,
+      native: { readonly type: "permission" | "form"; readonly id: string },
+    ): Effect.Effect<void> =>
+      native.type === "permission"
+        ? client.permission
+            .reply({
+              sessionID: Session.ID.make(sessionId),
+              requestID: Permission.ID.make(native.id),
+              decision: "reject",
+            })
+            .pipe(
+              Effect.catchTags(permissionGone),
+              Effect.timeout(REQUEST_REPLY_TIMEOUT),
+              Effect.ignore({ log: true }),
+            )
+        : client.session.form
+            .cancel({ sessionID: sessionId, formID: Form.ID.make(native.id) })
+            .pipe(
+              Effect.catchTags(formGone),
+              Effect.timeout(REQUEST_REPLY_TIMEOUT),
+              Effect.ignore({ log: true }),
+            );
+
+    // GOAT expired pre-load requests and no longer shows them; stop them so OpenCode cannot wait forever.
+    const stopLeftoverRequests = Effect.fnUntraced(function* (state: ThreadState) {
+      const sessionID = Session.ID.make(state.sessionId);
+      const listed = yield* Effect.all([
+        client.permission.list({ sessionID }),
+        client.session.form.list({ sessionID }),
+      ]).pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT), Effect.option);
+      if (listed._tag === "None") {
+        return yield* Effect.logWarning("Could not list an OpenCode session's open requests.");
+      }
+      const [permissions, forms] = listed.value;
+      if (permissions.length === 0 && forms.length === 0) return;
+      markUnsettled(state);
+      for (const request of permissions) {
+        yield* stopStaleRequest(state.sessionId, { type: "permission", id: request.id });
+      }
+      for (const form of forms) {
+        yield* stopStaleRequest(state.sessionId, { type: "form", id: form.id });
+      }
+    });
+
+    const showRequest = Effect.fnUntraced(function* (
+      sessionId: string,
+      native: PendingRequest["native"],
+      body:
+        | {
+            readonly type: "approval_request";
+            readonly requestKind: Extract<
+              OrchestrationV2TurnItem,
+              { type: "approval_request" }
+            >["requestKind"];
+            readonly prompt: string;
+            readonly options: Extract<
+              OrchestrationV2TurnItem,
+              { type: "approval_request" }
+            >["options"];
+          }
+        | {
+            readonly type: "user_input_request";
+            readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+          },
+    ) {
+      const target = requestTurn(sessionId);
+      if (target === undefined) return;
+      const { state, turn } = target;
+      if ([...pending.values()].some((entry) => entry.native.id === native.id)) return;
+      const now = yield* DateTime.now;
+      const requestId = yield* idAllocator.allocate.runtimeRequest({
+        driver,
+        providerTurnId: turn.providerTurn.id,
+        nativeRequestId: native.id,
+      });
+      const nodeId = idAllocator.derive.approvalNode({ requestId });
+      const request: OrchestrationV2RuntimeRequest = {
+        id: requestId,
+        nodeId,
+        providerTurnId: turn.providerTurn.id,
+        nativeRequestRef: ref(native.id),
+        kind: body.type === "approval_request" ? body.requestKind : "user_input",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: input.providerSessionId },
+        createdAt: now,
+        resolvedAt: null,
+      };
+      const node: OrchestrationV2ExecutionNode = {
+        id: nodeId,
+        threadId: turn.input.threadId,
+        runId: turn.input.runId,
+        parentNodeId: turn.input.rootNodeId,
+        rootNodeId: turn.input.rootNodeId,
+        kind: body.type,
+        status: "waiting",
+        countsForRun: false,
+        providerThreadId: state.providerThread.id,
+        providerTurnId: turn.providerTurn.id,
+        nativeItemRef: ref(native.id),
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      };
+      const base = {
+        id: idAllocator.derive.approvalTurnItem({ requestId }),
+        threadId: turn.input.threadId,
+        runId: turn.input.runId,
+        nodeId,
+        providerThreadId: state.providerThread.id,
+        providerTurnId: turn.providerTurn.id,
+        nativeItemRef: ref(native.id),
+        parentItemId: null,
+        ordinal: ordinalOf(turn, native.id),
+        status: "waiting" as const,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      };
+      const item: OrchestrationV2TurnItem =
+        body.type === "approval_request"
+          ? {
+              ...base,
+              title: native.type === "permission" ? native.action : null,
+              type: "approval_request",
+              requestId,
+              requestKind: body.requestKind,
+              prompt: body.prompt,
+              ...(body.options === undefined ? {} : { options: body.options }),
+            }
+          : {
+              ...base,
+              title: "User input",
+              type: "user_input_request",
+              requestId,
+              questions: body.questions,
+            };
+      pending.set(requestId, {
+        request,
+        item,
+        node,
+        state,
+        turn,
+        sessionId,
+        answering: false,
+        native,
+      });
+      yield* emit({ type: "node.updated", driver, node });
+      yield* emit({ type: "turn_item.updated", driver, turnItem: item });
+      yield* emit({
+        type: "runtime_request.updated",
+        driver,
+        threadId: turn.input.threadId,
+        runtimeRequest: request,
+      });
+      yield* setSessionStatus("waiting", null);
+    });
+
+    const onPermissionAsked = Effect.fnUntraced(function* (data: Permission.Request) {
+      const turn = threads.get(data.sessionID)?.active;
+      const toolName =
+        data.source === undefined ? undefined : turn?.tools.get(data.source.id)?.name;
+      const save = data.save ?? [];
+      yield* showRequest(
+        data.sessionID,
+        { type: "permission", id: data.id, action: data.action, resources: data.resources, save },
+        {
+          type: "approval_request",
+          requestKind: openCodePermissionRequestKind(data.action, toolName),
+          prompt: data.resources.length === 0 ? data.action : data.resources.join("\n"),
+          options: [
+            { decision: "cancel", label: "Cancel" },
+            { decision: "decline", label: "Decline" },
+            ...(save.length > 0
+              ? [
+                  {
+                    decision: "acceptForSession" as const,
+                    label: sessionGrantLabel(data.action, save),
+                  },
+                ]
+              : []),
+            { decision: "accept", label: "Approve" },
+          ],
+        },
+      );
+    });
+
+    const onFormCreated = Effect.fnUntraced(function* (form: NativeForm) {
+      const target = requestTurn(form.sessionID);
+      if (target === undefined) return;
+      const { state } = target;
+      const mapped = formQuestions(form);
+      if ("questions" in mapped) {
+        return yield* showRequest(
+          form.sessionID,
+          { type: "form", id: form.id, form },
+          { type: "user_input_request", questions: mapped.questions },
+        );
+      }
+      // Cancelling ends OpenCode's execution as a user stop, so the turn is
+      // failed here with the reason and that stop's end is skipped.
+      yield* Effect.logWarning("Declined an OpenCode form GOAT cannot show.", {
+        reason: mapped.unsupported,
+      });
+      const cancelled = yield* deliver(
+        client.session.form.cancel({ sessionID: form.sessionID, formID: form.id }),
+      );
+      // Cancel stops the asking child's session, not its parent; child sessions have no Stop end to skip.
+      const asker = threads.get(form.sessionID) ?? state;
+      if (!cancelled) return yield* abandonRequest(asker, "form cancel failed");
+      if (asker.subagent === undefined) markUnsettled(asker);
+      yield* finishTurn(asker, {
+        status: "failed",
+        failure: makeProviderFailure({
+          message: `OpenCode asked for ${mapped.unsupported}, which GOAT can't show. The question was declined.`,
+          class: "provider_error",
+        }),
+      });
+    });
+
+    const onAsked = Effect.fnUntraced(function* (
+      asked:
+        | { readonly type: "permission"; readonly request: Permission.Request }
+        | { readonly type: "form"; readonly form: NativeForm },
+    ) {
+      const asking = asked.type === "permission" ? asked.request.sessionID : asked.form.sessionID;
+      if (strays.has(asking)) {
+        return yield* stopStaleRequest(
+          asking,
+          asked.type === "permission"
+            ? { type: "permission", id: asked.request.id }
+            : { type: "form", id: asked.form.id },
+        );
+      }
+      const state = ownerOf(asking);
+      if (state === undefined) return;
+      const target = requestTurn(asking);
+      if (target !== undefined && !target.turn.awaitingStart) {
+        if (asked.type === "permission") return yield* onPermissionAsked(asked.request);
+        return yield* onFormCreated(asked.form);
+      }
+      if (state.unsettled || state.active?.awaitingStart === true) {
+        yield* stopStaleRequest(
+          asking,
+          asked.type === "permission"
+            ? { type: "permission", id: asked.request.id }
+            : { type: "form", id: asked.form.id },
+        );
+      }
+    });
+
+    const startCall = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      { id: toolId, assistantMessageID }: EventOf<"session.tool.input.started">["data"],
+    ) {
+      const nativeId = `${turn.scope}${toolId}`;
+      const call: SubagentCall = {
+        toolId,
+        assistantMessageId: assistantMessageID,
+        nativeId,
+        state,
+        turn,
+        ordinal: ordinalOf(turn, nativeId),
+        startedAt: yield* DateTime.now,
+        prompt: "",
+        title: null,
+        agent: undefined,
+        model: null,
+        background: false,
+        run: undefined,
+        child: undefined,
+        status: "running",
+        result: null,
+        completedAt: null,
+      };
+      turn.usedSubagents = true;
+      state.calls.set(toolId, call);
+      yield* emitSubagent(call);
+    });
+
+    const onTurnEvent = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      event: OpenCode2Client.OpenCode2StreamEvent,
+    ) {
+      if (state.subagent !== undefined && executionEnd(event.type))
+        subagentReports.recordNativeEnd(turn);
+      // OpenCode sends nothing when a retry goes through; the provider's first output marks it.
+      if (
+        turn.retry !== undefined &&
+        (event.type === "session.text.started" ||
+          event.type === "session.reasoning.started" ||
+          event.type === "session.tool.input.started")
+      ) {
+        yield* emitRetry(state, turn, "completed");
+        turn.retry = undefined;
+      }
+      switch (event.type) {
+        case "session.text.started":
+        case "session.reasoning.started":
+        case "session.text.delta":
+        case "session.reasoning.delta":
+        case "session.text.ended":
+        case "session.reasoning.ended": {
+          const data = event.data;
+          const kind = event.type.startsWith("session.text.") ? "text" : "reasoning";
+          return yield* emitText(state, turn, data, kind, (text) =>
+            "delta" in data ? text + data.delta : "text" in data ? data.text : text,
+          );
+        }
+        case "session.tool.input.started":
+          turn.closingText = undefined;
+          if (event.data.name === "question") return;
+          if (event.data.name === "subagent") return yield* startCall(state, turn, event.data);
+          turn.tools.set(event.data.id, { name: event.data.name, input: {} });
+          turn.startedAt.set(event.data.id, yield* DateTime.now);
+          return yield* emitTool(state, turn, event.data.id, "running");
+        case "session.tool.called": {
+          const call = state.calls.get(event.data.id);
+          if (call !== undefined) {
+            const { input } = event.data;
+            call.prompt = stringField(input, "prompt") ?? call.prompt;
+            call.title = stringField(input, "description") ?? call.title;
+            call.agent = stringField(input, "agent");
+            call.model = stringField(input, "model") ?? call.model;
+            call.background = input["background"] === true;
+            return yield* emitSubagent(call);
+          }
+          const tool = turn.tools.get(event.data.id);
+          if (tool !== undefined) tool.input = event.data.input;
+          return yield* emitTool(state, turn, event.data.id, "running");
+        }
+        case "session.tool.progress": {
+          const call = state.calls.get(event.data.id);
+          const childId = stringField(event.data.metadata, "sessionID");
+          if (call !== undefined && childId !== undefined) yield* attachChild(call, childId);
+          return;
+        }
+        case "session.tool.success": {
+          const call = state.calls.get(event.data.id);
+          if (call !== undefined) {
+            const childId = stringField(event.data.metadata, "sessionID");
+            if (childId !== undefined) yield* attachChild(call, childId);
+            // Background and joined-background calls return at launch; reports settle them.
+            if (event.data.metadata?.["status"] === "running") {
+              if (call.background) return;
+              call.background = true;
+              return yield* emitSubagent(call);
+            }
+            return yield* settleCall(call, "completed", subagentOutput(textOf(event.data.content)));
+          }
+          if (yield* shellJobs.onToolSuccess(state, turn, event.data)) return;
+          const output = textOf(event.data.content);
+          yield* emitTool(state, turn, event.data.id, "completed", {
+            output,
+            fileUrls: openCodeFileUris(event.data.content),
+            metadata: event.data.metadata,
+          });
+          if (
+            ![...state.imageJobs.values()].some(
+              (job) => job.turn === turn && job.toolId === event.data.id,
+            )
+          )
+            turn.tools.delete(event.data.id);
+          return;
+        }
+        case "session.tool.failed": {
+          const aborted = event.data.error.type === "aborted";
+          const call = state.calls.get(event.data.id);
+          if (call !== undefined) {
+            return yield* settleCall(
+              call,
+              aborted ? "interrupted" : "failed",
+              event.data.error.message,
+              event.data.executed === false &&
+                event.data.assistantMessageID === call.assistantMessageId,
+            );
+          }
+          yield* emitTool(state, turn, event.data.id, aborted ? "interrupted" : "failed", {
+            output: event.data.error.message,
+            metadata: event.data.metadata,
+          });
+          turn.tools.delete(event.data.id);
+          return;
+        }
+        case "session.compaction.started":
+          turn.compaction = {
+            nativeId: `${turn.providerTurn.id}:compaction:${turn.compactions++}`,
+            startedAt: yield* DateTime.now,
+          };
+          return yield* emitCompaction(state, turn, "running");
+        case "session.compaction.ended":
+          return yield* emitCompaction(state, turn, "completed", event.data.text);
+        case "session.compaction.failed":
+          return yield* emitCompaction(state, turn, "failed");
+        case "session.step.started":
+          turn.startedSteps += 1;
+          if (turn.models.size < 64)
+            turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          return;
+        case "session.step.ended":
+        case "session.step.failed": {
+          const tokens = event.data.tokens;
+          if (tokens === undefined) return;
+          turn.steps += 1;
+          turn.lastStep = tokens;
+          turn.usage.input += tokens.input + tokens.cache.read + tokens.cache.write;
+          turn.usage.cached += tokens.cache.read;
+          turn.usage.cacheWrite += tokens.cache.write;
+          turn.usage.output += tokens.output + tokens.reasoning;
+          turn.usage.reasoning += tokens.reasoning;
+          return;
+        }
+        case "session.retry.scheduled":
+          return yield* updateRetry(state, turn, event.data, event.data.at - event.created);
+        case "session.execution.started":
+          turn.heldEnd = undefined;
+          return;
+        case "session.execution.succeeded":
+          return yield* endExecution(state, turn, {
+            status: turn.interrupted ? "interrupted" : "completed",
+          });
+        case "session.execution.interrupted":
+          return yield* endExecution(state, turn, { status: "interrupted" });
+        case "session.execution.failed": {
+          const { type, message, status, response } = event.data.error;
+          const limit = providerUsageLimit(event.data.error);
+          return yield* endExecution(state, turn, {
+            status: "failed",
+            failure: makeProviderFailure({
+              message: readableProviderErrorMessage(message, status, response?.body),
+              code: type,
+              class: limit === undefined ? "provider_error" : "usage_limit",
+              resetAt: limit?.resetAt ?? null,
+            }),
+          });
+        }
+        default:
+          return;
+      }
+    });
+
+    const takeReports = Effect.fnUntraced(function* (state: ThreadState) {
+      const delivered = [...state.reports.values()];
+      state.reports.clear();
+      const stopped =
+        delivered.length > 0 &&
+        delivered.every((entry) => state.stoppedChildren.has(entry.childId));
+      for (const entry of delivered) state.stoppedChildren.delete(entry.childId);
+      if (stopped) {
+        markUnsettled(state);
+        yield* client.session
+          .interrupt({ sessionID: Session.ID.make(state.sessionId) })
+          .pipe(Effect.timeout(INTERRUPT_TIMEOUT), Effect.ignore({ log: true }));
+      }
+      return { delivered, stopped };
+    });
+
+    const onWake = Effect.fnUntraced(function* (state: ThreadState) {
+      const { delivered, stopped } = yield* takeReports(state);
+      if (stopped) return;
+      const route = state.providerThread.appThreadId;
+      const leading = externalPrompts.takeLeading(state);
+      const wake: Wake = {
+        messageId:
+          route === null
+            ? undefined
+            : yield* idAllocator.allocate.message({ threadId: route, ordinal: 0 }),
+        events: [],
+        running: true,
+        notification: wakeReportNotification(delivered),
+        detail: delivered.length === 0 ? null : delivered.map((entry) => entry.text).join("\n\n"),
+        dropped: false,
+        after: delivered.at(-1)?.inboxId,
+        first: leading ?? delivered[0]?.inboxId,
+        children: new Set(),
+        awaited: new Set(),
+        ended: new Map(),
+      };
+      state.wakes.push(wake);
+      yield* Effect.logInfo("OpenCode started a turn on its own; asking for a continuation.", {
+        providerThreadId: state.providerThread.id,
+      });
+      yield* offerWake(state, wake);
+    });
+
+    const imageReport = Effect.fn("OpenCode2Adapter.imageReport")(function* (
+      state: ThreadState,
+      payload: {
+        readonly text: string;
+        readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+      },
+    ) {
+      const jobID = stringField(payload.metadata, "jobID");
+      const job = jobID === undefined ? undefined : state.imageJobs.get(jobID);
+      const outcome = stringField(payload.metadata, "state");
+      if (
+        job === undefined ||
+        (outcome !== "completed" && outcome !== "error" && outcome !== "cancelled")
+      )
+        return;
+      // Native job inventory exposes the stem, while a completion notice names the saved file.
+      const saved = /Saved image: (.+) \([^\n]+\)\./.exec(payload.text)?.[1];
+      const previewPath =
+        saved !== undefined && saved.startsWith(job.path + ".") ? saved : undefined;
+      if (
+        job.status !== "running" &&
+        !(
+          job.status === "completed" &&
+          outcome === "completed" &&
+          !job.previewed &&
+          previewPath !== undefined
+        )
+      )
+        return;
+      const files: Array<{ uri: string; mime: string }> = [];
+      yield* Effect.gen(function* () {
+        if (outcome !== "completed" || previewPath === undefined) return;
+        const image = yield* (
+          connection.external
+            ? connection.readImage(previewPath, state.directory)
+            : Effect.gen(function* () {
+                const mime = OpenCode2Client.imagePreviewMime(paths.extname(previewPath));
+                const info = yield* fileSystem.stat(previewPath);
+                if (mime === undefined || info.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)
+                  return yield* new OpenCode2Client.OpenCode2ImageError({
+                    cause: "Unsupported image preview",
+                  });
+                const bytes = yield* fileSystem.readFile(previewPath);
+                if (bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)
+                  return yield* new OpenCode2Client.OpenCode2ImageError({
+                    cause: "Image exceeds preview limit",
+                  });
+                return {
+                  uri: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`,
+                  mime,
+                };
+              })
+        ).pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.option);
+        if (Option.isSome(image)) files.push(image.value);
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            // A known outcome must still settle its tool if preview I/O is interrupted.
+            job.status = outcome;
+            job.previewed ||= files.length > 0;
+            job.turn.tools.set(job.toolId, job.tool);
+            yield* emitTool(
+              state,
+              job.turn,
+              job.toolId,
+              outcome === "completed"
+                ? "completed"
+                : outcome === "error"
+                  ? "failed"
+                  : "interrupted",
+              {
+                output: payload.text,
+                metadata: undefined,
+                fileUrls: files.map((file) => file.uri),
+              },
+            );
+            job.turn.tools.delete(job.toolId);
+            yield* syncRosterAncestors(state);
+          }),
+        ),
+      );
+    });
+
+    const onReport = Effect.fnUntraced(function* (
+      state: ThreadState,
+      inboxId: string,
+      payload: {
+        readonly text: string;
+        readonly description?: string | undefined;
+        readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+      },
+    ) {
+      if (yield* shellJobs.onReport(state, inboxId, payload)) return;
+      if (stringField(payload.metadata, "source") === "experimental_image_generate") {
+        return yield* imageReport(state, payload);
+      }
+      const childId = stringField(payload.metadata, "childID");
+      if (stringField(payload.metadata, "source") !== "subagent" || childId === undefined) return;
+      strays.delete(childId);
+      const { call, settled } = subagentReports.reconcile(
+        state.calls.values(),
+        childId,
+        payload,
+        state.stoppedChildren.has(childId),
+      );
+      const outcome = reportOutcome(stringField(payload.metadata, "state"));
+      state.reports.set(inboxId, {
+        inboxId,
+        childId,
+        text: payload.text,
+        report: {
+          kind: "subagent",
+          label: call?.title ?? payload.description ?? stringField(payload.metadata, "description"),
+          childThreadId: call?.child?.subagent?.appThread.id,
+          outcome,
+        },
+      });
+      for (const entry of settled) yield* settleCall(entry.call, entry.status, entry.result);
+    });
+
+    const holderOf = (sessionId: string) => {
+      const own = threads.get(sessionId);
+      if (own !== undefined) return own.wakes.at(-1)?.running === true ? own : undefined;
+      const parent = announced.get(sessionId)?.parentID;
+      const holder = parent === undefined ? undefined : threads.get(parent);
+      return holder !== undefined && holder.active === undefined && holder.wakes.length > 0
+        ? holder
+        : undefined;
+    };
+
+    // Undelivered steers start another execution owned by this turn; Stop starts nothing.
+    const endExecution = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turn: ActiveTurn,
+      end: TurnTerminal,
+    ) {
+      if (end.status === "completed" && (turn.steers.size > 0 || goalHoldsTurn(state))) {
+        const checkGoal =
+          turn.heldEnd === undefined && goalHoldsTurn(state) && !state.goalRefreshing;
+        turn.heldEnd = end;
+        // A different OpenCode process can silently pause the goal while this turn runs.
+        if (checkGoal) yield* refreshGoal(state);
+        return;
+      }
+      yield* finishTurn(state, end);
+    });
+
+    const endIfSettled = (state: ThreadState, turn: ActiveTurn) =>
+      turn.heldEnd !== undefined && turn.steers.size === 0 && !goalHoldsTurn(state)
+        ? finishTurn(state, turn.heldEnd)
+        : Effect.void;
+
+    const refreshGoal = Effect.fnUntraced(function* (state: ThreadState) {
+      state.goalFresh = false;
+      state.goalRefreshing = true;
+      const revision = ++state.goalRevision;
+      yield* Effect.forkIn(
+        readGoal(state, revision).pipe(
+          Effect.timeout(INVENTORY_TIMEOUT),
+          Effect.catch(() =>
+            Effect.logWarning("Could not refresh OpenCode goal state.").pipe(Effect.as(false)),
+          ),
+          Effect.flatMap((applied) =>
+            lock.withPermit(
+              Effect.gen(function* () {
+                if (state.goalRevision === revision) state.goalRefreshing = false;
+                else if (!applied) return;
+                if (state.active !== undefined) yield* endIfSettled(state, state.active);
+              }),
+            ),
+          ),
+        ),
+        sessionScope,
+      );
+    });
+
+    const handleEvent = Effect.fnUntraced(function* (event: OpenCode2Client.OpenCode2StreamEvent) {
+      if (shellJobs.isShellEvent(event)) return yield* shellJobs.onEvent(event);
+      const sessionId = sessionOfEvent(event);
+      const cleared = sessionId === undefined ? undefined : clearing.get(sessionId);
+      if (cleared !== undefined) {
+        if (event.type === "unreadable.execution.ended" || executionEnd(event.type)) {
+          return yield* Deferred.succeed(cleared, undefined);
+        }
+        if (
+          event.type === "session.execution.started" ||
+          event.type === "unreadable.execution.started"
+        ) {
+          return;
+        }
+      }
+      if (sessionId !== undefined) {
+        if (
+          event.type === "session.execution.started" ||
+          event.type === "unreadable.execution.started"
+        ) {
+          // Executions are serial: a second start proves the unsettled run lost its end.
+          const state = threads.get(sessionId);
+          if (state !== undefined) state.starts += 1;
+          if (state?.unsettled === true) {
+            if (state.unsettledStarted) state.unsettled = false;
+            else state.unsettledStarted = true;
+          }
+          busy.add(sessionId);
+          const commandStart = commandStarts.get(sessionId);
+          if (commandStart !== undefined) yield* Deferred.succeed(commandStart, undefined);
+        } else if (event.type === "unreadable.execution.ended" || executionEnd(event.type)) {
+          busy.delete(sessionId);
+        }
+      }
+      if (event.type === "session.created" && event.data.parentID !== undefined) {
+        const strayCaller = strays.get(event.data.parentID);
+        if (strayCaller !== undefined) {
+          strays.set(event.data.sessionID, strayCaller);
+          return;
+        }
+        const owner = ownerOf(event.data.parentID);
+        if (owner !== undefined) {
+          childOwners.set(event.data.sessionID, owner);
+          announced.set(event.data.sessionID, event.data);
+          holderOf(event.data.parentID)?.wakes.at(-1)?.children.add(event.data.sessionID);
+        }
+        return;
+      }
+      const holder = sessionId === undefined ? undefined : holderOf(sessionId);
+      const held = holder?.wakes.at(-1);
+      if (holder !== undefined && held !== undefined) {
+        held.events.push(event);
+        if (
+          sessionId === holder.sessionId &&
+          (event.type === "unreadable.execution.ended" || executionEnd(event.type))
+        ) {
+          held.running = false;
+        }
+        return;
+      }
+      return yield* route(event, sessionId);
+    });
+
+    const route = Effect.fnUntraced(function* (
+      event: OpenCode2Client.OpenCode2StreamEvent,
+      sessionId: string | undefined,
+      held = false,
+    ) {
+      const ended =
+        !held && (event.type === "unreadable.execution.ended" || executionEnd(event.type))
+          ? threads.get(sessionId ?? "")
+          : undefined;
+      if (ended?.unsettled === true) {
+        ended.unsettled = false;
+        return;
+      }
+      if (event.type === "unreadable.execution.started") {
+        const turn = threads.get(event.sessionID)?.active;
+        if (turn !== undefined) {
+          turn.awaitingStart = false;
+          turn.heldEnd = undefined;
+          return;
+        }
+      }
+      if (event.type === "unreadable.execution.ended") {
+        const state = threads.get(event.sessionID);
+        const turn = state?.active;
+        if (state === undefined || turn === undefined || turn.awaitingStart) return;
+        if (state.subagent !== undefined) subagentReports.recordNativeEnd(turn);
+        return yield* endExecution(
+          state,
+          turn,
+          event.executionType === "session.execution.succeeded"
+            ? { status: turn.interrupted ? "interrupted" : "completed" }
+            : event.executionType === "session.execution.interrupted"
+              ? { status: "interrupted" }
+              : {
+                  status: "failed",
+                  failure: makeProviderFailure({
+                    message: "OpenCode ended the turn with an error this version cannot read.",
+                    class: "provider_error",
+                  }),
+                },
+        );
+      }
+      if (event.type === "permission.asked") {
+        return yield* onAsked({ type: "permission", request: event.data });
+      }
+      if (event.type === "form.created")
+        return yield* onAsked({ type: "form", form: event.data.form });
+      if (
+        event.type === "permission.replied" ||
+        event.type === "form.replied" ||
+        event.type === "form.cancelled"
+      ) {
+        const nativeId = event.type === "permission.replied" ? event.data.requestID : event.data.id;
+        const entry = [...pending.values()].find((candidate) => candidate.native.id === nativeId);
+        if (entry === undefined || entry.answering) return;
+        const answered =
+          event.type === "form.replied" ||
+          (event.type === "permission.replied" && event.data.reply !== "reject");
+        return yield* settleRequest(entry, answered ? "resolved" : "cancelled");
+      }
+      if (sessionId === undefined) return;
+      const state = threads.get(sessionId);
+      if (state === undefined) return;
+      const recovered = subagentReports.recover(state, event);
+      if (recovered !== undefined)
+        return yield* settleCall(recovered.call, recovered.status, recovered.result);
+      if (event.type === "rpc.opencode.goal.changed") {
+        if (!supportsNativeGoals()) return;
+        const goal = yield* decodeGoal(event.data["goal"]).pipe(Effect.result);
+        if (goal._tag === "Failure") {
+          yield* Effect.logWarning(
+            "Could not decode an OpenCode goal update; refreshing its state.",
+          );
+          return yield* refreshGoal(state);
+        }
+        yield* updateGoal(state, goal.success);
+        if (state.active !== undefined) yield* endIfSettled(state, state.active);
+        return;
+      }
+      if (event.type === "session.model.selected" || event.type === "session.step.started") {
+        if (event.type === "session.model.selected") state.model = event.data.model;
+        const providerThread = withReportedModel(state.providerThread, event.data.model);
+        if (providerThread !== state.providerThread) {
+          state.providerThread = { ...providerThread, updatedAt: yield* DateTime.now };
+          yield* emitProviderThread(state);
+        }
+      }
+      if (
+        event.type === "session.inbox.enqueued" &&
+        state.subagent !== undefined &&
+        state.active === undefined
+      ) {
+        state.subagent.queued ??= event.data.inboxID;
+      }
+      if (event.type === "session.inbox.enqueued" && event.data.item.type === "synthetic") {
+        return yield* onReport(state, event.data.inboxID, event.data.item.payload);
+      }
+      if (event.type === "session.inbox.cancelled" || event.type === "session.inbox.delivered") {
+        const report = state.reports.get(event.data.inboxID);
+        state.reports.delete(event.data.inboxID);
+        const external = state.externalPrompts.get(event.data.inboxID);
+        state.externalPrompts.delete(event.data.inboxID);
+        const turn = state.active;
+        if (turn)
+          yield* takeMemoryReceipt(
+            turn,
+            event.data.inboxID,
+            event.type === "session.inbox.delivered",
+          );
+        if (turn !== undefined && turn.steers.delete(event.data.inboxID)) {
+          turn.settledInbox.add(event.data.inboxID);
+          if (event.type === "session.inbox.cancelled") yield* endIfSettled(state, turn);
+        } else if (event.type === "session.inbox.delivered" && external && turn) {
+          yield* externalPrompts.emitPrompt(state, turn, event.data.inboxID, external.text);
+        } else if (event.type === "session.inbox.delivered" && report && turn) {
+          yield* emitDeliveredReport(state, turn, event.data.inboxID, report.report);
+        }
+        return;
+      }
+      // No GOAT turn existed while a wake held these, so its user items came from another client.
+      if (
+        event.type === "session.inbox.enqueued" &&
+        event.data.item.type === "user" &&
+        (state.active === undefined || (held && state.subagent === undefined))
+      ) {
+        externalPrompts.onEnqueued(state, event.data.inboxID, event.data.item.payload.text, held);
+        return;
+      }
+      const started =
+        event.type === "session.execution.started" || event.type === "unreadable.execution.started";
+      if (state.subagent !== undefined && state.active === undefined && started) {
+        if ((yield* takeReports(state)).stopped) {
+          state.subagent.queued = undefined;
+          return;
+        }
+        return yield* startChildTurn(state);
+      }
+      const turn = state.active ?? subagentReports.unexecutedCall(state, event)?.turn;
+      if (turn === undefined) {
+        if (started && state.subagent === undefined) return yield* onWake(state);
+        return;
+      }
+      if (turn.awaitingStart) {
+        if (event.type === "session.execution.started") turn.awaitingStart = false;
+        return;
+      }
+      return yield* onTurnEvent(state, turn, event);
+    });
+
+    // Terminal events are volatile; reconnects lose events and restarted servers cannot end lost executions.
+    let streamFailure: string | undefined;
+    let reconnected = yield* Deferred.make<void>();
+    const failAll = Effect.fnUntraced(function* (message: string) {
+      streamFailure = message;
+      yield* Deferred.succeed(reconnected, undefined);
+      for (const state of threads.values()) {
+        const failure = makeProviderFailure({ message, class: "transport_error" });
+        yield* finishTurn(state, { status: "failed", failure }, "broken");
+      }
+      for (const state of threads.values()) {
+        for (const call of runningCalls(state)) yield* settleCall(call, "failed");
+        for (const [jobID, job] of state.imageJobs) {
+          if (job.status !== "running") continue;
+          yield* imageReport(state, { text: message, metadata: { jobID, state: "error" } });
+        }
+        for (const wake of state.wakes.splice(0)) wake.dropped = true;
+        state.reports.clear();
+        yield* syncRosterAncestors(state);
+      }
+      yield* setSessionStatus("error", message);
+      yield* Queue.end(events);
+    });
+    const backfill = Effect.fnUntraced(function* (sessionId: string, state: ThreadState) {
+      const turn = state.active;
+      if (turn === undefined) return undefined;
+      const promptId = promptOf(turn.providerTurn);
+      const { before } = turn;
+      if (promptId === undefined && before === undefined) return undefined;
+      const start = before !== undefined ? before : promptId;
+      const read = yield* OpenCode2Client.paginate(
+        { sessionID: Session.ID.make(sessionId), order: "desc" as const, limit: 50 },
+        client.message.list,
+      ).pipe(
+        Stream.takeUntil((message) => message.id === start),
+        Stream.runCollect,
+        Effect.catchTags({ SessionNotFoundError: () => Effect.succeed(null) }),
+      );
+      return yield* lock.withPermit(
+        Effect.gen(function* () {
+          if (state.active !== turn) return undefined;
+          if (read === null) return { outcome: "missing" as const };
+          // Without this turn's start in history, all retrieved turns are older.
+          const found = start === null || read.at(-1)?.id === start;
+          if (!found) return undefined;
+          const recent = before !== undefined && before !== null ? read.slice(0, -1) : read;
+          for (const message of recent) {
+            if (message.type === "user") yield* takeMemoryReceipt(turn, message.id, true);
+            if (message.type === "user" && turn.steers.delete(message.id)) {
+              turn.settledInbox.add(message.id);
+            }
+          }
+          const idle = recent.find((message) => message.type === "idle");
+          const assistant = recent.find((message) => message.type === "assistant");
+          if (assistant?.retry !== undefined) {
+            // Snapshots omit when the retry was scheduled, so only its remaining delay is known.
+            yield* updateRetry(
+              state,
+              turn,
+              assistant.retry,
+              DateTime.toEpochMillis(assistant.retry.at) -
+                DateTime.toEpochMillis(yield* DateTime.now),
+            );
+          } else if (
+            turn.retry !== undefined &&
+            assistant !== undefined &&
+            assistant.error === undefined &&
+            assistant.content.length > 0
+          ) {
+            yield* emitRetry(state, turn, "completed");
+            turn.retry = undefined;
+          }
+          for (const message of recent.toReversed()) {
+            if (message.type !== "assistant" || state.active !== turn) continue;
+            const ordinals = { text: 0, reasoning: 0 };
+            for (const [index, part] of message.content.entries()) {
+              if (part.type === "text" || part.type === "reasoning") {
+                const block = { assistantMessageID: message.id, ordinal: ordinals[part.type]++ };
+                // OpenCode saves a block's text only when the block ends, so the last block of a
+                // response still streaming stays open and keeps the text that already arrived.
+                const open =
+                  message.time.streamed === undefined && index === message.content.length - 1;
+                yield* emitText(
+                  state,
+                  turn,
+                  block,
+                  part.type,
+                  (text) => (open && !part.text.startsWith(text) ? text : part.text),
+                  !open,
+                );
+                continue;
+              }
+              if (part.type !== "tool") continue;
+              turn.closingText = undefined;
+              if (!turn.tools.has(part.id)) {
+                turn.tools.set(part.id, { name: part.name, input: {} });
+                turn.startedAt.set(part.id, yield* DateTime.now);
+              }
+              const tool = turn.tools.get(part.id)!;
+              if (typeof part.state.input === "object" && part.state.input !== null) {
+                tool.input = part.state.input as Record<string, unknown>;
+              }
+              if (part.state.status === "completed") {
+                yield* emitTool(state, turn, part.id, "completed", {
+                  output: textOf(part.state.content),
+                  fileUrls: openCodeFileUris(part.state.content),
+                  metadata: part.state.metadata,
+                });
+                if (
+                  ![...state.imageJobs.values()].some(
+                    (job) => job.turn === turn && job.toolId === part.id,
+                  )
+                )
+                  turn.tools.delete(part.id);
+              } else if (part.state.status === "error") {
+                yield* emitTool(state, turn, part.id, "failed", {
+                  output: part.state.error.message,
+                  metadata: part.state.metadata,
+                });
+                turn.tools.delete(part.id);
+              } else {
+                yield* emitTool(state, turn, part.id, "running");
+              }
+            }
+          }
+          return idle === undefined ? undefined : { outcome: idle.outcome };
+        }),
+      );
+    });
+
+    // Restarts retain the previous session.outcome; without an idle item, the lost execution was interrupted.
+    const recoverImages = Effect.fn("OpenCode2Adapter.recoverImages")(function* (
+      state: ThreadState,
+    ) {
+      if (![...state.imageJobs.values()].some((job) => job.status === "running")) return;
+      yield* OpenCode2Client.paginate(
+        { sessionID: Session.ID.make(state.sessionId), type: "synthetic" as const, limit: 100 },
+        client.message.list,
+      ).pipe(
+        Stream.runForEach((message) =>
+          message.type === "synthetic" &&
+          stringField(message.metadata, "source") === "experimental_image_generate"
+            ? imageReport(state, message)
+            : Effect.void,
+        ),
+      );
+      if (
+        ![...state.imageJobs.values()].some((job) => job.status === "running") ||
+        compareSemverVersions(connection.version, "2.2.6") < 0
+      )
+        return;
+      const jobs = yield* connection.imageJobs(state.sessionId);
+      for (const job of jobs) {
+        if (job.status === "running") continue;
+        yield* imageReport(state, {
+          text: `Image generation ${job.status}. Output path: ${job.path} (${job.model}).`,
+          metadata: { source: "experimental_image_generate", jobID: job.id, state: job.status },
+        });
+      }
+    });
+
+    const reconcile = Effect.fn("OpenCode2Adapter.reconcile")(function* () {
+      // Read deepest sessions first; subagent turns end before their waiting parents.
+      const running = [...threads]
+        .filter(([, state]) => state.active !== undefined)
+        .toSorted(([left], [right]) => callsAbove(right).length - callsAbove(left).length);
+      const background = [...threads.values()].filter(
+        (state) => state.subagent === undefined && hasBackground(state),
+      );
+      const marked = [...threads.values()].some((state) => state.unsettled);
+      if (
+        running.length === 0 &&
+        background.length === 0 &&
+        busy.size === 0 &&
+        !marked &&
+        strays.size === 0
+      ) {
+        return;
+      }
+      const active = { ...(yield* client.session.active()) };
+      for (const sessionId of busy) if (!(sessionId in active)) busy.delete(sessionId);
+      for (const state of threads.values()) {
+        if (state.unsettled && !(state.sessionId in active)) state.unsettledStarted = true;
+      }
+      for (const childId of strays.keys()) if (!(childId in active)) strays.delete(childId);
+      for (const [sessionId, state] of running) {
+        const turn = state.active;
+        if (turn === undefined) continue;
+        turn.missedEvents = true;
+        const ended = yield* backfill(sessionId, state);
+        if (ended?.outcome === "missing") {
+          delete active[Session.ID.make(sessionId)];
+          busy.delete(sessionId);
+        }
+        yield* lock.withPermit(
+          Effect.gen(function* () {
+            if (state.active !== turn) return;
+            if (sessionId in active) {
+              turn.heldEnd = undefined;
+              return;
+            }
+            if (ended?.outcome === "missing") {
+              return yield* finishTurn(state, { status: "interrupted" }, "broken");
+            }
+            const terminal: TurnTerminal =
+              ended?.outcome === "succeeded"
+                ? { status: turn.interrupted ? "interrupted" : "completed" }
+                : ended?.outcome === "failed"
+                  ? {
+                      status: "failed",
+                      failure: makeProviderFailure({
+                        message:
+                          "OpenCode ended the turn with an error while GOAT was reconnecting.",
+                        class: "provider_error",
+                      }),
+                    }
+                  : { status: "interrupted" };
+            yield* endExecution(state, turn, terminal);
+          }),
+        );
+      }
+      for (const state of threads.values()) {
+        yield* lock
+          .withPermit(recoverImages(state).pipe(Effect.timeout(INVENTORY_TIMEOUT)))
+          .pipe(Effect.ignore({ log: true }));
+      }
+      yield* lock.withPermit(
+        Effect.gen(function* () {
+          for (const state of background) {
+            for (const call of runningCalls(state)) {
+              const child = call.child?.sessionId;
+              if (child === undefined || !(child in active)) {
+                yield* settleCall(call, "interrupted", LOST_BACKGROUND);
+              }
+            }
+            const sessions = sessionsOf(state);
+            for (const session of sessions) {
+              discardWakes(session, session.wakes.splice(0));
+              session.reports.clear();
+            }
+            for (const session of sessions.toReversed()) yield* syncRoster(session);
+          }
+          // Stopped off the lock this reconcile holds; one still running waits for a Stop.
+          for (const thread of new Set([...strays.values()].map(rootOf))) {
+            yield* Effect.forkIn(stopStrays(thread), sessionScope);
+          }
+        }),
+      );
+      const listed = new Map<string, Set<string>>();
+      for (const sessionId of Object.keys(active)) {
+        const owner = ownerOf(sessionId);
+        if (owner === undefined) continue;
+        const turn = requestTurn(sessionId)?.turn;
+        // Replies may settle during these reads; an older snapshot must not ask again.
+        const known = new Set([...pending.values()].map((entry) => entry.native.id));
+        const sessionID = Session.ID.make(sessionId);
+        const [permissions, forms] = yield* Effect.all([
+          client.permission.list({ sessionID }),
+          client.session.form.list({ sessionID }),
+        ]);
+        yield* lock.withPermit(
+          Effect.gen(function* () {
+            if (ownerOf(sessionId) !== owner || requestTurn(sessionId)?.turn !== turn) return;
+            listed.set(sessionId, new Set([...permissions, ...forms].map((request) => request.id)));
+            const shown = new Set([...pending.values()].map((entry) => entry.native.id));
+            for (const request of permissions) {
+              if (!shown.has(request.id) && !known.has(request.id))
+                yield* onAsked({ type: "permission", request });
+            }
+            for (const form of forms) {
+              if (!shown.has(form.id) && !known.has(form.id))
+                yield* onAsked({ type: "form", form });
+            }
+          }),
+        );
+      }
+      yield* lock.withPermit(
+        Effect.gen(function* () {
+          for (const entry of Array.from(pending.values())) {
+            if (listed.get(entry.sessionId)?.has(entry.native.id) !== true) {
+              yield* settleRequest(entry, "cancelled");
+            }
+          }
+        }),
+      );
+    });
+
+    const reconnect = Effect.gen(function* () {
+      // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
+      const scope = yield* Scope.make();
+      const { next, stream } = yield* Effect.gen(function* () {
+        const next = yield* borrowConnection(server, initial.launch).pipe(
+          Effect.provideService(Scope.Scope, scope),
+        );
+        const events = next.events.pipe(Effect.provideService(Scope.Scope, scope));
+        return { next, stream: yield* whileAlive(next.processExit, events) };
+      }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
+      const previous = currentScope;
+      connection = next;
+      client = next.client;
+      nativeGoalSupport = supportsNativeGoals();
+      session = {
+        ...session,
+        capabilities: {
+          ...session.capabilities,
+          turns: { ...session.capabilities.turns, supportsNativeGoals: supportsNativeGoals() },
+        },
+      };
+      currentScope = scope;
+      yield* Scope.close(previous, Exit.void);
+      // A restarted server forgot GOAT's MCP servers; the next turn adds them again.
+      // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
+      for (const state of threads.values()) {
+        state.mcp = undefined;
+        state.cua = undefined;
+        state.goalFresh = false;
+        state.goalRefreshing = false;
+        state.goalRevision += 1;
+        for (const prompt of state.externalPrompts.values()) prompt.leads = false;
+      }
+      if (supportsNativeGoals()) {
+        yield* Effect.forEach(
+          [...threads.values()],
+          (state) => readGoal(state).pipe(Effect.ignore({ log: true })),
+          { concurrency: 4, discard: true },
+        ).pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.ignore({ log: true }));
+      }
+      for (const state of threads.values()) {
+        yield* shellJobs.recover(state).pipe(Effect.ignore({ log: true }));
+      }
+      // An owned process's exit, rather than a read deadline, bounds recovery; the bounded retry
+      // below then borrows a restarted server. HTTP waits stay outside the event lock so Stop can still settle.
+      yield* next.processExit === undefined
+        ? reconcile().pipe(Effect.timeout(RECONCILE_TIMEOUT))
+        : whileAlive(next.processExit, reconcile());
+      return stream;
+    }).pipe(
+      // Borrows and process exits stay bounded; only a live owned process is waited on above.
+      Effect.retry({
+        times: RECONNECT_ATTEMPTS - 1,
+        schedule: Schedule.spaced(RECONNECT_DELAY),
+        ...(connection.processExit === undefined
+          ? {}
+          : { while: (error: unknown) => !isPermanentRecoveryError(error) }),
+      }),
+    );
+
+    let currentScope = initial.scope;
+    yield* Effect.addFinalizer(() => Scope.close(currentScope, Exit.void));
+    const follow = (
+      stream: Stream.Stream<OpenCode2Client.OpenCode2StreamEvent, unknown>,
+    ): Effect.Effect<void> =>
+      stream.pipe(
+        Stream.runForEach((event) =>
+          lock.withPermit(
+            Effect.gen(function* () {
+              yield* handleEvent(event);
+              if (
+                event.type === "session.execution.started" ||
+                event.type === "unreadable.execution.started" ||
+                executionEnd(event.type) ||
+                event.type === "unreadable.execution.ended" ||
+                event.type === "session.inbox.enqueued" ||
+                event.type === "session.inbox.delivered" ||
+                event.type === "session.inbox.cancelled"
+              ) {
+                const sessionId = sessionOfEvent(event);
+                const state = sessionId === undefined ? undefined : threads.get(sessionId);
+                if (state !== undefined) yield* syncRosterAncestors(state);
+              }
+            }),
+          ),
+        ),
+        Effect.exit,
+        Effect.flatMap(() =>
+          Effect.gen(function* () {
+            streamFailure = "The OpenCode event stream was lost. Reconnecting.";
+            yield* Effect.logWarning("Lost the OpenCode event stream; reconnecting.");
+            // Failures may contain URLs or response text; annotate only the tag and keep details in cause.
+            const next = yield* reconnect.pipe(
+              Effect.tapCause((cause) =>
+                Effect.logWarning(
+                  "Could not reconnect to the OpenCode event stream; failing the session.",
+                  cause,
+                ).pipe(Effect.annotateLogs({ errorTag: causeErrorTag(cause) })),
+              ),
+              Effect.option,
+            );
+            if (next._tag === "None") {
+              return yield* lock.withPermit(
+                failAll("The OpenCode event stream was lost and could not reconnect."),
+              );
+            }
+            streamFailure = undefined;
+            const done = reconnected;
+            reconnected = yield* Deferred.make<void>();
+            yield* Deferred.succeed(done, undefined);
+            return yield* follow(next.value);
+          }),
+        ),
+      );
+    // Subscribed before any session or prompt call, so no event of theirs is missed.
+    yield* follow(
+      yield* connection.events.pipe(Effect.provideService(Scope.Scope, currentScope)),
+    ).pipe(Effect.forkScoped);
+    yield* shellJobs.poll.pipe(Effect.forkScoped);
+
+    // External servers outlive GOAT; stop their turns before losing observation.
+    if (connection.external) {
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(
+          [...threads].filter(([, state]) => state.active !== undefined),
+          ([sessionId]) =>
+            client.session
+              .interrupt({ sessionID: Session.ID.make(sessionId) })
+              .pipe(Effect.timeout("1 second"), Effect.ignore({ log: true })),
+          { concurrency: 8, discard: true },
+        ),
+      );
+    }
+
+    yield* readModels(session.cwd);
+
+    const writeTitle = Effect.fnUntraced(function* (state: ThreadState, title: string) {
+      const next = title.trim();
+      // An empty title asks OpenCode to generate one.
+      if (next === "" || next === state.title) return;
+      yield* client.session.update({ sessionID: Session.ID.make(state.sessionId), title: next });
+      state.title = next;
+    });
+
+    const register = (
+      providerThread: OrchestrationV2ProviderThread,
+      native: {
+        readonly id: string;
+        readonly model?: ModelRef | undefined;
+        readonly agent?: string | undefined;
+        readonly title?: string | undefined;
+        readonly permissions?: ReadonlyArray<Rule> | undefined;
+      },
+      directory: string,
+    ) => {
+      providerThread = withReportedModel(providerThread, native.model);
+      const existing = threads.get(native.id);
+      if (existing !== undefined) {
+        existing.providerThread = providerThread;
+        existing.model = native.model;
+        existing.directory = directory;
+        existing.agent = native.agent ?? existing.agent;
+        existing.title = native.title;
+        existing.rules = native.permissions;
+        return existing;
+      }
+      const state = newThreadState(native.id, providerThread, directory, undefined);
+      state.model = native.model;
+      state.agent = native.agent ?? state.agent;
+      state.title = native.title;
+      state.rules = native.permissions;
+      threads.set(native.id, state);
+      return state;
+    };
+
+    // Background reports can wake sessions into history being cut; rollback must wait for them too.
+    const ensureQuiet = Effect.fnUntraced(function* (
+      sessionId: string,
+      verb: "roll back" | "fork",
+    ) {
+      const state = threads.get(sessionId);
+      // A stopped turn whose end was lost with the stream stays active here,
+      // so OpenCode's own list decides whether it still runs.
+      const stopped = state?.active?.interrupted === true ? state.active : undefined;
+      const starts = state?.starts;
+      const stillWorking = new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: OPENCODE_PROVIDER,
+        detail: `Cannot ${verb} OpenCode session ${sessionId} while it is still working`,
+      });
+      const busyHere =
+        state !== undefined &&
+        ((stopped === undefined && (state.active !== undefined || busy.has(sessionId))) ||
+          (verb === "roll back" && hasBackground(state)));
+      const busyThere =
+        !busyHere &&
+        (state === undefined || state.unsettled || stopped !== undefined) &&
+        sessionId in (yield* client.session.active().pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT)));
+      if (busyHere || busyThere) return yield* stillWorking;
+      if (state === undefined || stopped === undefined) return;
+      yield* lock.withPermit(
+        Effect.gen(function* () {
+          // A run that started during the check may postdate OpenCode's answer.
+          if (state.starts !== starts) return yield* stillWorking;
+          if (state.active !== stopped) return;
+          // Its end may still arrive late; unsettled swallows it and makes the next turn await its start.
+          // OpenCode reported it idle, so any later start is a new run.
+          state.unsettled = true;
+          state.unsettledStarted = true;
+          busy.delete(sessionId);
+          yield* finishTurn(state, { status: "interrupted" });
+        }),
+      );
+    });
+
+    const cancelStrandedSteers = Effect.fnUntraced(function* (state: ThreadState) {
+      const sessionID = Session.ID.make(state.sessionId);
+      for (const inboxID of Array.from(state.strandedSteers)) {
+        const cancelled = yield* client.session.inbox
+          .cancel({ sessionID, inboxID: SessionMessage.ID.make(inboxID) })
+          .pipe(
+            Effect.timeout(REQUEST_REPLY_TIMEOUT),
+            Effect.tapCause((cause) =>
+              Effect.logWarning("Could not take back an OpenCode steer.", cause),
+            ),
+            Effect.exit,
+            Effect.map(Exit.isSuccess),
+          );
+        if (cancelled) state.strandedSteers.delete(inboxID);
+      }
+    });
+
+    // OpenCode 2.0.18 executes even unstaged revert clears; wait so that end cannot settle a GOAT turn.
+    const clearRevert = Effect.fnUntraced(function* (sessionId: string) {
+      const settled = yield* Deferred.make<void>();
+      clearing.set(sessionId, settled);
+      yield* client.session.revert
+        .clear({ sessionID: Session.ID.make(sessionId) })
+        .pipe(
+          Effect.andThen(Deferred.await(settled)),
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+          Effect.ensuring(Effect.sync(() => clearing.delete(sessionId))),
+        );
+      stagedReverts.delete(sessionId);
+    });
+
+    // Failed/interrupted rollbacks must clear staged reverts before the next prompt commits them.
+    // Leave files to GOAT checkpoints; history-only rewinds must preserve them.
+    const rollBackTo = Effect.fnUntraced(function* (
+      sessionId: string,
+      boundary: SessionMessage.ID,
+    ) {
+      const sessionID = Session.ID.make(sessionId);
+      // Bound each step so unresponsive servers cannot hold the gate and block the next turn.
+      yield* client.session.revert.stage({ sessionID, messageID: boundary, files: false }).pipe(
+        Effect.timeout(REQUEST_REPLY_TIMEOUT),
+        Effect.andThen(
+          client.session.revert.commit({ sessionID }).pipe(Effect.timeout(REQUEST_REPLY_TIMEOUT)),
+        ),
+        Effect.onError(() =>
+          clearRevert(sessionId).pipe(
+            Effect.tapError(() => Effect.sync(() => stagedReverts.add(sessionId))),
+            Effect.ignore({ log: true }),
+          ),
+        ),
+      );
+    });
+
+    // Rollback must validate full history before native mutation; forks only need prompts.
+    const userMessages = (sessionId: string, types?: ReadonlyArray<"user" | "synthetic">) =>
+      Stream.fromIterable(types ?? [undefined]).pipe(
+        Stream.flatMap((type) =>
+          OpenCode2Client.paginate(
+            {
+              sessionID: Session.ID.make(sessionId),
+              limit: 100,
+              ...(type === undefined ? {} : { type }),
+            },
+            client.message.list,
+          ),
+        ),
+        Stream.runCollect,
+        Effect.map(
+          (messages) =>
+            new Set(
+              messages.flatMap((message) =>
+                message.type === "user" || message.type === "synthetic" ? [String(message.id)] : [],
+              ),
+            ),
+        ),
+      );
+
+    const snapshotOf = Effect.fnUntraced(function* (
+      providerThread: OrchestrationV2ProviderThread,
+      sessionId: string,
+    ) {
+      const history = yield* OpenCode2Client.paginate(
+        { sessionID: Session.ID.make(sessionId), order: "asc" as const, limit: 100 },
+        client.message.list,
+      ).pipe(Stream.runCollect);
+      const snapshotAt = yield* DateTime.now;
+      const messages = history.flatMap((message): Array<OrchestrationV2ConversationMessage> => {
+        const text =
+          message.type === "user"
+            ? message.text
+            : message.type === "assistant"
+              ? textOf(message.content)
+              : "";
+        if (text.length === 0 || (message.type !== "user" && message.type !== "assistant")) {
+          return [];
+        }
+        const createdAt = message.time.created;
+        return [
+          {
+            createdBy: message.type === "user" ? "user" : "agent",
+            creationSource: "provider",
+            id: idAllocator.derive.messageFromProviderItem({
+              driver,
+              nativeItemId: message.id,
+            }),
+            threadId: providerThread.appThreadId ?? input.threadId,
+            runId: null,
+            nodeId: null,
+            role: message.type,
+            text,
+            attachments: [],
+            streaming: false,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        ];
+      });
+      const lastUser = history.findLast((message) => message.type === "user")?.id;
+      return {
+        providerThread: {
+          ...providerThread,
+          providerSessionId: input.providerSessionId,
+          nativeConversationHeadRef: lastUser === undefined ? null : ref(lastUser, "weak"),
+          status: "idle" as const,
+          updatedAt: snapshotAt,
+        },
+        messages,
+        runtimeRequests: [],
+      };
+    });
+
+    const promptText = Effect.fnUntraced(function* (
+      turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    ) {
+      return (yield* providerMessageTextWithAttachmentPaths({
+        text: turnInput.message.text,
+        attachments: turnInput.message.attachments,
+        resolveAttachmentPath: host.resolveAttachmentPath,
+        resolveExtractedTextPath: host.resolveExtractedTextPath,
+      })).trim();
+    });
+
+    const promptFiles = Effect.fnUntraced(function* (attachments: ReadonlyArray<ChatAttachment>) {
+      const files: Array<{ uri: string; name: string }> = [];
+      // An external server may not share GOAT's attachment directory.
+      if (connection.external) return files;
+      for (const attachment of attachments) {
+        if (!isProviderNativeImageAttachment(attachment)) continue;
+        const path = host.resolveAttachmentPath(attachment);
+        if (path === null) continue;
+        // OpenCode rejects the whole prompt if an attached file is missing.
+        const exists = yield* fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false));
+        if (exists) files.push({ uri: NodeURL.pathToFileURL(path).href, name: attachment.name });
+      }
+      return files;
+    });
+
+    const removeMcp = (mcp: { readonly name: string; readonly directory: string }) =>
+      Effect.suspend(() =>
+        client.mcp.remove({ server: mcp.name, location: { directory: mcp.directory } }),
+      ).pipe(Effect.timeout("5 seconds"), Effect.ignore({ log: true }));
+
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(
+        [...threads.values()].flatMap((state) => [
+          ...(state.mcp === undefined ? [] : [state.mcp]),
+          ...(state.cua === undefined ? [] : [state.cua]),
+        ]),
+        removeMcp,
+        { concurrency: 8, discard: true },
+      ),
+    );
+
+    const prepareTurn = Effect.fnUntraced(function* (
+      sessionId: string,
+      state: ThreadState,
+      turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    ) {
+      const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+      const directory = turnInput.runtimePolicy.cwd ?? host.paths.cwd;
+      const name = yield* mcpServerNameFor(turnInput.threadId);
+      // An external server may not reach GOAT's MCP endpoint, as with 1.x.
+      const wanted =
+        mcpSession === undefined || connection.external
+          ? undefined
+          : {
+              name,
+              directory,
+              credential: mcpSession.authorizationHeader,
+              endpoint: mcpSession.endpoint,
+            };
+      if (
+        state.mcp !== undefined &&
+        (wanted === undefined ||
+          state.mcp.directory !== wanted.directory ||
+          state.mcp.credential !== wanted.credential ||
+          state.mcp.endpoint !== wanted.endpoint)
+      ) {
+        // Admission must stop if the old route cannot be removed; cleanup alone is best-effort.
+        yield* client.mcp
+          .remove({
+            server: state.mcp.name,
+            location: { directory: state.mcp.directory },
+          })
+          .pipe(Effect.timeout(INVENTORY_TIMEOUT));
+        state.mcp = undefined;
+      }
+      // Idle Location eviction drops runtime MCP servers without clearing GOAT's cache.
+      // Re-adding an unchanged config keeps its existing connection.
+      let mcpAvailable = false;
+      if (wanted !== undefined) {
+        const fresh = state.mcp === undefined;
+        mcpAvailable = yield* client.mcp
+          .add({
+            server: name,
+            location: { directory },
+            config: new Mcp.RemoteConfig(goatRemoteMcpConfig(wanted.endpoint, wanted.credential)),
+          })
+          .pipe(
+            Effect.timeout(INVENTORY_TIMEOUT),
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not add GOAT's MCP server to OpenCode.", cause).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+        if (mcpAvailable) state.mcp = wanted;
+        // Before 2.2.6, OpenCode loads a new server's tools 100 ms after it connects, and a prompt sent sooner lacks them.
+        if (mcpAvailable && fresh && compareSemverVersions(connection.version, "2.2.6") < 0) {
+          yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
+        }
+      }
+      // The managed Cua Driver follows the same per-directory registration; a
+      // new daemon generation replaces the old entry, and a failed add only
+      // leaves computer use out of this turn.
+      const cuaDriver = mcpAvailable ? mcpSession?.cuaDriver : undefined;
+      const wantedCua =
+        cuaDriver === undefined
+          ? undefined
+          : {
+              name: yield* cuaServerNameFor(turnInput.threadId),
+              directory,
+              key: McpProviderSession.cuaDriverKey(cuaDriver),
+            };
+      if (
+        state.cua !== undefined &&
+        (wantedCua === undefined ||
+          state.cua.directory !== wantedCua.directory ||
+          state.cua.key !== wantedCua.key)
+      ) {
+        yield* removeMcp(state.cua);
+        state.cua = undefined;
+      }
+      if (cuaDriver !== undefined && wantedCua !== undefined && state.cua === undefined) {
+        const config = McpProviderSession.cuaOpenCodeMcpConfig(cuaDriver);
+        const added = yield* client.mcp
+          .add({
+            server: wantedCua.name,
+            location: { directory },
+            config: new Mcp.LocalConfig({
+              type: "local",
+              command: config.command,
+              environment: config.environment,
+            }),
+          })
+          .pipe(
+            Effect.timeout(INVENTORY_TIMEOUT),
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not add Cua Driver to OpenCode.", cause).pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+        if (added) state.cua = wantedCua;
+      }
+      const availability = McpProviderSession.memoryToolAvailability(
+        mcpAvailable &&
+          state.mcp !== undefined &&
+          state.mcp.directory === directory &&
+          state.mcp.endpoint === mcpSession?.endpoint &&
+          state.mcp.credential === mcpSession?.authorizationHeader
+          ? mcpSession
+          : undefined,
+      );
+      const instructions = [
+        buildRuntimeInstructions({
+          harness: "OpenCode",
+          model: turnInput.modelSelection.model,
+          skills: mcpSession,
+          computerUse: state.cua !== undefined,
+        }),
+        goatOrchestrationSystemPrompt(mcpAvailable, mcpSession?.browserToolsAvailable),
+        mcpAvailable
+          ? "To wait for a background shell you started, such as tests or a build, call `goat_background_wait` with its shell ID before ending your turn. Leave ongoing services and pull requests unmarked."
+          : undefined,
+        availability.read || availability.write || availability.source
+          ? `GOAT memory tools: read=${availability.read}, write=${availability.write}, source=${availability.source}. Unavailable or denied tools must not be claimed.`
+          : undefined,
+      ]
+        .filter((part) => part !== undefined && part.length > 0)
+        .join("\n\n");
+      if (instructions !== state.instructions) {
+        yield* client.session.instructions.entry.put({
+          sessionID: Session.ID.make(sessionId),
+          key: INSTRUCTIONS_KEY,
+          value: instructions,
+        });
+        state.instructions = instructions;
+      }
+    });
+
+    const markBefore = (sessionId: string, before: string | null) =>
+      Effect.sync(() => {
+        const turn = threads.get(sessionId)?.active;
+        if (turn !== undefined) turn.before = before;
+      });
+
+    const beginTurn = Effect.fn("OpenCode2Adapter.beginTurn")(function* (
+      state: ThreadState,
+      turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+      awaitingStart: boolean,
+    ) {
+      const startedAt = yield* DateTime.now;
+      const nativeTurnId = `${state.sessionId}:attempt:${turnInput.attemptId}`;
+      const providerTurn: OrchestrationV2ProviderTurn = {
+        id: idAllocator.derive.providerTurn({ driver, nativeTurnId }),
+        providerThreadId: turnInput.providerThread.id,
+        nodeId: turnInput.rootNodeId,
+        runAttemptId: turnInput.attemptId,
+        nativeTurnRef: ref(
+          isContinuation(turnInput)
+            ? wakeTurnId(state.sessionId, turnInput.attemptId)
+            : turnPromptId(state.sessionId, turnInput.attemptId),
+          "weak",
+        ),
+        ordinal: turnInput.providerTurnOrdinal,
+        status: "running",
+        startedAt,
+        completedAt: null,
+      };
+      const turn = makeTurn(turnInput, providerTurn, { scope: "", awaitingStart });
+      if (streamFailure !== undefined) {
+        return yield* new ProviderAdapter.ProviderAdapterEventStreamError({
+          driver,
+          providerSessionId: input.providerSessionId,
+          cause: streamFailure,
+        });
+      }
+      state.active = turn;
+      state.sessionScopedBackground = false;
+      yield* emitProviderTurn(turn, providerTurn);
+      state.providerThread = {
+        ...state.providerThread,
+        status: "active",
+        firstRunOrdinal: state.providerThread.firstRunOrdinal ?? turnInput.runOrdinal,
+        lastRunOrdinal: turnInput.runOrdinal,
+        updatedAt: startedAt,
+      };
+      yield* emitProviderThread(state);
+      yield* setSessionStatus("running", null);
+      return turn;
+    });
+
+    const replay = Effect.fnUntraced(function* (wake: Wake) {
+      wake.dropped = true;
+      yield* shellJobs.replay(
+        wake,
+        Effect.forEach(wake.events, (event) => route(event, sessionOfEvent(event), true), {
+          discard: true,
+        }),
+      );
+    });
+
+    const discardWakes = (caller: ThreadState, wakes: ReadonlyArray<Wake>) => {
+      const retired = new Set<string>();
+      const retire = (childId: string) => {
+        const info = announced.get(childId);
+        if (info === undefined) return;
+        announced.delete(childId);
+        childOwners.delete(childId);
+        strays.set(childId, caller);
+        retired.add(childId);
+        threads.get(info.parentID ?? "")?.stoppedChildren.add(childId);
+      };
+      for (const wake of wakes) {
+        wake.dropped = true;
+        for (const childId of wake.children) retire(childId);
+      }
+      for (let grew = retired.size > 0; grew;) {
+        grew = false;
+        for (const [childId, info] of announced) {
+          if (info.parentID === undefined || !retired.has(info.parentID)) continue;
+          retire(childId);
+          grew = true;
+        }
+      }
+    };
+
+    // Stop strays serially outside lock; an unresponsive child must not block all events.
+    const stopStrays = (thread: ThreadState) =>
+      Effect.forEach(
+        [...strays].flatMap(([childId, caller]) => (rootOf(caller) === thread ? [childId] : [])),
+        (childId) =>
+          client.session.interrupt({ sessionID: Session.ID.make(childId) }).pipe(
+            Effect.asVoid,
+            Effect.catchTags({ SessionNotFoundError: () => Effect.void }),
+            Effect.timeout(INTERRUPT_TIMEOUT),
+            Effect.tap(() => Effect.sync(() => strays.delete(childId))),
+            Effect.ignore({ log: true }),
+          ),
+        { discard: true },
+      );
+
+    // User prompts join running autonomous executions, taking ownership and replacing their continuation.
+    const takeRunningWake = Effect.fnUntraced(function* (state: ThreadState) {
+      const wake = state.wakes.at(-1);
+      if (wake?.running !== true) return;
+      state.wakes.pop();
+      yield* replay(wake);
+      for (const session of sessionsOf(state).toReversed()) yield* syncRoster(session);
+      yield* syncRosterAncestors(state);
+    });
+
+    const runWake = Effect.fnUntraced(function* (
+      state: ThreadState,
+      turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    ) {
+      yield* beginTurn(state, turnInput, false);
+      yield* lock.withPermit(
+        Effect.gen(function* () {
+          const index = state.wakes.findIndex(
+            (held) => held.messageId === turnInput.message.messageId,
+          );
+          if (index < 0) return yield* finishTurn(state, { status: "completed" });
+          // Continuations cannot reorder; earlier wakes stranded by cancel or failed dispatch would pin the session.
+          discardWakes(state, state.wakes.splice(0, index));
+          yield* Effect.forkIn(stopStrays(state), sessionScope);
+          const wake = state.wakes.shift()!;
+          const turn = state.active;
+          if (turn !== undefined && wake.after !== undefined) turn.before = wake.after;
+          // Fork and rollback cut where its history begins.
+          if (turn !== undefined && wake.first !== undefined) {
+            turn.providerTurn = { ...turn.providerTurn, nativeTurnRef: ref(wake.first, "weak") };
+          }
+          if (wake.running) state.unsettled = false;
+          yield* replay(wake);
+          for (const session of sessionsOf(state).toReversed()) yield* syncRoster(session);
+          yield* syncRosterAncestors(state);
+        }),
+      );
+    });
+
+    const stopBackground = Effect.fnUntraced(function* (state: ThreadState) {
+      yield* shellJobs.stopAll(state);
+      const calls = runningCalls(state).filter((call) => call.background);
+      const callers = sessionsOf(state);
+      // Ended subagent calls can run again to answer their own background reports.
+      const followUps = callers.filter(
+        (caller) =>
+          caller.subagent !== undefined &&
+          busy.has(caller.sessionId) &&
+          !isOrchestrationV2WorkActive(caller.subagent.call.status),
+      );
+      // Child sessions are announced before call progress names them; use announcements to stop unnamed children.
+      const announcedTo = (caller: ThreadState) =>
+        [...announced.values()].flatMap((info) =>
+          info.parentID === caller.sessionId ? [info.sessionID] : [],
+        );
+      const childrenOf = (call: SubagentCall) =>
+        call.child === undefined ? announcedTo(call.state) : [call.child.sessionId];
+      const children = new Map(
+        calls.flatMap((call) => childrenOf(call).map((childId) => [childId, call.state] as const)),
+      );
+      const unreached = new Set<string>();
+      for (const [childId, caller] of children) {
+        caller.stoppedChildren.add(childId);
+        const reached = yield* client.session
+          .interrupt({ sessionID: Session.ID.make(childId) })
+          .pipe(
+            Effect.catchTags({ SessionNotFoundError: () => Effect.void }),
+            Effect.timeout(INTERRUPT_TIMEOUT),
+            Effect.tapCause((cause) =>
+              Effect.logWarning("Could not stop an OpenCode subagent.", cause),
+            ),
+            Effect.exit,
+            Effect.map(Exit.isSuccess),
+          );
+        if (!reached) unreached.add(childId);
+      }
+      for (const followUp of followUps) {
+        yield* client.session
+          .interrupt({ sessionID: Session.ID.make(followUp.sessionId) })
+          .pipe(
+            Effect.catchTags({ SessionNotFoundError: () => Effect.void }),
+            Effect.timeout(INTERRUPT_TIMEOUT),
+            Effect.ignore({ log: true }),
+          );
+      }
+      yield* lock.withPermit(
+        Effect.gen(function* () {
+          for (const call of calls) {
+            if (childrenOf(call).some((childId) => unreached.has(childId))) continue;
+            yield* settleCall(call, "interrupted");
+          }
+          for (const caller of callers) {
+            for (const report of caller.reports.values()) {
+              caller.stoppedChildren.add(report.childId);
+            }
+          }
+          const running = state.wakes.some((wake) => wake.running);
+          discardWakes(state, state.wakes.splice(0));
+          yield* syncRosterAncestors(state);
+          if (running) {
+            markUnsettled(state);
+            yield* client.session
+              .interrupt({ sessionID: Session.ID.make(state.sessionId) })
+              .pipe(Effect.timeout(INTERRUPT_TIMEOUT), Effect.ignore({ log: true }));
+          }
+        }),
+      );
+      yield* stopStrays(state);
+    });
+
+    const prepareMemory = Effect.fnUntraced(function* (
+      sessionId: string,
+      state: ThreadState,
+      turnInput: ProviderAdapter.ProviderAdapterV2TurnInput | undefined,
+    ) {
+      const write = Effect.fnUntraced(function* (value: string) {
+        yield* client.session.instructions.entry.put({
+          sessionID: Session.ID.make(sessionId),
+          key: MEMORY_INSTRUCTIONS_KEY,
+          value,
+        });
+        state.memoryDigest = Hex.encode(
+          yield* crypto.digest(Digest.sha256, new TextEncoder().encode(value)),
+        );
+      });
+      const snapshot = yield* MemoryContext.admitSnapshot(turnInput, OPENCODE_PROVIDER);
+      yield* write(snapshot ? MemoryContext.memoryContextText(snapshot) : "");
+      // The remote instructions update can outlive a pause. Clear it before starting the model.
+      const allowed = yield* MemoryContext.recheckSnapshot(turnInput, snapshot);
+      if (snapshot && !allowed) yield* write("");
+      return MemoryContext.deliveryReceipt(turnInput, allowed);
+    });
+
+    const submit = Effect.fnUntraced(function* (
+      sessionId: string,
+      turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+      state: ThreadState,
+      turn: ActiveTurn,
+    ) {
+      const sessionID = Session.ID.make(sessionId);
+      const sending = Effect.fnUntraced(function* () {
+        if (state.active !== turn || turn.interrupted) return false;
+        if (turnInput.inputDelivery && !(yield* turnInput.inputDelivery.begin())) return false;
+        if (state.active !== turn || turn.interrupted) return false;
+        return true;
+      });
+      const finishControl = lock.withPermit(
+        Effect.suspend(() =>
+          state.active === turn ? finishTurn(state, { status: "completed" }) : Effect.void,
+        ),
+      );
+      const text = turnInput.message.text.trim();
+      const bare = turnInput.message.attachments.length === 0;
+      const id = turnPromptId(sessionId, turnInput.attemptId);
+      const goalCommand = supportsNativeGoals() ? parseGoalCommand(turnInput.message) : null;
+      if (goalCommand?.type === "show") {
+        if (!(yield* sending())) return;
+        turn.unsent = false;
+        yield* readGoal(state);
+        return yield* finishControl;
+      }
+      if (bare && text === "/compact") {
+        if (!(yield* sending())) return;
+        turn.unsent = false;
+        return yield* client.session.compact({ sessionID, id }).pipe(Effect.asVoid);
+      }
+      const location = { directory: turnInput.runtimePolicy.cwd ?? host.paths.cwd };
+      const command = bare ? commandOf(text) : undefined;
+      if (command !== undefined) {
+        const commands = yield* client.command.list({ location }).pipe(
+          Effect.timeout(INVENTORY_TIMEOUT),
+          Effect.map((list) => list.data),
+          Effect.orElseSucceed(() => []),
+        );
+        if (commands.some((entry) => entry.name === command.name)) {
+          // session.command neither accepts nor returns our ID; record the preceding history boundary.
+          const newest = yield* client.message.list({ sessionID, order: "desc", limit: 1 });
+          const before = newest.data[0]?.id ?? null;
+          yield* markBefore(sessionId, before);
+          if (state.active !== turn || turn.interrupted) return;
+          if (!(yield* sending())) return;
+          const nativeControl = goalCommand?.type === "pause" || goalCommand?.type === "clear";
+          yield* prepareMemory(sessionId, state, nativeControl ? undefined : turnInput).pipe(
+            Effect.asVoid,
+          );
+          if (state.active !== turn || turn.interrupted) return;
+          turn.unsent = false;
+          if (nativeControl) {
+            yield* client.session
+              .command({ sessionID, ...command })
+              .pipe(Effect.catchIf(isMissingGoal, () => Effect.void));
+            return yield* finishControl;
+          }
+          const started = yield* runOpenCode2Command({
+            sessionId,
+            commandStarts,
+            sessionScope,
+            run: client.session.command({ sessionID, ...command }),
+            onSubmitted: turnInput.inputDelivery?.submitted(),
+          });
+          if (started) return;
+          return yield* finishIdleCommand({
+            client,
+            sessionId,
+            before,
+            state,
+            turn,
+            busy,
+            lock,
+            end: endExecution,
+          });
+        }
+      }
+      const skills = yield* resolveSkillMentions(
+        text,
+        client,
+        location,
+        readModels(location.directory),
+      );
+      if (state.active !== turn || turn.interrupted) return;
+      const files = yield* promptFiles(turnInput.message.attachments);
+      const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
+      if (!(yield* sending())) return;
+      const receipt = yield* prepareMemory(sessionId, state, turnInput);
+      if (state.active !== turn || turn.interrupted) return;
+      turn.unsent = false;
+      turn.pendingMemoryReceipt = { id, receipt };
+      return yield* client.session
+        .prompt({
+          sessionID,
+          id,
+          text: messageText,
+          ...(files.length === 0 ? {} : { files }),
+          ...(skills.length === 0
+            ? {}
+            : { skills: skills.map((id) => ({ id: Skill.ID.make(id) })) }),
+        })
+        .pipe(
+          Effect.tapError(() => takeMemoryReceipt(turn, id, false)),
+          Effect.andThen(turnInput.inputDelivery?.submitted() ?? Effect.void),
+        );
+    });
+
+    const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      tracksInputDelivery: true,
+      instanceId,
+      driver,
+      providerSessionId: input.providerSessionId,
+      get providerSession() {
+        return session;
+      },
+      events: Stream.fromQueue(events),
+      // Idle release must wait for background children and held wakes after parent settlement.
+      hasPendingBackgroundWork: Effect.sync(() => [...threads.values()].some(owesWork)),
+      holdsLiveWork: openCodeLiveWork(
+        () => pending.size > 0,
+        () => [...busy].filter((sessionId) => ownerOf(sessionId) !== undefined),
+        () => client.session.active(),
+      ),
+      hasPendingBackgroundWorkForThread: (providerThread) =>
+        Effect.sync(() => {
+          const nativeId = providerThread.nativeThreadRef?.nativeId;
+          const state = nativeId == null ? undefined : threads.get(nativeId);
+          return state !== undefined && hasBackground(state);
+        }),
+      getModelContextWindow: (selection, cwd) =>
+        selection.instanceId === instanceId
+          ? windowOf(cwd === undefined ? session.cwd : cwd, selection.model)
+          : undefined,
+      ensureThread: Effect.fn("OpenCode2Adapter.ensureThread")(
+        function* (threadInput) {
+          if (threadInput.existingProviderThread?.nativeThreadRef != null) {
+            return yield* runtime.resumeThread({
+              providerThread: threadInput.existingProviderThread,
+              threadId: threadInput.threadId,
+              modelSelection: threadInput.modelSelection,
+              runtimePolicy: threadInput.runtimePolicy,
+            });
+          }
+          yield* readModelsOnce(threadInput.runtimePolicy.cwd);
+          const model = listedModelRef(threadInput.modelSelection, threadInput.runtimePolicy.cwd);
+          if (model === undefined) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: OPENCODE_PROVIDER,
+              detail: malformedModel(threadInput.modelSelection.model),
+            });
+          }
+          const directory = threadInput.runtimePolicy.cwd ?? host.paths.cwd;
+          const policy = threadInput.runtimePolicy;
+          const permissions = yield* rulesFor(
+            { directory, agent: "build", grants: [] },
+            policy,
+            threadInput.threadId,
+          );
+          // A session created with a title is never titled by OpenCode's own model, so leave it unset.
+          const created = yield* client.session.create({
+            location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }),
+            model,
+            permissions,
+          });
+          const createdAt = yield* DateTime.now;
+          const providerThread: OrchestrationV2ProviderThread = {
+            ...(threadInput.existingProviderThread ?? {
+              id: idAllocator.derive.providerThread({ driver, nativeThreadId: created.id }),
+              driver,
+              providerInstanceId: instanceId,
+              appThreadId: threadInput.threadId,
+              ownerNodeId: null,
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt,
+            }),
+            providerSessionId: input.providerSessionId,
+            nativeThreadRef: ref(created.id),
+            nativeConversationHeadRef: null,
+            status: "idle",
+            updatedAt: createdAt,
+          };
+          const state = register(
+            providerThread,
+            {
+              id: created.id,
+              model: created.model,
+              agent: created.agent,
+              title: created.title,
+              permissions,
+            },
+            directory,
+          );
+          state.policy = policy;
+          return state.providerThread;
+        },
+        (effect, threadInput) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                    driver,
+                    threadId: threadInput.threadId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      resumeThread: Effect.fn("OpenCode2Adapter.resumeThread")(
+        function* (threadInput) {
+          const sessionId = yield* sessionIdOf(threadInput.providerThread);
+          if (threadInput.runtimePolicy !== undefined) {
+            yield* readModelsOnce(threadInput.runtimePolicy.cwd);
+          }
+          const native = yield* client.session.get({ sessionID: Session.ID.make(sessionId) });
+          const providerThread: OrchestrationV2ProviderThread = {
+            ...threadInput.providerThread,
+            providerSessionId: input.providerSessionId,
+            status: "idle",
+            updatedAt: yield* DateTime.now,
+          };
+          const cwd = threadInput.runtimePolicy?.cwd;
+          const loaded = threads.has(sessionId);
+          const state = register(providerThread, native, cwd ?? native.location.directory);
+          if (!loaded) yield* stopLeftoverRequests(state);
+          if (!loaded && supportsNativeGoals()) {
+            yield* readGoal(state).pipe(
+              Effect.timeout(INVENTORY_TIMEOUT),
+              Effect.ignore({ log: true }),
+            );
+          }
+          if (!loaded) yield* shellJobs.recover(state).pipe(Effect.ignore({ log: true }));
+          yield* writeRules(state, threadInput.runtimePolicy ?? state.policy);
+          if (cwd != null && native.location.directory !== cwd) {
+            yield* client.session.move({
+              sessionID: Session.ID.make(sessionId),
+              directory: AbsolutePath.make(cwd),
+            });
+          }
+          return state.providerThread;
+        },
+        (effect, threadInput) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                    driver,
+                    providerSessionId: input.providerSessionId,
+                    providerThreadId: threadInput.providerThread.id,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      resumeInterruptedTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
+      compactThread: (turnInput) =>
+        runtime.startTurn({ ...turnInput, message: { ...turnInput.message, text: "/compact" } }),
+      startTurn: Effect.fn("OpenCode2Adapter.startTurn")(
+        function* (turnInput) {
+          // Waited out before the session's gate, so a rollback or fork is not
+          // held behind a reconnect.
+          if (streamFailure !== undefined) {
+            yield* Deferred.await(reconnected).pipe(Effect.timeout(RECONNECT_WAIT), Effect.ignore);
+          }
+          if (streamFailure !== undefined) {
+            return yield* new ProviderAdapter.ProviderAdapterEventStreamError({
+              driver,
+              providerSessionId: input.providerSessionId,
+              cause: streamFailure,
+            });
+          }
+          // Gate checks/setup so rollback/fork sees either no turn or the installed turn; prompt outside it.
+          const started = yield* exclusive(turnInput.providerThread)(
+            Effect.gen(function* () {
+              const sessionId = yield* sessionIdOf(turnInput.providerThread);
+              const state = threads.get(sessionId);
+              if (state === undefined) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: OPENCODE_PROVIDER,
+                  detail: `OpenCode session ${sessionId} is not registered`,
+                });
+              }
+              if (state.active !== undefined) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: OPENCODE_PROVIDER,
+                  detail: `OpenCode session ${sessionId} already has an active turn`,
+                  reason: "previous_turn_active",
+                });
+              }
+              if (isContinuation(turnInput)) return yield* runWake(state, turnInput);
+              const afterUnsettled = state.unsettled;
+              let stillStopping = false;
+              if (state.unsettled) {
+                const active = yield* client.session
+                  .active()
+                  .pipe(Effect.timeout(ACTIVE_CHECK_TIMEOUT));
+                stillStopping = sessionId in active;
+                if (stillStopping) {
+                  yield* client.session
+                    .interrupt({ sessionID: Session.ID.make(sessionId) })
+                    .pipe(Effect.timeout(INTERRUPT_TIMEOUT), Effect.ignore({ log: true }));
+                } else {
+                  state.unsettled = false;
+                }
+              }
+              const begin = beginTurn(state, turnInput, afterUnsettled);
+              if (stillStopping) {
+                yield* begin;
+                return yield* finishTurn(state, {
+                  status: "failed",
+                  failure: makeProviderFailure({
+                    message: OPENCODE_2_STILL_STOPPING,
+                    class: "provider_error",
+                  }),
+                });
+              }
+              const model = listedModelRef(turnInput.modelSelection, turnInput.runtimePolicy.cwd);
+              if (model === undefined) {
+                yield* begin;
+                return yield* finishTurn(state, {
+                  status: "failed",
+                  failure: makeProviderFailure({
+                    message: malformedModel(turnInput.modelSelection.model),
+                    class: "validation_error",
+                  }),
+                });
+              }
+              // Switch to the plan agent before writing rules to retain its own path allows.
+              const agent = agentFor(turnInput);
+              if (agent !== state.agent) {
+                yield* client.session.switchAgent({
+                  sessionID: Session.ID.make(sessionId),
+                  agent: Agent.ID.make(agent),
+                });
+                state.agent = agent;
+              }
+              // Refresh stale mode rules; running subagent updates are best effort because they outlive
+              // this turn, except one that newly denies subagents, which must land before the prompt.
+              yield* writeRules(state, turnInput.runtimePolicy);
+              // A root thread's seed or generated title is left to OpenCode, which titles the session itself.
+              if (
+                turnInput.appThread.titleRenamed === true ||
+                turnInput.appThread.lineage?.parentThreadId != null
+              ) {
+                yield* writeTitle(state, turnInput.appThread.title).pipe(
+                  Effect.timeout(REQUEST_REPLY_TIMEOUT),
+                  Effect.ignore({ log: true }),
+                );
+              }
+              for (const call of runningCalls(state)) {
+                if (call.child === undefined) continue;
+                const update = writeRules(call.child, turnInput.runtimePolicy).pipe(
+                  Effect.timeout(REQUEST_REPLY_TIMEOUT),
+                );
+                yield* deniesSubagents(state.rules) && !deniesSubagents(call.child.rules)
+                  ? update
+                  : update.pipe(Effect.ignore({ log: true }));
+              }
+              if (!sameModel(model, state.model)) {
+                yield* client.session.switchModel({ sessionID: Session.ID.make(sessionId), model });
+                state.model = model;
+              }
+              // Old undelivered steers would run first; failed rollback stages would commit on this prompt.
+              yield* cancelStrandedSteers(state);
+              if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
+              yield* prepareTurn(sessionId, state, turnInput);
+              const turn = yield* begin;
+              turn.unsent = true;
+              yield* lock.withPermit(takeRunningWake(state));
+              return { state, sessionId, turn };
+            }),
+          );
+          if (started === undefined) return;
+          const { state, sessionId, turn } = started;
+          yield* submit(sessionId, turnInput, state, turn).pipe(
+            Effect.tap(() =>
+              turn.unsent
+                ? (turnInput.inputDelivery?.skipped() ?? Effect.void)
+                : (turnInput.inputDelivery?.accepted() ?? Effect.void),
+            ),
+            // Forget externally deleted sessions so the next turn recreates them with handoff.
+            Effect.catchTags({
+              SessionNotFoundError: () =>
+                finishTurn(
+                  state,
+                  {
+                    status: "failed",
+                    failure: makeProviderFailure({
+                      message:
+                        "The OpenCode session no longer exists. Send the message again to continue in a new session.",
+                      class: "provider_error",
+                    }),
+                  },
+                  "broken",
+                ).pipe(Effect.andThen(Effect.sync(() => threads.delete(sessionId)))),
+            }),
+            Effect.tapError((cause) =>
+              state.active === turn
+                ? Effect.gen(function* () {
+                    if (!turn.unsent && !CLEAR_PROMPT_REJECTIONS.has(cause._tag))
+                      markUnsettled(state);
+                    yield* finishTurn(state, {
+                      status: "failed",
+                      failure: makeProviderFailure({ cause, class: "provider_error" }),
+                    });
+                  })
+                : Effect.void,
+            ),
+          );
+        },
+        (effect, turnInput) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver,
+                    threadId: turnInput.threadId,
+                    providerThreadId: turnInput.providerThread.id,
+                    runId: turnInput.runId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      steerTurn: Effect.fn("OpenCode2Adapter.steerTurn")(
+        function* (steerInput) {
+          const sessionId = yield* sessionIdOf(steerInput.providerThread);
+          const state = threads.get(sessionId);
+          const turn = state?.active;
+          if (
+            state === undefined ||
+            turn === undefined ||
+            turn.providerTurn.id !== steerInput.providerTurnId ||
+            turn.interrupted
+          ) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: OPENCODE_PROVIDER,
+              detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
+            });
+          }
+          const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
+          if (turn.settledInbox.has(inboxID)) return;
+          turn.steers.add(inboxID);
+          state.strandedSteers.delete(inboxID);
+          const { files, messageText, skills } = yield* Effect.gen(function* () {
+            const files = yield* promptFiles(steerInput.message.attachments);
+            const messageText = (yield* providerMessageTextWithAttachmentPaths({
+              text: steerInput.message.text,
+              attachments: steerInput.message.attachments,
+              resolveAttachmentPath: host.resolveAttachmentPath,
+              resolveExtractedTextPath: host.resolveExtractedTextPath,
+            })).trim();
+            const directory = directoryOf(turn.input.runtimePolicy.cwd);
+            const skills = yield* resolveSkillMentions(
+              steerInput.message.text,
+              client,
+              { directory },
+              readModels(directory),
+            );
+            return { files, messageText, skills };
+          }).pipe(
+            Effect.onInterrupt(() =>
+              lock.withPermit(
+                Effect.gen(function* () {
+                  turn.steers.delete(inboxID);
+                  state.strandedSteers.delete(inboxID);
+                  if (state.active === turn) yield* endIfSettled(state, turn);
+                }),
+              ),
+            ),
+          );
+          if (state.active !== turn || turn.interrupted) {
+            yield* lock.withPermit(
+              Effect.gen(function* () {
+                turn.steers.delete(inboxID);
+                // Stop may have stranded this steer, but it never reached OpenCode.
+                state.strandedSteers.delete(inboxID);
+                if (state.active === turn) {
+                  if (turn.interrupted && turn.heldEnd !== undefined) {
+                    turn.heldEnd = { status: "interrupted" };
+                  }
+                  yield* endIfSettled(state, turn);
+                }
+              }),
+            );
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: OPENCODE_PROVIDER,
+              detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
+            });
+          }
+          yield* client.session
+            .prompt({
+              sessionID: Session.ID.make(sessionId),
+              id: inboxID,
+              text: messageText,
+              ...(files.length === 0 ? {} : { files }),
+              ...(skills.length === 0
+                ? {}
+                : { skills: skills.map((id) => ({ id: Skill.ID.make(id) })) }),
+              delivery: "steer",
+            })
+            .pipe(
+              Effect.tapError((cause) =>
+                lock.withPermit(
+                  Effect.gen(function* () {
+                    turn.steers.delete(inboxID);
+                    if (!CLEAR_PROMPT_REJECTIONS.has(cause._tag)) state.strandedSteers.add(inboxID);
+                    if (state.active === turn) yield* endIfSettled(state, turn);
+                  }),
+                ),
+              ),
+            );
+        },
+        (effect, steerInput) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterSteerRunError({
+                    driver,
+                    providerThreadId: steerInput.providerThread.id,
+                    providerTurnId: steerInput.providerTurnId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      interruptTurn: Effect.fn("OpenCode2Adapter.interruptTurn")(
+        function* (interruptInput) {
+          const sessionId = yield* sessionIdOf(interruptInput.providerThread);
+          const state = threads.get(sessionId);
+          if (state === undefined) return;
+          const turn = state.active;
+          // User Stop must end background children and their report execution; steering leaves them running.
+          if (interruptInput.requestRuntimeRestart === true) yield* stopBackground(state);
+          if (turn === undefined || turn.providerTurn.id !== interruptInput.providerTurnId) {
+            return;
+          }
+          turn.interrupted = true;
+          const reply = yield* client.session
+            .interrupt({ sessionID: Session.ID.make(sessionId) })
+            .pipe(
+              Effect.timeoutOption(INTERRUPT_TIMEOUT),
+              Effect.tapError(() =>
+                Effect.sync(() => {
+                  turn.interrupted = false;
+                }),
+              ),
+            );
+          if (reply._tag === "None") {
+            if (state.active !== turn) return;
+            // The turn stays open: its tools may still run, and the user decides whether to Force stop.
+            return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+              driver: OPENCODE_PROVIDER,
+              providerThreadId: interruptInput.providerThread.id,
+              providerTurnId: interruptInput.providerTurnId,
+              timeoutMs: INTERRUPT_TIMEOUT,
+            });
+          }
+          // Recovery may hold the terminal event behind a blocked history read.
+          if (reply.value.interrupted && streamFailure !== undefined) {
+            return yield* lock.withPermit(
+              Effect.gen(function* () {
+                if (state.active !== turn) return;
+                markUnsettled(state);
+                yield* finishTurn(state, { status: "interrupted" });
+              }),
+            );
+          }
+          // Stop between steer executions retracts pending steers and skips any run they already started.
+          if (!reply.value.interrupted && state.active === turn && turn.heldEnd !== undefined) {
+            markUnsettled(state);
+            yield* lock.withPermit(finishTurn(state, { status: "interrupted" }));
+            return yield* cancelStrandedSteers(state);
+          }
+          if (!reply.value.interrupted && state.active === turn && turn.unsent) {
+            return yield* lock.withPermit(finishTurn(state, { status: "interrupted" }));
+          }
+          if (!reply.value.interrupted && state.active === turn) {
+            turn.interrupted = false;
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: OPENCODE_PROVIDER,
+              detail: `OpenCode session ${sessionId} had nothing running to stop`,
+            });
+          }
+        },
+        (effect, interruptInput) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterInterruptError({
+                    driver,
+                    providerThreadId: interruptInput.providerThread.id,
+                    providerTurnId: interruptInput.providerTurnId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      awaitBackgroundTasks: ({ providerThread, taskIds, awaited }) => {
+        const id = providerThread.nativeThreadRef?.nativeId;
+        return shellJobs.awaitTasks(id == null ? undefined : threads.get(id), taskIds, awaited);
+      },
+      stopTask: Effect.fn("OpenCode2Adapter.stopTask")(function* ({ providerThread, taskId }) {
+        const nativeId = providerThread.nativeThreadRef?.nativeId;
+        yield* shellJobs
+          .stopTask(nativeId == null ? undefined : threads.get(nativeId), taskId)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver,
+                  detail: "Could not stop the OpenCode shell.",
+                  cause,
+                }),
+            ),
+          );
+      }),
+      unloadThread: Effect.fn("OpenCode2Adapter.unloadThread")(function* ({ providerThread }) {
+        const nativeId = providerThread.nativeThreadRef?.nativeId;
+        const state = nativeId == null ? undefined : threads.get(nativeId);
+        if (
+          nativeId == null ||
+          state === undefined ||
+          state.active !== undefined ||
+          hasBackground(state)
+        ) {
+          return;
+        }
+        threads.delete(nativeId);
+        for (const [child, owner] of childOwners) {
+          if (owner !== state) continue;
+          childOwners.delete(child);
+          threads.delete(child);
+        }
+        if (state.mcp !== undefined) yield* removeMcp(state.mcp);
+        if (state.cua !== undefined) yield* removeMcp(state.cua);
+      }),
+      respondToRuntimeRequest: Effect.fn("OpenCode2Adapter.respondToRuntimeRequest")(
+        function* (requestInput) {
+          const entry = pending.get(requestInput.requestId);
+          if (entry === undefined || entry.answering) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver,
+              detail: `No pending OpenCode request ${requestInput.requestId}`,
+            });
+          }
+          const { decision, answers } = requestInput;
+          const { native } = entry;
+          if (native.type === "permission" && decision === undefined) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver,
+              detail: `OpenCode approval request ${requestInput.requestId} requires a decision`,
+            });
+          }
+          entry.answering = true;
+          // Native always grants persist in the asking subagent's project, not its parent's.
+          const asker = threads.get(entry.sessionId) ?? entry.state;
+          if (
+            native.type === "permission" &&
+            (decision === "acceptForSession" || decision === "acceptAlways")
+          ) {
+            const state = asker;
+            for (const resource of native.save) {
+              if (
+                !state.grants.some(
+                  (grant) => grant.action === native.action && grant.resource === resource,
+                )
+              ) {
+                state.grants.push({ action: native.action, resource, effect: "allow" });
+              }
+            }
+            yield* writeRules(state, rootOf(state).policy).pipe(Effect.ignore({ log: true }));
+          }
+          const sessionID = Session.ID.make(entry.sessionId);
+          if (native.type === "permission" && decision === "decline") {
+            yield* client.session
+              .synthetic({
+                sessionID,
+                text: declinedNote(native.action, native.resources),
+                delivery: "steer",
+                resume: false,
+              })
+              .pipe(Effect.timeout(REQUEST_REPLY_TIMEOUT), Effect.ignore({ log: true }));
+          }
+          const delivered = yield* native.type === "permission"
+            ? deliver(
+                client.permission
+                  .reply({
+                    sessionID,
+                    requestID: Permission.ID.make(native.id),
+                    decision: decision !== undefined && approves(decision) ? "once" : "reject",
+                    ...(decision === "decline" ? { message: DECLINED } : {}),
+                  })
+                  .pipe(Effect.catchTags(permissionGone)),
+              )
+            : deliver(
+                (answers === undefined || decision === "decline" || decision === "cancel"
+                  ? client.session.form.cancel({
+                      sessionID: entry.sessionId,
+                      formID: Form.ID.make(native.id),
+                      // Without a message OpenCode aborts the step, and a background subagent never reports.
+                      ...(asker.subagent === undefined ? {} : { message: DISMISSED }),
+                    })
+                  : client.session.form.reply({
+                      sessionID: entry.sessionId,
+                      formID: Form.ID.make(native.id),
+                      answer: formAnswer(native.form, answers),
+                    })
+                ).pipe(Effect.catchTags(formGone)),
+              );
+          yield* forgetRequest(entry);
+          if (!delivered) yield* abandonRequest(asker, "answer not delivered");
+        },
+        (effect, requestInput) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                    driver,
+                    requestId: requestInput.requestId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      readThreadSnapshot: Effect.fn("OpenCode2Adapter.readThreadSnapshot")(
+        function* ({ providerThread }) {
+          const sessionId = yield* sessionIdOf(providerThread);
+          return yield* snapshotOf(providerThread, sessionId);
+        },
+        (effect, { providerThread }) =>
+          effect.pipe(
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
+                    driver,
+                    providerThreadId: providerThread.id,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      rollbackThread: Effect.fn("OpenCode2Adapter.rollbackThread")(
+        function* (rollbackInput) {
+          const { providerThread, target } = rollbackInput;
+          const sessionId = yield* sessionIdOf(providerThread);
+          yield* ensureQuiet(sessionId, "roll back");
+          if (!threads.has(sessionId)) {
+            yield* runtime.resumeThread({ providerThread });
+            yield* ensureQuiet(sessionId, "roll back");
+          }
+          const boundary = yield* boundaryAfter(
+            rollbackInput.providerThreadTurns,
+            providerThread.id,
+            target.type === "provider_turn" ? target.providerTurn : undefined,
+            yield* userMessages(sessionId),
+          );
+          if (boundary !== null) {
+            yield* rollBackTo(sessionId, SessionMessage.ID.make(boundary));
+          }
+          return yield* snapshotOf(providerThread, sessionId);
+        },
+        (effect, rollbackInput) =>
+          effect.pipe(
+            exclusive(rollbackInput.providerThread),
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                    driver,
+                    providerThreadId: rollbackInput.providerThread.id,
+                    checkpointId: rollbackInput.target.checkpointId,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+      forkThread: Effect.fn("OpenCode2Adapter.forkThread")(
+        function* (forkInput) {
+          const source = forkInput.sourceProviderThread;
+          const sourceId = yield* sessionIdOf(source);
+          // Fork only quiet history; OpenCode otherwise copies partially written runs.
+          yield* ensureQuiet(sourceId, "fork");
+          const selected =
+            forkInput.providerTurnId === undefined
+              ? undefined
+              : forkInput.sourceProviderTurns?.find((turn) => turn.id === forkInput.providerTurnId);
+          if (forkInput.providerTurnId !== undefined && selected === undefined) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: OPENCODE_PROVIDER,
+              detail: `OpenCode fork boundary turn ${forkInput.providerTurnId} was not found`,
+            });
+          }
+          const before =
+            selected === undefined
+              ? null
+              : yield* boundaryAfter(
+                  forkInput.sourceProviderTurns ?? [],
+                  source.id,
+                  selected,
+                  yield* userMessages(sourceId, ["user", "synthetic"]),
+                );
+          const forked = yield* client.session.fork({
+            sessionID: Session.ID.make(sourceId),
+            ...(before === null ? {} : { before: SessionMessage.ID.make(before) }),
+          });
+          const createdAt = yield* DateTime.now;
+          const providerThread: OrchestrationV2ProviderThread = {
+            id: idAllocator.derive.providerThread({ driver, nativeThreadId: forked.id }),
+            driver,
+            providerInstanceId: instanceId,
+            providerSessionId: input.providerSessionId,
+            appThreadId: forkInput.targetThreadId,
+            ownerNodeId: forkInput.ownerNodeId ?? null,
+            nativeThreadRef: ref(forked.id),
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: null,
+            lastRunOrdinal: null,
+            handoffIds: [],
+            forkedFrom: {
+              providerThreadId: source.id,
+              ...(forkInput.providerTurnId === undefined
+                ? {}
+                : { providerTurnId: forkInput.providerTurnId }),
+            },
+            createdAt,
+            updatedAt: createdAt,
+          };
+          // Forks inherit source worktrees and skip initial resume; relocate to the destination now.
+          const cwd = forkInput.runtimePolicy?.cwd;
+          const state = register(providerThread, forked, cwd ?? forked.location.directory);
+          yield* writeRules(state, forkInput.runtimePolicy ?? state.policy);
+          if (cwd != null && forked.location.directory !== cwd) {
+            yield* client.session.move({
+              sessionID: Session.ID.make(forked.id),
+              directory: AbsolutePath.make(cwd),
+            });
+          }
+          return state.providerThread;
+        },
+        (effect, forkInput) =>
+          effect.pipe(
+            exclusive(forkInput.sourceProviderThread),
+            Effect.mapError((cause) =>
+              isProviderAdapterError(cause)
+                ? cause
+                : new ProviderAdapter.ProviderAdapterForkThreadError({
+                    driver,
+                    providerThreadId: forkInput.sourceProviderThread.id,
+                    cause,
+                  }),
+            ),
+          ),
+      ),
+    };
+    return runtime;
+  });
+
+  return ProviderAdapter.ProviderAdapterV2.of({
+    instanceId,
+    driver,
+    getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
+      return Effect.succeed({
+        ...OpenCode2ProviderCapabilities,
+        turns: {
+          ...OpenCode2ProviderCapabilities.turns,
+          ...(nativeGoalSupport === undefined ? {} : { supportsNativeGoals: nativeGoalSupport }),
+        },
+      });
+    }),
+    planSelectionTransition: Effect.fn("OpencodeAdapter.planSelectionTransition")(function () {
+      return Effect.succeed(turnScopedSelectionTransition());
+    }),
+    // The session borrows the instance's server for as long as it is open, so a
+    // spawned server is not idle-stopped under a long tool call.
+    openSession: Effect.fn("OpenCode2Adapter.borrowAndOpenSession")(
+      function* (input) {
+        const scope = yield* Scope.make();
+        yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
+        const launch = server.captureLaunch ? yield* server.captureLaunch : undefined;
+        const connection = yield* borrowConnection(server, launch).pipe(
+          Effect.provideService(Scope.Scope, scope),
+        );
+        yield* validateOpenCodeCompatibility(host, instanceId, connection.version);
+        return yield* openSession(input, {
+          connection,
+          scope,
+          ...(launch === undefined ? {} : { launch }),
+        });
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterOpenSessionError({
+                driver,
+                providerSessionId: input.providerSessionId,
+                cause,
+              }),
+          ),
+        ),
+    ),
+  });
+});

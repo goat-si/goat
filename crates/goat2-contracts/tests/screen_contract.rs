@@ -214,6 +214,10 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             "MCP Tool goat_call",
             json!({"ServerName":"goat", "ToolName":"goat_call"}),
         ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"other", "ToolName":"goat_call", "Arguments":{"path":"screen.run"}}),
+        ),
         ("goat_call", json!("{incomplete SOURCE_CANARY")),
         (
             "use_tool",
@@ -249,10 +253,6 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             json!({"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}),
         ),
         (
-            "MCP Tool goat_call",
-            json!({"ServerName":"other", "ToolName":"goat_call", "Arguments":{"path":"screen.run"}}),
-        ),
-        (
             "MCP Tool",
             json!({"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"thread.read"}}),
         ),
@@ -268,6 +268,7 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
     }
     for name in [None, Some("use_tool")] {
         for input in [
+            json!({"server":"other", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
             json!({"server":"goat", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
             json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}}),
         ] {
@@ -276,7 +277,6 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             assert!(!serde_json::to_string(&item).unwrap().contains("CANARY"));
         }
         for input in [
-            json!({"server":"other", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
             json!({"server":"goat", "tool":"other", "arguments":{"path":"screen.run", "code":"SOURCE_CANARY"}}),
             json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}}),
         ] {
@@ -294,6 +294,7 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
 fn dispatcher_targets_in_every_v1_spelling_are_classified() {
     use goat2_contracts::is_screen_tool_call;
     use serde_json::json;
+
     let call = Some("mcp__goat__goat_call");
     for ordinary in [
         json!({"path": "thread.send"}),
@@ -315,5 +316,160 @@ fn dispatcher_targets_in_every_v1_spelling_are_classified() {
         json!("not json"),
     ] {
         assert!(is_screen_tool_call(call, &screen), "{screen}");
+    }
+}
+
+#[test]
+fn dispatcher_depth_limit_matches_target_resolution() {
+    for depth in [8, 9] {
+        let mut input = json!({"path":"html.render"});
+        for _ in 0..depth {
+            input = json!({"path":"surface.call", "args":input});
+        }
+        let target = goat2_contracts::goat_call_target(&input);
+        assert_eq!(
+            target,
+            if depth == 8 {
+                json!({"path":"html.render"})
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(
+            goat2_contracts::is_screen_tool_call(Some("goat_call"), &input),
+            depth == 9
+        );
+    }
+}
+
+#[test]
+fn conflicting_dispatcher_argument_spellings_fail_closed() {
+    let html = json!({"path":"surface.call", "args":{"path":"html.render"}});
+    let screen = json!({"path":"screen.run"});
+    for input in [
+        json!({"path":"surface.call", "arguments":html, "input":screen}),
+        json!({"path":"surface.call", "arguments":html, "args":screen}),
+        json!({"path":"surface.call", "args":html, "input":screen}),
+        json!({"path":"surface.call", "args":{"path":"surface.call", "args":{"path":"html.render"}, "input":{"path":"screen.run"}}}),
+        json!({"path":"surface.call", "tool":"goat_call", "args":{"path":"html.render"}}),
+    ] {
+        assert_eq!(
+            goat2_contracts::goat_call_target(&input),
+            Value::Null,
+            "{input}"
+        );
+        assert!(
+            goat2_contracts::is_screen_tool_call(Some("goat_call"), &input),
+            "{input}"
+        );
+    }
+    let consistent = json!({"path":"surface.call", "arguments":html, "args":html, "input":html});
+    assert_eq!(
+        goat2_contracts::goat_call_target(&consistent),
+        json!({"path":"html.render"})
+    );
+    assert!(!goat2_contracts::is_screen_tool_call(
+        Some("goat_call"),
+        &consistent
+    ));
+    assert!(goat2_contracts::is_screen_tool_call(
+        Some("call_mcp_tool"),
+        &json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"html.render"}, "input":{"path":"screen.run"}})
+    ));
+}
+
+#[test]
+fn dispatcher_requires_consistent_identity_and_valid_target() {
+    use goat2_contracts::is_screen_tool_call as screen;
+    use serde_json::json;
+    for name in ["goat_call", "mcp__goat__goat_call"] {
+        for input in [
+            json!({"path":"html.render", "tool_name":"goat__goat_screen_run"}),
+            json!({"path":123, "name":"html.render"}),
+            json!({"path":"html.render", "resource": 123, "verb":"render"}),
+            json!({"path":"html.render", "tool_name":"other__read"}),
+            json!({"path":"surface.call", "args":{"path":false,"name":"html.render"}}),
+        ] {
+            assert!(screen(Some(name), &input), "{name}: {input}");
+        }
+    }
+    for identity in [
+        json!({}),
+        json!({"tool_name":"goat__goat_call"}),
+        json!({"server":"goat", "tool":"goat_call"}),
+    ] {
+        let mut wrapper = identity;
+        wrapper["arguments"] = json!({"path":"surface.call", "args":{"path":"html.render"}});
+        if wrapper.get("server").is_some() {
+            assert!(!screen(Some("use_tool"), &wrapper), "{wrapper}");
+        }
+    }
+}
+
+#[test]
+fn dispatcher_identity_and_target_matrix() {
+    use goat2_contracts::is_screen_tool_call;
+    use serde_json::json;
+    for own in ["goat_call", "mcp__goat__goat_call"] {
+        for (identity, valid_identity) in [
+            (json!({}), true),
+            (json!({"tool_name":"goat__goat_call"}), true),
+            (json!({"tool_name":"goat__goat_screen_run"}), false),
+            (json!({"tool_name":"other__read"}), false),
+            (json!({"tool_name":42}), false),
+            (json!({"ServerName":"other", "ToolName":"goat_call"}), false),
+            (json!({"ServerName":"goat", "ToolName":false}), false),
+        ] {
+            for (target, valid_target) in [
+                (json!({"path":"html.render"}), true),
+                (json!({"path":"screen.run"}), false),
+                (json!({"path":123,"name":"html.render"}), false),
+                (json!({"path":"html.render","resource":null}), false),
+                (
+                    json!({"path":"surface.call","args":{"path":"html.render"}}),
+                    true,
+                ),
+                (
+                    json!({"path":"surface.call","args":{"path":"html.render","tool_name":"other__read"}}),
+                    false,
+                ),
+            ] {
+                let mut input = target.clone();
+                input
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(identity.as_object().unwrap().clone());
+                assert_eq!(
+                    is_screen_tool_call(Some(own), &input),
+                    !(valid_identity && valid_target),
+                    "{own}: {input}"
+                );
+            }
+        }
+    }
+    for own in ["use_tool", "call_mcp_tool", "MCP Tool"] {
+        for (server, tool, identity_ok) in [
+            (json!("goat"), json!("goat_call"), true),
+            (json!("other"), json!("goat_call"), false),
+            (json!(3), json!("goat_call"), false),
+            (json!("goat"), json!("goat_screen_run"), false),
+        ] {
+            for (route, route_ok) in [
+                (json!({"path":"html.render"}), true),
+                (
+                    json!({"path":"surface.call","args":{"path":"html.render"}}),
+                    true,
+                ),
+                (json!({"path":"screen.run"}), false),
+                (json!({"path":false,"name":"html.render"}), false),
+            ] {
+                let input = json!({"server":server, "tool":tool, "arguments":route});
+                assert_eq!(
+                    is_screen_tool_call(Some(own), &input),
+                    !(identity_ok && route_ok),
+                    "{own}: {input}"
+                );
+            }
+        }
     }
 }

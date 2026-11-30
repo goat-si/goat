@@ -438,6 +438,28 @@
         }
       ]
     },
+    "AttentionGap": {
+      "description": "Attention events a subscription will never get (C5-22, lane E; see `HostFrame::Attention`):\nsequences `from` to `to`, inclusive, `from <= to` (checked on read and on write, so a host\ncan't send a gap its readers refuse). Sent by the host; a newer host may add fields, which\nreaders ignore.",
+      "properties": {
+        "from": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -10379,13 +10401,16 @@
       "type": "object"
     },
     {
-      "description": "New bot attention events in `sequence` order (answer for `subscribe_attention`).",
+      "description": "New bot attention events in `sequence` order (answer for `subscribe_attention`). With\n`gap` (C5-22, lane E): the events from `gap.from` to `gap.to` (inclusive) were removed\nby the host before this subscription got them (it keeps only a recent window) and will\nnever arrive; `events` may be empty or hold events after `gap.to`. The client reloads its\nattention view, or treats the missing ones as read; it never waits for them.",
       "properties": {
         "events": {
           "items": {
             "$ref": "#/$defs/ChannelAttentionEvent"
           },
           "type": "array"
+        },
+        "gap": {
+          "$ref": "#/$defs/AttentionGap"
         },
         "subId": {
           "type": "string"

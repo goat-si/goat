@@ -562,6 +562,16 @@ pub fn tracked(host: &Host) -> (usize, usize) {
     (guards.pending.len(), guards.runs.len())
 }
 
+/// Person messages still owed a receipt: no session line and no host line yet (tests).
+pub fn owed(host: &Host) -> usize {
+    let guards = host.inner.bot.guards.lock().expect("guards");
+    guards
+        .pending
+        .values()
+        .filter(|p| p.receipt.is_none())
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

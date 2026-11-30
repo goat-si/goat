@@ -1,0 +1,579 @@
+//! Private credential snapshots for forge reads. This store must have its own directory, separate
+//! from SecretRequests. FileSecretStore's atomic rename is the durability boundary here.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
+
+use async_trait::async_trait;
+use goat2_contracts::SecretReference;
+use hmac::{Hmac, Mac};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use super::{State, invalidate_credential_state};
+use crate::secrets::{self, FileSecretStore, ReferenceReader, SecretStore, SecretValue};
+
+/// Fixed, value-free failures for acquisition and storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CredentialError {
+    #[error("invalid forge credential configuration")]
+    Invalid,
+    #[error("forge credential unavailable")]
+    Unavailable,
+    #[error("forge credential changed")]
+    Changed,
+    #[error("forge credential storage failed")]
+    Storage,
+}
+
+/// Stable random identifier. Its file name contains no credential value or account name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CredentialId(String);
+
+impl CredentialId {
+    pub fn parse(value: &str) -> Result<Self, CredentialError> {
+        let id = uuid::Uuid::parse_str(value).map_err(|_| CredentialError::Invalid)?;
+        if id.get_version_num() != 4 || id.to_string() != value {
+            return Err(CredentialError::Invalid);
+        }
+        Ok(Self(value.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    fn name(&self) -> String {
+        format!("credential-{}", self.0)
+    }
+}
+
+/// A configured value or a vault reference. Debug never prints either.
+#[derive(Clone)]
+pub enum CredentialMaterial {
+    Value(SecretValue),
+    Reference(SecretReference),
+}
+impl std::fmt::Debug for CredentialMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialMaterial(<redacted>)")
+    }
+}
+
+/// Metadata supplied by a trusted adapter. A configured record can omit the account because its
+/// permanent id still isolates it; external sources must establish an account before reuse.
+#[derive(Clone, Debug)]
+pub struct CredentialMetadata {
+    pub provider: String,
+    pub origin: String,
+    pub account: Option<String>,
+    pub secret_kind: Option<SecretKind>,
+}
+
+/// Bitbucket's two distinct authentication schemes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretKind {
+    AccessToken,
+    ApiToken,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Fingerprint([u8; 32]);
+impl std::fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<opaque>")
+    }
+}
+fn fingerprint(value: &SecretValue) -> Fingerprint {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    let key = KEY.get_or_init(|| {
+        let mut key = [0; 32];
+        rand::rng().fill_bytes(&mut key);
+        key
+    });
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(value.expose().as_bytes());
+    Fingerprint(mac.finalize().into_bytes().into())
+}
+
+/// All fields participate in equality and hashing; fingerprints are keyed per process and never
+/// expose raw values. Configured identities also carry the permanent id and generation.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct CredentialIdentity {
+    provider: String,
+    origin: String,
+    account: Option<String>,
+    secret_kind: Option<SecretKind>,
+    fingerprint: Fingerprint,
+    configured: Option<(CredentialId, u64)>,
+    helper_fingerprint: Option<String>,
+}
+impl std::fmt::Debug for CredentialIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialIdentity")
+            .field("provider", &self.provider)
+            .field("origin", &self.origin)
+            .field("account", &self.account.as_ref().map(|_| "<redacted>"))
+            .field("secret_kind", &self.secret_kind)
+            .field("source_fingerprint", &self.fingerprint)
+            .field("configured", &self.configured)
+            .finish()
+    }
+}
+impl CredentialIdentity {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+    pub fn configured(&self) -> Option<(&CredentialId, u64)> {
+        self.configured
+            .as_ref()
+            .map(|(id, generation)| (id, *generation))
+    }
+    pub fn secret_kind(&self) -> Option<SecretKind> {
+        self.secret_kind
+    }
+    pub fn is_gitlab_cli(&self) -> bool {
+        self.helper_fingerprint.is_some()
+    }
+    /// Opaque per-process keyed fingerprint for scoping downstream provider state.
+    pub fn source_fingerprint(&self) -> String {
+        if let Some(fingerprint) = &self.helper_fingerprint {
+            return fingerprint.clone();
+        }
+        self.fingerprint
+            .0
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+/// One value and the identity computed from that same value. Only the dispatch boundary can
+/// access the value; Debug is value-free.
+#[derive(Clone)]
+pub struct CredentialSnapshot {
+    identity: CredentialIdentity,
+    value: Option<SecretValue>,
+    fence: Option<ConfiguredFence>,
+}
+impl std::fmt::Debug for CredentialSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialSnapshot")
+            .field("identity", &self.identity)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+impl CredentialSnapshot {
+    /// For a trusted CLI/environment adapter after it has established the account for this value.
+    pub fn external(
+        metadata: CredentialMetadata,
+        value: SecretValue,
+    ) -> Result<Self, CredentialError> {
+        let metadata = checked_metadata(metadata, true)?;
+        Self::make(metadata, value, None)
+    }
+    fn make(
+        metadata: CredentialMetadata,
+        value: SecretValue,
+        fence: Option<ConfiguredFence>,
+    ) -> Result<Self, CredentialError> {
+        if value.expose().is_empty() {
+            return Err(CredentialError::Invalid);
+        }
+        let configured = fence.as_ref().map(|f| (f.id.clone(), f.generation));
+        Ok(Self {
+            identity: CredentialIdentity {
+                provider: metadata.provider,
+                origin: metadata.origin,
+                account: metadata.account,
+                secret_kind: metadata.secret_kind,
+                fingerprint: fingerprint(&value),
+                configured,
+                helper_fingerprint: None,
+            },
+            value: Some(value),
+            fence,
+        })
+    }
+    pub(super) fn gitlab_cli(
+        metadata: CredentialMetadata,
+        opaque: String,
+    ) -> Result<Self, CredentialError> {
+        let metadata = checked_metadata(metadata, true)?;
+        if metadata.provider != "gitlab"
+            || !metadata.origin.starts_with("https://")
+            || opaque.len() != 73
+            || !opaque.starts_with("glab-cli:")
+            || !opaque[9..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(CredentialError::Invalid);
+        }
+        let keyed = fingerprint(&SecretValue::new(opaque.clone()));
+        Ok(Self {
+            identity: CredentialIdentity {
+                provider: metadata.provider,
+                origin: metadata.origin,
+                account: metadata.account,
+                secret_kind: None,
+                fingerprint: keyed,
+                configured: None,
+                helper_fingerprint: Some(opaque),
+            },
+            value: None,
+            fence: None,
+        })
+    }
+    pub fn identity(&self) -> &CredentialIdentity {
+        &self.identity
+    }
+    pub(super) fn value(&self) -> Option<&SecretValue> {
+        self.value.as_ref()
+    }
+    /// Hold the record lock across a synchronous cache/dispatch/commit decision. The callback must
+    /// not await or re-enter the credential store. Mutation takes the same lock before invalidation.
+    pub(super) fn if_current<T>(
+        &self,
+        state: &Arc<Mutex<State>>,
+        action: impl FnOnce() -> T,
+    ) -> Result<T, CredentialError> {
+        if let Some(fence) = &self.fence {
+            let lock = fence.store.store.consume_lock();
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let record = fence
+                .store
+                .load(&fence.id)?
+                .ok_or(CredentialError::Changed)?;
+            if record.generation != fence.generation
+                || record.material.is_none()
+                || record.id != fence.id
+                || record.provider != self.identity.provider
+                || record.origin != self.identity.origin
+                || record.account != self.identity.account
+                || record.secret_kind != self.identity.secret_kind
+            {
+                return Err(CredentialError::Changed);
+            }
+            fence.store.subscribe(state);
+            Ok(action())
+        } else {
+            Ok(action())
+        }
+    }
+}
+
+/// Every call obtains a fresh snapshot. In particular a CLI/environment implementation must reread
+/// its source and bind the returned value to its account; it must fail closed when it cannot do so.
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError>;
+}
+
+#[derive(Clone)]
+struct ConfiguredFence {
+    store: Arc<CredentialStore>,
+    id: CredentialId,
+    generation: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u8,
+    id: CredentialId,
+    generation: u64,
+    provider: String,
+    origin: String,
+    account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret_kind: Option<SecretKind>,
+    material: Option<StoredMaterial>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum StoredMaterial {
+    Value(String),
+    Reference(SecretReference),
+}
+
+#[derive(Default)]
+struct Coordinator {
+    subscribers: Mutex<Vec<Weak<Mutex<State>>>>,
+}
+fn coordinator(path: PathBuf) -> Arc<Coordinator> {
+    static COORDINATORS: OnceLock<Mutex<HashMap<PathBuf, Weak<Coordinator>>>> = OnceLock::new();
+    let mut all = COORDINATORS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = all.get(&path).and_then(Weak::upgrade) {
+        return existing;
+    }
+    all.retain(|_, value| value.strong_count() > 0);
+    let created = Arc::new(Coordinator::default());
+    all.insert(path, Arc::downgrade(&created));
+    created
+}
+
+/// File-backed credential records; pass a dedicated caller-owned directory such as
+/// `<dataDir>/forge-credentials`, never the SecretRequests directory. All instances opened on
+/// the same directory share the FileSecretStore lock and in-process invalidations.
+pub struct CredentialStore {
+    store: FileSecretStore,
+    coordinator: Arc<Coordinator>,
+}
+impl CredentialStore {
+    pub fn open(directory: impl Into<PathBuf>) -> Result<Arc<Self>, CredentialError> {
+        let store = FileSecretStore::open(directory).map_err(|_| CredentialError::Storage)?;
+        let path = std::fs::canonicalize(store.directory().ok_or(CredentialError::Storage)?)
+            .map_err(|_| CredentialError::Storage)?;
+        Ok(Arc::new(Self {
+            store,
+            coordinator: coordinator(path),
+        }))
+    }
+    fn subscribe(&self, state: &Arc<Mutex<State>>) {
+        let mut subscribers = self
+            .coordinator
+            .subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        subscribers.retain(|s| s.strong_count() > 0);
+        if !subscribers.iter().any(|s| s.ptr_eq(&Arc::downgrade(state))) {
+            subscribers.push(Arc::downgrade(state));
+        }
+    }
+    fn invalidate(&self, id: &CredentialId) {
+        let mut subscribers = self
+            .coordinator
+            .subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        subscribers.retain(|subscriber| {
+            if let Some(state) = subscriber.upgrade() {
+                invalidate_credential_state(&state, id);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    fn load(&self, id: &CredentialId) -> Result<Option<Record>, CredentialError> {
+        let bytes = self
+            .store
+            .get(&id.name())
+            .map_err(|_| CredentialError::Storage)?;
+        bytes
+            .map(|b| {
+                let record: Record =
+                    serde_json::from_slice(&b).map_err(|_| CredentialError::Storage)?;
+                if record.version != 1 || record.generation == 0 || record.id != *id {
+                    return Err(CredentialError::Storage);
+                }
+                Ok(record)
+            })
+            .transpose()
+    }
+    fn write(&self, record: &Record, create: bool) -> Result<(), CredentialError> {
+        let bytes = serde_json::to_vec(record).map_err(|_| CredentialError::Storage)?;
+        if create {
+            self.store.create(&record.id.name(), &bytes)
+        } else {
+            self.store.set(&record.id.name(), &bytes)
+        }
+        .map_err(|_| CredentialError::Storage)
+    }
+    /// Create a permanent random record. A caller persists only the returned id, not the value.
+    pub fn create(
+        &self,
+        metadata: CredentialMetadata,
+        material: CredentialMaterial,
+    ) -> Result<CredentialId, CredentialError> {
+        let metadata = checked_metadata(metadata, false)?;
+        let material = checked_material(material)?;
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let id = CredentialId(uuid::Uuid::new_v4().to_string());
+        let record = Record {
+            version: 1,
+            id: id.clone(),
+            generation: 1,
+            provider: metadata.provider,
+            origin: metadata.origin,
+            account: metadata.account,
+            secret_kind: metadata.secret_kind,
+            material: Some(material),
+        };
+        self.write(&record, true)?;
+        Ok(id)
+    }
+    /// Rotate or reconnect a tombstone; identity is permanent and generation strictly advances.
+    pub fn rotate(
+        &self,
+        id: &CredentialId,
+        metadata: CredentialMetadata,
+        material: CredentialMaterial,
+    ) -> Result<u64, CredentialError> {
+        let metadata = checked_metadata(metadata, false)?;
+        let material = checked_material(material)?;
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut record = self.load(id)?.ok_or(CredentialError::Unavailable)?;
+        record.generation = record
+            .generation
+            .checked_add(1)
+            .ok_or(CredentialError::Storage)?;
+        record.provider = metadata.provider;
+        record.origin = metadata.origin;
+        record.account = metadata.account;
+        record.secret_kind = metadata.secret_kind;
+        record.material = Some(material);
+        self.write(&record, false)?;
+        self.invalidate(id);
+        Ok(record.generation)
+    }
+    /// Publish a tombstone, even on repeated disconnect, retaining id and advancing generation.
+    pub fn disconnect(&self, id: &CredentialId) -> Result<u64, CredentialError> {
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut record = self.load(id)?.ok_or(CredentialError::Unavailable)?;
+        record.generation = record
+            .generation
+            .checked_add(1)
+            .ok_or(CredentialError::Storage)?;
+        record.material = None;
+        self.write(&record, false)?;
+        self.invalidate(id);
+        Ok(record.generation)
+    }
+    pub fn source(
+        self: &Arc<Self>,
+        id: CredentialId,
+        reader: Option<Arc<dyn ReferenceReader>>,
+    ) -> ConfiguredCredentialSource {
+        ConfiguredCredentialSource {
+            store: self.clone(),
+            id,
+            reader,
+        }
+    }
+}
+
+pub struct ConfiguredCredentialSource {
+    store: Arc<CredentialStore>,
+    id: CredentialId,
+    reader: Option<Arc<dyn ReferenceReader>>,
+}
+#[async_trait]
+impl CredentialSource for ConfiguredCredentialSource {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+        let record = {
+            let lock = self.store.store.consume_lock();
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.store
+                .load(&self.id)?
+                .ok_or(CredentialError::Unavailable)?
+        };
+        let material = record.material.ok_or(CredentialError::Unavailable)?;
+        let value = match material {
+            StoredMaterial::Value(value) => SecretValue::new(value),
+            StoredMaterial::Reference(reference) => {
+                let reader = self.reader.as_deref().ok_or(CredentialError::Unavailable)?;
+                secrets::read_reference(reader, &reference)
+                    .await
+                    .map_err(|_| CredentialError::Unavailable)?
+            }
+        };
+        let metadata = checked_metadata(
+            CredentialMetadata {
+                provider: record.provider,
+                origin: record.origin,
+                account: record.account,
+                secret_kind: record.secret_kind,
+            },
+            false,
+        )?;
+        let snapshot = CredentialSnapshot::make(
+            metadata,
+            value,
+            Some(ConfiguredFence {
+                store: self.store.clone(),
+                id: self.id.clone(),
+                generation: record.generation,
+            }),
+        )?;
+        // A slow vault read cannot revive a disconnected or rotated record.
+        let lock = self.store.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.store.load(&self.id)?.ok_or(CredentialError::Changed)?;
+        if current.generation != record.generation || current.material.is_none() {
+            return Err(CredentialError::Changed);
+        }
+        Ok(snapshot)
+    }
+}
+
+fn checked_metadata(
+    mut metadata: CredentialMetadata,
+    require_account: bool,
+) -> Result<CredentialMetadata, CredentialError> {
+    let valid =
+        |s: &str| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
+    if !valid(&metadata.provider)
+        || metadata.provider != metadata.provider.trim()
+        || !metadata
+            .provider
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || metadata
+            .account
+            .as_ref()
+            .is_some_and(|a| !valid(a) || a != a.trim())
+        || (require_account && metadata.account.is_none())
+    {
+        return Err(CredentialError::Invalid);
+    }
+    metadata.provider.make_ascii_lowercase();
+    if (metadata.provider == "bitbucket") != metadata.secret_kind.is_some() {
+        return Err(CredentialError::Invalid);
+    }
+    let parsed = url::Url::parse(&metadata.origin).map_err(|_| CredentialError::Invalid)?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(CredentialError::Invalid);
+    }
+    metadata.origin = parsed.origin().ascii_serialization();
+    Ok(metadata)
+}
+fn checked_material(material: CredentialMaterial) -> Result<StoredMaterial, CredentialError> {
+    match material {
+        CredentialMaterial::Value(value) if !value.expose().is_empty() => {
+            Ok(StoredMaterial::Value(value.into_inner()))
+        }
+        CredentialMaterial::Reference(reference) => {
+            // Go through P3-V's validated deserializer even if constructed directly by Rust.
+            let json = serde_json::to_value(reference).map_err(|_| CredentialError::Invalid)?;
+            let reference = serde_json::from_value(json).map_err(|_| CredentialError::Invalid)?;
+            Ok(StoredMaterial::Reference(reference))
+        }
+        _ => Err(CredentialError::Invalid),
+    }
+}

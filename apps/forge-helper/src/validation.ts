@@ -1,0 +1,181 @@
+import type { PullRequestSummary } from "@goat2/contracts-rs";
+
+import {
+  ForgeError, hasOnlyKeys, isObject, type CredentialSnapshot, type ForgeProviderRequest,
+  type ForgeProviderStatus, type ForgeRequestContext, type PullRequestDetail, type PullRequestKey, type Pause,
+} from "./protocol.ts";
+import type { FakeOptions } from "./fake.ts";
+
+const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const u32 = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 4_294_967_295;
+const positiveU32 = (value: unknown): value is number => u32(value) && value > 0;
+const string = (value: unknown): value is string => typeof value === "string";
+const nullableString = (value: unknown): boolean => value === null || string(value);
+const boolean = (value: unknown): boolean => typeof value === "boolean";
+const optional = (value: Record<string, unknown>, key: string, valid: (item: unknown) => boolean): boolean =>
+  !Object.hasOwn(value, key) || valid(value[key]);
+const trimmed = (value: unknown): value is string => nonempty(value) && value === value.trim();
+const metadata = (value: unknown): value is string => trimmed(value) &&
+  Buffer.byteLength(value, "utf8") <= 512 && !/\p{Cc}/u.test(value);
+const provider = (value: unknown): value is string => metadata(value) && /^[a-z0-9_-]+$/.test(value);
+
+const isActor = (author: unknown): boolean => isObject(author) &&
+  hasOnlyKeys(author, ["login", "name", "avatarUrl", "isBot"]) && string(author.login) &&
+  nullableString(author.name) && nullableString(author.avatarUrl) && optional(author, "isBot", boolean);
+
+export function isSummary(value: unknown): value is PullRequestSummary {
+  if (!isObject(value) || !hasOnlyKeys(value, [
+    "host", "repository", "number", "url", "state", "title", "headBranch", "baseBranch", "isDraft",
+    "updatedAt", "syncedAt", "author", "additions", "deletions", "changedFiles", "reviewDecision",
+    "checksState", "mergeability", "rebaseRequired",
+  ])) return false;
+  return nonempty(value.host) && nonempty(value.repository) && positiveU32(value.number) &&
+    string(value.url) && string(value.state) && string(value.title) && string(value.headBranch) &&
+    string(value.baseBranch) && boolean(value.isDraft) && nullableString(value.updatedAt) &&
+    string(value.syncedAt) && optional(value, "author", isActor) &&
+    optional(value, "additions", u32) && optional(value, "deletions", u32) &&
+    optional(value, "changedFiles", u32) && optional(value, "reviewDecision", string) &&
+    optional(value, "checksState", string) && optional(value, "mergeability", string) &&
+    optional(value, "rebaseRequired", boolean);
+}
+
+export function isDetail(value: unknown): value is PullRequestDetail {
+  const isCheck = (check: unknown): boolean => isObject(check) &&
+    hasOnlyKeys(check, ["name", "status", "description", "url", "required", "placeholder"]) &&
+    trimmed(check.name) && typeof check.status === "string" &&
+    ["pending", "action-required", "success", "failure", "skipped", "neutral", "cancelled"].includes(check.status) &&
+    nullableString(check.description) && nullableString(check.url) &&
+    optional(check, "required", boolean) && optional(check, "placeholder", boolean);
+  const isMerge = (merge: unknown): boolean => isObject(merge) &&
+    hasOnlyKeys(merge, ["merge", "squash", "rebase", "fast-forward"]) &&
+    boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities"]) &&
+    isSummary(value.summary) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
+    optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
+    optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&
+    optional(value, "mergeCapabilities", isMerge);
+}
+
+export function isProviderStatus(value: unknown): value is ForgeProviderStatus {
+  const isAccount = (account: unknown): boolean => isObject(account) &&
+    hasOnlyKeys(account, ["host", "account", "active", "authenticated", "error", "environmentVariable"]) &&
+    trimmed(account.host) && trimmed(account.account) && boolean(account.active) && boolean(account.authenticated) &&
+    optional(account, "error", trimmed) && optional(account, "environmentVariable", trimmed);
+  if (!isObject(value) || !hasOnlyKeys(value, ["kind", "label", "executable", "status", "version", "installHint", "detail", "auth"]) ||
+      !provider(value.kind) || !trimmed(value.label) || !optional(value, "executable", trimmed) ||
+      (value.status !== "available" && value.status !== "missing") || !nullableString(value.version) ||
+      !trimmed(value.installHint) || !nullableString(value.detail) || !isObject(value.auth)) return false;
+  const auth = value.auth;
+  return hasOnlyKeys(auth, ["status", "account", "host", "detail", "accounts"]) &&
+    (auth.status === "authenticated" || auth.status === "unauthenticated" || auth.status === "unknown") &&
+    (auth.account === null || trimmed(auth.account)) && (auth.host === null || trimmed(auth.host)) &&
+    nullableString(auth.detail) && optional(auth, "accounts", (accounts) => Array.isArray(accounts) && accounts.every(isAccount)) &&
+    (auth.status !== "unknown" || (auth.account === null && (auth.accounts === undefined || (Array.isArray(auth.accounts) && auth.accounts.length === 0))));
+}
+
+function normalizedOrigin(value: unknown): value is string {
+  if (!string(value)) return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && value === url.origin &&
+      url.username === "" && url.password === "";
+  } catch { return false; }
+}
+
+export function parseGitLabCliRequest(value: unknown): { cwd: string; origin: string; account: string | null } {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "origin", "account"]) ||
+      !nonempty(value.cwd) || !normalizedOrigin(value.origin) || !value.origin.startsWith("https://") ||
+      !(value.account === null || metadata(value.account))) throw new ForgeError("bad_request");
+  return { cwd: value.cwd, origin: value.origin, account: value.account };
+}
+
+/** Never formats input or embeds it in an error. */
+export function parseCredential(value: unknown): CredentialSnapshot {
+  if (!isObject(value) || !hasOnlyKeys(value, ["provider", "origin", "account", "sourceFingerprint", "credentialId", "generation", "value", "secretKind", "source"]) ||
+      !provider(value.provider) || !normalizedOrigin(value.origin) || !(value.account === null || metadata(value.account)) ||
+      !metadata(value.sourceFingerprint) ||
+      !optional(value, "credentialId", (id) => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) ||
+      !optional(value, "generation", (generation) => isSafePositiveInteger(generation)) ||
+      Object.hasOwn(value, "credentialId") !== Object.hasOwn(value, "generation") ||
+      (value.provider === "bitbucket" ? !(value.secretKind === "accessToken" || value.secretKind === "apiToken") : Object.hasOwn(value, "secretKind")) ||
+      (Object.hasOwn(value, "source") ? value.source !== "glab-cli" || value.provider !== "gitlab" ||
+        typeof value.account !== "string" || !/^glab-cli:[0-9a-f]{64}$/.test(value.sourceFingerprint as string) ||
+        Object.hasOwn(value, "value") || Object.hasOwn(value, "credentialId") : !nonempty(value.value))) {
+    throw new ForgeError("bad_request");
+  }
+  const snapshot = {
+    provider: value.provider, origin: value.origin, account: value.account,
+    sourceFingerprint: value.sourceFingerprint,
+    ...(value.secretKind === undefined ? {} : { secretKind: value.secretKind as "accessToken" | "apiToken" }),
+    ...(value.source === undefined ? {} : { source: "glab-cli" as const }),
+    ...(value.credentialId === undefined ? {} : { credentialId: value.credentialId as string, generation: value.generation as number }),
+  };
+  // Avoid exposing the secret through object inspection, spreads or incidental JSON serialization.
+  Object.defineProperty(snapshot, "value", { value: value.source === "glab-cli" ? "" : value.value, enumerable: false });
+  return Object.freeze(snapshot) as CredentialSnapshot;
+}
+
+const isSafePositiveInteger = (value: unknown): boolean =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+export function parsePauses(value: unknown): ReadonlyArray<Pause> {
+  if (!Array.isArray(value) || value.length > 2) throw new ForgeError("bad_request");
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isObject(item) || !hasOnlyKeys(item, ["mechanism", "until"]) ||
+        (item.mechanism !== "primary-quota-reserve" && item.mechanism !== "rate-limit-backoff") ||
+        typeof item.until !== "number" || !Number.isSafeInteger(item.until) || item.until <= 0 || seen.has(item.mechanism)) {
+      throw new ForgeError("bad_request");
+    }
+    seen.add(item.mechanism);
+  }
+  return value as Pause[];
+}
+
+export function parseProviderRequest(value: unknown): ForgeProviderRequest {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "credential", "pauses"]) || !optional(value, "cwd", nonempty) ||
+      (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) {
+    throw new ForgeError("bad_request");
+  }
+  if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
+  return {
+    ...(value.cwd === undefined ? {} : { cwd: value.cwd as string }),
+    ...(Object.hasOwn(value, "credential") ? { credential: parseCredential(value.credential) } : {}),
+  };
+}
+
+export function parsePullRequestRequest(value: unknown): { key: PullRequestKey; context: ForgeRequestContext } {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "number", "credential", "pauses"]) ||
+      (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) {
+    throw new ForgeError("bad_request");
+  }
+  if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
+  const key = parsePullRequestKey({ cwd: value.cwd, host: value.host, repository: value.repository, number: value.number });
+  if (!Object.hasOwn(value, "credential")) return { key, context: {} };
+  const credential = parseCredential(value.credential);
+  // The selected token is valid only for its normalized authority, including any non-default port.
+  if (new URL(credential.origin).host !== key.host.toLowerCase()) throw new ForgeError("bad_request");
+  return { key, context: { credential } };
+}
+
+export function parseFakeOptions(value: unknown): FakeOptions {
+  if (value === undefined) return {};
+  if (!isObject(value) || !hasOnlyKeys(value, ["pullRequests", "failures"]) ||
+      !optional(value, "pullRequests", (records) => Array.isArray(records) && records.every(isSummary)) ||
+      !optional(value, "failures", (failures) => Array.isArray(failures) && failures.every((item: unknown) => item === "transport"))) {
+    throw new ForgeError("bad_request");
+  }
+  return {
+    ...(value.pullRequests === undefined ? {} : { pullRequests: value.pullRequests as PullRequestSummary[] }),
+    ...(value.failures === undefined ? {} : { failures: value.failures as "transport"[] }),
+  };
+}
+
+export function parsePullRequestKey(value: unknown): PullRequestKey {
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "number"]) ||
+      !nonempty(value.cwd) || !nonempty(value.host) || !nonempty(value.repository) || !positiveU32(value.number)) {
+    throw new ForgeError("bad_request");
+  }
+  return { cwd: value.cwd, host: value.host, repository: value.repository, number: value.number };
+}

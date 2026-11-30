@@ -134,7 +134,7 @@ func FinishLeaveOrEmpty(st *state.Store) (left bool, err error) {
 // removeNodeFiles deletes the node's files; the caller holds the state lock. An error names the file:
 // the leave is done in the mesh, but this machine still holds it.
 func removeNodeFiles(st *state.Store) error {
-	for _, f := range []string{"identity.json", "mesh.json", "offers.json"} {
+	for _, f := range []string{"identity.json", "mesh.json", "offers.json", addrsFile} {
 		if err := os.Remove(st.Path(f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("this node left its mesh, but %s could not be deleted (%v); run goat2-pen leave again", st.Path(f), err)
 		}

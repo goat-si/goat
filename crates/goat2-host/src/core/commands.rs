@@ -504,9 +504,18 @@ fn dedupe_args(frame: &Command) -> Value {
         Command::ProviderAuthRespond { .. } => true,
         // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
         Command::WorkspaceWriteFile { .. } => true,
-        // Environment values are write-only secrets too.
-        Command::SetProviderInstance { environment, .. } => {
+        // Environment values and secret config keys (e.g. Antigravity apiKey) are write-only secrets.
+        Command::SetProviderInstance {
+            environment,
+            config,
+            ..
+        } => {
             environment.iter().any(|e| e.value.is_some())
+                || config
+                    .0
+                    .get(crate::providers::settings::API_KEY)
+                    .and_then(Option::as_deref)
+                    .is_some()
         }
         _ => false,
     };
@@ -1511,6 +1520,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "browsing the host's folders is not available in this host build yet",
         )),
+        // C5-22: P5-W wires projectId (validate, default cwd, record it); until then never start a
+        // thread without the project it was asked for.
+        Command::StartThread {
+            project_id: Some(_),
+            ..
+        } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "starting a thread in a project is not available in this host build yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,
@@ -1546,23 +1564,41 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     .store
                     .card(&thread_id)
                     .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-                let started = card.workspace.is_some()
-                    || host
-                        .inner
-                        .store
-                        .read_after(&thread_id, 0)
-                        .map_err(store_error)?
-                        .iter()
-                        .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
-                if started {
+                let has_message = host
+                    .inner
+                    .store
+                    .read_after(&thread_id, 0)
+                    .map_err(store_error)?
+                    .iter()
+                    .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
+                // A first send refused after its workspace was recorded (a hold, a fence) leaves
+                // the workspace and no message: the same strategy again is that retry.
+                let same_again = !has_message
+                    && card.workspace.is_some()
+                    && match crate::worktree::wiring::load_launch(
+                        &host.inner.opts.data_dir,
+                        &thread_id,
+                    ) {
+                        Ok(Some(launch)) => launch.strategy == strategy,
+                        _ => {
+                            card.workspace
+                                == Some(crate::worktree::prepare::initial_workspace(
+                                    std::path::Path::new(&card.engine.cwd),
+                                    &strategy,
+                                ))
+                        }
+                    };
+                if (has_message || card.workspace.is_some()) && !same_again {
                     return Err(command_error(
                         Reason::NotAllowed,
                         "The workspace is chosen with a thread's first message; this thread already has one.",
                     )
                     .into());
                 }
-                crate::worktree::wiring::record_workspace(host, &card, strategy)
-                    .map_err(store_error)?;
+                if !same_again {
+                    crate::worktree::wiring::record_workspace(host, &card, strategy)
+                        .map_err(store_error)?;
+                }
             }
             send_input(
                 host,
@@ -2045,6 +2081,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 });
                 host.track(&task);
             }
+            Ok(CommandValue::default())
+        }
+        Command::DeleteProviderInstance { instance_id, .. } => {
+            host.inner
+                .providers
+                .delete_instance(host, instance_id.as_str())
+                .map_err(provider_refusal)?;
             Ok(CommandValue::default())
         }
         Command::UpdateBot {
@@ -3094,6 +3137,14 @@ impl WsHost for Host {
         self.inner.inbox_feed.watch()
     }
 
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(crate::bot::alerts::watch(self))
+    }
+
+    fn attention_after(&self, sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+        crate::bot::alerts::events_after(self, sequence)
+    }
+
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
         let (pressure, disk) = self.pressure().to_contract();
         let admission = self.admission();
@@ -3633,6 +3684,33 @@ mod dedupe_tests {
         assert!(!kept.to_string().contains("tok-SECRET-1"));
         assert_ne!(kept, dedupe_args(&frame(Some("tok-SECRET-2"))));
         // A removal carries no value: kept as is.
+        assert!(dedupe_args(&frame(None)).is_object());
+    }
+
+    #[test]
+    fn antigravity_config_api_key_is_kept_only_as_a_keyed_digest() {
+        let frame = |api_key: Option<&str>| Command::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "k".into(),
+            instance_id: "antigravity".into(),
+            driver: "antigravity".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: None,
+            config: goat2_contracts::ProviderConfigPatch(
+                [(
+                    crate::providers::settings::API_KEY.to_owned(),
+                    api_key.map(str::to_owned),
+                )]
+                .into(),
+            ),
+            environment: Vec::new(),
+        };
+        let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
+        assert!(kept.is_string(), "expected keyed digest, got {kept}");
+        assert!(!kept.to_string().contains("AIza-SECRET-1"));
+        assert_ne!(kept, dedupe_args(&frame(Some("AIza-SECRET-2"))));
+        // Clearing apiKey carries no secret value: kept as object.
         assert!(dedupe_args(&frame(None)).is_object());
     }
 

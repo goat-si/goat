@@ -104,7 +104,9 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const newItem = !!old?.itemId && !!record.itemId && old.itemId !== record.itemId
     const advancesCurrentRun = currentRun && newItem && lifecycle(record.status) === 'running'
       && (old!.runId !== record.runId || (old!.ordinal != null && record.ordinal != null && record.ordinal >= old!.ordinal))
-    if (old && !advancesCurrentRun && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
+    const reopensSameItem = !!old && old.status === 'completed' && lifecycle(record.status) === 'running'
+      && !!record.itemId && record.itemId === old.itemId && record.runId === old.runId && record.lastAt > old.lastAt
+    if (old && !advancesCurrentRun && !reopensSameItem && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
     candidates.set(keyOf(record.driver, record.subagentId), old ? { ...record, firstItemId: old.firstItemId || old.itemId, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
   }
   const derived = valid ? deriveThreadCached(view) : null

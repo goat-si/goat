@@ -1890,7 +1890,7 @@ async fn a_finished_mcp_html_render_keeps_its_page_as_output_meta() {
             "rawOutput": {"result": html_render_result(&page)}}}),
         // A goat_call named mcp__goat__goat_call, the MCP result as sent.
         serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "r2", "title": "mcp__goat__goat_call", "kind": "other", "status": "completed",
-            "rawInput": {"path": "html.render", "args": {"html": "<p>private page body</p>", "apiKey": "secret-value"}},
+            "rawInput": {"path": "surface.call", "arguments": {"resource": "html", "verb": "render", "input": {"html": "<p>private page body</p>", "apiKey": "secret-value"}}},
             "rawOutput": html_render_result(&page)}}),
     ])
     .await;
@@ -1918,6 +1918,25 @@ async fn a_finished_mcp_html_render_keeps_its_page_as_output_meta() {
             "{text}"
         );
     }
+}
+
+#[tokio::test]
+async fn delayed_dispatch_input_preserves_safe_target_and_redacts_screen() {
+    let page = serde_json::json!({"attachmentId":"att-1", "title":"Report", "height":400});
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"safe", "name":"goat_call", "kind":"other", "status":"pending"}}),
+        serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"safe", "rawInput":{"path":"surface.call", "args":{"path":"html.render"}}, "rawOutput":html_render_result(&page), "status":"completed"}}),
+        serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"screen", "name":"goat_call", "kind":"other", "status":"pending"}}),
+        serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"screen", "rawInput":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}, "rawOutput":"OUTPUT_CANARY", "status":"completed"}}),
+    ]).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let safe = completed_value(&events, &turn_id, "safe");
+    assert_eq!(safe["input"], serde_json::json!({"path":"html.render"}));
+    assert_eq!(safe["outputMeta"], serde_json::json!({"htmlRender":page}));
+    let screen = completed_value(&events, &turn_id, "screen");
+    assert_eq!(screen["toolName"], "goat_screen_run");
+    let serialized = format!("{events:?}");
+    assert!(!serialized.contains("SOURCE_CANARY") && !serialized.contains("OUTPUT_CANARY"));
 }
 
 /// A running MCP row shows its goat_call target and no metadata, even when the agent already sent
@@ -1962,7 +1981,7 @@ async fn only_a_valid_goat_call_to_goat_keeps_its_target() {
     .await;
     assert_eq!(outcome, TurnOutcome::Done);
     let other = completed_value(&events, &turn_id, "other");
-    assert_eq!(other["toolName"], "other.goat_call");
+    assert_eq!(other["toolName"], "goat_screen_run");
     for id in ["other", "conflict", "args", "long"] {
         assert_eq!(
             completed_value(&events, &turn_id, id)["input"],
@@ -2041,8 +2060,8 @@ async fn mcp_rows_never_show_the_session_token_or_the_private_home() {
 }
 
 /// P2-B for P3-R's host recovery (goat2-host html_render/recover.rs): an html.render row keeps the
-/// page's title (one line, at most 200 characters) and height, the two keys the host matches a
-/// recorded page on; no other argument.
+/// page's title (whole, inner newlines included, cut only past 200 characters) and height, the two
+/// keys the host matches a recorded page on; no other argument.
 #[tokio::test]
 async fn an_html_render_goat_call_logs_its_title_and_height() {
     let long = "y".repeat(250);
@@ -2066,7 +2085,7 @@ async fn an_html_render_goat_call_logs_its_title_and_height() {
     );
     assert_eq!(
         input("arguments"),
-        serde_json::json!({"path": "html.render", "title": "Two", "height": 99999.5})
+        serde_json::json!({"path": "html.render", "title": "Two\nlines", "height": 99999.5})
     );
     assert_eq!(
         input("input"),
@@ -2074,7 +2093,7 @@ async fn an_html_render_goat_call_logs_its_title_and_height() {
     );
     assert_eq!(
         input("leading"),
-        serde_json::json!({"path": "html.render", "title": "  Chart", "height": 300})
+        serde_json::json!({"path": "html.render", "title": "\r\n  Chart\r\n", "height": 300})
     );
     assert_eq!(input("other"), serde_json::json!({"path": "thread.send"}));
     for id in ["args", "arguments", "input", "leading"] {

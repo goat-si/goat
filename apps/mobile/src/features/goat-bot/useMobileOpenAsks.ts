@@ -1,0 +1,72 @@
+import type { ChannelOpenAsk, EnvironmentId } from "@goat/contracts";
+import { useEffect } from "react";
+
+import { useAppActive } from "../../lib/appState";
+import { useEnvironments } from "../../state/environments";
+import { useEnvironmentQuery } from "../../state/query";
+import { openAsks } from "./openAsksRead";
+import { useKeptPerComputer } from "./useKeptPerComputer";
+
+export type MobileOpenAsks =
+  /** A server before open asks: the roster keeps its per-bot badges and shows no strip. */
+  | { readonly state: "unsupported" }
+  | { readonly state: "loading" }
+  | { readonly state: "failed"; readonly retry: () => void }
+  /** The computer is offline and nothing was read from it before: what waits is unknown. */
+  | { readonly state: "unavailable"; readonly computer: string }
+  | {
+      readonly state: "ready";
+      readonly asks: ReadonlyArray<ChannelOpenAsk>;
+      readonly total: number;
+      /** The server read part of the waiting work; `total` is a lower bound. */
+      readonly truncated: boolean;
+      /** The last refresh failed; these asks are from an earlier read and may be out of date. */
+      readonly staleRetry: (() => void) | null;
+    };
+
+/**
+ * Open asks close when answered, not when a chat is visited. Read again whenever the roster comes
+ * into view with the app in front (no channel.subscribeTaskChanges on the client runtime yet). A
+ * failed refresh keeps earlier asks marked out of date, or shows only the failure after an empty read.
+ */
+export function useMobileOpenAsks(
+  environmentId: EnvironmentId | null,
+  visible: boolean,
+): MobileOpenAsks {
+  const { presentationById } = useEnvironments();
+  const presentation = environmentId === null ? undefined : presentationById.get(environmentId);
+  const connected = presentation?.connection.phase === "connected";
+  const supported =
+    environmentId !== null &&
+    presentation?.serverConfig?.environment.capabilities.goatBotOpenAsks === true;
+  const asks = useEnvironmentQuery(
+    supported && connected ? openAsks({ environmentId, input: {} }) : null,
+  );
+  // The offline roster reads the durable summary. Keep full asks only in the live query.
+  const kept = useKeptPerComputer("asks", environmentId, asks, !connected, false);
+  const inView = useAppActive() && visible;
+  const refresh = asks.refresh;
+  // oxlint-disable-next-line goat/react-effect-budget -- Read the open asks again each time the roster comes into view with the app in front.
+  useEffect(() => {
+    if (supported && connected && inView) refresh();
+  }, [supported, connected, inView, refresh]);
+  // Nothing read from a selected computer yet (a cold start offline) is unknown, not an older server.
+  const unknown = presentation !== undefined && presentation.serverConfig == null;
+  if (!supported && !(unknown && !connected)) return { state: "unsupported" };
+  if (!connected)
+    return { state: "unavailable", computer: presentation?.entry.target.label ?? "its computer" };
+  // The kept answer is the live one while connected, and nothing once access is refused.
+  const earlier = kept;
+  const failed = asks.error !== null;
+  if (failed && (earlier === null || (earlier.asks.length === 0 && earlier.total === 0)))
+    return { state: "failed", retry: refresh };
+  if (earlier !== null)
+    return {
+      state: "ready",
+      asks: earlier.asks,
+      total: earlier.total,
+      truncated: earlier.truncated,
+      staleRetry: failed ? refresh : null,
+    };
+  return { state: "loading" };
+}

@@ -18,6 +18,7 @@ export type * from "./ApprovalOption.ts";
 export type * from "./AssetUrl.ts";
 export type * from "./AssistantDelivery.ts";
 export type * from "./AssistantMessagePhase.ts";
+export type * from "./AttentionGap.ts";
 export type * from "./BlobRef.ts";
 export type * from "./BotFace.ts";
 export type * from "./BotId.ts";

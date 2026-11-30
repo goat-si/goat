@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+
+import {
+  resolveTerminalOpenLocation,
+  stagePendingTerminalLaunch,
+  takePendingTerminalLaunch,
+  terminalLaunchAttachOptions,
+} from "./terminalLaunchContext";
+
+describe("resolveTerminalOpenLocation", () => {
+  it("preserves the running terminal snapshot cwd when attaching to an existing session", () => {
+    expect(
+      resolveTerminalOpenLocation({
+        terminalLocation: null,
+        activeSessionLocation: {
+          cwd: "/repo/worktrees/feature",
+          worktreePath: "/repo/worktrees/feature",
+        },
+        workspaceRoot: "/repo/root",
+        threadShellWorktreePath: null,
+        threadDetailWorktreePath: "/repo/worktrees/other",
+      }),
+    ).toEqual({
+      cwd: "/repo/worktrees/feature",
+      worktreePath: "/repo/worktrees/feature",
+    });
+  });
+
+  it("preserves checkout cwd and identity from the selected terminal or active session", () => {
+    const checkout = { cwd: "/repo/root/packages/app", worktreePath: null };
+    const threadLocation = {
+      workspaceRoot: "/repo/root",
+      threadShellWorktreePath: "/repo/worktrees/feature",
+      threadDetailWorktreePath: "/repo/worktrees/feature",
+    };
+
+    expect(
+      resolveTerminalOpenLocation({
+        ...threadLocation,
+        terminalLocation: checkout,
+        activeSessionLocation: {
+          cwd: "/repo/worktrees/other",
+          worktreePath: "/repo/worktrees/other",
+        },
+      }),
+    ).toEqual(checkout);
+
+    expect(
+      resolveTerminalOpenLocation({
+        ...threadLocation,
+        terminalLocation: null,
+        activeSessionLocation: checkout,
+      }),
+    ).toEqual(checkout);
+  });
+});
+
+describe("pending terminal launches", () => {
+  it("carries an action's settlement preference into terminal attachment", () => {
+    expect(terminalLaunchAttachOptions(null)).toEqual({});
+    expect(
+      terminalLaunchAttachOptions({ cwd: "/repo", worktreePath: null, stopOnSettle: true }),
+    ).toEqual({
+      stopOnSettle: true,
+      restartIfNotRunning: true,
+    });
+  });
+  it("stages and consumes launch details for a specific terminal target", () => {
+    const target = {
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: ThreadId.make("thread-1"),
+      terminalId: "term-2",
+    };
+
+    stagePendingTerminalLaunch({
+      target,
+      launch: {
+        cwd: "/repo/worktrees/feature",
+        worktreePath: "/repo/worktrees/feature",
+        env: { FOO: "bar" },
+        initialInput: "pnpm dev\r",
+        stopOnSettle: true,
+      },
+    });
+
+    expect(takePendingTerminalLaunch(target)).toEqual({
+      cwd: "/repo/worktrees/feature",
+      worktreePath: "/repo/worktrees/feature",
+      env: { FOO: "bar" },
+      initialInput: "pnpm dev\r",
+      stopOnSettle: true,
+    });
+    expect(takePendingTerminalLaunch(target)).toBeNull();
+  });
+});

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
@@ -7,7 +8,7 @@ import { memoryStorage } from '../../../../host/outbox'
 import { demoWorld } from '../../../../host/demoWorld'
 import { blankCard, FakeHost, item, line } from '../../../../host/fakeHost'
 import { ThreadMode } from '../../../../threads/ThreadMode'
-import { DEFAULT_UI } from '../../../../ui-state/uiState'
+import { DEFAULT_UI, type UiState } from '../../../../ui-state/uiState'
 import type { Transport } from '../../../../host/transport'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from './V1ThreadRightPanel'
@@ -65,18 +66,22 @@ it('opens the real Agents panel from View all in ThreadMode', async () => {
   const root = createRoot(host)
   const ref = rightPanelThreadRef(parent.card.id)
   try {
-    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+    function App() {
+      const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id })
+      return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
+    }
+    root.render(<App />)
     await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(button => button.textContent?.includes('View all 4'))).toBe(true))
     ;[...host.querySelectorAll('button')].find(button => button.textContent?.includes('View all 4'))!.click()
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 4"]')).not.toBeNull())
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Panel agent'))
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Details for Panel agent 0"]')).not.toBeNull())
     document.querySelector<HTMLButtonElement>('[aria-label="Details for Panel agent 0"]')!.click()
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('No final response recorded'))
-    expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).not.toContain('Old run answer')
+    await vi.waitFor(() => expect(host.querySelector('[data-chat-column]')?.textContent).toContain('Old run answer'))
+    expect(host.querySelector('[data-goat2-composer]')).not.toBeNull()
     const answer = item('panel-child-0', 'run-0', 'new-answer', parent.card.updatedAt, { type: 'assistant_message', messageId: 'new', text: 'New run answer', phase: 'final_answer', streaming: false } as never)
     deliver({ type: 'thread_event', subId: childSub, threadId: 'panel-child-0', line: line(2, parent.card.updatedAt, { type: 'item.completed', runId: 'run-0', engineLocator: null, item: answer }) })
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('New run answer'))
+    await vi.waitFor(() => expect(host.querySelector('[data-chat-column]')?.textContent).toContain('New run answer'))
   } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
 })
 

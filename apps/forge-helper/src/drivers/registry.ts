@@ -1,0 +1,207 @@
+import type { ServerSettings } from "../../../web/src/v1/packages/contracts/src/settings.ts";
+import { ForgeError, hasOnlyKeys, isObject, type ForgeDriver, type ForgeProviderStatus } from "../protocol.ts";
+import type { ProviderRuntime } from "./runtime.ts";
+import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";
+
+// The closed settings boundary uses these provider IDs; v1 itself determines output order and labels.
+const kinds = new Set(["github", "cursor-origin", "gitlab", "gitcafe", "forgejo", "bitbucket", "azure-devops"]);
+const bad = (): never => { throw new ForgeError("bad_request"); };
+const cleanString = (value: unknown): value is string => typeof value === "string" && value.length > 0 &&
+  value === value.trim() && Buffer.byteLength(value, "utf8") <= 512 && !/\p{Cc}/u.test(value);
+const destination = (value: unknown): value is string => {
+  if (!cleanString(value) || value.includes("://") || value.includes("/")) return false;
+  try {
+    const url = new URL(`https://${value}`);
+    return !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash && url.host === value.toLowerCase();
+  } catch { return false; }
+};
+
+export interface V1Settings {
+  readonly sourceControlHosts: Readonly<Record<string, Record<string, unknown>>>;
+  readonly trustedHosts: Readonly<Record<string, readonly string[]>>;
+}
+
+/** Closed and value-free settings boundary. Credentials can only enter on a request snapshot. */
+export function parseV1Settings(seed: unknown): V1Settings {
+  if (seed === undefined) return { sourceControlHosts: {}, trustedHosts: {} };
+  if (!isObject(seed) || !hasOnlyKeys(seed, ["sourceControlHosts", "trustedHosts"])) return bad();
+  const hostsInput = seed.sourceControlHosts === undefined ? {} : seed.sourceControlHosts;
+  const trustedInput = seed.trustedHosts === undefined ? {} : seed.trustedHosts;
+  if (!isObject(hostsInput) || !isObject(trustedInput)) return bad();
+  const hosts: Array<[string, Record<string, unknown>]> = [];
+  for (const [kind, value] of Object.entries(hostsInput)) {
+    if (!kinds.has(kind) || !isObject(value)) return bad();
+    if (kind === "github") {
+      if (!hasOnlyKeys(value, ["hosts"]) || (value.hosts !== undefined && !isObject(value.hosts))) return bad();
+      const choices: Array<[string, { account?: string; enabled?: boolean }]> = [];
+      for (const [host, choice] of Object.entries(value.hosts ?? {})) {
+        if (!destination(host) || !isObject(choice) || !hasOnlyKeys(choice, ["account", "enabled"]) ||
+            (choice.account !== undefined && !cleanString(choice.account)) ||
+            (choice.enabled !== undefined && typeof choice.enabled !== "boolean")) return bad();
+        choices.push([host, { ...(choice.account === undefined ? {} : { account: choice.account }),
+          ...(choice.enabled === undefined ? {} : { enabled: choice.enabled }) }]);
+      }
+      hosts.push([kind, value.hosts === undefined ? {} : { hosts: Object.fromEntries(choices) }]);
+    } else if (kind === "bitbucket") {
+      if (!hasOnlyKeys(value, ["email"]) || (value.email !== undefined && !cleanString(value.email))) return bad();
+      hosts.push([kind, value.email === undefined ? {} : { email: value.email }]);
+    } else {
+      if (!hasOnlyKeys(value, [])) return bad();
+      hosts.push([kind, {}]);
+    }
+  }
+  const trusted: Array<[string, string[]]> = [];
+  for (const [kind, value] of Object.entries(trustedInput)) {
+    if (!kinds.has(kind) || !Array.isArray(value) || !value.every(destination)) return bad();
+    trusted.push([kind, [...value]]);
+  }
+  return { sourceControlHosts: Object.fromEntries(hosts), trustedHosts: Object.fromEntries(trusted) };
+}
+
+export interface V1Driver extends ForgeDriver { dispose(): Promise<void> }
+interface RegistryOverrides {
+  readonly runtime: ProviderRuntime;
+  readonly factories: Readonly<Record<string, ProviderAdapterFactory>>;
+}
+
+/** One shared runtime; each provider is built on demand once per helper generation. */
+export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrides): V1Driver {
+  type Definitions = typeof import("@goat/source-control-definitions/registry").builtInSourceControlDefinitions.definitions;
+  let runtime = overrides?.runtime;
+  let initialization: Promise<{ definitions: Definitions; runtime: ProviderRuntime }> | undefined;
+  const instances = new Map<string, Promise<ProviderAdapter>>();
+  let disposing: Promise<void> | undefined;
+  const generation = new AbortController();
+  const load: Record<string, () => Promise<ProviderAdapterFactory>> = {
+    github: async () => (await import("./github.ts")).makeGitHubAdapter,
+    "cursor-origin": async () => (await import("./cursor-origin.ts")).createCursorOriginAdapter,
+    gitlab: async () => {
+      const { makeGitLabAdapter } = await import("./gitlab.ts");
+      return (shared, signal) => makeGitLabAdapter(shared, signal ? { signal } : {});
+    },
+    gitcafe: async () => (await import("./gitcafe.ts")).createGitCafeAdapter,
+    forgejo: async () => (await import("./forgejo.ts")).createForgejoAdapter,
+    bitbucket: async () => (await import("./bitbucket.ts")).createBitbucketAdapter,
+    "azure-devops": async () => (await import("./azure-devops.ts")).createAzureDevOpsAdapter,
+  };
+  const initialize = () => {
+    if (disposing) throw new ForgeError("unavailable");
+    if (initialization) return initialization;
+    const pending = (async () => {
+      const { builtInSourceControlDefinitions } = await import("@goat/source-control-definitions/registry");
+      const definitions = builtInSourceControlDefinitions.definitions;
+      if (definitions.length !== kinds.size || definitions.some((definition) => !kinds.has(definition.kind))) throw new ForgeError("unavailable");
+      runtime ??= (await import("./runtime.ts")).makeProviderRuntime({
+        get: () => ({ sourceControlHosts: settings.sourceControlHosts }) as ServerSettings,
+        trustedHosts: (kind) => settings.trustedHosts[kind] ?? [],
+      });
+      return { definitions, runtime };
+    })();
+    initialization = pending;
+    void pending.catch(() => { if (initialization === pending) initialization = undefined; });
+    return pending;
+  };
+  const instance = (kind: string): Promise<ProviderAdapter> => {
+    if (disposing) throw new ForgeError("unavailable");
+    const existing = instances.get(kind);
+    if (existing) return existing;
+    const pending = (async () => {
+      const shared = await initialize();
+      const factory = overrides ? overrides.factories[kind] : await load[kind]!();
+      if (!factory) throw new ForgeError("unavailable");
+      const adapter = await factory(shared.runtime, generation.signal);
+      if (adapter?.kind !== kind) throw new ForgeError("unavailable");
+      return adapter;
+    })();
+    instances.set(kind, pending);
+    // A transient construction failure must not poison subsequent requests.
+    void pending.catch(() => { if (instances.get(kind) === pending) instances.delete(kind); });
+    return pending;
+  };
+  // Construction belongs to the generation, not the request that happened to start it.
+  // Detach each cancelled waiter without aborting other callers or retaining a listener.
+  const wait = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
+    if (signal.aborted) return Promise.reject(new ForgeError("cancelled"));
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => { signal.removeEventListener("abort", abort); reject(new ForgeError("cancelled")); };
+      signal.addEventListener("abort", abort, { once: true });
+      promise.then((value) => { signal.removeEventListener("abort", abort); resolve(value); },
+        (error) => { signal.removeEventListener("abort", abort); reject(error); });
+      if (signal.aborted) abort();
+    });
+  };
+  const select = async (provider: string | undefined, signal: AbortSignal) => {
+    if (signal.aborted) throw new ForgeError("cancelled");
+    if (provider === undefined || !kinds.has(provider)) throw new ForgeError("unavailable");
+    try { return await wait(instance(provider), signal); }
+    catch (error) {
+      if (signal.aborted || (error instanceof ForgeError && error.code === "cancelled")) throw new ForgeError("cancelled");
+      throw new ForgeError("unavailable");
+    }
+  };
+  const unavailable = (kind: string, label: string): ForgeProviderStatus => ({
+    kind, label, status: "missing", version: null, installHint: "Provider unavailable.",
+    detail: "Provider unavailable.", auth: { status: "unknown", account: null, host: null, detail: null },
+  });
+  return {
+    async pauseUpdates(credential, signal) {
+      if (signal.aborted) throw new ForgeError("cancelled");
+      const pending = instances.get(credential.provider);
+      if (!pending) return [];
+      let adapter: ProviderAdapter;
+      try { adapter = await wait(pending, signal); }
+      catch (error) { if (signal.aborted) throw new ForgeError("cancelled"); return []; }
+      return adapter.pauseUpdates ? adapter.pauseUpdates(credential, signal) : [];
+    },
+    async restorePauses(credential, pauses, signal) {
+      if (!pauses.length) return;
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.restorePauses) throw new ForgeError("bad_request");
+      await adapter.restorePauses(credential, pauses, signal);
+    },
+    async resolveGitLabCliCredential(input, signal) {
+      const adapter = await select("gitlab", signal) as ProviderAdapter & {
+        resolveGitLabCliCredential?: NonNullable<ForgeDriver["resolveGitLabCliCredential"]>;
+      };
+      if (signal.aborted) throw new ForgeError("cancelled");
+      if (!adapter.resolveGitLabCliCredential) throw new ForgeError("unavailable");
+      try { return await adapter.resolveGitLabCliCredential(input, signal); }
+      catch (error) { if (signal.aborted) throw new ForgeError("cancelled"); throw error; }
+    },
+    async getPullRequest(key, signal, context) {
+      const adapter = await select(context.credential?.provider, signal);
+      if (signal.aborted) throw new ForgeError("cancelled");
+      return adapter.getPullRequest(key, context.credential!, signal);
+    },
+    async getPullRequestDetail(key, signal, context) {
+      const adapter = await select(context.credential?.provider, signal);
+      if (signal.aborted) throw new ForgeError("cancelled");
+      return adapter.getPullRequestDetail(key, context.credential!, signal);
+    },
+    async getProviderStatus(request, signal) {
+      if (signal.aborted) throw new ForgeError("cancelled");
+      const { definitions } = await wait(initialize(), signal);
+      return Promise.all(definitions.map(async (definition) => {
+        const kind = String(definition.kind);
+        try {
+          const adapter = await select(kind, signal);
+          const status = await adapter.status({ ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+            ...(request.credential?.provider === kind ? { credential: request.credential } : {}) }, signal);
+          if (signal.aborted) throw new ForgeError("cancelled");
+          if (status.kind === kind) return status;
+        } catch (error) {
+          if (signal.aborted || (error instanceof ForgeError && error.code === "cancelled")) throw new ForgeError("cancelled");
+          if (error instanceof ForgeError && error.code === "rate_limited") throw error;
+        }
+        return unavailable(kind, definition.label);
+      }));
+    },
+    dispose() {
+      return disposing ??= (async () => {
+        generation.abort();
+        try { await Promise.allSettled([...instances.values(), ...(initialization ? [initialization] : [])]); }
+        finally { if (runtime) await runtime.dispose(); }
+      })();
+    },
+  };
+}

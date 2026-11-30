@@ -1,0 +1,12 @@
+{
+  "//": "Code Node runs directly, with the strict base flags, over the same v1 alias map as tsconfig.v1.json (Vite resolution).",
+  "extends": "./tsconfig.v1.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src", "test", "scripts"],
+  "exclude": ["v1/packages/**/*.test.ts", "v1/packages/**/*.testkit.ts", "v1/packages/source-control-testing", "v1/packages/shared/src/testing"]
+}

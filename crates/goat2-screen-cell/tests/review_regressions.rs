@@ -1,0 +1,1466 @@
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+struct ChildProcess {
+    process: Child,
+    stdin: ChildStdin,
+    frames: Receiver<Value>,
+}
+impl ChildProcess {
+    fn start() -> Self {
+        Self::start_with_denied_isolation(false)
+    }
+    fn start_with_denied_isolation(deny: bool) -> Self {
+        let binary = std::env::var_os("GOAT_SCREEN_BINARY_BASELINE")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_goat2-screen-cell").into());
+        let mut command = Command::new(binary);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        #[cfg(target_os = "linux")]
+        if deny {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                command.pre_exec(|| {
+                    let mut filter = [
+                        libc::sock_filter {
+                            code: 0x20,
+                            jt: 0,
+                            jf: 0,
+                            k: 0,
+                        },
+                        libc::sock_filter {
+                            code: 0x15,
+                            jt: 0,
+                            jf: 1,
+                            k: libc::SYS_close_range as u32,
+                        },
+                        libc::sock_filter {
+                            code: 0x06,
+                            jt: 0,
+                            jf: 0,
+                            k: 0x0005_0000 | libc::EPERM as u32,
+                        },
+                        libc::sock_filter {
+                            code: 0x06,
+                            jt: 0,
+                            jf: 0,
+                            k: 0x7fff_0000,
+                        },
+                    ];
+                    let program = libc::sock_fprog {
+                        len: filter.len() as u16,
+                        filter: filter.as_mut_ptr(),
+                    };
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                        || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program)
+                            != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = deny;
+        let mut process = command.spawn().unwrap();
+        let stdin = process.stdin.take().unwrap();
+        let stdout = process.stdout.take().unwrap();
+        let (tx, frames) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(frame) = serde_json::from_str(&line) else {
+                    break;
+                };
+                if tx.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut p = Self {
+            process,
+            stdin,
+            frames,
+        };
+        assert_eq!(p.next()["t"], "hello");
+        p.send(json!({"t":"boot","version":1}));
+        p
+    }
+    fn new() -> Self {
+        let p = Self::start();
+        let ready = p.next();
+        assert_eq!(ready["t"], "ready", "{ready}");
+        assert_eq!(ready["version"], 1);
+        p
+    }
+    fn send(&mut self, value: Value) {
+        serde_json::to_writer(&mut self.stdin, &value).unwrap();
+        self.stdin.write_all(b"\n").unwrap();
+        self.stdin.flush().unwrap();
+    }
+    fn next(&self) -> Value {
+        self.frames
+            .recv_timeout(Duration::from_secs(10))
+            .expect("child frame")
+    }
+    fn next_work(&self) -> Value {
+        loop {
+            let frame = self.next();
+            if frame["t"] != "ready" {
+                return frame;
+            }
+        }
+    }
+    fn cell(&mut self, id: &str, code: &str) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        self.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":id,"code":code,"limits":{},"deadlineMs":now+5000}));
+    }
+}
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[test]
+fn multistep_inputs_validate_before_the_preliminary_click() {
+    let mut p = ChildProcess::new();
+    p.cell("multi-invalid", r#"await (async () => {
+      const tab = await screen.tab();
+      for (const attempt of [
+        () => tab.press('bogus+Enter','button'), () => tab.press(42,'button'), () => tab.press('Enter','button',{verify:'yes'}),
+        () => tab.fillLogin(null,'button'), () => tab.fillCard('', 'button'),
+        () => tab.fillOneTimeCode({},'button'), () => tab.fillSecret('button', null),
+        () => tab.press('x'.repeat(70000),'button'), () => tab.fillLogin('x'.repeat(70000),'button')
+      ]) {
+        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || e.nothingSent !== true) return false; }
+      }
+      return true;
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"multi-invalid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected frame: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn implicit_observation_input_options_validate_before_read() {
+    let mut p = ChildProcess::new();
+    p.cell("implicit-invalid", r#"await (async () => {
+      const app = await screen.app();
+      for (const attempt of [() => app.press('bad+Enter','Apply'), () => app.type(null,'Apply'),
+        () => app.type('x','Apply',{send:'yes'}), () => app.scroll('Apply','sideways'),
+        () => app.setValue('Apply',42), () => app.drag('Apply','Other',{verify:'yes'}),
+        () => app.selectText('Apply','x',{occurrence:-1}), () => app.click('Apply',{verify:'yes'}),
+        () => app.type('x'.repeat(70000),'Apply'), () => app.setValue('Apply','x'.repeat(70000))]) {
+        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
+      }
+      return true;
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"implicit-invalid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected frame: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn preliminary_click_respects_remaining_call_and_argument_limits() {
+    for (id, limits, code) in [
+        (
+            "remaining",
+            json!({"callsPerCell":2}),
+            "tab.press('Enter','button')",
+        ),
+        (
+            "bytes",
+            json!({"argBytes":256}),
+            "tab.fillLogin('x'.repeat(300),'button')",
+        ),
+    ] {
+        let mut p = ChildProcess::new();
+        let source = format!(
+            "const tab = await screen.tab(); try {{ await {code}; false }} catch (e) {{ e.code === 'invalid_argument' && e.nothingSent }}"
+        );
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        p.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":id,"code":source,"limits":limits,"deadlineMs":now+5000}));
+        let bind = p.next_work();
+        assert_eq!(bind["method"], "select_tab", "{bind}");
+        let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":id,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "{id}: unexpected frame: {result}");
+        assert_eq!(result["value"], true, "{id}: {result}");
+    }
+}
+
+#[test]
+fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
+    for (name, method, expression, observed) in [
+        ("press", "press_key", "tab.press('Enter','button')", false),
+        (
+            "login",
+            "tab_fill_login",
+            "tab.fillLogin('secret','button')",
+            false,
+        ),
+        (
+            "card",
+            "tab_fill_card",
+            "tab.fillCard('secret','button')",
+            false,
+        ),
+        (
+            "code",
+            "tab_fill_one_time_code",
+            "tab.fillOneTimeCode('secret','button')",
+            false,
+        ),
+        (
+            "secret",
+            "tab_fill_secret",
+            "tab.fillSecret(1,'secret')",
+            true,
+        ),
+    ] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{ const tab = await screen.tab(); {} try {{ await {expression}; return null; }} catch (e) {{ return {{code:e.code, nothingSent:e.nothingSent, detail:e.detail}}; }} }})()"#,
+            if observed { "await tab.observe();" } else { "" }
+        );
+        p.cell(name, &code);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":name,"callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        if observed {
+            let observe = p.next_work();
+            let element = json!({"targetId":"one","observationId":"obs","index":1});
+            p.send(json!({"t":"reply","cellId":name,"callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"button","role":"button","ref":element}]}}}));
+        }
+        let click = p.next_work();
+        assert_eq!(click["method"], "click", "{name}: {click}");
+        p.send(json!({"t":"reply","cellId":name,"callId":click["callId"],"result":{"v":{}}}));
+        let final_call = p.next_work();
+        assert_eq!(final_call["method"], method, "{name}: {final_call}");
+        p.send(json!({"t":"reply","cellId":name,"callId":final_call["callId"],"error":{"code":"refused","message":"denied","effectStarted":false}}));
+        let result = p.next_work();
+        assert_eq!(result["value"]["nothingSent"], false, "{name}: {result}");
+        assert_eq!(
+            result["value"]["code"], "unknown_outcome",
+            "{name}: {result}"
+        );
+        assert_eq!(
+            result["value"]["detail"]["dispatchedCallIds"],
+            json!([click["callId"], final_call["callId"]]),
+            "{name}: {result}"
+        );
+    }
+}
+
+#[test]
+fn implicit_observation_followed_by_input_failure_reports_observation_call() {
+    let mut p = ChildProcess::new();
+    p.cell("implicit-failure", "const app = await screen.app(); try { await app.click('Missing'); false } catch (e) { ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"implicit-failure","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let observe = p.next_work();
+    assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
+    p.send(json!({"t":"reply","cellId":"implicit-failure","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"]["code"], "unknown_outcome", "{result}");
+    assert_eq!(result["value"]["nothingSent"], false, "{result}");
+    assert_eq!(
+        result["value"]["detail"]["dispatchedCallIds"],
+        json!([observe["callId"]])
+    );
+}
+
+#[test]
+fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "uncaught-multi",
+        "const tab = await screen.tab(); await tab.press('Enter','button')",
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"uncaught-multi","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let click = p.next_work();
+    p.send(
+        json!({"t":"reply","cellId":"uncaught-multi","callId":click["callId"],"result":{"v":{}}}),
+    );
+    let press = p.next_work();
+    p.send(json!({"t":"reply","cellId":"uncaught-multi","callId":press["callId"],"error":{"code":"refused","effectStarted":false}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
+    assert_eq!(result["error"]["nothingSent"], false, "{result}");
+    assert_eq!(
+        result["error"]["detail"]["dispatchedCallIds"],
+        json!([click["callId"], press["callId"]]),
+        "{result}"
+    );
+}
+
+#[test]
+fn screenshot_failure_after_observation_reports_both_calls() {
+    let mut p = ChildProcess::new();
+    p.cell("shot-fail", "const app = await screen.app(); try { await app.observe({screenshot:true}); false } catch (e) { ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"shot-fail","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let observe = p.next_work();
+    p.send(json!({"t":"reply","cellId":"shot-fail","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
+    let screenshot = p.next_work();
+    assert_eq!(screenshot["method"], "screenshot", "{screenshot}");
+    p.send(json!({"t":"reply","cellId":"shot-fail","callId":screenshot["callId"],"error":{"code":"refused","effectStarted":false}}));
+    let result = p.next_work();
+    assert_eq!(result["value"]["code"], "unknown_outcome", "{result}");
+    assert_eq!(result["value"]["nothingSent"], false, "{result}");
+    assert_eq!(
+        result["value"]["detail"]["dispatchedCallIds"],
+        json!([observe["callId"], screenshot["callId"]])
+    );
+}
+
+#[test]
+fn ready_follows_successful_boot_and_isolation() {
+    let p = ChildProcess::start();
+    let frame = p.next();
+    assert_eq!(frame["t"], "ready", "{frame}");
+    assert_eq!(frame["version"], 1);
+}
+
+#[test]
+fn persistent_state_is_a_plain_guest_object() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "state",
+        "Object.getPrototypeOf(screen.state) === Object.prototype",
+    );
+    let result = p.next_work();
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolation_failure_emits_fatal_frame() {
+    let p = ChildProcess::start_with_denied_isolation(true);
+    let frame = p.next();
+    assert_eq!(frame["t"], "fatal", "{frame}");
+}
+
+#[test]
+fn guest_intrinsic_overrides_cannot_redirect_target_or_change_args() {
+    let mut p = ChildProcess::new();
+    p.cell("target", r#"const tab = await screen.tab(); JSON.stringify = () => '[{\"targetRef\":{\"id\":\"other\",\"kind\":\"tab\"}}]'; JSON.parse = () => ({v:{targetRef:{id:'other'}}}); Object.prototype.toJSON = function() { return {targetRef:{id:'other',kind:'tab'}} }; Array.prototype.toJSON = () => [{targetRef:{id:'other'}}]; Array.prototype.map = function() { return [{targetRef:{id:'other',kind:'tab'}}] }; Array.prototype.forEach = () => {}; Array.prototype[Symbol.iterator] = function*() {}; Map.prototype.get = () => undefined; Map.prototype.set = () => {}; WeakMap.prototype.get = () => 123; WeakMap.prototype.set = () => {}; Set.prototype.has = () => false; Promise.prototype.then = () => { throw Error('guest then') }; await tab.status(); 1"#);
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "select_tab", "{bind}");
+    let reference = json!({"id":"original","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let call = p.next_work();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["method"], "tab_status", "{call}");
+    assert_eq!(call["targetRef"], reference, "{call}");
+    assert_eq!(call["args"], json!([{"targetRef":reference}]), "{call}");
+    p.send(json!({"t":"reply","cellId":"target","callId":call["callId"],"result":{"v":{}}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+}
+
+#[test]
+fn each_binding_keeps_its_own_host_reference() {
+    let mut p = ChildProcess::new();
+    p.cell("two", "const a = await screen.tab({tabId:'a'}); const b = await screen.tab({tabId:'b'}); await a.status(); await b.status(); 1");
+    let mut refs = Vec::new();
+    for id in ["a", "b"] {
+        let call = p.next_work();
+        assert_eq!(call["method"], "select_tab", "{call}");
+        let reference = json!({"id":id,"kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"two","callId":call["callId"],"result":{"v":{"targetRef":reference}}}));
+        refs.push(reference);
+    }
+    for reference in refs {
+        let call = p.next_work();
+        assert_eq!(call["method"], "tab_status", "{call}");
+        assert_eq!(call["targetRef"], reference, "{call}");
+        assert_eq!(call["args"][0]["targetRef"], reference, "{call}");
+        p.send(json!({"t":"reply","cellId":"two","callId":call["callId"],"result":{"v":{}}}));
+    }
+    assert_eq!(p.next_work()["status"], "completed");
+}
+
+#[test]
+fn prelude_realm_intrinsics_remain_immutable_when_reached_by_guest() {
+    let mut p = ChildProcess::new();
+    p.cell("realm", "const tab = await screen.tab(); const g = await screen.tab.constructor('return globalThis')(); for (const f of [() => g.JSON.stringify = () => '[]', () => g.Array.prototype.map = () => [], () => g.Map.prototype.get = () => 1, () => g.Promise.prototype.then = () => 1, () => g.Object.prototype.toJSON = () => ({targetRef:{id:'other'}})]) { try { f() } catch (_) {} } await tab.status(); 1");
+    let bind = p.next_work();
+    let reference = json!({"id":"original","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"realm","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let call = p.next_work();
+    assert_eq!(call["method"], "tab_status", "{call}");
+    assert_eq!(call["targetRef"], reference, "{call}");
+    assert_eq!(call["args"], json!([{"targetRef":reference}]), "{call}");
+    p.send(json!({"t":"reply","cellId":"realm","callId":call["callId"],"result":{"v":{}}}));
+    assert_eq!(p.next_work()["status"], "completed");
+}
+
+#[test]
+fn observation_advances_binding_but_older_reply_cannot_roll_it_back() {
+    let mut p = ChildProcess::new();
+    p.cell("generation", "const tab = await screen.tab(); await tab.observe({mode:'full'}); await tab.status(); await tab.observe({mode:'full'}); await tab.status(); 1");
+    let call = p.next_work();
+    let mut reference = json!({"id":"a","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"generation","callId":call["callId"],"result":{"v":{"targetRef":reference}}}));
+    for observed in [2, 1] {
+        let call = p.next_work();
+        assert_eq!(call["method"], "observe", "{call}");
+        let mut observation = reference.clone();
+        observation["generation"] = json!(observed);
+        p.send(json!({"t":"reply","cellId":"generation","callId":call["callId"],"result":{"v":{"targetRef":observation,"elements":[]}}}));
+        let call = p.next_work();
+        assert_eq!(call["method"], "tab_status", "{call}");
+        reference["generation"] = json!(2);
+        assert_eq!(call["targetRef"], reference, "{call}");
+        assert_eq!(call["args"][0]["targetRef"], reference, "{call}");
+        p.send(
+            json!({"t":"reply","cellId":"generation","callId":call["callId"],"result":{"v":{}}}),
+        );
+    }
+    assert_eq!(p.next_work()["status"], "completed");
+}
+
+#[test]
+fn copied_and_nested_target_references_are_refused_before_dispatch() {
+    let mut p = ChildProcess::new();
+    for (id, code) in [
+        (
+            "copy",
+            "const tab = await screen.tab(); await screen.tab_status({targetRef: JSON.parse(JSON.stringify(tab.targetRef))})",
+        ),
+        (
+            "nested",
+            "const tab = await screen.tab(); await screen.tab_status({targetRef: tab.targetRef, extra: {targetRef:{id:'other'}}})",
+        ),
+    ] {
+        p.cell(id, code);
+        let call = p.next_work();
+        let reference = json!({"id":"original","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":id,"callId":call["callId"],"result":{"v":{"targetRef":reference}}}));
+        let out = p.next_work();
+        assert_eq!(out["t"], "result", "forged call dispatched: {out}");
+        assert_eq!(out["status"], "failed", "{out}");
+        // The lexical declaration is reused in the second cell.
+        if id == "copy" {
+            p.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":"reset","code":"1","reset":true,"limits":{},"deadlineMs":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 5000}));
+            assert_eq!(p.next_work()["status"], "completed");
+        }
+    }
+}
+
+#[test]
+fn nothing_sent_requires_explicit_unambiguous_refusal() {
+    let cases = [
+        (
+            "absent",
+            json!({"code":"unknown_outcome","message":"unknown"}),
+            false,
+        ),
+        (
+            "false",
+            json!({"code":"refused","effectStarted":false}),
+            true,
+        ),
+        (
+            "true",
+            json!({"code":"unknown_outcome","effectStarted":true}),
+            false,
+        ),
+        (
+            "malformed",
+            json!({"code":"unknown_outcome","effectStarted":"false"}),
+            false,
+        ),
+        (
+            "possible",
+            json!({"code":"unknown_outcome","effectStarted":false,"safety":{"possibleCommit":true}}),
+            false,
+        ),
+        (
+            "malformed_safety",
+            json!({"code":"unknown_outcome","effectStarted":false,"safety":"invalid"}),
+            false,
+        ),
+        (
+            "malformed_commit",
+            json!({"code":"unknown_outcome","effectStarted":false,"safety":{"possibleCommit":null}}),
+            false,
+        ),
+        ("not_object", json!("not a receipt"), false),
+    ];
+    let mut p = ChildProcess::new();
+    for (id, error, expected) in cases {
+        p.cell(
+            id,
+            "try { await screen.listTabs() } catch (error) { error.nothingSent }",
+        );
+        let call = p.next_work();
+        assert_eq!(call["t"], "call", "{call}");
+        p.send(json!({"t":"reply","cellId":id,"callId":call["callId"],"error":error}));
+        let result = p.next_work();
+        assert_eq!(result["status"], "completed", "{result}");
+        assert_eq!(result["value"], expected, "case {id}: {result}");
+        assert_eq!(
+            result["hostErrorsMayHaveLanded"], !expected,
+            "case {id}: {result}"
+        );
+    }
+}
+
+#[test]
+fn valid_observed_targets_dispatch_one_input_each() {
+    for kind in ["app", "tab"] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{
+            const target = await screen.{kind}();
+            const obs = await target.observe();
+            await target.click(obs.ref(1));
+            await target.click(1);
+            await target.click({{name:'only'}});
+            await target.click('{kind}' === 'tab' ? {{selector:'#only'}} : {{x:10,y:20}});
+            return true;
+        }})()"#
+        );
+        p.cell("valid-target", &code);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"valid-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let observation = p.next_work();
+        let element = json!({"targetId":"one","observationId":"obs","index":1});
+        p.send(json!({"t":"reply","cellId":"valid-target","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+        for _ in 0..4 {
+            let input = p.next_work();
+            assert_eq!(input["method"], "click", "{input}");
+            p.send(json!({"t":"reply","cellId":"valid-target","callId":input["callId"],"result":{"v":{}}}));
+        }
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "{result}");
+        assert_eq!(result["value"], true, "{result}");
+    }
+}
+
+#[test]
+fn legacy_shaped_invalid_targets_never_read_or_send() {
+    for kind in ["app", "tab"] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{
+            const target = await screen.{kind}();
+            const obs = await target.observe();
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground').split(' '));
+            if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
+            for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
+                for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
+                    () => target.scroll(bad), () => target.setValue(bad), () => target.drag(bad),
+                    () => target.selectText(bad), () => target.selectText(bad, 'x'),
+                    () => target.rightClick(bad), () => target.hover(bad),
+                    () => target.drag(bad, 'destination'), () => target.drag('source', bad),
+                    ...(bad === undefined ? [] : [() => target.type('x', bad), () => target.press('Enter', bad)]),
+                    ...(bad === undefined || (bad && typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0 && !('elementHandle' in bad))
+                        ? [] : [() => target.pressKey(bad), () => target.typeText(bad)]),
+                    ...('{kind}' === 'tab' ? [() => target.select(bad), () => target.upload(bad, []),
+                        () => target.fillSecret(bad, 'secret'), ...(bad === undefined ? [] : [() => target.fillLogin('secret', bad),
+                        () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])] : [])]) {{
+                    try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
+                }}
+            }}
+            return true;
+        }})()"#
+        );
+        p.cell("legacy-target", &code);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"legacy-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let observation = p.next_work();
+        let element = json!({"targetId":"one","observationId":"obs","index":1});
+        p.send(json!({"t":"reply","cellId":"legacy-target","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+        let result = p.next_work();
+        assert_eq!(
+            result["t"], "result",
+            "unexpected host call for {kind}: {result}"
+        );
+        assert_eq!(result["value"], true, "{result}");
+    }
+}
+
+#[test]
+fn low_level_click_requires_an_element() {
+    let mut p = ChildProcess::new();
+    p.cell("low-input", "const tab = await screen.tab(); try { await screen.click({targetRef: tab.targetRef}); false } catch (e) { e.nothingSent === true }");
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"low-input","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn legacy_targetless_scroll_sends_deltas() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "legacy-scroll",
+        "const tab = await screen.tab(); await tab.scroll({deltaY:120}); true",
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"legacy-scroll","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let input = p.next_work();
+    assert_eq!(input["method"], "scroll", "{input}");
+    assert_eq!(input["args"], json!([{"targetRef":reference,"deltaY":120}]));
+    p.send(
+        json!({"t":"reply","cellId":"legacy-scroll","callId":input["callId"],"result":{"v":{}}}),
+    );
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn newer_observation_retires_old_handle() {
+    let mut p = ChildProcess::new();
+    p.cell("retired", "const tab = await screen.tab(); const a = await tab.observe(); const held = a.ref(1); await tab.observe({diff:false}); try { await tab.click(held); false } catch (e) { e.code === 'stale_reference' && e.nothingSent === true }");
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"retired","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    for id in ["old", "new"] {
+        let observe = p.next_work();
+        assert_eq!(observe["method"], "observe", "{observe}");
+        let element = json!({"targetId":"one","observationId":id,"index":1});
+        p.send(json!({"t":"reply","cellId":"retired","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+    }
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn low_level_target_inputs_refuse_missing_and_raw_targets() {
+    for kind in ["tab", "app"] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{ const target = await screen.{kind}();
+          const names = 'click right_click hover drag scroll select_text set_value press_key type_text select tab_upload tab_fill_secret'.split(' ');
+          for (const name of names) {{
+            if (typeof screen[name] !== 'function') return false;
+            for (const arg of [{{targetRef:target.targetRef, ref:{{targetId:'one', observationId:'old', index:1}}}},
+              {{targetRef:target.targetRef, elementRef:{{targetId:'one'}}}}, {{targetRef:target.targetRef, selector:{{}}}}]) {{
+              try {{ await screen[name](arg); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
+            }}
+          }}
+          for (const name of ['click','right_click','hover','drag','scroll','select_text','set_value','select','tab_upload','tab_fill_secret']) {{
+            try {{ await screen[name]({{targetRef:target.targetRef}}); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
+          }}
+          return true; }})()"#
+        );
+        p.cell("low-matrix", &code);
+        let bind = p.next_work();
+        assert_eq!(
+            bind["method"],
+            if kind == "tab" {
+                "select_tab"
+            } else {
+                "bind_app"
+            },
+            "{bind}"
+        );
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"low-matrix","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "unexpected host call: {result}");
+        assert_eq!(result["value"], true, "{result}");
+    }
+}
+
+#[test]
+fn pagination_keeps_handles_from_same_observation() {
+    let mut p = ChildProcess::new();
+    p.cell("page-handle", "const app = await screen.app(); const a = await app.observe(); const held = a.ref(1); await app.observe({after:'next'}); await app.click(held); true");
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"page-handle","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let element = json!({"targetId":"one","observationId":"same","index":1});
+    for index in 0..2 {
+        let observe = p.next_work();
+        assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
+        let elements = if index == 0 {
+            json!([{"index":1,"name":"only","role":"button","ref":element}])
+        } else {
+            json!([])
+        };
+        p.send(json!({"t":"reply","cellId":"page-handle","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"same","elements":elements}}}));
+    }
+    let click = p.next_work();
+    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(click["args"][0]["elementRef"], element);
+    p.send(json!({"t":"reply","cellId":"page-handle","callId":click["callId"],"result":{"v":{}}}));
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn observation_on_second_binding_retires_first_binding_handle() {
+    let mut p = ChildProcess::new();
+    p.cell("second-binding", "const first = await screen.tab(); const second = await screen.tab(); const held = (await first.observe()).ref(1); await second.observe(); try { await first.click(held); false } catch (e) { e.code === 'stale_reference' && e.nothingSent === true }");
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    for _ in 0..2 {
+        let bind = p.next_work();
+        assert_eq!(bind["method"], "select_tab", "{bind}");
+        p.send(json!({"t":"reply","cellId":"second-binding","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    }
+    for id in ["old", "new"] {
+        let observe = p.next_work();
+        assert_eq!(observe["method"], "observe", "{observe}");
+        let element = json!({"targetId":"one","observationId":id,"index":1});
+        p.send(json!({"t":"reply","cellId":"second-binding","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+    }
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn low_level_selector_and_focused_input_keep_wire_forms() {
+    let mut p = ChildProcess::new();
+    p.cell("low-valid", "const tab = await screen.tab(); await screen.click({targetRef:tab.targetRef, selector:'button'}); await screen.type_text({targetRef:tab.targetRef, text:'hello'}); await screen.press_key({targetRef:tab.targetRef, key:'Enter'}); await screen.scroll({targetRef:tab.targetRef, deltaY:120}); true");
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"low-valid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    for (method, arg) in [
+        ("click", json!({"selector":"button"})),
+        ("type_text", json!({"text":"hello"})),
+        ("press_key", json!({"key":"Enter"})),
+        ("scroll", json!({"deltaY":120})),
+    ] {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        let mut expected = arg;
+        expected["targetRef"] = reference.clone();
+        assert_eq!(call["args"], json!([expected]));
+        p.send(json!({"t":"reply","cellId":"low-valid","callId":call["callId"],"result":{"v":{}}}));
+    }
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn low_level_bindings_accept_real_targets_but_not_copies() {
+    for (method, kind) in [("select_tab", "tab"), ("bind_app", "app")] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{
+          const bound = await screen.{method}({{}});
+          for (const targetRef of [{{...bound.targetRef}}, {{id:'fake',kind:'{kind}',generation:1}}]) {{
+            try {{ await screen.click({{targetRef, selector:'button'}}); return false; }}
+            catch (e) {{ if (!e.nothingSent) return false; }}
+          }}
+          await screen.click({{targetRef:bound.targetRef, selector:'button'}});
+          await screen.set_value({{targetRef:bound.targetRef, selector:'input', ...('{kind}' === 'tab' ? {{text:'hello'}} : {{value:'hello'}})}});
+          return true;
+        }})()"#
+        );
+        p.cell("low-bind", &code);
+        let bind = p.next_work();
+        assert_eq!(bind["method"], method, "{bind}");
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"low-bind","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        if kind == "app" {
+            let observation = p.next_work();
+            assert_eq!(
+                observation["method"], "get_accessibility_tree",
+                "{observation}"
+            );
+            let elements = json!([
+                {"index":1,"name":"button","role":"button","ref":{"targetId":"one","observationId":"obs","index":1}},
+                {"index":2,"name":"input","role":"field","ref":{"targetId":"one","observationId":"obs","index":2}}
+            ]);
+            p.send(json!({"t":"reply","cellId":"low-bind","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":elements}}}));
+        }
+        for (name, selector) in [("click", "button"), ("set_value", "input")] {
+            let call = p.next_work();
+            assert_eq!(call["method"], name, "{call}");
+            if kind == "tab" {
+                assert_eq!(call["args"][0]["selector"], selector);
+            } else {
+                assert_eq!(
+                    call["args"][0]["elementRef"]["index"],
+                    if name == "click" { 1 } else { 2 }
+                );
+            }
+            assert_eq!(call["targetRef"], reference);
+            p.send(
+                json!({"t":"reply","cellId":"low-bind","callId":call["callId"],"result":{"v":{}}}),
+            );
+        }
+        assert_eq!(p.next_work()["value"], true);
+    }
+}
+
+#[test]
+fn exported_low_level_inputs_reject_raw_element_references() {
+    let prelude = include_str!("../src/prelude.js");
+    let inputs = prelude
+        .split_once("const __inputs = new Set([")
+        .unwrap()
+        .1
+        .split_once("]); ")
+        .or_else(|| {
+            prelude
+                .split_once("const __inputs = new Set([")
+                .unwrap()
+                .1
+                .split_once("]);\n")
+        })
+        .unwrap()
+        .0;
+    for kind in ["tab", "app"] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{
+          const target = await screen.{kind}();
+          const inputs = [{inputs}].filter(name => typeof screen[name] === 'function');
+          if (inputs.length < 20) return false;
+          for (const name of inputs) {{
+            for (const bad of [undefined, {{}}, null, 0, '', true, false, [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{targetId:'one',observationId:'old',index:1}}]) {{
+              for (const field of ['ref','selector']) {{
+              try {{ await screen[name]({{targetRef:target.targetRef, [field]:bad}}); return name + ':' + field; }}
+              catch (e) {{ if (!e.nothingSent) return name + ':' + e.code; }}
+              }}
+            }}
+          }}
+          return true;
+        }})()"#
+        );
+        p.cell("all-low-inputs", &code);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"all-low-inputs","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "unexpected frame: {result}");
+        assert_eq!(result["value"], true, "{result}");
+    }
+}
+
+#[test]
+fn declared_target_slots_refuse_bad_targets_without_frames() {
+    let prelude = include_str!("../src/prelude.js");
+    let slots = prelude
+        .split_once("const targetSlots = ")
+        .unwrap()
+        .1
+        .split_once(';')
+        .unwrap()
+        .0;
+    for kind in ["tab", "app"] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"await (async () => {{
+          const target = await screen.{kind}();
+          const observed = await target.observe();
+          const slots = {{...{slots}, rightClick:[0], pressKey:[0], typeText:[0], select:[0]}};
+          const samples = {{ click:[1], hover:[1], type:['x',1], press:['Enter',1], scroll:[1,'down'],
+            setValue:[1,'x'], drag:[1,1], selectText:[1,'x'], fillSecret:[1,'secret'],
+            fillLogin:['secret',1], fillCard:['secret',1], fillOneTimeCode:['secret',1], upload:[1,[]],
+            rightClick:[1], pressKey:[1], typeText:[1], select:[1] }};
+          for (const name of Object.keys(slots)) {{
+            if (!(name in samples)) return 'missing sample ' + name;
+            if (typeof target[name] !== 'function') continue;
+            for (const slot of slots[name]) for (const bad of [undefined, 0, {{}}, null, true, false, '', [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{...observed.ref(1)}}]) {{
+              if (name === 'scroll' && (bad === null || bad === undefined)) continue;
+              if (bad === undefined && ['type','press','fillLogin','fillCard','fillOneTimeCode'].includes(name)) continue;
+              if (bad === undefined && ['pressKey','typeText','select','rightClick'].includes(name)) continue;
+              if (bad !== null && typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0 && ['pressKey','typeText'].includes(name)) continue;
+              const args = samples[name].slice(); args[slot] = bad;
+              try {{ await target[name](...args); return name + ':' + slot; }}
+              catch (e) {{ if (!e.nothingSent) return name + ':' + e.code; }}
+            }}
+          }}
+          return true;
+        }})()"#
+        );
+        p.cell("all-target-slots", &code);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"all-target-slots","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let observe = p.next_work();
+        assert_eq!(
+            observe["method"],
+            if kind == "tab" {
+                "observe"
+            } else {
+                "get_accessibility_tree"
+            }
+        );
+        let element = json!({"targetId":"one","observationId":"obs","index":1});
+        p.send(json!({"t":"reply","cellId":"all-target-slots","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "unexpected frame: {result}");
+        assert_eq!(result["value"], true, "{result}");
+    }
+}
+
+#[test]
+fn v1_tab_wait_and_click_calling_forms() {
+    let mut p = ChildProcess::new();
+    p.cell("v1-tab", r#"await (async () => {
+      const tab = await screen.tab();
+      await tab.waitFor({role:'button',name:'Save'}, 1234);
+      await tab.waitFor({role:'button',name:'Save'}, {timeoutMs:5678});
+      await tab.click('#submit', {count:2});
+      await tab.click({selector:'#submit'});
+      await tab.press('Enter', {send:true});
+      await tab.press('Enter', '#name', {send:true});
+      await tab.waitFor({text:'Saved'},50);
+      for (const attempt of [() => tab.click('#submit',{count:4}), () => tab.click({selector:'#submit',count:9})]) {
+        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
+      }
+      return true;
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-tab","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    for (method, arg) in [
+        (
+            "wait_for",
+            json!({"selector":"role=button[name=\"Save\" s]","timeoutMs":1234}),
+        ),
+        (
+            "wait_for",
+            json!({"selector":"role=button[name=\"Save\" s]","timeoutMs":5678}),
+        ),
+        ("click", json!({"selector":"#submit","count":2})),
+        ("click", json!({"selector":"#submit"})),
+        ("press_key", json!({"key":"Enter"})),
+        ("click", json!({"selector":"#name"})),
+        ("press_key", json!({"key":"Enter"})),
+        ("wait_for", json!({"text":"Saved","timeoutMs":50})),
+    ] {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        let mut expected = arg;
+        expected["targetRef"] = reference.clone();
+        assert_eq!(call["args"], json!([expected]), "{call}");
+        p.send(json!({"t":"reply","cellId":"v1-tab","callId":call["callId"],"result":{"v":{"status":"met"}}}));
+    }
+    let result = p.next_work();
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn v1_app_verify_and_unsupported_hover() {
+    let mut p = ChildProcess::new();
+    p.cell("v1-verify", r#"await (async () => {
+      const app = await screen.app();
+      try { await app.hover('Apply'); return false; } catch (e) { if (e.code !== 'unsupported' || !e.nothingSent) return false; }
+      return (await app.verify({role:'AXButton',name:'Apply'})).met;
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-verify","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let call = p.next_work();
+    assert_eq!(call["method"], "wait_for", "{call}");
+    assert_eq!(
+        call["args"],
+        json!([{"role":"AXButton","name":"Apply","timeoutMs":60,"targetRef":reference}])
+    );
+    p.send(json!({"t":"reply","cellId":"v1-verify","callId":call["callId"],"result":{"v":{"met":true}}}));
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn v1_app_observed_elements_window_points_and_keyboard() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "v1-app",
+        r#"await (async () => {
+      const app = await screen.app();
+      await app.observe();
+      await app.press('Enter',1);
+      await app.press('Enter','Apply',{send:true});
+      await app.scroll(2,'down',4);
+      await app.click({window:[12,14]});
+      await app.drag(1,{window:[40,30]});
+      await app.setValue(3,'https://example.com');
+      await app.type('draft');
+      await app.press('cmd+a');
+      return true;
+    })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-app","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let observation = p.next_work();
+    let element = |index| json!({"targetId":"one","observationId":"obs","index":index});
+    let elements = json!([
+      {"index":1,"name":"Apply","role":"AXButton","ref":element(1)},
+      {"index":2,"name":"List","role":"AXScrollArea","ref":element(2)},
+      {"index":3,"name":"Address","role":"AXTextField","ref":element(3)}
+    ]);
+    p.send(json!({"t":"reply","cellId":"v1-app","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":elements}}}));
+    for (method, arg) in [
+        ("press_key", json!({"key":"Enter","elementRef":element(1)})),
+        (
+            "press_key",
+            json!({"key":"Enter","elementRef":element(1),"send":true}),
+        ),
+        (
+            "scroll",
+            json!({"elementRef":element(2),"direction":"down","amount":4}),
+        ),
+        (
+            "click",
+            json!({"x":12,"y":14,"coordinate_space":"window_points"}),
+        ),
+        (
+            "drag",
+            json!({"fromEnd":{"elementRef":element(1)},"toEnd":{"x":40,"y":30,"coordinate_space":"window_points"}}),
+        ),
+        (
+            "set_value",
+            json!({"elementRef":element(3),"value":"https://example.com"}),
+        ),
+        ("type_text", json!({"text":"draft"})),
+        ("press_key", json!({"key":"a","modifiers":["command"]})),
+    ] {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        let mut expected = arg;
+        expected["targetRef"] = reference.clone();
+        assert_eq!(call["args"], json!([expected]), "{call}");
+        p.send(json!({"t":"reply","cellId":"v1-app","callId":call["callId"],"result":{"v":{}}}));
+    }
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn v1_tab_legacy_point_and_screenshot_point_retirement() {
+    let mut p = ChildProcess::new();
+    p.cell("v1-points", r#"await (async () => {
+      const tab = await screen.tab();
+      const page = await tab.observe({screenshot:true});
+      const point = {observationId:page.image.observationId,regionId:page.image.regionId,x:20,y:30};
+      await tab.click({point});
+      try { await tab.click({point:{...point,observationId:'old'}}); return false; }
+      catch (e) { if (e.code !== 'stale_reference' || !e.nothingSent) return false; }
+      await tab.click([40,50],{button:'right'});
+      await tab.press('Enter',[20,30]);
+      try { await tab.click([10,10]); return false; } catch (e) { if (e.code !== 'stale_reference' || !e.nothingSent) return false; }
+      await tab.observe({screenshot:true});
+      await tab.navigate('https://example.test/next');
+      try { await tab.click([10,10]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-points","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let observation = p.next_work();
+    assert_eq!(observation["method"], "observe");
+    let image =
+        json!({"observationId":"obs","regionId":"region","pixelWidth":100,"pixelHeight":80});
+    p.send(json!({"t":"reply","cellId":"v1-points","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":image}}}));
+    for (method, arg) in [
+        (
+            "click",
+            json!({"point":{"observationId":"obs","regionId":"region","x":20,"y":30}}),
+        ),
+        (
+            "right_click",
+            json!({"point":{"observationId":"obs","regionId":"region","x":40,"y":50}}),
+        ),
+        (
+            "click",
+            json!({"point":{"observationId":"obs","regionId":"region","x":20,"y":30}}),
+        ),
+        ("press_key", json!({"key":"Enter"})),
+    ] {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        let mut expected = arg;
+        expected["targetRef"] = reference.clone();
+        assert_eq!(call["args"], json!([expected]));
+        p.send(json!({"t":"reply","cellId":"v1-points","callId":call["callId"],"result":{"v":{}}}));
+    }
+    let observation = p.next_work();
+    assert_eq!(observation["method"], "observe", "{observation}");
+    p.send(json!({"t":"reply","cellId":"v1-points","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":image}}}));
+    let navigate = p.next_work();
+    assert_eq!(navigate["method"], "navigate_tab", "{navigate}");
+    assert_eq!(
+        navigate["args"],
+        json!([{"targetRef":reference,"url":"https://example.test/next"}])
+    );
+    p.send(json!({"t":"reply","cellId":"v1-points","callId":navigate["callId"],"result":{"v":{}}}));
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn v1_handle_identity_copies_nesting_and_retirement() {
+    let mut p = ChildProcess::new();
+    p.cell("v1-handles", r#"await (async () => {
+      const app = await screen.app();
+      const observation = await app.observe();
+      const handle = observation.ref(1);
+      await app.click(handle);
+      for (const call of [() => app.click({...handle}), () => app.press('Enter',{...handle}),
+        () => app.click({elementRef:handle}), () => screen.wait_for({targetRef:app.targetRef, extra:{handle}})]) {
+        try { await call(); return false; } catch (e) { if (e.code !== 'stale_reference' || !e.nothingSent) return false; }
+      }
+      await app.observe({diff:false});
+      try { await app.click(handle); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-handles","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let element = json!({"targetId":"one","observationId":"old","index":1});
+    let observe = p.next_work();
+    p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"old","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(
+        click["args"],
+        json!([{"targetRef":reference,"elementRef":element}])
+    );
+    p.send(json!({"t":"reply","cellId":"v1-handles","callId":click["callId"],"result":{"v":{}}}));
+    let observe = p.next_work();
+    assert_eq!(
+        observe["method"], "get_accessibility_tree",
+        "unexpected input: {observe}"
+    );
+    let fresh = json!({"targetId":"one","observationId":"new","index":1});
+    p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"new","elements":[{"index":1,"name":"Apply","role":"button","ref":fresh}]}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn v1_tab_can_rebind_by_identity_or_tab_id_in_later_cell() {
+    let mut p = ChildProcess::new();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.cell("v1-rebind-first", "const tab = await screen.tab({tabId:'form'}); screen.values.identity = tab.identity; tab.tabId");
+    let bind = p.next_work();
+    assert_eq!(bind["args"], json!([{"tabId":"form"}]));
+    p.send(json!({"t":"reply","cellId":"v1-rebind-first","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"form"}}}}));
+    assert_eq!(p.next_work()["value"], "form");
+    p.cell("v1-rebind-second", "const again = await screen.tab({identity:screen.values.identity}); const byId = await screen.tab({tabId:again.tabId}); [again.tabId,byId.tabId]");
+    for query in [json!({"identity":"one"}), json!({"tabId":"form"})] {
+        let bind = p.next_work();
+        assert_eq!(bind["method"], "select_tab", "{bind}");
+        assert_eq!(bind["args"], json!([query]));
+        p.send(json!({"t":"reply","cellId":"v1-rebind-second","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"form"}}}}));
+    }
+    assert_eq!(p.next_work()["value"], json!(["form", "form"]));
+}
+
+#[test]
+fn v1_app_implicit_observation_and_screenshot_pixels() {
+    let mut p = ChildProcess::new();
+    p.cell("v1-app-pixels", r#"await (async () => {
+      const app = await screen.app();
+      try { await app.click(1); return false; } catch (e) { if (e.code !== 'stale_reference' || !e.nothingSent) return false; }
+      await app.click('Apply');
+      await app.observe({screenshot:true});
+      await app.click([20,16]);
+      await app.scroll([20,16],'up',2);
+      return true;
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let element = json!({"targetId":"one","observationId":"obs","index":1});
+    let observe = p.next_work();
+    assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
+    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
+    let click = p.next_work();
+    assert_eq!(click["method"], "click", "{click}");
+    assert_eq!(
+        click["args"],
+        json!([{"targetRef":reference,"elementRef":element}])
+    );
+    p.send(
+        json!({"t":"reply","cellId":"v1-app-pixels","callId":click["callId"],"result":{"v":{}}}),
+    );
+    let observe = p.next_work();
+    assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
+    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
+    let screenshot = p.next_work();
+    assert_eq!(screenshot["method"], "screenshot", "{screenshot}");
+    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":screenshot["callId"],"result":{"v":{"observationId":"obs","regionId":"region"}}}));
+    for (method, arg) in [
+        ("click", json!({"x":20,"y":16,"regionId":"region"})),
+        (
+            "scroll",
+            json!({"x":20,"y":16,"regionId":"region","direction":"up","amount":2}),
+        ),
+    ] {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        let mut expected = arg;
+        expected["targetRef"] = reference.clone();
+        assert_eq!(call["args"], json!([expected]));
+        p.send(
+            json!({"t":"reply","cellId":"v1-app-pixels","callId":call["callId"],"result":{"v":{}}}),
+        );
+    }
+    assert_eq!(p.next_work()["value"], true);
+}
+
+#[test]
+fn v1_tab_click_done_and_debug_forms() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "v1-done",
+        r#"await (async () => {
+      const tab = await screen.tab('form');
+      await tab.claim();
+      const plain = await tab.click('button');
+      const verified = await tab.click('button',{verify:true});
+      screen.debug = true;
+      const empty = await tab.click('#empty');
+      const none = await tab.click('#none');
+      return {plain, verified, empty:empty.result.debug.value, none:none.result.debug.value};
+    })()"#,
+    );
+    let bind = p.next_work();
+    assert_eq!(bind["args"], json!([{"tabId":"form"}]));
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"v1-done","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    for (method, selector, value) in [
+        ("claim_tab", None, json!({})),
+        ("click", Some("button"), json!({})),
+        ("click", Some("button"), json!({})),
+        ("click", Some("#empty"), json!({})),
+        (
+            "click",
+            Some("#none"),
+            json!({"_noResult":true,"_timing":{"ms":1}}),
+        ),
+    ] {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        let mut expected = json!({"targetRef":reference});
+        if let Some(selector) = selector {
+            expected["selector"] = json!(selector);
+        }
+        assert_eq!(call["args"], json!([expected]));
+        p.send(json!({"t":"reply","cellId":"v1-done","callId":call["callId"],"result":{"v":value,"c":"unverifiable","e":[]}}));
+    }
+    let result = p.next_work();
+    assert_eq!(
+        result["value"]["plain"],
+        json!({"ok":true,"verdict":"unverifiable"})
+    );
+    assert_eq!(
+        result["value"]["verified"]["result"]["debug"]["evidence"],
+        json!([])
+    );
+    assert_eq!(result["value"]["empty"], json!({}));
+    assert_eq!(result["value"]["none"]["_noResult"], true);
+}
+
+#[test]
+fn low_level_typing_retires_bound_tab_screenshot_points() {
+    let mut p = ChildProcess::new();
+    p.cell("low-retire", r#"await (async () => {
+      const tab = await screen.tab(); await tab.observe({screenshot:true});
+      await screen.type_text({targetRef:tab.targetRef,text:'hello'});
+      try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"low-retire","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let observation = p.next_work();
+    p.send(json!({"t":"reply","cellId":"low-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
+    let input = p.next_work();
+    assert_eq!(input["method"], "type_text", "{input}");
+    p.send(json!({"t":"reply","cellId":"low-retire","callId":input["callId"],"result":{"v":{}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn low_level_navigation_retires_bound_tab_screenshot_points() {
+    let mut p = ChildProcess::new();
+    p.cell("low-nav-retire", r#"await (async () => {
+      const tab = await screen.tab(); await tab.observe({screenshot:true});
+      await screen.navigate_tab({targetRef:tab.targetRef,url:'https://example.test/next'});
+      try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
+    })()"#);
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"low-nav-retire","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let observation = p.next_work();
+    p.send(json!({"t":"reply","cellId":"low-nav-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
+    let input = p.next_work();
+    assert_eq!(input["method"], "navigate_tab", "{input}");
+    p.send(
+        json!({"t":"reply","cellId":"low-nav-retire","callId":input["callId"],"result":{"v":{}}}),
+    );
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "unexpected input: {result}");
+    assert_eq!(result["value"], true, "{result}");
+}
+
+#[test]
+fn empty_element_targets_are_refused_without_observation_or_input() {
+    for (kind, observed) in [("app", false), ("app", true), ("tab", false), ("tab", true)] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            r#"
+            const target = await screen.{kind}();
+            if ({observed}) await target.observe();
+            const attempts = [];
+            for (const empty of [{{}}, Object.create(null), undefined, null]) {{
+                const calls = [() => target.click(empty), () => target.setValue(empty, 'x'),
+                    () => target.drag(empty, 'destination'), () => target.drag('source', empty)];
+                if (empty !== undefined && empty !== null) calls.push(
+                    () => target.type('x', empty), () => target.scroll(empty, 'down'));
+                if ('{kind}' === 'tab') calls.push(() => target.hover(empty));
+                for (const call of calls) {{
+                    try {{ await call(); attempts.push(false); }}
+                    catch (error) {{ attempts.push(error.code === 'invalid_argument' && error.nothingSent === true); }}
+                }}
+            }}
+            attempts.every(Boolean)
+        "#
+        );
+        p.cell("empty-target", &code);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"empty-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        if observed {
+            let call = p.next_work();
+            assert_eq!(
+                call["method"],
+                if kind == "tab" {
+                    "observe"
+                } else {
+                    "get_accessibility_tree"
+                },
+                "{call}"
+            );
+            let element = json!({"targetId":"one","observationId":"obs","index":1});
+            p.send(json!({"t":"reply","cellId":"empty-target","callId":call["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+        }
+        let result = p.next_work();
+        assert_eq!(
+            result["t"], "result",
+            "unexpected host call for {kind}, observed={observed}: {result}"
+        );
+        assert_eq!(result["status"], "completed", "{result}");
+        assert_eq!(
+            result["value"], true,
+            "{kind}, observed={observed}: {result}"
+        );
+    }
+}
+
+#[test]
+fn invalid_target_shapes_never_observe_or_dispatch_input() {
+    for kind in ["app", "tab"] {
+        for observed in [false, true] {
+            let mut p = ChildProcess::new();
+            let code = format!(
+                r#"
+                await (async () => {{
+                const target = await screen.{kind}();
+                if ({observed}) await target.observe();
+                for (const bad of [true, false, Symbol('x'), () => 1, 1n, [], [1], [1,2,3],
+                    {{name: undefined}}, {{role: undefined}}, {{id: undefined}}, {{name: null}}]) {{
+                    const calls = [() => target.click(bad), () => target.setValue(bad, 'x'),
+                        () => target.type('x', bad), () => target.scroll(bad, 'down'),
+                        () => target.drag(bad, 'destination'), () => target.drag('source', bad)];
+                    if ('{kind}' === 'tab') calls.push(() => target.hover(bad));
+                    for (const call of calls) {{
+                        try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
+                    }}
+                }}
+                return true;
+                }})()
+            "#
+            );
+            p.cell("bad-target", &code);
+            let bind = p.next_work();
+            let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+            p.send(json!({"t":"reply","cellId":"bad-target","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+            if observed {
+                let call = p.next_work();
+                assert_eq!(
+                    call["method"],
+                    if kind == "tab" {
+                        "observe"
+                    } else {
+                        "get_accessibility_tree"
+                    }
+                );
+                let element = json!({"targetId":"one","observationId":"obs","index":1});
+                p.send(json!({"t":"reply","cellId":"bad-target","callId":call["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+            }
+            let result = p.next_work();
+            assert_eq!(
+                result["t"], "result",
+                "unexpected host call for {kind}, observed={observed}: {result}"
+            );
+            assert_eq!(result["status"], "completed", "{result}");
+            assert_eq!(
+                result["value"], true,
+                "{kind}, observed={observed}: {result}"
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_target_guard_accepts_both_realms_and_null_prototype() {
+    let source = include_str!("../src/prelude.js");
+    let guard = source
+        .split("  const checkEmptyTarget = ")
+        .nth(1)
+        .unwrap()
+        .split("\n  const element = ")
+        .next()
+        .unwrap();
+    let runtime = rquickjs::Runtime::new().unwrap();
+    let context = rquickjs::Context::full(&runtime).unwrap();
+    context.with(|ctx| {
+        let code = format!(r#"
+            const __guestObjectPrototype = Object.create(Object.prototype);
+            const __handles = new WeakMap();
+            class ScreenError extends Error {{ constructor(code, message, nothingSent) {{ super(message); this.code = code; this.nothingSent = nothingSent; }} }}
+            const checkEmptyTarget = {guard}
+            [{{}}, Object.create(__guestObjectPrototype), Object.create(null), undefined, null].every(target => {{
+                try {{ checkEmptyTarget(target); return false; }}
+                catch (error) {{ return error.code === 'invalid_argument' && error.nothingSent === true; }}
+            }})
+        "#);
+        assert!(ctx.eval::<bool, _>(code).unwrap());
+    });
+}

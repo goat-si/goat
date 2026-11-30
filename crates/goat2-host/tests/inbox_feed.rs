@@ -685,6 +685,45 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
     assert_eq!(*items, decisions::inbox(&t.host));
 }
 
+/// Lane E's attention feed through the real host: a bot's own question writes an attention event
+/// (P2-E's alerts), which wakes the feed and is served as the first page after sequence 0.
+#[tokio::test]
+async fn the_attention_feed_serves_a_bots_question() {
+    let t = setup().await;
+    let mut rx = t.host.watch_attention().expect("the host serves attention");
+    let id = bot(&t);
+    say(&t, &id, "a-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let SurfaceResult::NeedsHuman { handoff, .. } =
+        t.host.request_ask(&me, decision_args("Ship it?")).await
+    else {
+        panic!("no ask")
+    };
+    tokio::time::timeout(Duration::from_secs(5), rx.changed())
+        .await
+        .expect("no attention wake")
+        .unwrap();
+    let newest = *rx.borrow_and_update();
+    let host = t.host.clone();
+    let page = tokio::task::spawn_blocking(move || host.attention_after(0))
+        .await
+        .unwrap();
+    let event = page
+        .iter()
+        .find(|e| e.request_id.as_ref().map(|r| r.as_str()) == Some(handoff.handoff_id.as_str()))
+        .expect("the question's event");
+    assert_eq!(event.kind, goat2_contracts::ChannelAttentionKind::Question);
+    assert_eq!(page.last().unwrap().sequence, newest);
+    let host = t.host.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || host.attention_after(newest))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Twenty renames of a thread with an open item, 5 ms apart (each one a change of the list),
 /// share recomputes: the 50 ms window takes several at once, where one recompute per change
 /// would run twenty times (a recompute here takes well under 5 ms). The last list carries the

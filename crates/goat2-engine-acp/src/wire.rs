@@ -53,6 +53,8 @@ pub struct InitializeInfo {
     pub prompt_image: bool,
     pub prompt_audio: bool,
     pub prompt_embedded_context: bool,
+    /// `agentCapabilities.auth.logout`: the agent supports ACP `logout`.
+    pub auth_logout: bool,
     pub auth_methods: Vec<AuthMethodInfo>,
     /// `agentCapabilities._meta` (Antigravity advertises `antigravity.systemPrompt.append` here).
     pub capabilities_meta: Option<Value>,
@@ -112,6 +114,7 @@ impl InitializeInfo {
             prompt_audio: prompt.get("audio").and_then(Value::as_bool) == Some(true),
             prompt_embedded_context: prompt.get("embeddedContext").and_then(Value::as_bool)
                 == Some(true),
+            auth_logout: present(caps.get("auth").and_then(|a| a.get("logout"))),
             auth_methods,
             capabilities_meta: caps.get("_meta").filter(|v| !v.is_null()).cloned(),
             raw: value.clone(),
