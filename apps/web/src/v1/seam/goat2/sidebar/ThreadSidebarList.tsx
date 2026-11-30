@@ -446,7 +446,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
   threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  const [tailCount, setTailCount] = useState(SETTLED_TAIL_INITIAL_COUNT);
+  // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes.
+  const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
+  const [settledTail, setSettledTail] = useState({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
+  if (settledTail.scopeKey !== projectScopeKey) {
+    setSettledTail({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
+  }
+  const tailCount = settledTail.scopeKey === projectScopeKey ? settledTail.count : SETTLED_TAIL_INITIAL_COUNT;
   const shelf = projectSettledLaunchShelf({
     roots: threads,
     fold,
@@ -878,7 +884,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
           />
           {shelf.rendered.map((thread) => renderRow(thread, "settled"))}
-          {hiddenCount > 0 ? <ShowMoreRow id="settled:more" parent="shelf:settled" count={Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT)} onClick={() => setTailCount((n) => n + SETTLED_TAIL_PAGE_COUNT)} /> : null}
+          {hiddenCount > 0 ? <ShowMoreRow id="settled:more" parent="shelf:settled" count={Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT)} onClick={() => setSettledTail((tail) => ({ scopeKey: tail.scopeKey, count: tail.count + SETTLED_TAIL_PAGE_COUNT }))} /> : null}
         </ul>
       </SortableContext>
       )}
