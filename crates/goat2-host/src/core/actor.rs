@@ -3013,6 +3013,12 @@ impl Actor {
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
                 let item_id = item.id.clone();
+                // An html.render row whose engine lost the page (Antigravity's summary results)
+                // gets it back from the host's own record of this run (html_render/recover.rs).
+                self.host
+                    .inner
+                    .html_renders
+                    .recover(&self.id, &run_id, &mut item);
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))

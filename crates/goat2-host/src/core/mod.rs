@@ -426,6 +426,9 @@ pub(crate) struct Inner {
     pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
+    /// html.render references kept per thread so a row whose engine lost the result still gets
+    /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
+    pub html_renders: crate::html_render::recover::Recorded,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -628,6 +631,7 @@ impl Host {
                 cursor_phases,
                 checkpoints,
                 assets,
+                html_renders: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
@@ -1300,6 +1304,12 @@ impl Host {
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
+        // A finished run's html.render pages can no longer be recovered by its rows (pool P3).
+        for line in &appended.lines {
+            if let LogEvent::RunFinished(done) = &line.event {
+                self.inner.html_renders.end_run(id, &done.run_id);
+            }
+        }
         crate::bot::attention::noted(self, id, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {

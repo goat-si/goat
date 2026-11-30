@@ -573,3 +573,86 @@ async fn a_call_from_a_run_that_has_ended_keeps_nothing() {
         .await;
     assert_eq!(refusal(&out).1, "no_active_run");
 }
+
+/// Antigravity replaces html.render's result with a summary, so its row reaches the host without
+/// the page. The host gives the row the page it published in this run, matched by the title and
+/// height the driver logs (v1 recordHtmlRender / takeHtmlRender); a row whose keys match nothing
+/// stays as it came.
+#[tokio::test]
+async fn a_row_that_lost_its_result_gets_the_page_published_in_its_run() {
+    let f = Fixture::new().await;
+    let thread = f.thread("recover", None).await;
+    let me = f.caller(&thread).await;
+    let out = f
+        .render(
+            &me,
+            json!({"html": "<p>chart</p>", "title": "Weekly chart", "height": 240}),
+        )
+        .await;
+    let id = out["value"]["htmlRender"]["attachmentId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not published: {out}"))
+        .to_string();
+    let turn = f.fake.active_turn(&thread).expect("a running turn");
+    let row = |item: &str, title: &str| {
+        let item = goat2_contracts::TurnItem {
+            id: item.into(),
+            thread_id: thread.clone(),
+            run_id: None,
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 3,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: None,
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            body: goat2_contracts::TurnItemBody::DynamicTool {
+                tool_name: Some("goat_call".into()),
+                input: json!({"path": "html.render", "title": title, "height": 240}),
+                output: Some(json!("Summary of published")),
+                output_omitted: None,
+                tool_summary: None,
+                output_meta: None,
+            },
+        };
+        goat2_host::engine::EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(item),
+            locator: None,
+        }
+    };
+    assert!(f.fake.emit(&thread, row("tool-other", "Other title")));
+    assert!(f.fake.emit(&thread, row("tool-page", "Weekly chart")));
+    let start = Instant::now();
+    let meta = |item: &str| {
+        f.host
+            .store()
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|line| match line.event {
+                goat2_contracts::LogEvent::ItemCompleted(done) if done.item.id.as_str() == item => {
+                    Some(serde_json::to_value(&done.item.body).unwrap())
+                }
+                _ => None,
+            })
+    };
+    while meta("tool-page").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "row never logged"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let page = meta("tool-page").unwrap();
+    assert_eq!(
+        page["outputMeta"]["htmlRender"]["attachmentId"], id,
+        "{page}"
+    );
+    assert_eq!(page["outputMeta"]["htmlRender"]["title"], "Weekly chart");
+    let other = meta("tool-other").expect("logged first");
+    assert!(other.get("outputMeta").is_none(), "{other}");
+}

@@ -11,6 +11,7 @@
 //! html.list, and v1's recordHtmlRender reconciliation (the MCP layer's clientRequestId replay
 //! answers a retry with the first result).
 
+pub mod recover;
 mod scan;
 
 use std::collections::HashMap;

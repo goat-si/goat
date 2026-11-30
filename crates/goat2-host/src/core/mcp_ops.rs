@@ -1905,10 +1905,19 @@ impl McpHost for Host {
         })
         .await;
         match published {
-            Ok(Ok(reference)) => SurfaceResult::ok(json!({
-                "htmlRender": reference,
-                "message": crate::html_render::MESSAGE,
-            })),
+            Ok(Ok(reference)) => {
+                // Kept for an engine that replaces the result with a summary (Antigravity): its
+                // row takes the page back by title and height (html_render/recover.rs).
+                self.inner.html_renders.record(
+                    &caller.thread_id,
+                    &caller.run_id,
+                    reference.clone(),
+                );
+                SurfaceResult::ok(json!({
+                    "htmlRender": reference,
+                    "message": crate::html_render::MESSAGE,
+                }))
+            }
             Ok(Err(e)) => e.into_result(),
             Err(e) => internal(e),
         }
