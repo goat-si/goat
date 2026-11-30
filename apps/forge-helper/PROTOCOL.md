@@ -5,6 +5,10 @@ runs on Node >=22.19 (`engines`). Its source tests, typecheck and `check-v1` scr
 TypeScript directly and therefore need a Node build that includes type stripping (official builds
 from 22.18 do); a distribution build compiled without it fails with `ERR_UNKNOWN_FILE_EXTENSION` or
 `ERR_NO_TYPESCRIPT`, while the bundled helper still runs there.
+Development and tests use the repository's pinned Node (root `package.json` `engines`, 26.12.1).
+The bundle's own range is proven by `pnpm smoke` with `GOAT2_FORGE_SMOKE_NODE` naming a Node
+from that range (for example a 22.x build); without it the smoke runs the bundle under the pinned
+Node and proves only that.
 The supervisor must launch the real Node executable, never a version-manager shim that re-spawns
 Node, because it relies on its direct child being the helper.
 Only trusted test fixtures inject a fake; no protocol request can enable it in production.

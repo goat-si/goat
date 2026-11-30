@@ -1,6 +1,6 @@
 // Run the built helper in a fixed scratch directory containing only its declared dependency closure.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,6 +10,9 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const helper = fileURLToPath(new URL("..", import.meta.url));
+// The bundle's own runtime range (engines) is proven by running it under a Node from that range,
+// not the pinned development Node that executes this script: GOAT2_FORGE_SMOKE_NODE names it.
+const runtime = process.env.GOAT2_FORGE_SMOKE_NODE ?? process.execPath;
 const scratch = path.join(homedir(), ".cache/goat2/scratch/p3g/helper-smoke");
 const modules = path.join(scratch, "node_modules");
 rmSync(scratch, { recursive: true, force: true });
@@ -64,7 +67,7 @@ assert.ok(existsSync(path.join(scratch, "dist/main.js")));
 
 type Frame = { id: number; result?: unknown; error?: { code: string } };
 async function session(run: (request: (method: string, params?: unknown) => Promise<Frame>) => Promise<void>): Promise<void> {
-  const child = spawn(process.execPath, [path.join(scratch, "dist/main.js")], {
+  const child = spawn(runtime, [path.join(scratch, "dist/main.js")], {
     cwd: scratch, env: { HOME: scratch, PATH: "", NODE_PATH: "", LANG: "C" }, stdio: ["pipe", "pipe", "pipe"],
   });
   await once(child, "spawn");
@@ -125,4 +128,5 @@ await session(async (request) => {
   assert.equal((await request("initialize", { protocol: 1, driver: "fake" })).error?.code, "unavailable");
   assert.deepEqual((await request("shutdown")).result, {});
 });
-console.log(`bundle smoke: OK; seven provider statuses, credential refusal, fake refusal, clean shutdown; ${copied.size} runtime packages`);
+const runtimeVersion = execFileSync(runtime, ["--version"], { encoding: "utf8" }).trim();
+console.log(`bundle smoke: OK on Node ${runtimeVersion}; seven provider statuses, credential refusal, fake refusal, clean shutdown; ${copied.size} runtime packages`);

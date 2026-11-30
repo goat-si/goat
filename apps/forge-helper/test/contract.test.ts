@@ -431,3 +431,103 @@ test("repeated cancels of one unsettled request are refused instead of accumulat
   assert.deepEqual(h.responses.filter((r) => r.id === 3), [{ id: 3, result: {} }]);
   await h.server.close();
 });
+
+test("all 64 cancelled targets get one acknowledgement each, after their own cancelled response", async () => {
+  const resolves: Array<(value: PullRequestSummary) => void> = [];
+  const h = harness({ getPullRequest: () => new Promise((resolve) => resolves.push(resolve)) });
+  h.send(1, "initialize", init);
+  await tick();
+  for (let i = 0; i < MAX_PENDING; i += 1) h.send(10 + i, "pr.get", key);
+  for (let i = 0; i < MAX_PENDING; i += 1) h.send(200 + i, "cancel", { targetId: 10 + i });
+  await tick();
+  // No acknowledgement may precede its target's settlement.
+  assert.equal(h.responses.filter((r) => typeof r.id === "number" && r.id >= 200).length, 0);
+  // Settle in reverse order: each ack must follow its own target, whatever the order.
+  for (const resolve of [...resolves].reverse()) resolve(summary);
+  await tick();
+  await tick();
+  const position = (id: number) => h.responses.findIndex((r) => r.id === id);
+  for (let i = 0; i < MAX_PENDING; i += 1) {
+    assert.deepEqual(h.responses.filter((r) => r.id === 200 + i), [{ id: 200 + i, result: {} }]);
+    assert.deepEqual(h.responses.filter((r) => r.id === 10 + i), [{ id: 10 + i, error: error("cancelled", "Forge request cancelled") }]);
+    assert.ok(position(10 + i) < position(200 + i), `ack ${200 + i} precedes target ${10 + i}`);
+  }
+  await h.server.close();
+});
+
+test("a duplicate of a waiting cancel ID is refused and the original acknowledgement still arrives once", async () => {
+  let resolve!: (value: PullRequestSummary) => void;
+  const h = harness({ getPullRequest: () => new Promise((done) => { resolve = done; }) });
+  h.send(1, "initialize", init);
+  await tick();
+  h.send(2, "pr.get", key);
+  h.send(3, "cancel", { targetId: 2 });
+  h.send(3, "cancel", { targetId: 2 });
+  h.send(3, "pr.get", key);
+  await tick();
+  assert.deepEqual(h.responses.filter((r) => r.id === 3), [
+    { id: 3, error: error("bad_request", "Invalid request") }, { id: 3, error: error("bad_request", "Invalid request") },
+  ]);
+  resolve(summary);
+  await tick();
+  await tick();
+  assert.deepEqual(h.responses.filter((r) => r.id === 3).slice(2), [{ id: 3, result: {} }]);
+  assert.equal(h.responses.filter((r) => r.id === 2).length, 1);
+  await h.server.close();
+});
+
+test("a blocked writer delays the cancel acknowledgement until the target response has flushed", async () => {
+  let resolve!: (value: PullRequestSummary) => void;
+  const flushes: Array<() => void> = [];
+  const written: Array<Record<string, unknown>> = [];
+  const h = harness({ getPullRequest: () => new Promise((done) => { resolve = done; }) }, {
+    write: (line, done) => { written.push(JSON.parse(line) as Record<string, unknown>); flushes.push(() => done()); },
+  });
+  h.send(1, "initialize", init);
+  await tick();
+  flushes.shift()!();
+  h.send(2, "pr.get", key);
+  h.send(3, "cancel", { targetId: 2 });
+  resolve(summary);
+  await tick();
+  await tick();
+  assert.deepEqual(written.slice(1), [{ id: 2, error: error("cancelled", "Forge request cancelled") }]);
+  // The target frame is written but not flushed: the ack must still wait.
+  await tick();
+  assert.equal(written.some((r) => r.id === 3), false);
+  flushes.shift()!();
+  await tick();
+  await tick();
+  assert.deepEqual(written.at(-1), { id: 3, result: {} });
+  flushes.shift()!();
+  const closing = h.server.close();
+  await tick();
+  while (flushes.length) flushes.shift()!();
+  await closing;
+});
+
+test("a late completion after cancel is suppressed and its ID stays reserved until the driver settles", async () => {
+  let resolve!: (value: PullRequestSummary) => void;
+  let aborted = false;
+  const h = harness({
+    getPullRequest: (_key, signal) => new Promise((done) => { signal?.addEventListener("abort", () => { aborted = true; }); resolve = done; }),
+  });
+  h.send(1, "initialize", init);
+  await tick();
+  h.send(2, "pr.get", key);
+  h.send(3, "cancel", { targetId: 2 });
+  await tick();
+  assert.equal(aborted, true);
+  // The driver has not settled: reusing its ID is refused.
+  h.send(2, "pr.get", key);
+  await tick();
+  assert.deepEqual(h.responses.filter((r) => r.id === 2), [{ id: 2, error: error("bad_request", "Invalid request") }]);
+  resolve(summary);
+  await tick();
+  await tick();
+  const target = h.responses.filter((r) => r.id === 2);
+  assert.deepEqual(target.slice(1), [{ id: 2, error: error("cancelled", "Forge request cancelled") }]);
+  assert.equal(target.some((r) => r.result !== undefined), false);
+  assert.deepEqual(h.responses.filter((r) => r.id === 3), [{ id: 3, result: {} }]);
+  await h.server.close();
+});
