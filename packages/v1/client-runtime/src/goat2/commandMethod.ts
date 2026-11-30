@@ -1,5 +1,8 @@
 import { ORCHESTRATION_V2_WS_METHODS, OrchestrationV2DispatchCommandError, type OrchestrationV2Command } from "@goat/contracts";
 import { Effect } from "effect";
+import { Stream } from "effect";
+import { subscribeGoat2Thread } from "./threadMethod.ts";
+import { threadModels } from "./sessionState.ts";
 import type { CommandBody } from "./frames.ts";
 import { isGoat2FolderProjectId } from "./shellProjection.ts";
 import { Goat2CommandError, Goat2ResultUnknownError, type makeGoat2Wire } from "./wire.ts";
@@ -16,12 +19,17 @@ const queuedInput = (id: string) => id.startsWith("goat2-queued-input:") ? id.sl
 function mapCommand(c: OrchestrationV2Command): CommandBody | undefined {
   switch (c.type) {
     case "message.dispatch": {
-      if (c.attachments.length || c.context || c.guestMessageId || c.sourcePlanRef || c.modelSelection || c.dispatchMode.type === "defer_start") return;
+      if (c.attachments.length || c.context || c.guestMessageId || c.sourcePlanRef || c.dispatchMode.type === "defer_start") return;
       const mode = c.dispatchMode.type === "steer_active" ? "steer" : c.dispatchMode.type === "restart_active" ? "interrupt" : "followup";
       return { type: "send_input", threadId: c.threadId, text: c.text, mode };
     }
     case "runtime-request.respond": {
       if (c.attachmentsByQuestionId) return;
+      if (c.requestId.startsWith("resend:") && c.answers) {
+        const answer = c.answers["goat2-resend"];
+        if (answer === "Resend" || answer === "Drop") return { type: "resolve_request", threadId: c.threadId, requestId: c.requestId, outcome: answer === "Resend" ? "resend" : "dropped" };
+        return;
+      }
       if (c.decision) return { type: "resolve_request", threadId: c.threadId, requestId: c.requestId, outcome: c.decision, ...(c.feedback !== undefined ? { text: c.feedback } : {}) };
       if (c.answers) return { type: "resolve_request", threadId: c.threadId, requestId: c.requestId, outcome: "answered", answers: c.answers as Record<string, import("@goat2/contracts-rs").JsonValue> };
       return;
@@ -52,7 +60,20 @@ export function dispatchGoat2Command(wire: Wire, command: OrchestrationV2Command
   if (!command.commandId || command.commandId.length > 256) return Effect.fail(fail("Command ID must be 1–256 UTF-16 units on GOAT 2"));
   const body = mapCommand(command);
   if (!body) return Effect.fail(fail(`${command.type} is not on GOAT 2 yet`));
-  return wire.command(body, { clientRequestId: command.commandId }).pipe(
+  const prepare = command.type === "message.dispatch" && command.modelSelection ? Effect.gen(function* () {
+    const selection = command.modelSelection!;
+    // The cards stream keeps each thread's model (sessionState.ts); replaying the thread is the rare fallback
+    // for a thread the list has not shown yet.
+    const known = threadModels(wire).get(command.threadId);
+    const current = known ?? (yield* subscribeGoat2Thread(wire, { threadId: command.threadId }).pipe(
+      Stream.filter((item) => item.kind === "snapshot"), Stream.take(1), Stream.runCollect, Effect.timeout("20 seconds"),
+      Effect.flatMap((snapshots) => { const snapshot = snapshots[0]; return snapshot && snapshot.kind === "snapshot" ? Effect.succeed(snapshot.projection.thread.modelSelection) : Effect.fail(fail("Could not read the thread's current model")); }),
+    ));
+    if (current.instanceId === selection.instanceId && current.model === selection.model && JSON.stringify(current.options ?? []) === JSON.stringify(selection.options ?? [])) return;
+    if (command.commandId.length > 250) return yield* Effect.fail(fail("Command ID is too long for the model change"));
+    yield* wire.command({ type: "change_thread", threadId: command.threadId, modelSelection: { instanceId: selection.instanceId, model: selection.model, ...(selection.options ? { options: [...selection.options] } : {}) } }, { clientRequestId: `${command.commandId}:model` });
+  }) : Effect.void;
+  return prepare.pipe(Effect.andThen(wire.command(body, { clientRequestId: command.commandId })),
     // v1 stream sequences are local to each subscription; GOAT 2 has no comparable command sequence.
     Effect.as({ sequence: 0 }),
     Effect.mapError(error => error instanceof Goat2ResultUnknownError ? error : fail(error instanceof Goat2CommandError ? error.message : String(error), error)),

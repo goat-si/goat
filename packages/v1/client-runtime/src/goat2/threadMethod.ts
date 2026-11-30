@@ -34,9 +34,17 @@ export function subscribeGoat2Thread(wire: Wire, input: OrchestrationV2Subscribe
         else if (frame.type === "thread_event") {
           logSeq = frame.line.seq;
           if (frame.line.type === "item.completed") { running.delete(frame.line.item.id); completed.add(`${frame.line.runId}:${frame.line.item.id}`); }
+          let removed = false;
+          if (frame.line.type === "run.finished") for (const [id, value] of running) {
+            if (value.item.runId !== frame.line.runId) continue;
+            running.delete(id); state.items.delete(`goat2-item:${frame.line.runId}:${id}`);
+            const staleItem = value.item;
+            if (staleItem.type === "assistant_message" && "messageId" in staleItem && typeof staleItem.messageId === "string") state.messages.delete(staleItem.messageId);
+            removed = true;
+          }
           applyLine(state, frame.line);
           if (live) {
-            if (state.snapshotRequired) out.push(snapshot());
+            if (state.snapshotRequired || removed) out.push(snapshot());
             else out.push(...events());
           }
         } else if (frame.type === "thread_caught_up") {
@@ -49,7 +57,13 @@ export function subscribeGoat2Thread(wire: Wire, input: OrchestrationV2Subscribe
           running.set(item.id, { item, text: "text" in item && typeof item.text === "string" ? item.text : "", waiting: false });
           putRunning(item); if (live) out.push(...events());
         } else if (frame.type === "text_append") {
-          const value = running.get(frame.itemId);
+          let value = running.get(frame.itemId);
+          if (!value && (frame.offset === 0 || frame.replace) && state.activeRunId && (!frame.streamKind || ["assistant_text", "reasoning_text", "reasoning_summary_text"].includes(frame.streamKind)) && !completed.has(`${state.activeRunId}:${frame.itemId}`)) {
+            const at = state.updatedAt!;
+            const common = { id: frame.itemId, threadId: input.threadId, runId: state.activeRunId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: logSeq, status: "running" as const, title: null, startedAt: at, completedAt: null, updatedAt: at, text: "", streaming: true };
+            const item: TurnItem = frame.streamKind?.startsWith("reasoning_") ? { ...common, type: "reasoning" } : { ...common, type: "assistant_message", messageId: `goat2-stream:${state.activeRunId}:${frame.itemId}` };
+            value = { item, text: "", waiting: false }; running.set(frame.itemId, value);
+          }
           if (!value || (value.item.type !== "assistant_message" && value.item.type !== "reasoning")) return out;
           if (frame.streamKind && !["assistant_text", "reasoning_text", "reasoning_summary_text"].includes(frame.streamKind)) return out;
           if (value.waiting && !frame.replace) return out;

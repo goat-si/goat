@@ -4,6 +4,7 @@ import { Effect, Stream } from "effect";
 import type { HostFrame } from "./frames.ts";
 import { folderProjectIdOf, folderProjectShell, projectThreadShell, realProjectShells } from "./shellProjection.ts";
 import { Goat2SubscriptionError, type makeGoat2Wire } from "./wire.ts";
+import { threadModels } from "./sessionState.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 type Signal = { source: "cards" | "projects" | "inbox"; frame: HostFrame } | { source: "projects-refused" | "inbox-refused" | "timeout" };
@@ -130,6 +131,7 @@ export function subscribeGoat2Shell(wire: Wire, _input: OrchestrationV2Subscribe
           if (previous && previous.cardSeq > f.card.cardSeq) return Stream.empty;
           const oldFolder = previous ? leaveFolder(previous) : null;
           cards.set(f.card.id, f.card);
+          threadModels(wire).set(f.card.id, f.card.engine.modelSelection);
           const shell = projectThreadShell(f.card, cards, inbox);
           const newFolder = shell ? joinFolder(f.card) : null;
           // A new folder project goes out before the thread that names it.
@@ -141,6 +143,7 @@ export function subscribeGoat2Shell(wire: Wire, _input: OrchestrationV2Subscribe
           const previous = cards.get(f.threadId);
           if (!previous) return Stream.empty;
           cards.delete(f.threadId);
+          threadModels(wire).delete(f.threadId);
           reproject(f.threadId, out);
           refreshFolder(leaveFolder(previous), out);
         } else return Stream.empty;

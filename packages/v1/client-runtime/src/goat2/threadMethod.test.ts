@@ -16,6 +16,24 @@ const cursor = { epoch: "e", seq: 1 };
 const item = { id: "answer", threadId: "thread", runId: "run", providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 1, status: "running", title: null, startedAt: at, completedAt: null, updatedAt: at, type: "assistant_message", messageId: "message", text: "", streaming: true } as const;
 
 describe("GOAT 2 thread method", () => {
+  it("streams Codex text without an item_started frame", async () => {
+    const host = makeHostDouble({ subscriptions: { subscribe_thread: [
+      { type: "thread_event", threadId: "thread", line: created as never },
+      { type: "thread_event", threadId: "thread", line: { v: 1, seq: 2, at, type: "run.started", runId: "run", inputIds: [], generation: 1, engineRef: null } as never },
+      { type: "thread_caught_up", threadId: "thread", cursor },
+    ] } });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const queue = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ThreadStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Thread(wire, { threadId: ThreadId.make("thread") }), v => Queue.offer(queue, v)));
+      yield* Queue.take(queue); yield* Queue.take(queue);
+      const sub = host.sent.find(f => f.type === "subscribe_thread");
+      if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscription");
+      host.push({ type: "text_append", subId: sub.subId, threadId: "thread", itemId: "answer", offset: 0, text: "hello" });
+      return yield* Queue.take(queue);
+    })).pipe(Effect.timeout("1 second")));
+    expect(result).toMatchObject({kind:"event",event:{type:"turn-item.updated",payload:{type:"assistant_message",text:"hello"}}});
+  });
   it("loads a unary projection and unsubscribes", async () => {
     const host = makeHostDouble({ subscriptions: { subscribe_thread: [
       { type: "thread_event", threadId: "thread", line: created as never },

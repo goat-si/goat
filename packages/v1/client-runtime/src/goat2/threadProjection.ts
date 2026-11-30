@@ -7,7 +7,7 @@ import type { OrchestrationV2ThreadProjection } from "@goat/contracts";
 import type { LogLine, ThreadCard, TurnItem, QueuedInput, RequestOpened } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
-import { isOrchestrationV2TurnItemVisible } from "@goat/shared/orchestrationV2Timeline";
+import { createOrchestrationV2TurnItemVisibility } from "@goat/shared/orchestrationV2Timeline";
 
 type Thread = typeof OrchestrationV2AppThread.Type;
 type Run = typeof OrchestrationV2Run.Type;
@@ -131,6 +131,7 @@ function holdInput(s: ThreadFoldState, l: LogLine, key: string, q: Input) {
   const held = new Map(s.held.get(key) ?? []); held.set(q.inputId, q); s.held.set(key, held);
   queueInput(s, l, { ...q, starting: false }); s.inputs.delete(q.inputId);
   const run = s.runs.get(queueRunId(q.inputId)); if (run) putRun(s, l, { ...run, queueHeld: true });
+  if (!s.requests.has(key)) putRequest(s, l, { requestId: key, runId: key.slice("resend:".length), itemId: null, kind: "resend", summary: "The input may not have reached the engine. Resend or drop it." } as RequestOpened);
 }
 function asItem(raw: TurnItem, runId: string): Item {
   // Item IDs can be reused across runs (apps/web/src/host/store.ts:368); namespace the v1 ID.
@@ -146,7 +147,7 @@ function asItem(raw: TurnItem, runId: string): Item {
 }
 function putItem(s: ThreadFoldState, l: LogLine, item: Item) { s.items.set(item.id, item); event(s, l, "turn-item.updated", item); }
 function requestKind(kind: string): string | null {
-  switch (kind) { case "approval": return "permission"; case "question": return "user_input"; case "signin": return "auth_refresh"; default: return null; }
+  switch (kind) { case "approval": return "permission"; case "question": case "resend": return "user_input"; case "signin": return "auth_refresh"; default: return null; }
 }
 function putRequest(s: ThreadFoldState, l: LogLine, raw: RequestOpened) {
   const kind = requestKind(raw.kind);
@@ -169,6 +170,10 @@ function putRequest(s: ThreadFoldState, l: LogLine, raw: RequestOpened) {
     status: "pending", responseCapability: { type: "live", providerSessionId: `goat2-session:${s.threadId}` },
     createdAt: date(raw.openedAt ?? l.at), resolvedAt: null });
   s.requests.set(request.id, request); event(s, l, "runtime-request.updated", request);
+  if (raw.kind === "resend") {
+    const id = `goat2-resend-question:${raw.requestId}`;
+    putItem(s, l, decodeItem({ id, threadId: s.threadId, runId: raw.runId, nodeId: n, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: l.seq, status: "waiting", title: null, startedAt: date(raw.openedAt ?? l.at), completedAt: null, updatedAt: date(l.at), type: "user_input_request", requestId: raw.requestId, questions: [{ id: "goat2-resend", header: "Delivery unknown", question: raw.summary, options: [{ label: "Resend", description: "Send this input again." }, { label: "Drop", description: "Discard this input." }], allowCustomAnswer: false, required: true }] }));
+  }
   if (inline) putItem(s, l, inline);
 }
 
@@ -285,6 +290,8 @@ export function applyLine(s: ThreadFoldState, l: LogLine): ThreadFoldState {
     }
     case "request.opened": if (l.kind !== "resend" && l.runId === s.activeRunId) s.reachedEngine = true; putRequest(s, l, l); break;
     case "request.resolved": {
+      const question = s.items.get(`goat2-resend-question:${l.requestId}`);
+      if (question?.type === "user_input_request") putItem(s, l, { ...question, status: "completed", completedAt: date(l.at), updatedAt: date(l.at) });
       const notice = s.items.get(`goat2-request-notice:${l.requestId}`);
       if (notice?.type === "system_notice") putItem(s, l, { ...notice, status: "completed", completedAt: date(l.at), updatedAt: date(l.at), message: `${notice.message} Resolution: ${l.outcome}.` });
       const old = s.requests.get(l.requestId);
@@ -371,7 +378,7 @@ export function lineToEvents(s: ThreadFoldState, line: LogLine): { lineSeq: numb
 export function toProjection(s: ThreadFoldState): OrchestrationV2ThreadProjection {
   if (!s.thread || !s.updatedAt) throw new Error("thread projection needs thread.created or a card");
   const runs = [...s.runs.values()]; const items = [...s.items.values()];
-  const visible = items.filter(item => isOrchestrationV2TurnItemVisible({ item, runs, attempts: [], items }))
+  const visible = items.filter(createOrchestrationV2TurnItemVisibility({ runs, attempts: [], items }))
     .sort((a, b) => a.ordinal - b.ordinal || String(a.id).localeCompare(String(b.id)))
     .map((item, position) => ({ position, visibility: "local" as const, sourceThreadId: item.threadId, sourceItemId: item.id, item }));
   return { thread: s.thread, runs, nodes: [...s.nodes.values()], runtimeRequests: [...s.requests.values()], messages: [...s.messages.values()],

@@ -11,6 +11,27 @@ const card = { id: "thread", kind: "user", title: "Thread", projectId: "project"
   followUpMode: "steer", archivedAt: null, updatedAt: at, epoch: "epoch", appliedSeq: 0, cardSeq: 0 } as ThreadCard;
 const line = (seq: number, value: object) => ({ v: 1, seq, at, ...value }) as LogLine;
 const accepted = line(1, { type: "input.accepted", inputId: "in", text: "hello", from: { kind: "user" }, mode: "followup", clientRequestId: "req" });
+it("exposes a resend request as an actionable question", () => {
+  const state = foldThread("thread", [accepted, line(2, {type:"run.started",runId:"run",inputIds:["in"],generation:1,engineRef:null}), line(3, {type:"input.delivered",inputId:"in",runId:"run",as:"turn",outcome:"unknown"})], card);
+  expect(toProjection(state).runtimeRequests).toContainEqual(expect.objectContaining({id:"resend:run",kind:"user_input",status:"pending"}));
+  expect(toProjection(state).turnItems).toContainEqual(expect.objectContaining({type:"user_input_request",requestId:"resend:run"}));
+  applyLine(state, line(4, {type:"request.opened",requestId:"resend:run",runId:"run",itemId:null,kind:"resend",summary:"Resend?"}));
+  applyLine(state, line(5, {type:"request.resolved",requestId:"resend:run",outcome:"resend"}));
+  expect(toProjection(state).runtimeRequests).toContainEqual(expect.objectContaining({id:"resend:run",status:"resolved"}));
+  expect(toProjection(state).runs.find(r => r.userMessageId === "in" && r.status === "queued")?.queueHeld).toBe(false);
+});
+it("projects many runs and items without quadratic visibility scans", () => {
+  const state = foldThread("thread", [accepted, item(2, "seed", { type:"reasoning", text:"x", streaming:false })], card);
+  const run = [...state.runs.values()][0]!; const seed = [...state.items.values()][0]!;
+  for (let i = 0; i < 20000; i++) {
+    const id = `run-${i}`;
+    state.runs.set(id, {...run, id} as typeof run);
+    state.items.set(`item-${i}`, {...seed, id:`item-${i}`, runId:id} as typeof seed);
+  }
+  const start = performance.now(); const projection = toProjection(state);
+  expect(projection.visibleTurnItems.length).toBe(20001);
+  expect(performance.now() - start).toBeLessThan(1500);
+});
 describe("GOAT 2 thread projection", () => {
   it("decodes and streams the queue transition", () => {
     const state = foldThread("thread", [], card); const before = toProjection(state);

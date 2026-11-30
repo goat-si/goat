@@ -8,6 +8,11 @@ import { dispatchGoat2Command, isGoat2OutcomeUnknown } from "./commandMethod.ts"
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 const command = (c: Record<string, unknown>) => ({ commandId: "id", threadId: "t", ...c }) as OrchestrationV2Command;
 const scoped = <A, E>(host: ReturnType<typeof makeHostDouble>, f: (w: Wire) => Effect.Effect<A, E>) => Effect.runPromise(Effect.scoped(Effect.gen(function*() { const wire = yield* makeGoat2Wire(host.socket); return yield* f(wire); })));
+const threadFrames = (model: string) => [
+  {type:"thread_event" as const, threadId:"t", line:{v:1,seq:1,at:"2026-11-01T00:00:00Z",type:"thread.created",kind:"user",title:"New",projectId:"project",botId:null,parent:null,engine:{providerInstanceId:"p",modelSelection:{instanceId:"p",model},runtimeMode:"full-access",cwd:"/repo"},followUpMode:"steer"} as never},
+  {type:"thread_caught_up" as const, threadId:"t", cursor:{epoch:"e",seq:1}},
+];
+const mobileMessage = command({type:"message.dispatch", createdBy:"user", creationSource:"mobile", messageId:"message", text:"hi", attachments:[], modelSelection:{instanceId:"p",model:"m"}, dispatchMode:{type:"start_immediately"}});
 const cases: [Record<string, unknown>, Record<string, unknown>][] = [
   [{ type: "message.dispatch", text: "hi", attachments: [], dispatchMode: {type: "queue_after_active"} }, {type: "send_input", threadId: "t", text: "hi", mode: "followup"}],
   [{ type: "message.dispatch", text: "hi", attachments: [], dispatchMode: {type: "steer_active"} }, {type: "send_input", threadId: "t", text: "hi", mode: "steer"}],
@@ -31,6 +36,30 @@ const cases: [Record<string, unknown>, Record<string, unknown>][] = [
   [{type:"queued-message.promote-to-steer",queuedRunId:"goat2-queued-input:q"}, {type:"promote_to_steer",threadId:"t",inputId:"q"}],
 ];
 describe("GOAT 2 command adapter", () => {
+  it("dispatches the mobile start command with a model selection", async () => {
+    const host = makeHostDouble({subscriptions:{subscribe_thread:threadFrames("old")}});
+    await scoped(host, w => dispatchGoat2Command(w, mobileMessage));
+    const commands = host.sent.filter(f => "clientRequestId" in f);
+    expect(commands.map(f => f.type)).toEqual(["change_thread", "send_input"]);
+    expect(commands[0]).toMatchObject({clientRequestId:"id:model"});
+    expect(commands[1]).toMatchObject({clientRequestId:"id"});
+  });
+  it("avoids changing an already selected model", async () => {
+    const host = makeHostDouble({subscriptions:{subscribe_thread:threadFrames("m")}});
+    await scoped(host, w => dispatchGoat2Command(w, mobileMessage));
+    expect(host.sent.filter(f => "clientRequestId" in f).map(f => f.type)).toEqual(["send_input"]);
+  });
+  it("does not send when changing the model fails", async () => {
+    const host = makeHostDouble({subscriptions:{subscribe_thread:threadFrames("old")}, command: () => ({type:"command_result",ok:false,error:{code:"conflict",reason:"invalid_model",message:"Model refused",retryable:false}})});
+    const error = await scoped(host, w => Effect.flip(dispatchGoat2Command(w, mobileMessage)));
+    expect(error.message).toBe("Model refused");
+    expect(host.sent.filter(f => "clientRequestId" in f).map(f => f.type)).toEqual(["change_thread"]);
+  });
+  it("maps a resend question answer to its host outcome", async () => {
+    const host = makeHostDouble();
+    await scoped(host, w => dispatchGoat2Command(w, command({type:"runtime-request.respond", requestId:"resend:run", answers:{"goat2-resend":"Resend"}})));
+    expect(host.sent[0]).toMatchObject({type:"resolve_request", requestId:"resend:run", outcome:"resend"});
+  });
   it.each(cases)("maps %o", async (input, expected) => {
     const host = makeHostDouble();
     expect(await scoped(host, w => dispatchGoat2Command(w, command(input)))).toEqual({sequence:0});
@@ -56,5 +85,29 @@ describe("GOAT 2 command adapter", () => {
     const host = makeHostDouble();
     const errors = await scoped(host, w => Effect.all([Effect.flip(dispatchGoat2Command(w, command({type:"thread.visit"}))), Effect.flip(dispatchGoat2Command(w, command({type:"thread.create",projectId:"goat2-folder:/tmp"})))]));
     expect(errors[0].message).toContain("thread.visit is not on GOAT 2 yet"); expect(errors[1].message).toContain("folder"); expect(host.sent).toHaveLength(0);
+  });
+});
+
+describe("model on send uses the cards stream", () => {
+  it("skips the thread replay and change_thread when the card already has the model", async () => {
+    const { threadModels } = await import("./sessionState.ts");
+    const host = makeHostDouble();
+    const sent = await scoped(host, (wire) => Effect.gen(function* () {
+      threadModels(wire).set("t", { instanceId: "p", model: "m" });
+      yield* dispatchGoat2Command(wire, mobileMessage);
+      return host.sent.map((f) => f.type);
+    }));
+    expect(sent).toEqual(["send_input"]);
+  });
+  it("sends change_thread first when the card has another model", async () => {
+    const { threadModels } = await import("./sessionState.ts");
+    const host = makeHostDouble();
+    const sent = await scoped(host, (wire) => Effect.gen(function* () {
+      threadModels(wire).set("t", { instanceId: "p", model: "old" });
+      yield* dispatchGoat2Command(wire, mobileMessage);
+      return host.sent;
+    }));
+    expect(sent.map((f) => f.type)).toEqual(["change_thread", "send_input"]);
+    expect(sent[0]).toMatchObject({ clientRequestId: "id:model" });
   });
 });
