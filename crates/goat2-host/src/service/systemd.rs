@@ -663,24 +663,20 @@ fn atomic_rename(from: &Path, to: &Path, flags: u32) -> Result<(), String> {
         Err(format!("atomic service-unit rename: {e}"))
     }
 }
-#[cfg(not(target_os = "linux"))]
-fn atomic_rename(_: &Path, _: &Path, _: u32) -> Result<(), String> {
-    Err("safe atomic service-unit rename is unsupported on this OS".into())
-}
-
 struct UnitSnapshot {
     body: String,
     #[cfg(unix)]
     _held: std::fs::File,
-    #[cfg(unix)]
+    // Identity of the verified file, compared only by the Linux atomic replace/remove paths.
+    #[cfg(target_os = "linux")]
     device: u64,
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     inode: u64,
 }
 #[cfg(unix)]
 fn snapshot_unit(path: &Path, dir: &Path) -> Result<UnitSnapshot, String> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -697,8 +693,10 @@ fn snapshot_unit(path: &Path, dir: &Path) -> Result<UnitSnapshot, String> {
     }
     Ok(UnitSnapshot {
         body,
-        device: meta.dev(),
-        inode: meta.ino(),
+        #[cfg(target_os = "linux")]
+        device: std::os::unix::fs::MetadataExt::dev(&meta),
+        #[cfg(target_os = "linux")]
+        inode: std::os::unix::fs::MetadataExt::ino(&meta),
         _held: file,
     })
 }
@@ -707,7 +705,7 @@ fn snapshot_unit(_: &Path, _: &Path) -> Result<UnitSnapshot, String> {
     Err("safe unit verification is unsupported on this OS".into())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn displaced_matches(path: &Path, original: &UnitSnapshot, dir: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
@@ -720,10 +718,6 @@ fn displaced_matches(path: &Path, original: &UnitSnapshot, dir: &Path) -> bool {
             && moved.inode == original.inode
             && moved.body == original.body
     })
-}
-#[cfg(not(unix))]
-fn displaced_matches(_: &Path, _: &UnitSnapshot, _: &Path) -> bool {
-    false
 }
 
 #[cfg(target_os = "linux")]
@@ -973,7 +967,9 @@ fn verify_running(ctx: &Context<'_>) -> Result<Value, String> {
     }
 }
 
-#[cfg(test)]
+// The service is systemd-only and its unit replace/remove path uses Linux renameat2, so its tests run on
+// Linux; other OSes refuse at dispatch (lane G: 8 of these failed on macOS at 7180351236c).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::sync::Mutex;
