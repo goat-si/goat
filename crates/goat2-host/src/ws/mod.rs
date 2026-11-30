@@ -814,7 +814,8 @@ async fn cards(
         bots: HashSet::new(),
     };
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
-    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
+    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
+    // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
     let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
     tx.burst_done();
     loop {

@@ -147,3 +147,53 @@ async fn a_peer_stream_reads_the_proofs_leftover_bytes_first() {
     io.read_to_string(&mut got).await.unwrap();
     assert_eq!(got, "GET /x");
 }
+
+/// Lane E P2 on 190566ffbf: one peer stream holds at most MAX_PEER_SUBSCRIPTIONS card subscriptions; re-using a
+/// subscription id replaces it.
+#[tokio::test]
+async fn a_peer_stream_holds_a_bounded_number_of_card_subscriptions() {
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let streams = serve(&host, &access);
+    let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+    let max = crate::ws::peer::MAX_PEER_SUBSCRIPTIONS;
+    for i in 0..max {
+        ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":format!("c{i}")}).to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "card_changed");
+        assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "cards_caught_up");
+    }
+    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"one-more"}).to_string().into()))
+        .await
+        .unwrap();
+    let refused = next_frame(&mut ws).await.unwrap();
+    assert_eq!((refused["type"].as_str(), refused["subId"].as_str()), (Some("error"), Some("one-more")), "{refused}");
+    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c0"}).to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_frame(&mut ws).await.unwrap()["type"], "card_changed", "the same id replaces its subscription");
+}
+
+/// Review of 680b7738955, P1: when the service run that admitted a stream ends (this host left its mesh, joined
+/// another, or stops), its streams close even though axum runs each in its own task.
+#[tokio::test]
+async fn ending_the_run_closes_every_stream_it_admitted() {
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p", "q"]));
+    let streams = serve(&host, &access);
+    let mut p = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+    let mut q = dial(&streams, "q", PEER_CARDS_PATH).await.unwrap();
+    for ws in [&mut p, &mut q] {
+        ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_frame(ws).await.unwrap()["type"], "card_changed");
+        assert_eq!(next_frame(ws).await.unwrap()["type"], "cards_caught_up");
+    }
+    access.close_all();
+    assert_eq!(next_frame(&mut p).await, None);
+    assert_eq!(next_frame(&mut q).await, None);
+}

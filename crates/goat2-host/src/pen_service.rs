@@ -1,0 +1,181 @@
+//! This host's Pen 2 service `goat2` (R-D S14; owner-approved design, 2026-11-30): the server side of real remote
+//! links. The host finds its channel's node from its own data folder (`<data dir>/pen`: `~/.goat2/pen` for release,
+//! `~/.goat2-dev/pen` for Dev, so a Dev host never touches the release node and a test host with a scratch data
+//! folder finds none), watches the node's snapshot, registers `goat2` with a loopback delivery listener (proof
+//! before any byte, 16 handshakes, 32 per node, 128 in total) and hands each proved delivery that
+//! [PeerAccess::peer_may] allows to the peer router. Members come from the snapshot: one that leaves loses its
+//! streams at once; a new mesh or node id starts the service over. No node, or a node in no mesh: nothing is
+//! registered, and the host tries again later.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_mesh::pen::{
+    DeliveryListener, PenChannel, PenNode, Registration, RegistrationEvent, ServiceKey,
+    listen_deliveries, register, watch_snapshots,
+};
+use tokio::sync::{mpsc, watch};
+
+use crate::api::WsHost;
+use crate::ws::WsOptions;
+use crate::ws::peer::{PeerAccess, accept_delivery, peer_router, serve_peers};
+
+/// The service name other hosts dial.
+pub const SERVICE: &str = "goat2";
+
+/// After a node was not found or a watch ended, try again this much later.
+const RETRY: Duration = Duration::from_secs(30);
+
+/// The Pen channel of a host: a data folder named like `.goat2-dev` is the Dev app's.
+pub fn pen_channel(data_dir: &Path) -> PenChannel {
+    let dev = data_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with("-dev"));
+    if dev {
+        PenChannel::Dev
+    } else {
+        PenChannel::Release
+    }
+}
+
+/// This host's node: `<data dir>/pen` of its channel (never `$GOAT2_PEN_HOME` from the environment).
+pub fn pen_node(data_dir: &Path) -> PenNode {
+    let dir = data_dir.join("pen");
+    let dir = dir.to_string_lossy();
+    PenNode::locate(
+        Some(&dir),
+        Path::new("/"),
+        Path::new("/"),
+        pen_channel(data_dir),
+    )
+}
+
+/// Runs the service until the returned task is aborted (host shutdown).
+pub fn spawn(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    options: WsOptions,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let node = pen_node(&data_dir);
+        loop {
+            if node.check_channel().is_ok() && !node.left_mesh() {
+                match session(&host, &node, options).await {
+                    Ok(()) => tracing::info!("pen service goat2 ended; starting it again later"),
+                    Err(reason) => tracing::debug!(%reason, "pen service goat2 not running"),
+                }
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    })
+}
+
+/// One run: from the first snapshot until the watch, the registration or the node's identity changes.
+async fn session(host: &Arc<dyn WsHost>, node: &PenNode, options: WsOptions) -> Result<(), String> {
+    let mut snapshots = watch_snapshots(node).await.map_err(|e| e.to_string())?;
+    let first = snapshots
+        .snapshots
+        .recv()
+        .await
+        .ok_or("the snapshot watch closed")?;
+    if first.mesh.is_empty() || first.self_id.is_empty() {
+        return Err("this node is in no mesh".into());
+    }
+    let key = ServiceKey::random();
+    let (_pin_tx, pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+        channel: node.channel,
+        key: key.clone(),
+        name: SERVICE.into(),
+        mesh: first.mesh.clone(),
+        self_id: first.self_id.clone(),
+    });
+    let access = PeerAccess::new(first.self_id.clone());
+    access.set_members(member_ids(&first));
+    // axum runs each accepted stream in its own task, so aborting the server does not end them: when this run ends
+    // (returned or aborted on shutdown), every stream it admitted closes through its access (review of 680b7738955,
+    // P1)
+    let _close = CloseOnDrop(access.clone());
+    let mut listener: DeliveryListener = listen_deliveries(pin).await.map_err(|e| e.to_string())?;
+    let mut registration: Registration = register(node, SERVICE, listener.port, &key)
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::info!(mesh = %first.mesh, node = %first.self_id, "pen service goat2 registered");
+    let (peers, peer_rx) = mpsc::channel(128);
+    let server = tokio::spawn(serve_peers(
+        peer_rx,
+        peer_router(host.clone(), access.clone(), options),
+    ));
+    let _server = AbortOnDrop(server);
+    loop {
+        tokio::select! {
+            delivery = listener.deliveries.recv() => {
+                let Some(delivery) = delivery else { return Ok(()) };
+                if let Some(peer) = accept_delivery(&access, delivery) {
+                    // the router's queue is as deep as the listener's live places: a full one closes the stream
+                    let _ = peers.try_send(peer);
+                }
+            }
+            snapshot = snapshots.snapshots.recv() => {
+                let Some(snapshot) = snapshot else { return Ok(()) };
+                if snapshot.mesh != first.mesh || snapshot.self_id != first.self_id {
+                    // another mesh or node identity: every stream of this run ends and the service starts over
+                    return Ok(());
+                }
+                access.set_members(member_ids(&snapshot));
+            }
+            event = registration.events.recv() => match event {
+                Some(RegistrationEvent::Line(_)) => {}
+                Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok(()),
+            },
+        }
+    }
+}
+
+fn member_ids(snapshot: &goat2_mesh::pen::Snapshot) -> BTreeSet<String> {
+    snapshot.members.iter().map(|m| m.node_id.clone()).collect()
+}
+
+struct CloseOnDrop(Arc<PeerAccess>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close_all();
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_channel_and_node_come_from_the_data_folder() {
+        assert_eq!(
+            pen_channel(Path::new("/Users/u/.goat2-dev")),
+            PenChannel::Dev
+        );
+        assert_eq!(
+            pen_channel(Path::new("/Users/u/.goat2")),
+            PenChannel::Release
+        );
+        assert_eq!(pen_channel(Path::new("/tmp/scratch")), PenChannel::Release);
+        let dev = pen_node(Path::new("/Users/u/.goat2-dev"));
+        assert_eq!(
+            (dev.dir, dev.channel),
+            (PathBuf::from("/Users/u/.goat2-dev/pen"), PenChannel::Dev)
+        );
+        // a scratch data folder (every test host) finds no node: nothing is registered anywhere
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(pen_node(scratch.path()).check_channel().is_err());
+    }
+}

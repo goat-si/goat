@@ -988,6 +988,12 @@ pub async fn start_with_engine(
     if mesh_test {
         crate::ws::debug_overflow::enable();
     }
+    // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
+    let _ = host.inner.pen_service.set(crate::pen_service::spawn(
+        Arc::new(host.clone()),
+        data_dir.clone(),
+        crate::ws::WsOptions::default(),
+    ));
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({

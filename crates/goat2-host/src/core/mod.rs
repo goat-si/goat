@@ -370,6 +370,8 @@ pub(crate) struct Inner {
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.
     pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
+    /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
+    pub pen_service: OnceLock<tokio::task::JoinHandle<()>>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -597,6 +599,7 @@ impl Host {
                 fleet_reading: Mutex::new(None),
                 fleet_work: Mutex::new(None),
                 remote_links: OnceLock::new(),
+                pen_service: OnceLock::new(),
                 machine: OnceLock::new(),
                 opts,
                 store,
@@ -864,6 +867,9 @@ impl Host {
         let _shutdown = self.inner.shutdown_lock.lock().await;
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();
+        }
+        if let Some(service) = self.inner.pen_service.get() {
+            service.abort();
         }
         let sessions: Vec<_> = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
