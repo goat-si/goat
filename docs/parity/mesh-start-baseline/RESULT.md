@@ -39,3 +39,52 @@ Pre-run uptime and load:
 - 200 peers, run 3: 02:39:39 up 22 days,  2:56, 15 users,  load average: 24.15, 18.85, 11.58
 
 Each run required a working Pen control session and every peer to sync. The JSON has sampling delays and incomplete/failed stream counters. No real relay, physical-network line, or relay round trip was measured.
+
+
+## Real Pen and relaytest
+
+Three host runs and one Pen-only floor per N on lidge, with N other members, one relay, empty cards, and the SID instrumentation from 9268918dd67. Host runs use real goat2-host and goat2-pen; each fake member has its own stable remote listener. `ready` is informational and precedes linking. Events are counted cumulatively at each sample.
+
+| N | Run | Sample | Relay messages | Relay pairs | Pen mesh open / closed | Service open / closed | Live lines | Probes | Card subscriptions | Max dial slots |
+|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 1 | ready | 201 | 60 | 20 / 20 | 0 / 0 | 0 | 0 | 0 | 4 |
+| 20 | 1 | plus10s | 533 | 180 | 20 / 20 | 40 / 20 | 20 | 20 | 20 | 4 |
+| 20 | 1 | plus60s | 595 | 180 | 20 / 20 | 40 / 20 | 20 | 20 | 20 | 4 |
+| 20 | 2 | ready | 202 | 60 | 20 / 20 | 0 / 0 | 0 | 0 | 0 | 4 |
+| 20 | 2 | plus10s | 560 | 180 | 20 / 20 | 40 / 20 | 20 | 20 | 20 | 4 |
+| 20 | 2 | plus60s | 622 | 180 | 20 / 20 | 40 / 20 | 20 | 20 | 20 | 4 |
+| 20 | 3 | ready | 202 | 60 | 20 / 20 | 0 / 0 | 0 | 0 | 0 | 4 |
+| 20 | 3 | plus10s | 540 | 180 | 20 / 20 | 40 / 20 | 20 | 20 | 20 | 4 |
+| 20 | 3 | plus60s | 602 | 180 | 20 / 20 | 40 / 20 | 20 | 20 | 20 | 4 |
+| 20 | floor | ready | 202 | 60 | 20 / 20 | 0 / 0 | 0 | 0 | 0 | — |
+| 20 | floor | plus10s | 202 | 60 | 20 / 20 | 0 / 0 | 0 | 0 | 0 | — |
+| 20 | floor | plus60s | 244 | 60 | 20 / 20 | 0 / 0 | 0 | 0 | 0 | — |
+| 200 | 1 | ready | 1519 | 439 | 200 / 39 | 0 / 0 | 0 | 0 | 0 | 4 |
+| 200 | 1 | plus10s | 3999 | 1200 | 200 / 200 | 200 / 200 | 0 | 200 | 0 | 4 |
+| 200 | 1 | plus60s | 5995 | 1800 | 200 / 200 | 400 / 200 | 200 | 200 | 200 | 4 |
+| 200 | 2 | ready | 1483 | 427 | 200 / 27 | 0 / 0 | 0 | 0 | 0 | 0 |
+| 200 | 2 | plus10s | 3996 | 1200 | 200 / 200 | 200 / 200 | 0 | 200 | 0 | 4 |
+| 200 | 2 | plus60s | 5995 | 1800 | 200 / 200 | 400 / 200 | 200 | 200 | 200 | 4 |
+| 200 | 3 | ready | 1444 | 414 | 200 / 14 | 0 / 0 | 0 | 0 | 0 | 4 |
+| 200 | 3 | plus10s | 3995 | 1200 | 200 / 200 | 200 / 200 | 0 | 200 | 0 | 4 |
+| 200 | 3 | plus60s | 5993 | 1800 | 200 / 200 | 400 / 200 | 200 | 200 | 200 | 4 |
+| 200 | floor | ready | 443 | 21 | 0 / 0 | 0 / 0 | 0 | 0 | 0 | — |
+| 200 | floor | plus10s | 2002 | 600 | 200 / 200 | 0 / 0 | 0 | 0 | 0 | — |
+| 200 | floor | plus60s | 2403 | 600 | 200 / 200 | 0 / 0 | 0 | 0 | 0 | — |
+
+The service counts include only authenticated `goat2` streams from the observed node; a live card link has not closed at +60 seconds. Close results and failed or incomplete streams are recorded in the JSON. Relay session counts include Pen mesh sync and host service streams. Each Pen-only run measures the mesh-sync floor without a host. Subtracting that separate run estimates host cost but also includes timing and control-traffic differences: at +60 seconds the message differences are 351, 378 and 358 for N=20, and 3,592, 3,592 and 3,590 for N=200; the transition differences are 120 and 1,200 respectively in each run.
+
+| N | Run | Members ready (ms) | Host ready (ms) | All synced (ms) | Pre-run uptime and load |
+|---:|---|---:|---:|---:|---|
+| 20 | 1 | 154 | 149 | 699 | 03:17:02 up 22 days,  3:33, 14 users,  load average: 2.69, 8.01, 13.85 |
+| 20 | 2 | 50 | 34 | 351 | 03:18:09 up 22 days,  3:34, 14 users,  load average: 5.84, 8.22, 13.52 |
+| 20 | 3 | 50 | 61 | 393 | 03:19:10 up 22 days,  3:35, 15 users,  load average: 5.25, 7.52, 12.94 |
+| 20 | floor | 50 | — | — | 03:20:11 up 22 days,  3:36, 14 users,  load average: 4.44, 6.77, 12.34 |
+| 200 | 1 | 150 | 46 | 31429 | 03:21:11 up 22 days,  3:37, 14 users,  load average: 1.88, 5.62, 11.60 |
+| 200 | 2 | 150 | 46 | 31382 | 03:22:13 up 22 days,  3:38, 14 users,  load average: 1.46, 4.77, 10.90 |
+| 200 | 3 | 150 | 51 | 31439 | 03:23:14 up 22 days,  3:39, 14 users,  load average: 4.59, 4.97, 10.57 |
+| 200 | floor | 150 | — | — | 03:24:15 up 22 days,  3:40, 15 users,  load average: 2.55, 4.28, 9.98 |
+
+Both cumulative R1 zero-peer-line and zero-card-subscription gates are **EXPECTED-FAIL** in all six host runs. Peak dial slots are the cumulative debug maximum observed by each sample. The harness and baseline validation checked the exact expected machine IDs and all members synced; the member mapping, per-member caught-up timestamps, per-member message totals and bounds, per-session SID counts, close results and sample delays are in [RESULT.json](RESULT.json).
+
+A relay pair here is one client-to-node change among data/open messages in the same `(node, sid)`, after collapsing consecutive messages from the same direction; the JSON also records both direction-change counts. SID zero auth and control messages are separate. This convention counts wire direction changes rather than decoding encrypted request semantics. At the remote, `subscribe_cards` followed by `cards_caught_up` is one application exchange after `mesh_hello`, excluding handshakes. The handshake-inclusive end-to-end exchange count remains **NOT MEASURED**: TCP handshakes are not logged, and service-open events do not carry SID, so simultaneous sessions cannot always be attributed to the probe or card link. The per-member message bound spans host start to caught-up and includes unrelated same-node traffic; it is not an RTT count. Times use relay start wall time plus monotonic offsets, and debug-state reads can lag the sample cutoff.
