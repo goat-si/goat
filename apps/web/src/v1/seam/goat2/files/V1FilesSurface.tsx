@@ -26,6 +26,7 @@ import {
   startDesktopFileDrag,
 } from "../../../../desktop/useDesktopBridges.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
+import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { ThreadComposerHandleProvider } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
@@ -273,7 +274,12 @@ export function V1FilesSurface({
     event.stopPropagation();
     void startDesktopFileDrag(selectedDragPath);
   };
+  // v1's file state (projectFilesQueryState: unsaved edits, save sessions, reads) lives in appAtomRegistry; the
+  // viewer must read the same registry, as the terminal, browser and details surfaces do. Without it an edit never
+  // reached the viewer: each key looked like a change on disk and reset the editor, and in Markdown the editor
+  // detached while it highlighted again, dropping focus after one key (Dev S14 f1 on 9c54a0d).
   return (
+    <AppAtomRegistryProvider>
     <ThreadComposerHandleProvider threadId={threadRef.threadId}>
     <div
       ref={rootRef}
@@ -363,5 +369,6 @@ export function V1FilesSurface({
       ) : null}
     </div>
     </ThreadComposerHandleProvider>
+    </AppAtomRegistryProvider>
   );
 }

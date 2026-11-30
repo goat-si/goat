@@ -128,6 +128,7 @@ class ScriptedHost implements Transport {
   entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
   files = new Map<string, string>();
   reads: string[] = [];
+  writes: Array<{ path: string; contents: string }> = [];
   assets: string[] = [];
   /** A served URL per asset path (a Vite-served fixture); others get a token URL nothing serves. */
   assetUrls = new Map<string, string>();
@@ -178,6 +179,10 @@ class ScriptedHost implements Transport {
               },
             },
       );
+    } else if (frame.type === "workspace_write_file") {
+      this.writes.push({ path: frame.relativePath, contents: frame.contents });
+      this.files.set(frame.relativePath, frame.contents);
+      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceFileWritten: { relativePath: frame.relativePath, version: "v" + (this.writes.length + 1) } } });
     } else if (frame.type === "workspace_asset_url") {
       this.assets.push(frame.relativePath);
       const relativeUrl = this.assetUrls.get(frame.relativePath) ?? "/api/assets/t0k3n/" + frame.relativePath;
@@ -433,4 +438,41 @@ it("asks the host for git status one request at a time (lane C review)", async (
   await expect.poll(() => rowAttribute(box, "a.txt", "data-item-git-status"), { timeout: 10_000 }).toBe("modified");
   await new Promise((resolve) => setTimeout(resolve, 500));
   expect(host.gitStatusAsked).toBe(2);
+});
+
+/** The editor inside v1's viewer (Pierre draws it in a shadow root). */
+function findEditor(root: ParentNode | null): HTMLElement | null {
+  if (!root) return null;
+  const hit = root.querySelector<HTMLElement>("[contenteditable='true']");
+  if (hit) return hit;
+  for (const el of root.querySelectorAll("*")) {
+    const found = el.shadowRoot ? findEditor(el.shadowRoot) : null;
+    if (found) return found;
+  }
+  return null;
+}
+
+function deepActiveElement(): Element | null {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+it("keeps typing in the viewer: an edit stays focused through autosave and every key is saved (S14 f1)", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  host.entries = [{ path: "docs", kind: "directory" }];
+  host.files.set("docs/notes.md", "# Notes\n");
+  const box = mountScripted(host, { initialPath: "docs/notes.md" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
+  await userEvent.click(findEditor(viewer())!);
+  await userEvent.keyboard("{End}x");
+  // v1's unsaved-edit atom must reach the viewer; otherwise each key looks like a change on disk, the editor is
+  // detached while Markdown highlights again, and focus falls to the page (Dev S14 on 9c54a0d).
+  await expect.poll(() => deepActiveElement() === findEditor(viewer()), { timeout: 2_000 }).toBe(true);
+  await expect.poll(() => host.writes.length, { timeout: 10_000 }).toBeGreaterThan(0);
+  await userEvent.keyboard("yz");
+  expect(deepActiveElement()).toBe(findEditor(viewer()));
+  await expect.poll(() => host.writes.at(-1)?.contents ?? "", { timeout: 10_000 }).toContain("xyz");
 });
