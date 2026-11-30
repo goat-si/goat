@@ -433,3 +433,96 @@ async fn an_idle_send_that_must_wait_for_a_process_start_slot_is_queued() {
     })
     .await;
 }
+
+async fn feed(t: &T, sample: &Sample, level: goat2_host::pressure::Level) {
+    for _ in 0..3 {
+        t.host.pressure_reading(sample);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    eventually("pressure level", || t.host.pressure().level == level).await;
+}
+
+fn first_input(t: &T, id: &ThreadId) -> InputAccepted {
+    events(t, id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::InputAccepted(a) => Some(a),
+            _ => None,
+        })
+        .expect("accepted")
+}
+
+/// G15 (Jun, 2026-11-30 10:01-10:07 KST): with the host critical, two new threads a person sent
+/// sat with no run. Under critical pressure one new run is admitted (v1 EffectOutbox.ts:215-219
+/// @916b5ccc1b2); the next person's send waits, named as held by pressure, is never cancelled or
+/// withdrawn, and both runs complete once pressure drops.
+#[tokio::test]
+async fn under_critical_pressure_a_person_send_starts_and_the_next_waits_uncancelled() {
+    use goat2_host::pressure::{Level, Settings};
+    // The quiet machine's readings, then critical ones fed by hand.
+    let t = setup_with(manual(), |o| {
+        o.max_runs = None;
+        o.pressure_settings = Settings {
+            sustain: Duration::from_millis(1),
+            recover: Duration::from_millis(1),
+            ..Settings::default()
+        };
+        // Only the first reading is automatic; the rest are fed below.
+        o.pressure_interval = Duration::from_secs(3600);
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let critical = Sample {
+        load_per_core: Some(0.2),
+        memory_free_ratio: Some(0.01),
+        ..Sample::default()
+    };
+    feed(&t, &critical, Level::Critical).await;
+
+    let first = start_user_thread(&t, "crit-first", Some("hello")).await;
+    let first_in = first_input(&t, &first);
+    assert!(
+        first_in.starts_run,
+        "the one critical slot is free: it starts"
+    );
+    eventually("the first run", || running(&t, &first)).await;
+
+    let second = start_user_thread(&t, "crit-second", Some("who are you")).await;
+    let second_in = first_input(&t, &second);
+    assert!(
+        !second_in.starts_run,
+        "the slot is taken: it waits, reported queued"
+    );
+    eventually("held by pressure, named", || {
+        t.host.admission().held_by_pressure == vec![second.clone()]
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !running(&t, &second),
+        "one new run at a time while critical"
+    );
+    assert_eq!(t.host.admission().waiting, 1);
+
+    feed(&t, &QuietMachine.sample(), Level::Ok).await;
+    eventually("the second run starts", || running(&t, &second)).await;
+    assert!(t.host.admission().held_by_pressure.is_empty());
+    assert!(t.fake.finish_turn(&first, "one"));
+    assert!(t.fake.finish_turn(&second, "two"));
+    for (id, input) in [(&first, &first_in), (&second, &second_in)] {
+        eventually("completed", || {
+            events(&t, id).iter().any(
+                |e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Completed),
+            )
+        })
+        .await;
+        assert!(started_with(&t, id, &input.input_id));
+        assert!(
+            !events(&t, id).iter().any(|e| matches!(
+                e,
+                LogEvent::InputChanged(c) if c.cancelled == Some(true) || c.starts_run == Some(false)
+            )),
+            "no input cancelled or withdrawn"
+        );
+    }
+}

@@ -1885,11 +1885,11 @@ impl Host {
         self.inner.sched.admission()
     }
 
-    /// Would a new run of any thread get its slot right now? Lane SQ's startsRun asks this
-    /// before marking an input as starting the next run (pressure or a full fixed cap make it
-    /// wait instead).
+    /// Would a person's new run get its slot right now? Lane SQ's startsRun asks this before
+    /// marking an input as starting the next run (the critical slot taken under pressure, or a
+    /// full fixed cap, make it wait instead).
     pub fn admits_new_run(&self) -> bool {
-        self.inner.sched.admits_new_run()
+        self.inner.sched.admits_new_run(sched::Priority::Human)
     }
 
     /// Wakes when admission changes or a pressure reading arrives.

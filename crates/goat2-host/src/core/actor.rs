@@ -596,6 +596,15 @@ pub(crate) const TUI_WAITS_FOR_WORK: &str = "Wait for the current run and queued
 /// replays it.
 pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal UI.";
 
+/// Whose run waits for a slot: a person's input goes first, a child's result next, the rest last.
+fn priority_of(source: &InputSource) -> Priority {
+    match source {
+        InputSource::User => Priority::Human,
+        InputSource::Child { .. } => Priority::Child,
+        InputSource::System => Priority::Background,
+    }
+}
+
 fn input_mode_for(mode: FollowUpMode) -> InputMode {
     match mode {
         FollowUpMode::Steer => InputMode::Steer,
@@ -728,9 +737,11 @@ impl Actor {
             return false;
         }
         match &self.phase {
-            // A thread without a live engine also needs a process-start slot now.
+            // A thread without a live engine also needs a process-start slot now. Under critical
+            // pressure a send heads the next run when the one critical slot is free for it, and
+            // otherwise waits queued (G15): its start is withdrawn, the input never cancelled.
             Phase::Idle => {
-                self.host.inner.sched.admits_new_run()
+                self.host.inner.sched.admits_new_run(priority_of(from))
                     && (self.session.is_some() || self.host.inner.sched.start_slot_free())
             }
             Phase::WaitingPermit => {
@@ -2150,11 +2161,7 @@ impl Actor {
             }
             self.not_before = None;
         }
-        let priority = match head.source {
-            InputSource::User => Priority::Human,
-            InputSource::Child { .. } => Priority::Child,
-            InputSource::System => Priority::Background,
-        };
+        let priority = priority_of(&head.source);
         self.phase = Phase::WaitingPermit;
         let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();

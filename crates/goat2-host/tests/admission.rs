@@ -1,6 +1,7 @@
 //! Dynamic run admission (owner decision 2026-11-29, PRD decisions.md): no fixed run cap; new
-//! runs wait only while host pressure is critical, show why, and start when it clears; running
-//! work is never stopped.
+//! runs wait only while host pressure is critical, and then only behind the one new run critical
+//! pressure admits (G15, v1 EffectOutbox.ts:215-219 @916b5ccc1b2); they show why and start when
+//! the slot frees or pressure clears; running work is never stopped.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -151,7 +152,7 @@ async fn runs_start_beyond_the_old_cap_of_four_while_pressure_is_ok() {
 }
 
 #[tokio::test]
-async fn critical_pressure_holds_new_runs_with_a_reason_and_they_start_when_it_clears() {
+async fn critical_pressure_admits_one_new_run_and_holds_the_rest_with_a_reason_until_it_clears() {
     let t = setup().await;
     let busy = start_thread(&t, "already-running").await;
     eventually("the first run", || running(&t, &busy)).await;
@@ -164,6 +165,9 @@ async fn critical_pressure_holds_new_runs_with_a_reason_and_they_start_when_it_c
         "This Mac is busy: memory 1% free (threshold 5%)"
     );
 
+    // G15: one new run is admitted while critical; work already running does not count.
+    let slot = start_thread(&t, "critical-slot").await;
+    eventually("the one new run", || running(&t, &slot)).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]
@@ -176,8 +180,10 @@ async fn critical_pressure_holds_new_runs_with_a_reason_and_they_start_when_it_c
         ThreadStatus::Queued,
         "it reads as waiting"
     );
-    // Running work is never stopped, and a run that ends does not let a new one in.
+    // Running work is never stopped, and the end of a run that does not hold the critical slot
+    // does not let a new one in.
     assert!(running(&t, &busy));
+    assert!(running(&t, &slot));
     assert!(t.fake.finish_turn(&busy, "done"));
     eventually("the first run ended", || !running(&t, &busy)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -218,6 +224,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
 
     t.machine.set(memory_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    let slot = start_thread(&t, "critical-slot").await;
+    eventually("the one new run", || running(&t, &slot)).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.host_status().unwrap().admission.waiting_thread_ids == vec![held.clone()]
@@ -256,6 +264,8 @@ async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
     let t = setup().await;
     t.machine.set(memory_critical());
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    let slot = start_thread(&t, "critical-slot").await;
+    eventually("the one new run", || running(&t, &slot)).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]
@@ -348,6 +358,8 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    let slot = start_thread(&t, "critical-slot").await;
+    eventually("the one new run", || running(&t, &slot)).await;
     let held = start_thread(&t, "held").await;
     eventually("held by pressure", || {
         t.host.admission().held_by_pressure == vec![held.clone()]
