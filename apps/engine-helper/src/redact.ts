@@ -35,6 +35,13 @@ export interface CreateSafeHostOptions {
   /** Base environment inspected alongside `params.launch?.env` (defaults to `process.env`). */
   readonly env?: Readonly<Record<string, string | undefined>>;
   /**
+   * How many trailing bytes to hold back while streaming deltas to guard against split secrets:
+   * - `"window"` (default): retain `maxSecretLen - 1` trailing bytes (OpenCode / Cursor behavior).
+   * - `"prefix"`: retain only the longest suffix that matches a proper prefix of a known secret
+   *   (Muse behavior, so short reasoning/text deltas stream immediately without splitting).
+   */
+  readonly deltaHoldback?: "window" | "prefix";
+  /**
    * Optional post-redaction hook to restore helper-owned fixed-vocabulary envelope fields
    * (e.g. Muse protocol enums and GOAT-generated request handles) after deep redaction.
    */
@@ -119,6 +126,25 @@ function bearerHoldbackStart(prefix: string): number {
   return prefix.length;
 }
 
+function secretPrefixHoldback(text: string, orderedSecrets: ReadonlyArray<string>): number {
+  let hold = 0;
+  for (const secret of orderedSecrets) {
+    const maxLen = Math.min(secret.length - 1, text.length);
+    for (let len = maxLen; len > hold; len--) {
+      if (text.endsWith(secret.slice(0, len))) {
+        hold = len;
+        break;
+      }
+    }
+  }
+  return hold;
+}
+
+export interface SafeEngineHost extends EngineHost {
+  /** Flush any buffered delta tail for `itemId` immediately (e.g. when a streamed item ends without an `item_completed` event). */
+  flushItem(itemId: string): void;
+}
+
 type PendingDelta = {
   turnId: string;
   text: string;
@@ -131,7 +157,7 @@ type PendingDelta = {
  * Wrap an `EngineHost` so every emitted event, streamed delta, log line, and fatal failure reason
  * is scrubbed of known credentials, `Bearer <token>` patterns, and sensitive object keys.
  */
-export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions = {}): EngineHost {
+export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions = {}): SafeEngineHost {
   const orderedSecrets = collectOrderedSecrets(options);
 
   const redactString = (value: string): string => {
@@ -196,7 +222,9 @@ export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions 
       }
     }
 
-    let limit = final ? entry.text.length : Math.max(0, entry.text.length - keep);
+    const holdback =
+      options.deltaHoldback === "prefix" ? secretPrefixHoldback(entry.text, orderedSecrets) : keep;
+    let limit = final ? entry.text.length : Math.max(0, entry.text.length - holdback);
     if (!final && limit > 0) {
       let adjusted = true;
       while (adjusted && limit > 0) {
@@ -266,6 +294,9 @@ export function createSafeHost(host: EngineHost, options: CreateSafeHostOptions 
     fail: (reason) => {
       flushAll();
       host.fail(redactString(reason));
+    },
+    flushItem: (itemId) => {
+      flush(itemId, true);
     },
   };
 }
