@@ -25,7 +25,7 @@ objects are ignored and logged by length only (v1 provider-pi/src/server/rpc.ts 
 ## Host -> helper: requests
 
 Every request has a numeric id and gets exactly one response {id, result} or
-{id, error: {code, message}}. code is one of bad_request | unavailable | start_failed | unsupported | transport,
+{id, error: {code, message}}. code is one of bad_request | unavailable | start_failed | unsupported | transport | refused,
 mapped to EngineError on the Rust side.
 
 | method | params | result |
@@ -40,6 +40,7 @@ Each attachment is a goat2-contracts ChatAttachment plus path: the absolute path
 | turn.interrupt | {turnId} | {} |
 | request.answer | {key, answer: {outcome, text?, answers?}} | {} |
 | session.set_config | {settings: {modelSelection, runtimeMode}} | {}; error code unsupported when the engine has no in-session switch (EngineError::Unsupported) |
+| generate_text | {protocol: 1, engine: cursor/opencode/muse/fake, model, reasoningEffort: string or null, prompt, outputSchema, cwd, timeoutMs, launch: {binary?, args?, env?} or null, instanceId?, credentialPath?} | {value}: one-shot structured JSON output outside any thread, without tools or workspace mutation; `shutdown` or closing stdin aborts an in-flight call |
 | shutdown | {} | {}, then the helper exits 0 |
 
 probe answers a goat2-contracts ProviderProbeResult. It may add capabilities: a ProviderCapabilities

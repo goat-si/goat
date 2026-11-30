@@ -213,6 +213,14 @@ impl EngineFactory for ClaudeEngineFactory {
         Ok(crate::probe::probe(&launch).await)
     }
 
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        crate::text_generation::generate(&self.options, target, request).await
+    }
+
     /// v1 Claude setup: GOAT signs in through the Claude CLI; it does not install it.
     fn setup(&self) -> goat2_contracts::ProviderSetup {
         goat2_contracts::ProviderSetup {

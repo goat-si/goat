@@ -50,15 +50,34 @@ export function spawnMspConnection(options: any) {
     },
     async command(method: string, params: any, opts: any) {
       calls.push({ method, params, options: opts });
-      if (method === "session/start" || method === "session/resume") return { session: { sessionId: params.sessionId, modelId: params.modelId } };
+      if (method === "session/start" || method === "session/resume") return { session: { sessionId: params.sessionId ?? "muse-gen-session", modelId: params.modelId } };
       if (method === "session/setApprovalMode" || method === "session/setModel") return {};
       if (method === "turn/start") {
-        if (params.displayText === "start-fail") throw Object.assign(new Error("untrusted failure text"), { kind: "commandRejected" });
-        if (params.displayText === "start-unknown") throw new Error("untrusted transport detail");
-        if (params.displayText === "start-stall") return new Promise(() => {});
+        const display = params.displayText ?? params.input?.[0]?.text ?? "";
+        if (display === "start-fail") throw Object.assign(new Error("untrusted failure text"), { kind: "commandRejected" });
+        if (display === "start-unknown") throw new Error("untrusted transport detail");
+        if (display === "start-stall") return new Promise(() => {});
         const turnId = opts.commandId;
-        active = { sessionId: params.sessionId, turnId, input: params.displayText };
-        if (params.displayText === "hold") return { turnId };
+        active = { sessionId: params.sessionId, turnId, input: display };
+        if (display === "hold" || display.includes("text-hang")) return { turnId };
+        if (params.displayText === undefined) {
+          if (display.includes("text-approval")) {
+            setImmediate(() => emit("approval/requested", { sessionId: params.sessionId, turnId, approvalId: "a1", currentRequirementId: { approvalId: "a1", sourceIndex: 0 }, availableChoices: [{ choiceId: "no", decision: "denied" }] }));
+          } else if (display.includes("text-quota")) {
+            setImmediate(() => emit("turn/completed", { sessionId: params.sessionId, turnId, terminal: "failed", error: { kind: "modelError", message: "quota exceeded", quota: { resetAt: "later" } } }));
+          } else if (display.includes("text-garbage")) {
+            setImmediate(() => {
+              emit("item/completed", { sessionId: params.sessionId, turnId, item: { itemId: "m1", turnId, kind: "agentMessage", revision: 1, status: "completed", text: "not json" } });
+              emit("turn/completed", { sessionId: params.sessionId, turnId, terminal: "completed" });
+            });
+          } else {
+            setImmediate(() => {
+              emit("item/completed", { sessionId: params.sessionId, turnId, item: { itemId: "m1", turnId, kind: "agentMessage", revision: 1, status: "completed", text: '{"title":"Muse Title","needsRefinement":false}' } });
+              emit("turn/completed", { sessionId: params.sessionId, turnId, terminal: "completed" });
+            });
+          }
+          return { turnId };
+        }
         if (params.displayText === "approval") setImmediate(() => emit("approval/requested", { sessionId: params.sessionId, turnId, approvalId: "a1", currentRequirementId: { approvalId: "a1", sourceIndex: 0 }, subject: { kind: "shell", command: "list files" }, availableChoices: [{ choiceId: "yes", label: "Allow", decision: "approved", scope: "once" }, { choiceId: "no", label: "Deny", decision: "denied", scope: "once" }] }));
         else if (params.displayText === "question") setImmediate(() => emit("userInput/requested", { sessionId: params.sessionId, turnId, userInputId: "q1", questions: [{ id: "q", header: "Choice", question: "Choose", options: [{ label: "blue" }], selection: { mode: "single" } }] }));
         else if (params.displayText === "child-update") setImmediate(() => {
@@ -84,6 +103,7 @@ export function spawnMspConnection(options: any) {
       if (method === "approval/decide" && decideHook) { await decideHook(params, emit); return {}; }
       if (method === "approval/decide") { emit("approval/resolved", { sessionId: params.sessionId, turnId: active?.turnId, approvalId: params.approvalId }); if (decideFails) throw new Error("decide reply lost"); setImmediate(complete); return {}; }
       if (method === "userInput/answer") { emit("userInput/settled", { sessionId: params.sessionId, turnId: active?.turnId, userInputId: params.userInputId }); setImmediate(complete); return {}; }
+      if (method === "userInput/cancel") { emit("userInput/settled", { sessionId: params.sessionId, turnId: active?.turnId, userInputId: params.userInputId }); return {}; }
       throw new Error("unexpected command");
     },
   };

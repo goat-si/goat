@@ -141,6 +141,16 @@ export function createOpencodeClient() {
         return data(undefined);
       },
       async summarize(args: unknown, options?: { signal?: AbortSignal }) { calls.push({ method: "summarize", args }); promptReached?.resolve(); await awaitPromptGate(options?.signal); return data(true); },
+      async prompt(args: { sessionID: string; model?: { providerID: string; modelID: string }; tools?: Record<string, boolean>; variant?: string; parts: Array<{ type?: string; text?: string }> }, options?: { signal?: AbortSignal }) {
+        calls.push({ method: "session.prompt", args }); promptReached?.resolve(); await awaitPromptGate(options?.signal);
+        if (options?.signal?.aborted && !ignorePromptAbort) throw new Error("fake prompt aborted");
+        const text = args.parts[0]?.text ?? "";
+        if (text.includes("text-auth-error")) return data({ info: { error: { name: "ProviderAuthError", data: { statusCode: 401, message: "bad key" } } }, parts: [] });
+        if (text.includes("text-tool")) return data({ info: {}, parts: [{ type: "tool", tool: "bash" }, { type: "text", text: '{"title":"Bad"}' }] });
+        if (text.includes("text-garbage")) return data({ info: {}, parts: [{ type: "text", text: "not json" }] });
+        return data({ info: {}, parts: [{ type: "text", text: '{"title":"OpenCode 1 Title","needsRefinement":false}' }] });
+      },
+      async delete(args: { sessionID: string }) { calls.push({ method: "session.delete", args }); return data(true); },
       async abort(args: { sessionID: string }) { calls.push({ method: "abort", args }); if (args.sessionID === abortTarget) { abortReached?.resolve(); if (abortGate) await abortGate.promise; } if (args.sessionID === abortFailure) throw new Error("fake abort failure"); active = false; setImmediate(() => push("session.idle", args)); return data(true); },
     },
     mcp: { async add(args: unknown) { calls.push({ method: "mcp.add", args }); return data(mcpStatus === "missing" ? {} : { goat: mcpStatus === "failed" ? { status: mcpStatus, error: "synthetic failure" } : { status: mcpStatus } }); } },

@@ -8,6 +8,7 @@ import type { ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
 import { createMuseHost, museEnvironment } from "./sdk.ts";
 import { buildMuseInputParts, buildMuseTextParts } from "./attachments.ts";
 import { projectMuseItem } from "./presentation.ts";
+import { generateMuseText } from "./textGeneration.ts";
 
 type Native = Record<string, any>;
 type Host = Awaited<ReturnType<typeof createMuseHost>>;
@@ -569,4 +570,4 @@ async function probe(params: ProbeParams, host: EngineHost): Promise<ProbeResult
   } catch { return { ...base, installed: true, version, status: "error", message: "Muse SDK could not read the model catalog" }; }
   finally { await native?.close().catch(() => {}); }
 }
-export const museEngine: EngineModule = { start, probe };
+export const museEngine: EngineModule = { start, probe, generateText: generateMuseText };

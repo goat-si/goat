@@ -6,6 +6,8 @@ import type {
   AuthTargetParams,
   EngineEvent,
   EngineInput,
+  GenerateTextParams,
+  GenerateTextResult,
   InitializeParams,
   LogLevel,
   ProbeParams,
@@ -69,4 +71,6 @@ export interface EngineModule {
   authCancel?(params: AuthCancelParams, host: EngineHost): Promise<ProviderAuthState>;
   /** Clear stored sign-in credentials for an instance. */
   authLogout?(params: AuthTargetParams, host: EngineHost): Promise<ProviderAuthState>;
+  /** One-shot structured JSON generation without tools or workspace mutation. */
+  generateText?(params: GenerateTextParams, host: EngineHost, signal: AbortSignal): Promise<GenerateTextResult>;
 }

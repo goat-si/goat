@@ -124,6 +124,9 @@ pub struct AcpEngineFactory {
     mcp_bridge: Option<McpBridgeCommand>,
     /// A provider probe: never sign in when the agent asks (v1 probe.ts `authenticateOnAuthRequired: false`).
     probe: bool,
+    /// Ephemeral read-only text generation: cancel permissions, decline elicitations, and refuse
+    /// client fs/terminal/extension tool requests.
+    text_generation: bool,
     /// Instance settings for [EngineFactory::probe] (see [crate::probe::ProbeConfig]).
     pub(crate) probe_config: Arc<crate::probe::ProbeConfig>,
     /// How long a deferred turn waits after its background work ended before it finishes.
@@ -147,6 +150,7 @@ impl AcpEngineFactory {
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
             probe: false,
+            text_generation: false,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
             advertisement_graces: (
@@ -188,6 +192,15 @@ impl AcpEngineFactory {
     /// "authentication required" fails instead of signing in.
     pub fn for_probe(mut self) -> Self {
         self.probe = true;
+        self
+    }
+
+    /// Ephemeral read-only text generation (see [crate::text_generation]): never triggers
+    /// interactive sign-in and immediately denies all permission, elicitation, and client tool
+    /// requests.
+    pub(crate) fn for_text_generation(mut self) -> Self {
+        self.probe = true;
+        self.text_generation = true;
         self
     }
 
@@ -346,6 +359,8 @@ struct Shared {
     advertised: watch::Sender<u64>,
     /// A provider probe (see [AcpEngineFactory::for_probe]).
     probe: bool,
+    /// Ephemeral read-only text generation (see [AcpEngineFactory::for_text_generation]).
+    text_generation: bool,
     /// A probe's URL sign-ins go here (see [AcpEngineFactory::with_url_auth]).
     url_auth: Option<UrlAuthHandler>,
     /// Sign-ins waiting for consent; aborted when the agent exits or the session is dropped,
@@ -828,6 +843,26 @@ impl Shared {
                     }
                 };
             });
+            return;
+        }
+        if self.text_generation {
+            match method {
+                "session/request_permission" => {
+                    let _ = responder.respond(json!({ "outcome": { "outcome": "cancelled" } }));
+                }
+                "elicitation/create" => {
+                    let _ = responder.respond(json!({ "action": "decline" }));
+                }
+                "session/elicitation" | "_session/elicitation" => {
+                    let _ = responder.respond(json!({ "outcome": { "action": "decline" } }));
+                }
+                _ => {
+                    let _ = responder.respond_with_error(agent_client_protocol::Error::new(
+                        -32601,
+                        "Tools and user input are disabled for text generation.",
+                    ));
+                }
+            }
             return;
         }
         match method {
@@ -2917,6 +2952,14 @@ impl EngineFactory for AcpEngineFactory {
         crate::probe::probe_instance_with(self, target, options).await
     }
 
+    async fn generate_text(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<Value, EngineError> {
+        crate::text_generation::generate(self, target, request).await
+    }
+
     /// Antigravity and Grok sign in from provider settings (v1 `makeAntigravityAuth`,
     /// `makeGrokAuth`); other flavors keep the trait's refusal.
     fn setup(&self) -> goat2_contracts::ProviderSetup {
@@ -3088,6 +3131,7 @@ impl AcpEngineFactory {
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),
             probe: self.probe,
+            text_generation: self.text_generation,
             url_auth: self.url_auth.clone(),
             url_auth_waits: Mutex::new(Vec::new()),
             last_stderr: Mutex::new(String::new()),

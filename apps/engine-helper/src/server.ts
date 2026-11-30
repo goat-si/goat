@@ -9,6 +9,7 @@ import {
   type AuthTargetParams,
   type EngineEvent,
   type EngineKind,
+  type GenerateTextParams,
   type InitializeParams,
   type LogLevel,
   type ProbeParams,
@@ -52,6 +53,7 @@ export function createServer(options: ServerOptions): HelperServer {
   let session: EngineSession | undefined;
   let starting = false;
   let ended = false;
+  const activeGenerations = new Set<{ controller: AbortController; done: Promise<void> }>();
 
   const send = (frame: unknown, done?: () => void) => {
     options.write(JSON.stringify(frame), done);
@@ -152,6 +154,32 @@ export function createServer(options: ServerOptions): HelperServer {
     return module.authLogout(params as unknown as AuthTargetParams, host);
   };
 
+  const generateText = async (params: unknown) => {
+    const [engine, module] = await loadEngine(params);
+    if (module.generateText === undefined) {
+      throw new HelperError("unsupported", `${engine} does not support generate_text`);
+    }
+    const req = params as unknown as GenerateTextParams;
+    if (typeof req.prompt !== "string" || typeof req.model !== "string") {
+      throw new HelperError("bad_request", "generate_text requires prompt and model");
+    }
+    const controller = new AbortController();
+    let resolveDone!: () => void;
+    const entry = {
+      controller,
+      done: new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      }),
+    };
+    activeGenerations.add(entry);
+    try {
+      return await module.generateText(req, host, controller.signal);
+    } finally {
+      activeGenerations.delete(entry);
+      resolveDone();
+    }
+  };
+
   const dispatch = async (frame: RequestFrame): Promise<unknown> => {
     const params = isObject(frame.params) ? frame.params : {};
     switch (frame.method) {
@@ -167,6 +195,8 @@ export function createServer(options: ServerOptions): HelperServer {
         return authCancel(frame.params);
       case "auth.logout":
         return authLogout(frame.params);
+      case "generate_text":
+        return generateText(frame.params);
       case "turn.start":
         return requireSession().startTurn(
           (params.inputs ?? []) as never,
@@ -205,12 +235,22 @@ export function createServer(options: ServerOptions): HelperServer {
   };
 
   const stopSession = async () => {
-    const current = session;
-    if (current === undefined) return;
     const grace = options.shutdownGraceMs ?? 5_000;
+    const pending: Array<Promise<unknown>> = [];
+    for (const entry of activeGenerations) {
+      entry.controller.abort(new Error("shutdown"));
+      pending.push(entry.done);
+    }
+    const current = session;
+    if (current !== undefined) {
+      pending.push(
+        current.shutdown().catch((cause) => log("warn", `engine shutdown failed: ${errorMessage(cause)}`)),
+      );
+    }
+    if (pending.length === 0) return;
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
-      current.shutdown().catch((cause) => log("warn", `engine shutdown failed: ${errorMessage(cause)}`)),
+      Promise.allSettled(pending),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, grace);
       }),

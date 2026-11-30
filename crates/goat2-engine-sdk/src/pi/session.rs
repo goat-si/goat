@@ -61,7 +61,7 @@ impl PiProfile {
             Self::Omo => EngineDriver::Omo,
         }
     }
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Pi => "Pi",
             Self::Omo => "OmO",
@@ -112,6 +112,12 @@ impl PiFactory {
     pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
         self.attachments = Some(resolver);
         self
+    }
+    pub(super) fn profile(&self) -> PiProfile {
+        self.profile
+    }
+    pub(super) fn binary(&self) -> &std::path::Path {
+        &self.binary
     }
 }
 
@@ -1353,6 +1359,14 @@ impl EngineFactory for PiFactory {
             .unwrap_or_else(|| self.binary.clone());
         let env = launch.map(|l| l.env.clone()).unwrap_or_default();
         super::probe::probe(&binary, self.profile, &env).await
+    }
+
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<Value, EngineError> {
+        super::text_generation::generate(self, target, request).await
     }
 }
 #[async_trait]

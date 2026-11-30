@@ -370,6 +370,22 @@ impl EngineFactory for HelperFactory {
         .await
     }
 
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<Value, EngineError> {
+        let timeout = request.timeout;
+        tokio::time::timeout(timeout, self.generate_text_inner(target, request))
+            .await
+            .unwrap_or_else(|_| {
+                Err(EngineError::Transport(format!(
+                    "{} text generation timed out.",
+                    self.engine.wire_name()
+                )))
+            })
+    }
+
     fn setup(&self) -> ProviderSetup {
         ProviderSetup {
             can_authenticate: matches!(self.engine, HelperEngine::Cursor),
@@ -606,6 +622,77 @@ impl HelperFactory {
                 Err(EngineError::Unavailable(message))
             }
             Err(error) => Err(start_error(error)),
+        }
+    }
+
+    async fn generate_text_inner(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<Value, EngineError> {
+        let (mut process, client, _inbound) = self.spawn(None)?;
+        let credential_path = self
+            .credential_path(Some(target.instance_id.as_str()), target.home.as_deref())
+            .map(|p| p.to_string_lossy().into_owned());
+        let timeout_ms = u64::try_from(request.timeout.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let params = json!({
+            "protocol": PROTOCOL_VERSION,
+            "engine": self.engine.wire_name(),
+            "model": request.model,
+            "reasoningEffort": request.reasoning_effort,
+            "prompt": request.prompt,
+            "outputSchema": request.output_schema,
+            "cwd": request.cwd.to_string_lossy(),
+            "timeoutMs": timeout_ms,
+            "launch": launch_json(target.launch.as_ref()),
+            "instanceId": target.instance_id,
+            "credentialPath": credential_path,
+        });
+        let answer = client.call("generate_text", params, request.timeout).await;
+        let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
+        client.connection.close_input().await;
+        process.shutdown().await;
+        match answer {
+            Ok(mut value) => value
+                .as_object_mut()
+                .and_then(|map| map.remove("value"))
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| {
+                    EngineError::Transport(format!(
+                        "{} returned invalid structured output.",
+                        self.engine.wire_name()
+                    ))
+                }),
+            Err(CallError::Remote(RemoteError { code, message })) => match code.as_deref() {
+                Some("unsupported") => Err(EngineError::Unsupported(message)),
+                Some("unavailable") => Err(EngineError::Unavailable(message)),
+                Some("start_failed") => Err(EngineError::StartFailed(message)),
+                Some("refused") => {
+                    let lower = message.to_ascii_lowercase();
+                    let reason = if lower.contains("quota")
+                        || lower.contains("usage")
+                        || lower.contains("rate limit")
+                    {
+                        goat2_engine_api::RefusalReason::Quota
+                    } else if lower.contains("permission") || lower.contains("forbidden") {
+                        goat2_engine_api::RefusalReason::Permission
+                    } else {
+                        goat2_engine_api::RefusalReason::Auth
+                    };
+                    Err(EngineError::Refused { reason, message })
+                }
+                _ => Err(EngineError::Transport(message)),
+            },
+            Err(CallError::Timeout(_)) => Err(EngineError::Transport(format!(
+                "{} text generation timed out.",
+                self.engine.wire_name()
+            ))),
+            Err(CallError::Transport(_)) => Err(EngineError::Transport(format!(
+                "{} engine helper exited before answering.",
+                self.engine.wire_name()
+            ))),
         }
     }
 }

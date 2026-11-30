@@ -69,6 +69,27 @@ export interface ProbeParams {
   readonly credentialPath?: string | null;
 }
 
+/** `generate_text`: one-shot structured JSON generation outside any session, without tools. */
+export interface GenerateTextParams {
+  readonly protocol: number;
+  readonly engine: EngineKind;
+  readonly model: string;
+  readonly reasoningEffort: string | null;
+  readonly prompt: string;
+  readonly outputSchema: unknown;
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  readonly launch: LaunchSpec | null;
+  /** Provider instance id (optional; defaults to engine kind). */
+  readonly instanceId?: string | null;
+  /** Private file path for instance-scoped stored credentials (e.g. Cursor OAuth). */
+  readonly credentialPath?: string | null;
+}
+
+export interface GenerateTextResult {
+  readonly value: unknown;
+}
+
 /** Common target parameters for `auth.methods`, `auth.start`, `auth.cancel`, `auth.logout`. */
 export interface AuthTargetParams {
   readonly protocol: number;
@@ -201,7 +222,7 @@ export type EngineEvent =
     }
   | { readonly type: "exited"; readonly reason: string };
 
-export type ErrorCode = "bad_request" | "unavailable" | "start_failed" | "unsupported" | "transport";
+export type ErrorCode = "bad_request" | "unavailable" | "start_failed" | "unsupported" | "transport" | "refused";
 
 export class HelperError extends Error {
   readonly code: ErrorCode;

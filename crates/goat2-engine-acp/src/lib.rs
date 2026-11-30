@@ -20,6 +20,7 @@ pub mod subagents;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/script.rs"]
 pub(crate) mod test_script;
+pub mod text_generation;
 pub mod wire;
 
 pub use engine::{

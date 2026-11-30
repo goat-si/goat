@@ -20,7 +20,10 @@ export class CursorAgentPlatform {
     if (process.env.GOAT_TEST_DIAGNOSTIC) { process.stderr.write("fake-"); process.stderr.write("key fake-mcp\n"); }
     if (process.env.GOAT_TEST_EXPECT_KEY && (options.apiKey ?? "none") !== process.env.GOAT_TEST_EXPECT_KEY) throw new Error("API key scope mismatch");
     if (process.env.GOAT_TEST_EXPECT_TOKEN && (process.env.CURSOR_AUTH_TOKEN ?? "none") !== process.env.GOAT_TEST_EXPECT_TOKEN) throw new Error("auth token scope mismatch");
-    if (process.env.GOAT_TEST_NO_MCP !== "1" && (options.mcpServers?.goat?.type !== "http" || options.mcpServers.goat.headers?.Authorization !== "Bearer fake-mcp")) throw new Error("MCP mismatch");
+    if (process.env.GOAT_TEST_SANDBOX_UNSUPPORTED === "1" && options.local?.sandboxOptions?.enabled === true) {
+      throw new Error("Local SDK sandboxing was requested, but sandboxing is not supported in this environment. Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.");
+    }
+    if (options.mode !== "plan" && process.env.GOAT_TEST_NO_MCP !== "1" && (options.mcpServers?.goat?.type !== "http" || options.mcpServers.goat.headers?.Authorization !== "Bearer fake-mcp")) throw new Error("MCP mismatch");
     return this.agent("cursor-new");
   }
   async resumeAgent(id: string) { return this.agent(id); }
@@ -58,6 +61,33 @@ export class CursorAgentPlatform {
         if (message === "cancel-fails-hang") { resolve({ id, status: "finished" }); await new Promise<void>(r => setImmediate(r)); throw new Error("cancel failed"); }
         resolve({ id, status: "cancelled" });
       }, async steer(text: string) { return text === "refuse" ? "revert_to_followup" : "complete_delivered"; } };
+      if (options.mode === "plan") {
+        if (!message.endsWith("hang")) {
+          setImmediate(async () => {
+            if (message === "text-tool") {
+              await options.onDelta({ update: { type: "tool-call-started", callId: "c1", toolCall: { type: "shell", args: { command: "ls" } } } });
+              resolve({ id, status: "finished", result: '{"title":"Should Fail"}' });
+              return;
+            }
+            if (message === "text-fenced") {
+              resolve({ id, status: "finished", result: '```json\n{"title":"Fenced Cursor","needsRefinement":true}\n```' });
+              return;
+            }
+            if (message === "text-garbage") {
+              resolve({ id, status: "finished", result: "not json at all" });
+              return;
+            }
+            if (message === "text-usage-limit") {
+              resolve({ id, status: "error", error: { code: "PRO_USER_USAGE_LIMIT" } });
+              return;
+            }
+            await options.onDelta({ update: { type: "text-delta", text: '{"title":"Cursor Title",' } });
+            await options.onDelta({ update: { type: "text-delta", text: '"needsRefinement":false}' } });
+            resolve({ id, status: "finished" });
+          });
+        }
+        return run;
+      }
       if (message === "early") await options.onDelta({ update: { type: "text-delta", text: "early " } });
       if (message !== "crash" && !message.endsWith("hang")) setImmediate(async () => {
         if (message.startsWith("verify image")) {

@@ -246,6 +246,16 @@ impl ChildProcess {
         self.stderr_closed.clone()
     }
 
+    /// Wait for the direct child to exit and record its status.
+    pub async fn wait(&mut self) -> Option<ExitStatus> {
+        if let Some(status) = self.reaped {
+            return Some(status);
+        }
+        let status = self.child.wait().await.ok()?;
+        self.reaped = Some(status);
+        Some(status)
+    }
+
     /// Ordinary stop: close stdin, then always signal the group (the leader exiting does not
     /// prove its descendants did), TERM then KILL. One `kill_grace` deadline covers the whole
     /// stop, as v1 forces a kill 5 s after asking the process to stop; TERM always gets at least

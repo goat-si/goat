@@ -1,0 +1,505 @@
+//! One-shot structured text generation through `claude -p` (v1 `ClaudeTextGeneration.ts`
+//! `runClaudeJson` at `916b5ccc1b2`): the prompt on stdin, the answer's strict JSON Schema in
+//! `--json-schema`, `--output-format json`, `--tools ""`, `--disable-slash-commands`,
+//! `--permission-mode dontAsk`, `--no-session-persistence` (with legacy retry if the CLI rejects
+//! the flag), `--strict-mcp-config` (unless `managed-mcp.json` exists), and private `--settings`
+//! with `disableAllHooks: true`, running in an empty private working directory.
+//!
+//! Error messages follow `EngineFactory::generate_text` rules: fixed text only, never quoting
+//! the prompt, model output, stderr, credentials, `cwd`, or home paths.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::engine::{ClaudeEngineOptions, instance_launch};
+use crate::launch::LaunchOptions;
+use crate::process::{ChildProcess, Launch};
+
+/// v1 reads at most 8 MiB of stdout (`ClaudeTextGeneration.ts:258`).
+const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+/// v1 `NO_SESSION_PERSISTENCE` (`ClaudeTextGeneration.ts:105-107`).
+const NO_SESSION_PERSISTENCE: &str = "--no-session-persistence";
+const NO_SESSION_PERSISTENCE_REJECTED: &str = "error: unknown option '--no-session-persistence'";
+
+/// Private temp folder holding `settings.json` and an empty `work/` cwd; removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        use std::hash::{BuildHasher, Hasher};
+        let mut random = std::collections::hash_map::RandomState::new().build_hasher();
+        random.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = format!(
+            "goat2-claude-text-{}-{:016x}",
+            std::process::id(),
+            random.finish()
+        );
+        let dir = std::env::temp_dir().join(name);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        let work = dir.join("work");
+        builder.create(&work)?;
+        Ok(Self(dir))
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        self.0.join("work")
+    }
+
+    fn write_private_settings(&self, contents: &[u8]) -> std::io::Result<PathBuf> {
+        let path = self.0.join("settings.json");
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        use std::io::Write;
+        let mut file = opts.open(&path)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// v1 `hasClaudeManagedMcpConfig` (`provider/Drivers/ClaudeHome.ts:91-101`).
+fn has_managed_mcp_config() -> bool {
+    let path = if cfg!(target_os = "macos") {
+        Path::new("/Library/Application Support/ClaudeCode/managed-mcp.json")
+    } else if cfg!(windows) {
+        Path::new(r"C:\Program Files\ClaudeCode\managed-mcp.json")
+    } else {
+        Path::new("/etc/claude-code/managed-mcp.json")
+    };
+    path.exists()
+}
+
+/// Extract any `--settings` JSON object from the instance's launch arguments so provider routing
+/// overrides survive while `disableAllHooks: true` is enforced on top.
+fn launch_arg_settings(args: &[String], cwd: &Path) -> Result<Map<String, Value>, EngineError> {
+    let mut merged = Map::new();
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        index += 1;
+        let raw = if let Some(value) = word.strip_prefix("--settings=") {
+            Some(value)
+        } else if word == "--settings" {
+            let value = args.get(index).map(String::as_str);
+            if value.is_some() {
+                index += 1;
+            }
+            value
+        } else {
+            None
+        };
+        let Some(raw) = raw else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        let parsed: Option<Value> = if trimmed.starts_with('{') {
+            serde_json::from_str(trimmed).ok()
+        } else if trimmed.is_empty() {
+            None
+        } else {
+            let path = resolve_path(cwd, trimmed);
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+        };
+        match parsed {
+            Some(Value::Object(map)) => merged.extend(map),
+            _ => {
+                return Err(EngineError::StartFailed(
+                    "Claude could not read the --settings launch argument as a JSON object.".into(),
+                ));
+            }
+        }
+    }
+    Ok(merged)
+}
+
+fn resolve_path(cwd: &Path, path: &str) -> PathBuf {
+    let expanded = match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(|home| Path::new(&home).join(rest))
+            .unwrap_or_else(|| PathBuf::from(path)),
+        None => PathBuf::from(path),
+    };
+    if expanded.is_absolute() {
+        expanded
+    } else if cwd.as_os_str().is_empty() {
+        Path::new(".").join(expanded)
+    } else {
+        cwd.join(expanded)
+    }
+}
+
+/// Read at most [MAX_OUTPUT] bytes from stdout.
+async fn read_all(stdout: Option<tokio::process::ChildStdout>) -> String {
+    let Some(stdout) = stdout else {
+        return String::new();
+    };
+    let mut bytes = Vec::new();
+    let _ = stdout.take(MAX_OUTPUT).read_to_end(&mut bytes).await;
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// v1 `hasClaudeToolAttempt` (`ClaudeTextGeneration.ts:120-162`): allows only Claude's built-in
+/// non-executable `StructuredOutput` tool pair used to deliver `--json-schema` responses.
+fn has_tool_attempt(messages: &[&Value]) -> bool {
+    let mut structured_calls: HashSet<String> = HashSet::new();
+    for message in messages {
+        if message
+            .get("permission_denials")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+        {
+            return true;
+        }
+        let msg_type = message.get("type").and_then(Value::as_str).unwrap_or("");
+        let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
+        if matches!(msg_type, "tool_use" | "tool_result" | "permission_request")
+            || matches!(subtype, "permission_denied" | "permission_denial")
+        {
+            return true;
+        }
+        let content_blocks = message
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .chain(
+                message
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            );
+        for block in content_blocks {
+            let Some(block_type) = block.get("type").and_then(Value::as_str) else {
+                continue;
+            };
+            if block_type == "tool_use" {
+                let name = block.get("name").and_then(Value::as_str);
+                let id = block.get("id").and_then(Value::as_str);
+                if msg_type != "assistant"
+                    || name != Some("StructuredOutput")
+                    || id.is_none_or(|id| id.is_empty() || structured_calls.contains(id))
+                {
+                    return true;
+                }
+                if let Some(id) = id {
+                    structured_calls.insert(id.to_owned());
+                }
+            } else if block_type == "tool_result" {
+                let tool_use_id = block.get("tool_use_id").and_then(Value::as_str);
+                let is_error = block.get("is_error").and_then(Value::as_bool);
+                if msg_type != "user"
+                    || is_error.is_some_and(|e| e)
+                    || tool_use_id.is_none_or(|id| !structured_calls.remove(id))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    !structured_calls.is_empty()
+}
+
+/// Parse Claude's `--output-format json` stdout into the structured output value.
+fn parse_claude_output(stdout: &str) -> Result<Value, EngineError> {
+    let parsed: Value = serde_json::from_str(stdout.trim()).map_err(|_| {
+        EngineError::Transport("Claude CLI returned unexpected output format.".into())
+    })?;
+    let messages: Vec<&Value> = match &parsed {
+        Value::Object(_) => vec![&parsed],
+        Value::Array(items) => items.iter().filter(|v| v.is_object()).collect(),
+        _ => {
+            return Err(EngineError::Transport(
+                "Claude CLI returned unexpected output format.".into(),
+            ));
+        }
+    };
+    if messages.is_empty() {
+        return Err(EngineError::Transport(
+            "Claude CLI returned unexpected output format.".into(),
+        ));
+    }
+    if has_tool_attempt(&messages) {
+        return Err(EngineError::Transport(
+            "Claude attempted a tool or permission request during text generation.".into(),
+        ));
+    }
+    let envelope = if parsed.is_object() {
+        Some(&parsed)
+    } else {
+        messages
+            .iter()
+            .rev()
+            .copied()
+            .find(|m| m.get("type").and_then(Value::as_str) == Some("result"))
+    };
+    let Some(envelope) = envelope else {
+        return Err(EngineError::Transport(
+            "Claude returned invalid structured output.".into(),
+        ));
+    };
+    if envelope.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Err(EngineError::Transport("Claude CLI command failed.".into()));
+    }
+    match envelope.get("structured_output") {
+        Some(value) if !value.is_null() => Ok(value.clone()),
+        _ => Err(EngineError::Transport(
+            "Claude returned invalid structured output.".into(),
+        )),
+    }
+}
+
+struct AttemptOutput {
+    stdout: String,
+    stderr: String,
+    code: Option<i32>,
+    success: bool,
+}
+
+async fn run_attempt(
+    launch_opts: &LaunchOptions,
+    work_dir: &Path,
+    settings_path: &Path,
+    schema_json: &str,
+    request: &TextGenerationRequest,
+    no_session_persistence: bool,
+    managed_mcp_config: bool,
+) -> Result<AttemptOutput, EngineError> {
+    let mut args: Vec<OsString> = vec![
+        "-p".into(),
+        "--output-format".into(),
+        "json".into(),
+        "--json-schema".into(),
+        schema_json.into(),
+    ];
+    let model = request.model.trim();
+    if !model.is_empty() {
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = request
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    args.extend([
+        "--settings".into(),
+        settings_path.as_os_str().to_owned(),
+        "--tools".into(),
+        "".into(),
+        "--disable-slash-commands".into(),
+    ]);
+    if no_session_persistence {
+        args.push(NO_SESSION_PERSISTENCE.into());
+    }
+    if !managed_mcp_config {
+        args.push("--strict-mcp-config".into());
+    }
+    args.extend(["--permission-mode".into(), "dontAsk".into()]);
+
+    let mut launch = Launch::new(&launch_opts.binary);
+    launch.args = args;
+    launch.cwd = Some(work_dir.to_path_buf());
+    launch.nice = launch_opts.nice;
+    // v1 forceKillAfter: "1 second".
+    launch.kill_grace = Duration::from_secs(1);
+    let (removed, env_overrides) = crate::probe::cli_env(launch_opts);
+    launch.env_remove = removed;
+    launch.env_remove_prefixes = crate::launch::REMOVED_ENV_PREFIXES
+        .map(String::from)
+        .to_vec();
+    launch
+        .env_set
+        .push(("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into()));
+    launch.env_set.extend(
+        env_overrides
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+    );
+
+    let mut child = ChildProcess::spawn(&launch)
+        .map_err(|_| EngineError::StartFailed("Failed to spawn Claude CLI process.".into()))?;
+    let stdin = child.take_stdin();
+    let stdout_pipe = child.take_stdout();
+    let mut stderr_closed = child.stderr_closed();
+    let write = async {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(request.prompt.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    };
+    let (_, stdout) = tokio::join!(write, read_all(stdout_pipe));
+    let status = child.wait().await;
+    // Wait briefly for the stderr reader task to drain after exit so retry detection sees it.
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        stderr_closed.wait_for(|closed| *closed),
+    )
+    .await;
+    let stderr = child.stderr_tail();
+    child.terminate_group().await;
+
+    let status = status
+        .ok_or_else(|| EngineError::Transport("Failed to read Claude CLI exit code.".into()))?;
+    Ok(AttemptOutput {
+        stdout,
+        stderr,
+        code: status.code(),
+        success: status.success(),
+    })
+}
+
+/// [goat2_engine_api::EngineFactory::generate_text] for Claude Code.
+pub async fn generate(
+    options: &ClaudeEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+) -> Result<Value, EngineError> {
+    let timeout = request.timeout;
+    tokio::time::timeout(timeout, run(options, target, request))
+        .await
+        .unwrap_or_else(|_| {
+            Err(EngineError::Transport(
+                "Claude CLI request timed out.".into(),
+            ))
+        })
+}
+
+async fn run(
+    options: &ClaudeEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+) -> Result<Value, EngineError> {
+    let (launch_opts, _) = instance_launch(&options.launch, Some(target));
+    let schema_json = serde_json::to_string(&request.output_schema).map_err(|_| {
+        EngineError::StartFailed("Failed to encode structured output schema.".into())
+    })?;
+    let mut settings = launch_arg_settings(&launch_opts.launch_args, &request.cwd)?;
+    settings.insert("disableAllHooks".into(), json!(true));
+    let settings_bytes = serde_json::to_vec(&Value::Object(settings))
+        .map_err(|_| EngineError::StartFailed("Failed to encode Claude CLI settings.".into()))?;
+
+    let scratch = Scratch::create().map_err(|_| {
+        EngineError::StartFailed("Failed to prepare private Claude settings.".into())
+    })?;
+    let settings_path = scratch
+        .write_private_settings(&settings_bytes)
+        .map_err(|_| {
+            EngineError::StartFailed("Failed to prepare private Claude settings.".into())
+        })?;
+    let work_dir = scratch.work_dir();
+    let managed_mcp_config = has_managed_mcp_config();
+
+    let first = run_attempt(
+        &launch_opts,
+        &work_dir,
+        &settings_path,
+        &schema_json,
+        &request,
+        true,
+        managed_mcp_config,
+    )
+    .await?;
+
+    let output = if !first.success
+        && first
+            .stderr
+            .lines()
+            .any(|line| line.trim_end_matches('\r') == NO_SESSION_PERSISTENCE_REJECTED)
+    {
+        run_attempt(
+            &launch_opts,
+            &work_dir,
+            &settings_path,
+            &schema_json,
+            &request,
+            false,
+            managed_mcp_config,
+        )
+        .await?
+    } else {
+        first
+    };
+
+    drop(scratch);
+
+    if !output.success {
+        let message = match output.code {
+            Some(code) => format!("Claude CLI command failed (status {code})."),
+            None => "Claude CLI command failed.".into(),
+        };
+        return Err(EngineError::Transport(message));
+    }
+
+    parse_claude_output(&output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_envelope_and_message_array() {
+        let single =
+            r#"{"type":"result","structured_output":{"title":"Fix Bug","needsRefinement":false}}"#;
+        assert_eq!(
+            parse_claude_output(single).unwrap(),
+            json!({"title": "Fix Bug", "needsRefinement": false})
+        );
+        let array = r#"[
+            {"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"StructuredOutput","input":{"title":"Fix Bug"}}]}},
+            {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","is_error":false}]}},
+            {"type":"result","structured_output":{"title":"Fix Bug","needsRefinement":false}}
+        ]"#;
+        assert_eq!(
+            parse_claude_output(array).unwrap(),
+            json!({"title": "Fix Bug", "needsRefinement": false})
+        );
+    }
+
+    #[test]
+    fn rejects_non_structured_output_tool_attempts_and_permission_denials() {
+        let bash_tool = r#"[
+            {"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"ls"}}]}},
+            {"type":"result","structured_output":{"title":"X"}}
+        ]"#;
+        assert!(parse_claude_output(bash_tool).is_err());
+
+        let denial = r#"{"type":"result","permission_denials":[{"tool":"Bash"}],"structured_output":{"title":"X"}}"#;
+        assert!(parse_claude_output(denial).is_err());
+
+        let is_error = r#"{"type":"result","is_error":true,"result":"secret prompt leak"}"#;
+        let err = parse_claude_output(is_error).unwrap_err();
+        assert!(!err.to_string().contains("secret prompt leak"));
+    }
+}

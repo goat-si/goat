@@ -6,8 +6,55 @@ mod extension;
 mod failure;
 mod probe;
 mod session;
+mod text_generation;
 
 pub use session::{PiFactory, PiProfile};
+
+pub(super) const LAUNCH_VALUE_OPTIONS: &[&str] = &[
+    "--api-key",
+    "--append-system-prompt",
+    "--exclude-tools",
+    "-xt",
+    "--extension",
+    "-e",
+    "--model",
+    "--models",
+    "--name",
+    "-n",
+    "--prompt-template",
+    "--provider",
+    "--session-dir",
+    "--skill",
+    "--system-prompt",
+    "--theme",
+    "--thinking",
+    "--tools",
+    "-t",
+    "--tui-mode",
+    "--use-theme",
+];
+
+pub(super) const LAUNCH_FLAG_OPTIONS: &[&str] = &[
+    "--approve",
+    "-a",
+    "--no-approve",
+    "-na",
+    "--no-builtin-tools",
+    "-nbt",
+    "--no-context-files",
+    "-nc",
+    "--no-extensions",
+    "-ne",
+    "--no-prompt-templates",
+    "-np",
+    "--no-skills",
+    "-ns",
+    "--no-themes",
+    "--no-tools",
+    "-nt",
+    "--offline",
+    "--verbose",
+];
 
 /// Validate and normalize Pi launch arguments before passing them to the CLI.
 ///
@@ -33,54 +80,10 @@ pub fn resolve_launch_args(args: &[String], display_name: &str) -> Result<Vec<St
         "--version",
         "-v",
     ];
-    const VALUES: &[&str] = &[
-        "--api-key",
-        "--append-system-prompt",
-        "--exclude-tools",
-        "-xt",
-        "--extension",
-        "-e",
-        "--model",
-        "--models",
-        "--name",
-        "-n",
-        "--prompt-template",
-        "--provider",
-        "--session-dir",
-        "--skill",
-        "--system-prompt",
-        "--theme",
-        "--thinking",
-        "--tools",
-        "-t",
-        "--tui-mode",
-        "--use-theme",
-    ];
-    const FLAGS: &[&str] = &[
-        "--approve",
-        "-a",
-        "--no-approve",
-        "-na",
-        "--no-builtin-tools",
-        "-nbt",
-        "--no-context-files",
-        "-nc",
-        "--no-extensions",
-        "-ne",
-        "--no-prompt-templates",
-        "-np",
-        "--no-skills",
-        "-ns",
-        "--no-themes",
-        "--no-tools",
-        "-nt",
-        "--offline",
-        "--verbose",
-    ];
     let mut normalized = Vec::new();
     for arg in args {
         if let Some((option, value)) = arg.split_once('=')
-            && VALUES.contains(&option)
+            && LAUNCH_VALUE_OPTIONS.contains(&option)
         {
             normalized.extend([option.to_owned(), value.to_owned()]);
         } else {
@@ -106,7 +109,7 @@ pub fn resolve_launch_args(args: &[String], display_name: &str) -> Result<Vec<St
                 "{display_name} launch arguments cannot include positional prompts."
             ));
         }
-        if VALUES.contains(&arg.as_str()) {
+        if LAUNCH_VALUE_OPTIONS.contains(&arg.as_str()) {
             if index + 1 == normalized.len() {
                 return Err(format!(
                     "{display_name} launch argument '{arg}' requires a value."
@@ -117,7 +120,9 @@ pub fn resolve_launch_args(args: &[String], display_name: &str) -> Result<Vec<St
             index += 2;
             continue;
         }
-        if FLAGS.contains(&arg.as_str()) || (arg.starts_with("--") && arg.contains('=')) {
+        if LAUNCH_FLAG_OPTIONS.contains(&arg.as_str())
+            || (arg.starts_with("--") && arg.contains('='))
+        {
             index += 1;
             continue;
         }

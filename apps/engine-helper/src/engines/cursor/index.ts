@@ -15,6 +15,21 @@ import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
 import { CursorAuthController, defaultPendingStore } from "./auth.ts";
 import type { ServerProviderAuth, ServerProviderModel } from "@goat2/contracts-rs";
 import { errorItem } from "../../items.ts";
+import { createDeadlineSignal, parseJsonReply, withTempDir } from "../../textGeneration.ts";
+
+const SDK_SANDBOX_UNSUPPORTED =
+  "Local SDK sandboxing was requested, but sandboxing is not supported in this environment. Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.";
+
+function cursorSandboxUnsupported(cause: unknown): boolean {
+  const seen = new Set<object>();
+  let current: unknown = cause;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof Error && current.message === SDK_SANDBOX_UNSUPPORTED) return true;
+    current = Reflect.get(current, "cause");
+  }
+  return false;
+}
 
 // Redact credentials from every event and diagnostic emitted by this adapter.
 function safeHost(host: EngineHost, secrets: ReadonlyArray<string>): EngineHost {
@@ -605,5 +620,173 @@ export const cursorEngine: EngineModule = {
     const scope = setupEnvironment(params);
     guardDiagnostics(host);
     return authController.logout(params, { usesApiKey: () => scope.usesApiKey });
+  },
+  async generateText(params, host, parentSignal) {
+    if (preparing || sessionOpen) {
+      throw new HelperError("unavailable", "Cursor helper is busy or already has a session.");
+    }
+    preparing = true;
+    const deadline = createDeadlineSignal(params.timeoutMs, parentSignal);
+    try {
+      const scope = setupEnvironment(params);
+      guardDiagnostics(host);
+      const library = await sdk();
+      const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
+      if (!resolved) {
+        throw new HelperError("refused", "Sign in with Cursor or add CURSOR_API_KEY in provider settings.");
+      }
+      const apiKey = resolved.apiKey;
+      const model = cursorSdkModelSelection({
+        instanceId: params.instanceId ?? "cursor",
+        model: params.model,
+        ...(params.reasoningEffort?.trim()
+          ? { options: [{ id: "reasoningEffort", value: params.reasoningEffort.trim() }] }
+          : {}),
+      });
+
+      return await withTempDir("goat2-cursor-text-", async (tempCwd) => {
+        const runOnce = async (sandboxEnabled: boolean): Promise<string> => {
+          if (deadline.signal.aborted) {
+            throw new HelperError(
+              "transport",
+              deadline.timedOut() ? "Cursor SDK request timed out." : "Cursor SDK request was cancelled.",
+            );
+          }
+          const shared = await library.createAgentPlatform({ workspaceRef: tempCwd });
+          const platform = new library.CursorAgentPlatform(
+            shared.store,
+            shared.checkpointStore,
+            shared.eventStore,
+            shared.eventNotifier,
+            tempCwd,
+          );
+          let agent: SDKAgent | undefined;
+          let run: Run | undefined;
+          let toolAttempted = false;
+          const chunks: string[] = [];
+
+          const abortPromise = new Promise<never>((_, reject) => {
+            const onAbort = () => {
+              if (run) void run.cancel().catch(() => {});
+              reject(
+                new HelperError(
+                  "transport",
+                  deadline.timedOut() ? "Cursor SDK request timed out." : "Cursor SDK request was cancelled.",
+                ),
+              );
+            };
+            if (deadline.signal.aborted) {
+              onAbort();
+              return;
+            }
+            deadline.signal.addEventListener("abort", onAbort, { once: true });
+          });
+          void abortPromise.catch(() => {});
+
+          try {
+            agent = await Promise.race([
+              platform.createAgent({
+                apiKey,
+                mode: "plan",
+                model,
+                tools: [],
+                disallowedTools: ["mcp", "task"],
+                mcpServers: {},
+                local: {
+                  cwd: tempCwd,
+                  autoReview: false,
+                  sandboxOptions: { enabled: sandboxEnabled },
+                  settingSources: [],
+                  enableAgentRetries: false,
+                },
+              }),
+              abortPromise,
+            ]);
+            run = await Promise.race([
+              agent.send(params.prompt, {
+                model,
+                mode: "plan",
+                mcpServers: {},
+                onDelta: ({ update }) => {
+                  if (update.type === "text-delta") {
+                    chunks.push(update.text);
+                  } else if (
+                    update.type === "tool-call-started" ||
+                    update.type === "tool-call-completed"
+                  ) {
+                    toolAttempted = true;
+                    if (run) void run.cancel().catch(() => {});
+                  }
+                },
+              }),
+              abortPromise,
+            ]);
+            const result = await Promise.race([run.wait(), abortPromise]);
+            if (toolAttempted) {
+              throw new HelperError("transport", "Cursor text generation attempted tools.");
+            }
+            if (result.status !== "finished") {
+              if (result.status === "cancelled") {
+                throw new HelperError("transport", "Cursor SDK request was cancelled.");
+              }
+              const classified = cursorFailure(result.error);
+              const code =
+                classified.auth || classified.kind === "usage_limit" ? "refused" : "transport";
+              throw new HelperError(code, classified.message);
+            }
+            const rawText = (typeof result.result === "string" && result.result.trim()) || chunks.join("").trim();
+            if (!rawText) {
+              throw new HelperError("transport", "Cursor SDK returned empty output.");
+            }
+            return rawText;
+          } finally {
+            if (run && deadline.signal.aborted) {
+              await Promise.race([
+                run.cancel().catch(() => {}),
+                new Promise((resolve) => {
+                  const t = setTimeout(resolve, 2_000);
+                  t.unref();
+                }),
+              ]);
+            }
+            try {
+              agent?.close();
+            } catch {
+              // ignore close failures during teardown
+            }
+            const disposable = shared.store as { dispose?: () => Promise<void> } | undefined;
+            if (typeof disposable?.dispose === "function") {
+              await disposable.dispose().catch(() => {});
+            }
+          }
+        };
+
+        let rawText: string;
+        try {
+          rawText = await runOnce(true);
+        } catch (error) {
+          if (cursorSandboxUnsupported(error)) {
+            rawText = await runOnce(false);
+          } else {
+            throw error;
+          }
+        }
+        return { value: parseJsonReply(rawText, "Cursor SDK") };
+      });
+    } catch (error) {
+      if (error instanceof HelperError) throw error;
+      if (deadline.signal.aborted) {
+        throw new HelperError(
+          "transport",
+          deadline.timedOut() ? "Cursor SDK request timed out." : "Cursor SDK request was cancelled.",
+        );
+      }
+      const classified = cursorFailure(error);
+      const code = classified.auth || classified.kind === "usage_limit" ? "refused" : "transport";
+      throw new HelperError(code, classified.message);
+    } finally {
+      deadline.dispose();
+      preparing = false;
+    }
   },
 };

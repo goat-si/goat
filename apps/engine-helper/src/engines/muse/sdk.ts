@@ -11,6 +11,8 @@ export interface MuseHostOptions {
   fullAccess?: boolean;
   timeoutMs?: number;
   readOnly?: boolean;
+  /** Read-only text generation needs session logging for turn/item notifications (v1 sdk.ts:49-50). */
+  sessionLogging?: boolean;
 }
 
 type MuseSdk = { spawnMspConnection(options: SpawnMspConnectionOptions): MspHandshake };
@@ -31,9 +33,12 @@ export async function createMuseHost(options: MuseHostOptions): Promise<{
   close: () => Promise<void>;
 }> {
   const sdk = await loadSdk<MuseSdk>("muse", "@muse-code/sdk");
+  const readOnlyArgs = options.sessionLogging
+    ? ["serve", "--disable-shell", "--disable-write"]
+    : ["serve", "--disable-shell", "--disable-write", "--no-session-log"];
   const handshake = sdk.spawnMspConnection({
     command: options.binary,
-    args: [...(options.args ?? []), ...(options.readOnly ? ["serve", "--disable-shell", "--disable-write", "--no-session-log"] : museServeArgs(options.fullAccess === true))],
+    args: [...(options.args ?? []), ...(options.readOnly ? readOnlyArgs : museServeArgs(options.fullAccess === true))],
     ...(options.cwd ? { cwd: options.cwd } : {}),
     env: museEnvironment(options.env ?? process.env),
     shutdownTimeoutMs: 10_000,

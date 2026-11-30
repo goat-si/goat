@@ -1025,3 +1025,84 @@ async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_req
         goat2_contracts::LogEvent::InputAccepted(a) if a.text == "fix the login page"
     )));
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_title_regeneration_works_with_non_codex_engine_claude() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"result\",\"structured_output\":{\"title\":\"Claude Host Title\",\"needsRefinement\":false}}\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (store, _report) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let claude = goat2_host::engine::claude::claude_factory(dir.path(), Some(&script));
+    let factories = std::collections::BTreeMap::from([
+        (
+            "codex".to_owned(),
+            std::sync::Arc::new(fake.clone())
+                as std::sync::Arc<dyn goat2_host::engine::EngineFactory>,
+        ),
+        (
+            "claudeAgent".to_owned(),
+            std::sync::Arc::new(claude) as std::sync::Arc<dyn goat2_host::engine::EngineFactory>,
+        ),
+    ]);
+    let opts = HostOptions {
+        title_deadline: Duration::from_secs(20),
+        memory_sample: Duration::from_secs(3600),
+        auto_settle_after: None,
+        ..HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            "/tmp".into(),
+        )
+    };
+    let host = Host::open_with_factories(
+        opts,
+        std::sync::Arc::new(store),
+        factories,
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    let t = T {
+        host,
+        fake,
+        _dir: dir,
+    };
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "set-1",
+            "clientRequestId": "set-1",
+            "textGenerationModelSelection": {
+                "instanceId": "claudeAgent",
+                "model": "claude-haiku-4-5-20251001"
+            }
+        })))
+        .await
+        .unwrap();
+
+    let id = answered_thread(&t, "claude-title").await;
+    t.host
+        .command(regenerate_frame("regen-claude", &id))
+        .await
+        .unwrap();
+    eventually("claude title completion", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((TitleRegenerationOutcome::Renamed, None))
+    );
+    assert_eq!(card(&t, &id).title, "Claude Host Title");
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
+}

@@ -18,7 +18,7 @@
 // session.set_config is supported unless launch.env GOAT2_FAKE_NO_SET_CONFIG=1; after it, echoes
 // end with " [model: <model>, mode: <runtimeMode>]".
 // "inspect-mode" answers "mode: <runtimeMode>" with the runtime mode initialize received.
-import { readFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import type { EngineHost, EngineModule, EngineSession } from "../engine.ts";
 import { assistantMessage, item, reasoning } from "../items.ts";
 import {
@@ -296,5 +296,51 @@ export const fakeEngine: EngineModule = {
     const allowSetConfig = params.launch?.env?.["GOAT2_FAKE_NO_SET_CONFIG"] !== "1";
     const cancelledOnExit = params.launch?.env?.["GOAT2_FAKE_STEERS_CANCELLED_ON_EXIT"] === "1";
     return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit, params.runtimeMode);
+  },
+  async generateText(params, _host, signal) {
+    const pidFile = params.launch?.env?.["GOAT2_FAKE_TEXT_PID_FILE"];
+    if (pidFile) {
+      const tmp = `${pidFile}.tmp`;
+      await writeFile(tmp, String(process.pid), "utf8");
+      await rename(tmp, pidFile);
+    }
+    const recordFile = params.launch?.env?.["GOAT2_FAKE_TEXT_RECORD_FILE"];
+    if (recordFile) {
+      await writeFile(
+        recordFile,
+        JSON.stringify({
+          model: params.model,
+          reasoningEffort: params.reasoningEffort,
+          prompt: params.prompt,
+          outputSchema: params.outputSchema,
+          cwd: params.cwd,
+          timeoutMs: params.timeoutMs,
+          instanceId: params.instanceId ?? null,
+        }),
+        "utf8",
+      );
+    }
+    const mode = params.launch?.env?.["GOAT2_FAKE_TEXT_MODE"] ?? "ok";
+    if (mode === "refused") {
+      throw new HelperError("refused", "Fake provider refused text generation.");
+    }
+    if (mode === "fail") {
+      throw new HelperError("transport", "Fake provider text generation failed.");
+    }
+    if (mode === "hang") {
+      await new Promise<void>((_, reject) => {
+        const onAbort = () => reject(new HelperError("transport", "Fake provider request cancelled."));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    const raw = params.launch?.env?.["GOAT2_FAKE_TEXT_ANSWER"];
+    if (raw !== undefined) {
+      return { value: JSON.parse(raw) as unknown };
+    }
+    return { value: { title: "Fake Generated Title", needsRefinement: false } };
   },
 };

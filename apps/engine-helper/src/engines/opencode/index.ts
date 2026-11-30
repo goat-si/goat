@@ -9,6 +9,8 @@ import { HelperError } from "../../protocol.ts";
 import { OpenCode2Session } from "../opencode2/session.ts";
 import { probeOpenCode2 } from "../opencode2/probe.ts";
 import { selectOpenCodeRuntime, type ProbedOpenCode } from "../opencode2/select.ts";
+import { generateOpenCode2Text } from "../opencode2/textGeneration.ts";
+import { generateOpenCode1Text } from "./textGeneration.ts";
 import type { LaunchSpec } from "../../protocol.ts";
 
 const exec = promisify(execFile);
@@ -89,5 +91,17 @@ export const opencodeEngine: EngineModule = {
       // Preserve v1's installed/missing classification if the CLI did not identify itself.
       return opencode1Engine.probe!(params, host);
     }
+  },
+  async generateText(params, host, signal) {
+    let selected: ProbedOpenCode;
+    try {
+      selected = await generation(params.cwd, params.launch);
+    } catch (error) {
+      if (error instanceof HelperError) throw error;
+      throw new HelperError("start_failed", "OpenCode runtime generation could not be selected.");
+    }
+    return selected.generation === "v2"
+      ? generateOpenCode2Text(params, host, signal)
+      : generateOpenCode1Text(params, host, signal);
   },
 };

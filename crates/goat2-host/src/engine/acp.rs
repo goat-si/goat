@@ -1099,6 +1099,20 @@ impl EngineFactory for RegistryAgentEngine {
         Ok(handle)
     }
 
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let source = self.source()?;
+        let settings = self.settings_for(&source, target.instance_id.as_str());
+        let launch = self
+            .resolve(&source, &settings, false)
+            .await
+            .map_err(|e| EngineError::StartFailed(e.detail))?;
+        launch.factory.generate_text(target, request).await
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities.clone()
     }
