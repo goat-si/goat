@@ -286,6 +286,54 @@ mod tests {
         assert_eq!(page(&next).as_deref(), Some("html-b"));
     }
 
+    /// html.render refuses a title over 200 UTF-16 units and keeps no page. The row the ACP driver
+    /// logs for such a call (goat2-engine-acp goat_call_target) must not take, nor use up, the page
+    /// of a kept call whose title equals its first 200 units, whether the refused row completed,
+    /// completed with isError or failed.
+    #[test]
+    fn a_refused_over_long_title_leaves_the_page_its_first_200_units_name() {
+        use goat2_engine_acp::mcp_tool::{McpCall, goat_call_target};
+        let logged = |title: &str| {
+            goat_call_target(&McpCall {
+                server: goat2_engine_acp::mcp::SERVER_NAME.into(),
+                tool: "goat_call".into(),
+                arguments: serde_json::json!({"path": "html.render",
+                    "args": {"title": title, "height": 300, "html": "x"}}),
+            })
+        };
+        for (kept_title, refused_title) in [
+            ("R".repeat(200), format!("{}-refused", "R".repeat(200))),
+            ("\u{1F600}".repeat(100), "\u{1F600}".repeat(101)),
+        ] {
+            let (t, r) = ids();
+            let kept = Recorded::default();
+            kept.record(
+                &t,
+                &r,
+                reference("html-kept", &page_title(&kept_title), 300),
+            );
+            let error_meta = CompactToolOutput {
+                is_error: Some(true),
+                ..Default::default()
+            };
+            for (status, meta) in [
+                (TurnItemStatus::Completed, None),
+                (TurnItemStatus::Completed, Some(error_meta)),
+                (TurnItemStatus::Failed, None),
+            ] {
+                let mut refused = row(logged(&refused_title), status);
+                if let TurnItemBody::DynamicTool { output_meta, .. } = &mut refused.body {
+                    *output_meta = meta.map(Box::new);
+                }
+                kept.recover(&t, &r, &mut refused);
+                assert_eq!(page(&refused), None, "{refused_title}");
+            }
+            let mut own = row(logged(&kept_title), TurnItemStatus::Completed);
+            kept.recover(&t, &r, &mut own);
+            assert_eq!(page(&own).as_deref(), Some("html-kept"), "{kept_title}");
+        }
+    }
+
     #[test]
     fn a_row_that_has_its_page_keeps_it_and_the_record_stays() {
         let (t, r) = ids();

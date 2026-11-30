@@ -35,8 +35,10 @@ use crate::agents::antigravity_goat_tools::is_goat_mcp_tool;
 use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
 
-/// Longest html.render title an MCP row keeps (html.render refuses a longer one).
-pub const TARGET_MAX_CHARS: usize = 200;
+/// Longest html.render title an MCP row keeps, in UTF-16 units as the host's HtmlRenderArgs::check
+/// counts them (goat2-host api.rs): html.render refuses a longer one, so no page is kept for it.
+pub const HTML_RENDER_TITLE_MAX_UNITS: usize =
+    goat2_contracts::tool_output::HTML_RENDER_MAX_TITLE_LENGTH;
 
 /// The MCP server and tool one ACP tool call ran, and the arguments it ran with.
 #[derive(Debug, Clone, PartialEq)]
@@ -180,7 +182,7 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
 /// (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: path, name, tool, or resource
 /// with verb). Every spelling present must name the same string target and the argument spellings
 /// (args, arguments, input) must agree, else the server refused the call and nothing is kept. One
-/// line of at most [TARGET_MAX_CHARS] characters; the call's args are never kept.
+/// line of at most 200 characters; the call's args are never kept.
 ///
 /// html.render adds the two keys the host matches a recorded page on (goat2-host
 /// html_render/recover.rs, P3-R): {path: "html.render", title, height}, for a goat_call to
@@ -232,17 +234,20 @@ const HTML_RENDER_TOOLS: [&str; 2] = ["html_render", "goat_html_render"];
 
 /// html.render's two match keys from its arguments into the target: `title`, the agent's own
 /// string whole, inner newlines included (html.render keeps them, so a page titled "Two\nlines"
-/// must not match a row logged as "Two"), cut only past [TARGET_MAX_CHARS] characters (html.render
-/// refuses a longer title, so a kept page's title is never cut; the host's page_title then trims it
-/// as html.render did when it kept the page), and `height`, the number as sent (the host clamps
-/// it). A key that is missing or not a string / number is left out, so the host matches nothing
-/// for that row.
+/// must not match a row logged as "Two"; the host's page_title trims it as html.render did when it
+/// kept the page), and `height`, the number as sent (the host clamps it). A key that is missing or
+/// not a string / number is left out, so the host matches nothing for that row. A title over
+/// [HTML_RENDER_TITLE_MAX_UNITS] UTF-16 units is left out too: html.render refused the call and kept
+/// no page, and a cut title could equal the title of another page of the same run and height, which
+/// the refused row would then take (completed) or use up (failed).
 fn html_render_keys(target: &mut Value, arguments: &Value) {
     let Some(arguments) = arguments.as_object() else {
         return;
     };
-    if let Some(Value::String(title)) = arguments.get("title") {
-        target["title"] = Value::String(title.chars().take(TARGET_MAX_CHARS).collect());
+    if let Some(Value::String(title)) = arguments.get("title")
+        && title.encode_utf16().count() <= HTML_RENDER_TITLE_MAX_UNITS
+    {
+        target["title"] = Value::String(title.clone());
     }
     if let Some(height @ Value::Number(_)) = arguments.get("height") {
         target["height"] = height.clone();
@@ -497,5 +502,55 @@ mod tests {
             "rawOutput": envelope()}),
         );
         assert!(output_meta(&running).is_none());
+    }
+
+    fn html_call(tool: &str, title: &str) -> McpCall {
+        let page = json!({"title": title, "height": 300, "html": "x"});
+        let arguments = if tool == "goat_call" {
+            json!({"path": "html.render", "args": page})
+        } else {
+            page
+        };
+        McpCall {
+            server: SERVER_NAME.into(),
+            tool: tool.into(),
+            arguments,
+        }
+    }
+
+    /// html.render refuses a title over 200 UTF-16 units and keeps no page, so the row logs no
+    /// title: a cut one could match another page of the run. Counted in UTF-16 units as the host
+    /// does, so 101 astral characters (202 units, 101 chars) are over too.
+    #[test]
+    fn an_over_long_html_render_title_is_left_out() {
+        for title in ["x".repeat(201), "x".repeat(250), "\u{1F600}".repeat(101)] {
+            for tool in ["goat_call", "html_render", "goat_html_render"] {
+                assert_eq!(
+                    goat_call_target(&html_call(tool, &title)),
+                    json!({"path": "html.render", "height": 300}),
+                    "{tool}: {} units",
+                    title.encode_utf16().count()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_html_render_title_of_exactly_200_units_is_kept_whole() {
+        for title in [
+            "x".repeat(200),
+            "\u{1F600}".repeat(100),
+            format!("{}{}", "\u{1F600}".repeat(99), "ab"),
+            format!(" {}\n{} ", "y".repeat(99), "z".repeat(98)),
+        ] {
+            assert_eq!(title.encode_utf16().count(), 200);
+            for tool in ["goat_call", "html_render"] {
+                assert_eq!(
+                    goat_call_target(&html_call(tool, &title)),
+                    json!({"path": "html.render", "title": title, "height": 300}),
+                    "{tool}"
+                );
+            }
+        }
     }
 }

@@ -2060,8 +2060,8 @@ async fn mcp_rows_never_show_the_session_token_or_the_private_home() {
 }
 
 /// P2-B for P3-R's host recovery (goat2-host html_render/recover.rs): an html.render row keeps the
-/// page's title (whole, inner newlines included, cut only past 200 characters) and height, the two
-/// keys the host matches a recorded page on; no other argument.
+/// page's title (whole, inner newlines included; left out past 200 UTF-16 units, which html.render
+/// refuses) and height, the two keys the host matches a recorded page on; no other argument.
 #[tokio::test]
 async fn an_html_render_goat_call_logs_its_title_and_height() {
     let long = "y".repeat(250);
@@ -2089,7 +2089,7 @@ async fn an_html_render_goat_call_logs_its_title_and_height() {
     );
     assert_eq!(
         input("input"),
-        serde_json::json!({"path": "html.render", "title": "y".repeat(200), "height": -3})
+        serde_json::json!({"path": "html.render", "height": -3})
     );
     assert_eq!(
         input("leading"),
