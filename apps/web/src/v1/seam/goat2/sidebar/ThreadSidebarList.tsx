@@ -14,7 +14,7 @@
 // snooze shown disabled until their host commands land); launch summary dots in GOAT 2 colours (sidebar.css). Rename
 // (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
@@ -256,6 +256,9 @@ function useListProps(props: ThreadSidebarListProps): ShownProps {
   const shownAt = useRef(0);
   // Set by the timer: the interval is up, take the pending cards (whatever the clock says; a frozen test clock included).
   const flush = useRef(false);
+  // Set by the person's own read actions (takePendingCards): the cards they take are drawn at once, never deferred.
+  const urgent = useRef(false);
+  let urgentTake = false;
   const [, wake] = useState(0);
   let due = false;
   // A hidden window still takes them when the person's read action asks (flush): the read must settle against its card.
@@ -271,7 +274,9 @@ function useListProps(props: ThreadSidebarListProps): ShownProps {
       if (!cardsOnly || flush.current || now - shownAt.current >= VISIBLE_CARDS_INTERVAL_MS) {
         if (changed.includes("cards")) shownAt.current = now;
         held.current = next;
+        urgentTake = urgent.current;
         flush.current = false;
+        urgent.current = false;
       } else due = true;
     }
   }
@@ -288,16 +293,40 @@ function useListProps(props: ThreadSidebarListProps): ShownProps {
   // cards, and v1's Priority holds decide on the card the list has when the action settles.
   const takePendingCards = useCallback(() => {
     flush.current = true;
+    urgent.current = true;
     wake((n) => n + 1);
   }, []);
-  return { ...held.current, takePendingCards };
+  // One object per drawn props, so React can tell a new draw from a re-render (useDeferredValue below).
+  const shown = useRef<{ readonly from: ThreadSidebarListProps; readonly props: ShownProps } | null>(null);
+  if (shown.current?.from !== held.current) {
+    shown.current = { from: held.current, props: { ...held.current, takePendingCards } };
+    if (urgentTake) urgentDraws.add(shown.current.props);
+  }
+  return shown.current.props;
+}
+
+/** Drawn props that took cards for the person's read action: v1's Priority holds settle against them, so never deferred. */
+const urgentDraws = new WeakSet<ShownProps>();
+
+/** True when two drawn props differ in their cards alone. */
+function onlyCardsChanged(a: ShownProps, b: ShownProps): boolean {
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ShownProps>) {
+    if (key !== "cards" && !Object.is(a[key], b[key])) return false;
+  }
+  return true;
 }
 
 /** The list's props plus how it asks for pending cards now. */
 type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void };
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
-  return <ThreadSidebarListShown {...useListProps(props)} />;
+  const shown = useListProps(props);
+  // New cards alone are drawn as a deferred (interruptible) render: React yields between rows, so redrawing thousands of
+  // cards is short tasks instead of one long one (mesh-30 drop, overflow and epoch long tasks, PRD perf.md #14). Any other
+  // change (the open thread, a fold, a read action's props) is drawn at once, with the latest cards.
+  const deferred = useDeferredValue(shown);
+  const wait = deferred !== shown && !urgentDraws.has(shown) && onlyCardsChanged(deferred, shown);
+  return <ThreadSidebarListShown {...(wait ? deferred : shown)} />;
 }
 
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
