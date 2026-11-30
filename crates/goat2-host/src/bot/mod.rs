@@ -68,6 +68,7 @@ pub(crate) fn start(host: &Host) {
     attention::start(host);
     expiry::start(host);
     models::start(host);
+    routing::reconcile(host);
 }
 
 /// Whether the bot thread's engine can steer a message into a running turn (v1 capability flag

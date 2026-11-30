@@ -1978,6 +1978,128 @@ async fn an_unanswered_routed_item_goes_to_the_person_when_the_bots_turn_ends() 
     }
 }
 
+/// Routed to the parent at open; when a person lowers the parent's mode below the worker's while
+/// the wake is live, the item is the person's at once (decisions review round 1, finding 3).
+#[tokio::test]
+async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_person() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "md-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    eventually("routed to the bot", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+            matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
+        })
+    })
+    .await;
+    assert_eq!(listed(&t, &me).await[0]["routedTo"], "parent");
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "md-2", "threadId": id, "runtimeMode": "auto",
+    })).await.unwrap();
+    let items = listed(&t, &me).await;
+    assert_eq!(items[0]["routedTo"], "person", "{}", items[0]);
+}
+
+/// A worker's ask whose route was never written (the host stopped before the routing task ran)
+/// gets its route at the next start; the wake is the same idempotent input, never a second one.
+#[tokio::test]
+async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
+    use goat2_host::bot::routing;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "rr-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    let item = loop {
+        if let Some(i) = listed(&t, &me).await.first() {
+            break i["id"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    eventually("routed", || routing::route(&t.host, &item).is_some()).await;
+    let wakes = |t: &T| {
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide")))
+            .count()
+    };
+    assert_eq!(wakes(&t), 1);
+    t.fake.finish_turn(&id, "Working.");
+    eventually("wake turn", || {
+        running(&t, &id) && t.fake.turn_texts(&id).len() >= 2
+    })
+    .await;
+    t.fake.finish_turn(&id, "Waiting.");
+    eventually("bot idle again", || !running(&t, &id)).await;
+    // As if the routing task never ran: no route on disk (nothing routes again before restart).
+    let routes = t.dir.path().join("decision-routes.json");
+    eventually("route on disk", || {
+        std::fs::read_to_string(&routes).is_ok_and(|s| s.contains(&item))
+    })
+    .await;
+    std::fs::remove_file(&routes).unwrap();
+    let t = reopen(t).await;
+    eventually("routed again", || routing::route(&t.host, &item).is_some()).await;
+    assert_eq!(wakes(&t), 1, "the wake is not sent twice");
+}
+
+/// The other unrouted case: no wake was ever sent (here the parent's mode was too low at open,
+/// then raised). At the next start the parent is woken once and asked first.
+#[tokio::test]
+async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
+    use goat2_host::bot::routing;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "nw-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "nw-2", "threadId": id, "runtimeMode": "auto",
+    })).await.unwrap();
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    let item = loop {
+        if let Some(i) = listed(&t, &me).await.first() {
+            break i["id"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        routing::route(&t.host, &item).is_none(),
+        "too wide for the parent: not routed"
+    );
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "nw-3", "threadId": id, "runtimeMode": "full-access",
+    })).await.unwrap();
+    t.fake.finish_turn(&id, "Working.");
+    eventually("bot idle", || !running(&t, &id)).await;
+    let t = reopen(t).await;
+    eventually("routed at start", || {
+        routing::route(&t.host, &item).is_some()
+    })
+    .await;
+    eventually("the bot is woken", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+            matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() {
     let t = setup().await;

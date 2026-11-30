@@ -15,11 +15,11 @@
 //! `<dataDir>/decision-routes.json` (v1 `decision_routes` in SQLite).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use goat2_contracts::{
     DecisionEscalation, DecisionRoute, InputId, InputSource, RequestKind, RequestOpened,
-    RuntimeMode, ThreadCard, ThreadId,
+    RuntimeMode, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,19 +67,21 @@ fn changed(host: &Host) {
     host.inner.bot.inbox_gen.send_modify(|g| *g += 1);
 }
 
-/// Write the route table: serialized, written and renamed under the routes lock (a unique temp
-/// file per write), so an older snapshot never lands after a newer one.
+/// Write the route table (call under the routes lock, a unique temp file per write), so an older
+/// snapshot never lands after a newer one.
+fn write(target: &Path, routes: &HashMap<String, Route>) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(routes).map_err(std::io::Error::other)?;
+    let tmp = target.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, target))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
 fn save(host: &Host) -> std::io::Result<()> {
     let target = path(host);
-    with(host, |routes| {
-        let bytes = serde_json::to_vec_pretty(routes).map_err(std::io::Error::other)?;
-        let tmp = target.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, &target))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
-    })
+    with(host, |routes| write(&target, routes))
 }
 
 /// v1 runtimeModeRank. A mode this host does not know has no rank (None).
@@ -213,10 +215,17 @@ pub fn routed_to(
                 || (f.active_run_id.is_some() && f.active_run_input_ids.contains(wake))
         })
     });
-    let parent_ok = host
-        .store()
-        .card(&r.parent)
-        .is_some_and(|c: ThreadCard| c.archived_at.is_none());
+    // Checked on every read, not only at open: a parent whose mode a person lowered (or a worker
+    // whose mode rose) while the wake is live can no longer answer, so the person gets it now.
+    let store = host.store();
+    let child = super::decisions::parse_id(item_id).and_then(|(child, _)| store.card(&child));
+    let parent_ok = match (store.card(&r.parent), child) {
+        (Some(parent), Some(child)) => {
+            parent.archived_at.is_none()
+                && !exceeds(&parent.engine.runtime_mode, &child.engine.runtime_mode)
+        }
+        _ => false,
+    };
     (
         if live && parent_ok {
             DecisionRoute::Parent
@@ -228,7 +237,9 @@ pub fn routed_to(
 }
 
 /// v1 decision.escalate: only the parent the item was routed to, only while open; the first
-/// escalation is kept and a repeat changes nothing.
+/// escalation is kept and a repeat changes nothing. The change, its write and a rollback happen
+/// under one routes lock, so a concurrent repeat never acknowledges an escalation that a failed
+/// write then takes back.
 pub(crate) fn escalate(
     host: &Host,
     item_id: &str,
@@ -236,7 +247,8 @@ pub(crate) fn escalate(
     by_title: &str,
     reason: &str,
 ) -> Result<DecisionEscalation, &'static str> {
-    let result = with(host, |routes| {
+    let target = path(host);
+    let (escalation, changed) = with(host, |routes| {
         let Some(r) = routes.get_mut(item_id) else {
             return Err("not_allowed");
         };
@@ -252,23 +264,109 @@ pub(crate) fn escalate(
             reason: reason.to_owned(),
         };
         r.escalation = Some(e.clone());
-        Ok((e, true))
-    });
-    let (escalation, changed) = result?;
-    if changed {
-        if let Err(err) = save(host) {
+        if let Err(err) = write(&target, routes) {
             // Not acknowledged unless it is kept: the item stays with the parent.
             tracing::warn!(%err, "decision routes not written");
-            with(host, |routes| {
-                if let Some(r) = routes.get_mut(item_id) {
-                    r.escalation = None;
-                }
-            });
+            if let Some(r) = routes.get_mut(item_id) {
+                r.escalation = None;
+            }
             return Err("routes_unwritable");
         }
+        Ok((e, true))
+    })?;
+    if changed {
         self::changed(host);
     }
     Ok(escalation)
+}
+
+/// Host start: an open worker ask with no route was opened just before the host stopped (the
+/// route is made by a task after the append). Route it now, so the parent is still asked first.
+/// When the wake already reached the parent's log (the stop came between the wake and the route
+/// file), the route is rebuilt around that wake and nothing is sent twice.
+pub(crate) fn reconcile(host: &Host) {
+    let host = host.clone();
+    tokio::spawn(async move {
+        let h = host.clone();
+        let unrouted = tokio::task::spawn_blocking(move || unrouted(&h))
+            .await
+            .unwrap_or_default();
+        let mut adopted = false;
+        for (child, request, sent) in unrouted {
+            match sent {
+                Some((parent, wake)) => {
+                    let id = super::decisions::item_id(&child, &request);
+                    adopted |= with(&host, |routes| {
+                        if routes.contains_key(&id) {
+                            return false;
+                        }
+                        let wake = Some(wake);
+                        let escalation = None;
+                        routes.insert(
+                            id,
+                            Route {
+                                parent,
+                                wake,
+                                escalation,
+                            },
+                        );
+                        true
+                    });
+                }
+                None => opened(host.clone(), child, request).await,
+            }
+        }
+        if adopted {
+            if let Err(err) = save(&host) {
+                tracing::warn!(%err, "decision routes not written");
+            }
+            changed(&host);
+        }
+    });
+}
+
+/// An unrouted open request of a worker, with its parent's wake if one was already accepted.
+type Unrouted = (ThreadId, RequestOpened, Option<(ThreadId, InputId)>);
+
+/// Open requests of worker threads that have no route (blocking: folds, reads the route file and,
+/// for those, the parent's log).
+fn unrouted(host: &Host) -> Vec<Unrouted> {
+    let store = host.store();
+    let mut out = Vec::new();
+    // An open request sets card.needs_you (see decisions::inbox), so idle threads are not folded.
+    for card in store.cards() {
+        if card.needs_you.is_none() {
+            continue;
+        }
+        let Some(parent) = card.parent.as_ref().map(|p| p.thread_id.clone()) else {
+            continue;
+        };
+        let Some(fold) = store.fold(&card.id) else {
+            continue;
+        };
+        for r in fold.open_requests {
+            if super::asks::is_agent_ask(&r) && super::asks::expired(&r) {
+                continue;
+            }
+            let id = super::decisions::item_id(&card.id, &r);
+            if route(host, &id).is_some() {
+                continue;
+            }
+            let key = format!("decision-route:{id}");
+            let sent = store
+                .read_after(&parent, 0)
+                .unwrap_or_default()
+                .into_iter()
+                .find_map(|l| match l.event {
+                    goat2_contracts::LogEvent::InputAccepted(i) if i.client_request_id == key => {
+                        Some((parent.clone(), i.input_id))
+                    }
+                    _ => None,
+                });
+            out.push((card.id.clone(), r, sent));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
