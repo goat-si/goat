@@ -506,6 +506,11 @@ done
 RES="$APP/Contents/Resources"
 rm -f "$RES/default_app.asar"
 mkdir -p "$RES/app" "$RES/bin"
+# App icon: the GOAT bot head (assets/goat2, owner 2026-11-30), not Electron's default.
+cp assets/goat2/goat2.icns "$RES/goat2.icns"
+rm -f "$RES/electron.icns"
+plist "Set :CFBundleIconFile goat2.icns" "$INFO"
+cp assets/goat2/goat2-512.png "$RES/app/icon.png"
 cp -R apps/desktop/dist "$RES/app/dist"
 cp -R apps/web/dist "$RES/app/web"
 cat > "$RES/app/package.json" <<EOF
