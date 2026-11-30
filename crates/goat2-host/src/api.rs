@@ -132,6 +132,13 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// The open decision items (`subscribe_inbox`, structure/71 I-1), current list and every
+    /// change; None = this host serves no inbox.
+    fn watch_inbox(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+        None
+    }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.
     fn host_status(&self) -> Option<HostStatusValue> {

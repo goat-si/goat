@@ -1,8 +1,8 @@
-//! Step 3h-2 frames through the real server before lanes E and P2-E implement them: the three
-//! feeds answer not_available with their subId, update_settings and answer_secret_request answer
-//! a not_available command_result, and a secret answer never appears in any frame (refused
-//! before the dedupe cache, generic bad_frame when malformed). The fleet feed (lane R-E) answers
-//! with this device's live sample.
+//! Step 3h-2 frames through the real server: the inbox feed (lane E) answers with the host's open
+//! items, the attention feed answers not_available with its subId until lane P2-E implements it,
+//! update_settings and answer_secret_request answer a not_available command_result, and a secret
+//! answer never appears in any frame (refused before the dedupe cache, generic bad_frame when
+//! malformed). The fleet feed (lane R-E) answers with this device's live sample.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -338,7 +338,7 @@ async fn until(
 }
 
 #[tokio::test]
-async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
+async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeEngine::new(FakeScript::default());
     let cfg = HostConfig {
@@ -410,20 +410,25 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         assert!(!conflict.to_string().contains("sentinel-secret-arguments"));
     }
 
-    for (frame, sub) in [
-        (json!({"type":"subscribe_inbox","subId":"inbox"}), "inbox"),
-        (
-            json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
-            "att",
-        ),
-    ] {
-        ws.send(Message::text(frame.to_string())).await.unwrap();
-        let err = until(&mut ws, &mut all, |f| {
-            f["type"] == "error" && f["subId"] == sub
-        })
-        .await;
-        assert_eq!(err["code"], "not_available", "{err}");
-    }
+    // Lane E's inbox feed: the host's open items at once (none on a fresh host).
+    ws.send(Message::text(
+        json!({"type":"subscribe_inbox","subId":"inbox"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let inbox = until(&mut ws, &mut all, |f| f["subId"] == "inbox").await;
+    assert_eq!(inbox["type"], "inbox", "{inbox}");
+    assert_eq!(inbox["items"], json!([]), "{inbox}");
+    ws.send(Message::text(
+        json!({"type":"subscribe_attention","subId":"att","afterSequence":3}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let err = until(&mut ws, &mut all, |f| {
+        f["type"] == "error" && f["subId"] == "att"
+    })
+    .await;
+    assert_eq!(err["code"], "not_available", "{err}");
 
     // Lane R-E's fleet feed: this device alone, online, with its real reading once it is taken.
     ws.send(Message::text(

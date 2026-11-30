@@ -346,6 +346,14 @@ pub fn inbox(host: &Host) -> Vec<DecisionItem> {
         .store()
         .cards()
         .iter()
+        // Every item comes from fold.open_requests (asks, approvals, resend holds, usage limits,
+        // secrets, handoffs; routes and escalations only annotate one), and the store keeps the
+        // invariant "an open request <=> card.needs_you" (goat2-thread-store fold.rs
+        // refresh_status: set from the last open request, cleared only when none is open). So
+        // an idle thread is never folded: host start and the inbox feed do not grow with idle
+        // threads (demo criterion 1). tests/inbox_feed.rs holds a resend hold and a usage limit
+        // on quiet threads to it.
+        .filter(|c| c.needs_you.is_some())
         .flat_map(|c| project(host, c, None, true))
         .collect();
     items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));

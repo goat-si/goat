@@ -8,6 +8,7 @@
 pub mod actor;
 pub mod commands;
 pub(crate) mod fork;
+pub mod inbox_feed;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
@@ -404,6 +405,8 @@ pub(crate) struct Inner {
     starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
     pub bot: crate::bot::BotState,
+    /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).
+    pub inbox_feed: inbox_feed::InboxFeed,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
@@ -586,6 +589,7 @@ impl Host {
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::default(),
+                inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
@@ -710,6 +714,12 @@ impl Host {
         &self.inner.opts
     }
 
+    /// How many times the inbox feed computed the inbox (tests count recomputes with it).
+    #[doc(hidden)]
+    pub fn inbox_recomputes(&self) -> u64 {
+        self.inner.inbox_feed.recomputes()
+    }
+
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
@@ -720,6 +730,7 @@ impl Host {
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
         crate::bot::start(self);
+        inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
@@ -959,6 +970,15 @@ impl Host {
         let deadline = Instant::now() + Duration::from_secs(2);
         while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        // The inbox feed's recompute in flight runs in spawn_blocking (abort cannot stop it) and
+        // holds a Host clone while it reads the store; its task has ended above, so no new one
+        // starts. Wait for it within the same budget.
+        if let Some(job) = self.inner.inbox_feed.take_job() {
+            while !job.is_finished() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            aborted.push(job);
         }
         let unfinished = aborted.iter().filter(|task| !task.is_finished()).count();
         if unfinished > 0 {
@@ -1261,6 +1281,13 @@ impl Host {
                 }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
             }
+        }
+        if appended
+            .lines
+            .iter()
+            .any(|line| inbox_feed::touches_inbox(&line.event))
+        {
+            self.inner.inbox_feed.poke();
         }
         let _ = self
             .inner

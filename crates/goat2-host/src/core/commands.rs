@@ -2818,6 +2818,12 @@ impl WsHost for Host {
         Some(self.inner.settings.watch())
     }
 
+    fn watch_inbox(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+        self.inner.inbox_feed.watch()
+    }
+
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
         let (pressure, disk) = self.pressure().to_contract();
         let admission = self.admission();

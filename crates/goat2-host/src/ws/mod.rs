@@ -423,10 +423,16 @@ async fn connection(socket: WebSocket, app: App) {
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
-                            // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
-                            // refusal carries the subId so the client can match it.
-                            ClientFrame::SubscribeInbox { sub_id }
-                            | ClientFrame::SubscribeAttention { sub_id, .. } => {
+                            ClientFrame::SubscribeInbox { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_inbox() {
+                                    Some(rx) => { let tx=tx.for_subscription(); let id=sub_id.clone(); let handle=tokio::spawn(async move { inbox(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            // Lane P2-E implements this feed (structure/71 I-2); until then the refusal
+                            // carries the subId so the client can match it.
+                            ClientFrame::SubscribeAttention { sub_id, .. } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
                             }
                             ClientFrame::SubscribeProjects { sub_id } => {
@@ -508,6 +514,81 @@ async fn settings_feed(
                 settings,
             },
         );
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Largest inbox frame sent: the largest WebSocket message a client of this host is held to.
+const INBOX_FRAME_MAX_BYTES: usize = limits::WS_MAX_CLIENT_MESSAGE_BYTES;
+
+/// `subscribe_inbox` (structure/71 I-1, v1 DecisionFeed): every open item at once, then the
+/// whole list again after each change the host publishes ([crate::core::inbox_feed]).
+///
+/// Each frame is the whole list, so a client that reads slowly needs no catch-up: while the
+/// connection's queue is over half its cap this task waits for it to drain, then sends only the
+/// newest list (the lists published meanwhile are skipped). A list goes out whole once there is
+/// room, like the providers list and a replay (one frame never splits), and counts as a burst,
+/// so a large inbox does not push the connection's other subscriptions over the cap. The queue
+/// thus holds at most half the cap plus one inbox frame for this feed.
+///
+/// A list whose frame is larger than a WebSocket message may be ([INBOX_FRAME_MAX_BYTES]) is
+/// never sent (the client could not read it) and never cut: the subscription gets not_available
+/// "the inbox is too large to send in one frame" once, until a list fits again (lane E decision
+/// until lane C's chunked inbox contract), and the host logs it once per subscription.
+async fn inbox(
+    mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let full = tx.unbounded();
+    let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
+    // The client was told the current list is too large (until one fits); the host logged it.
+    let (mut refused, mut warned) = (false, false);
+    loop {
+        if !tx.has_burst_room() {
+            tx.wait_drained().await;
+        }
+        let items = rx.borrow_and_update().clone();
+        if last
+            .as_ref()
+            .is_none_or(|sent| !Arc::ptr_eq(sent, &items) && **sent != *items)
+        {
+            let frame = HostFrame::Inbox {
+                sub_id: sub_id.clone(),
+                items: items.as_ref().clone(),
+            };
+            match serde_json::to_string(&frame) {
+                Ok(text) if text.len() > INBOX_FRAME_MAX_BYTES => {
+                    if !warned {
+                        tracing::warn!(
+                            items = items.len(),
+                            bytes = text.len(),
+                            "an inbox frame is larger than a WebSocket message; not sent"
+                        );
+                        warned = true;
+                    }
+                    if !refused {
+                        error(
+                            &full,
+                            Some(sub_id.clone()),
+                            None,
+                            "not_available",
+                            "the inbox is too large to send in one frame",
+                        );
+                        refused = true;
+                    }
+                }
+                Ok(text) => {
+                    send_text(&full, text);
+                    tx.burst_done();
+                    refused = false;
+                }
+                Err(_) => tracing::error!("an inbox frame failed to serialize and was not sent"),
+            }
+            last = Some(items);
+        }
         if rx.changed().await.is_err() {
             return;
         }
@@ -2126,6 +2207,9 @@ mod tests {
         running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
         /// What [WsHost::remote_cards] answers (R-D).
         remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
+        /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
+        inbox: tokio::sync::watch::Sender<crate::core::inbox_feed::InboxItems>,
+        serves_inbox: std::sync::atomic::AtomicBool,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -2200,6 +2284,13 @@ mod tests {
         fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
             self.providers.subscribe()
         }
+        fn watch_inbox(
+            &self,
+        ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+            self.serves_inbox
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| self.inbox.subscribe())
+        }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2269,6 +2360,8 @@ mod tests {
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
             remote: Default::default(),
+            inbox: tokio::sync::watch::channel(Arc::default()).0,
+            serves_inbox: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -4251,6 +4344,8 @@ mod tests {
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
             remote: Default::default(),
+            inbox: tokio::sync::watch::channel(Arc::default()).0,
+            serves_inbox: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -5535,5 +5630,243 @@ mod tests {
         })
         .await;
         assert_eq!(opened["value"]["terminal"]["cwd"], folder, "{opened}");
+    }
+
+    fn decision(id: &str, context: &str) -> goat2_contracts::DecisionItem {
+        goat2_contracts::DecisionItem {
+            machine: None,
+            id: id.into(),
+            source: goat2_contracts::DecisionSource::Decision,
+            kind: Some(goat2_contracts::RequestKind::Decision),
+            bot_id: None,
+            counted: true,
+            dock: None,
+            from: goat2_contracts::DecisionFrom::default(),
+            title: format!("{id}?"),
+            context: context.into(),
+            options: Vec::new(),
+            recommended: None,
+            expires_at: None,
+            status: goat2_contracts::DecisionStatus::Open,
+            answer: None,
+            answered_by: None,
+            answered_by_label: None,
+            created_at: "2026-11-30T00:00:00Z".into(),
+            updated_at: "2026-11-30T00:00:00Z".into(),
+            human_required: false,
+            routed_to: Some(goat2_contracts::DecisionRoute::Person),
+            escalation: None,
+            pending: None,
+        }
+    }
+
+    fn inbox_ids(frame: &Value) -> Vec<String> {
+        frame["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Frames until the answer to a stop_thread sent now, after giving the inbox task time to
+    /// send anything it would: the inbox frames among them.
+    async fn inbox_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write(
+            ws,
+            json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
+        )
+        .await;
+        let mut inbox = Vec::new();
+        loop {
+            let v = read(ws).await;
+            if v["type"] == "command_result" && v["reqId"] == req {
+                return inbox;
+            }
+            if v["type"] == "inbox" {
+                inbox.push(v);
+            }
+        }
+    }
+
+    /// subscribe_inbox (structure/71 I-1): the current list at once, one frame per published
+    /// change, nothing for a list equal to the one sent, one subscription per subId (a repeat
+    /// replaces it) and nothing after unsubscribe.
+    #[tokio::test]
+    async fn inbox_sends_the_list_then_each_change_once_per_subscription() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        host.inbox.send_replace(Arc::new(vec![decision("d1", "")]));
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        let first = read(&mut ws).await;
+        assert_eq!(
+            (&first["type"], &first["subId"]),
+            (&json!("inbox"), &json!("in"))
+        );
+        assert_eq!(inbox_ids(&first), ["d1"]);
+        let parsed: HostFrame = serde_json::from_value(first.clone()).unwrap();
+        assert!(
+            matches!(parsed, HostFrame::Inbox { ref items, .. } if items.len() == 1),
+            "{first}"
+        );
+
+        host.inbox
+            .send_replace(Arc::new(vec![decision("d2", ""), decision("d1", "")]));
+        let changed = read(&mut ws).await;
+        assert_eq!(inbox_ids(&changed), ["d2", "d1"]);
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q1")
+                .await
+                .is_empty()
+        );
+
+        // An equal list (a new value with the same items) sends nothing.
+        host.inbox
+            .send_replace(Arc::new(vec![decision("d2", ""), decision("d1", "")]));
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q2")
+                .await
+                .is_empty(),
+            "an unchanged list was sent again"
+        );
+
+        // A second subscribe_inbox with the same subId replaces the first: one current list,
+        // then one frame per change.
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        let again = read(&mut ws).await;
+        assert_eq!(inbox_ids(&again), ["d2", "d1"]);
+        host.inbox.send_replace(Arc::new(vec![decision("d2", "")]));
+        let frames = inbox_frames_before_a_command(&mut ws, "q3").await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(inbox_ids(&frames[0]), ["d2"]);
+
+        write(&mut ws, json!({"type":"unsubscribe","subId":"in"})).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        host.inbox.send_replace(Arc::new(Vec::new()));
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q4")
+                .await
+                .is_empty(),
+            "an inbox frame after unsubscribe"
+        );
+    }
+
+    /// A host that serves no inbox (watch_inbox None) refuses subscribe_inbox with its subId, as
+    /// before the feed; subscribe_attention stays refused (lane P2-E's slice 5).
+    #[tokio::test]
+    async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        for (frame, sub) in [
+            (json!({"type":"subscribe_inbox","subId":"in"}), "in"),
+            (json!({"type":"subscribe_attention","subId":"att"}), "att"),
+        ] {
+            write(&mut ws, frame).await;
+            let err = read(&mut ws).await;
+            assert_eq!(err["type"], "error", "{err}");
+            assert_eq!(err["code"], "not_available", "{err}");
+            assert_eq!(err["subId"], sub, "{err}");
+        }
+    }
+
+    /// A client that stops reading while the inbox changes 300 times gets the newest list once
+    /// it reads again, never the backlog: each frame is a whole list, so the feed waits for the
+    /// queue to drain and skips the lists published meanwhile.
+    #[tokio::test]
+    async fn a_slow_inbox_client_gets_the_latest_list_not_a_backlog() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect_slow_reader(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        assert!(inbox_ids(&read(&mut ws).await).is_empty());
+        // About 16 KB per list, 4.8 MB in all while the client does not read.
+        let pad = "x".repeat(16 * 1024);
+        const VERSIONS: usize = 300;
+        for v in 0..VERSIONS {
+            host.inbox
+                .send_replace(Arc::new(vec![decision(&format!("v{v:03}"), &pad)]));
+            // Time for the subscription task to see each list: without its drain wait it would
+            // queue every one.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let last = format!("v{:03}", VERSIONS - 1);
+        let mut seen = Vec::new();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .expect("the newest list never arrived")
+                .unwrap()
+                .unwrap();
+            let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            if frame["type"] != "inbox" {
+                continue;
+            }
+            let ids = inbox_ids(&frame);
+            assert_eq!(ids.len(), 1, "{ids:?}");
+            seen.push(ids[0].clone());
+            if ids[0] == last {
+                break;
+            }
+        }
+        assert!(
+            seen.windows(2).all(|w| w[0] < w[1]),
+            "lists out of order: {seen:?}"
+        );
+        assert!(
+            seen.len() < VERSIONS / 4,
+            "{} of {VERSIONS} lists were queued for a client that did not read",
+            seen.len()
+        );
+        assert!(inbox_frames_before_a_command(&mut ws, "q").await.is_empty());
+    }
+
+    /// Lane E decision (until lane C's chunked inbox contract): a list whose frame is larger than
+    /// a WebSocket message is never sent and never cut; the subscription is told once with
+    /// not_available, and the next list that fits goes out as usual.
+    #[tokio::test]
+    async fn an_inbox_too_large_for_one_frame_is_refused_not_sent() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        assert!(inbox_ids(&read(&mut ws).await).is_empty());
+        // 600 items of 16 KB: about 9.6 MB, over the 8 MiB message cap.
+        let pad = "x".repeat(16 * 1024);
+        let huge: Vec<_> = (0..600).map(|n| decision(&format!("h{n}"), &pad)).collect();
+        host.inbox.send_replace(Arc::new(huge.clone()));
+        let refused = read(&mut ws).await;
+        assert_eq!(
+            refused["type"],
+            "error",
+            "{}",
+            &refused.to_string()[..200.min(refused.to_string().len())]
+        );
+        assert_eq!(refused["subId"], "in");
+        assert_eq!(refused["code"], "not_available");
+        assert_eq!(
+            refused["message"],
+            "the inbox is too large to send in one frame"
+        );
+        // Still too large (another change): no second refusal, no frame.
+        let mut bigger = huge;
+        bigger.push(decision("h600", &pad));
+        host.inbox.send_replace(Arc::new(bigger));
+        let frames = inbox_frames_before_a_command(&mut ws, "q1").await;
+        assert!(frames.is_empty(), "{} inbox frames", frames.len());
+        // A list that fits goes out again.
+        host.inbox
+            .send_replace(Arc::new(vec![decision("small", "")]));
+        let back = read(&mut ws).await;
+        assert_eq!(back["type"], "inbox");
+        assert_eq!(inbox_ids(&back), ["small"]);
     }
 }
