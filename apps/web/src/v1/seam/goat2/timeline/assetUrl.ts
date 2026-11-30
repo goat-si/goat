@@ -14,6 +14,7 @@ export interface MintedAssetUrl {
 const UNSAFE_SCHEME_RE = /^\s*(?:javascript|vbscript|file|data:text\/html|data:image\/svg\+xml)/i;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif)(?:;[^,]*)?,/i;
 const SAFE_DATA_VIDEO_RE = /^data:video\/(?:mp4|webm|ogg)(?:;[^,]*)?,/i;
+const SAFE_DATA_AUDIO_RE = /^data:audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|aac|flac|mp4|m4a|opus)(?:;[^,]*)?,/i;
 const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const ENCODED_UNSAFE_PATH_RE = /%(?:00|2f|5c)/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -37,11 +38,14 @@ export function hostHttpBase(loc: Location | undefined = typeof window !== "unde
 }
 
 /**
- * Validates that a URL is safe to bind to <img src> or <video src>.
- * Allows http(s):, blob:, same-origin /api/assets/... paths, and safe raster image / video data: URLs.
+ * Validates that a URL is safe to bind to <img src>, <video src>, or <audio src>.
+ * Allows http(s):, blob:, same-origin /api/assets/... paths, and safe raster image / video / audio data: URLs.
  * Rejects javascript:, vbscript:, file:, data:text/html, data:image/svg+xml, and malformed inputs.
  */
-export function sanitizeMediaUrl(raw: string | null | undefined, kind: "image" | "video" = "image"): string | null {
+export function sanitizeMediaUrl(
+  raw: string | null | undefined,
+  kind: "image" | "video" | "audio" = "image",
+): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
@@ -51,6 +55,7 @@ export function sanitizeMediaUrl(raw: string | null | undefined, kind: "image" |
   }
   if (/^data:/i.test(trimmed)) {
     if (kind === "video") return SAFE_DATA_VIDEO_RE.test(trimmed) ? trimmed : null;
+    if (kind === "audio") return SAFE_DATA_AUDIO_RE.test(trimmed) ? trimmed : null;
     return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
   }
   if (/^blob:/i.test(trimmed)) {
@@ -143,7 +148,11 @@ function resolveMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): strin
     return trimmed;
   }
   if (/^data:/i.test(trimmed)) {
-    return sanitizeMediaUrl(trimmed, "image") ?? sanitizeMediaUrl(trimmed, "video");
+    return (
+      sanitizeMediaUrl(trimmed, "image") ??
+      sanitizeMediaUrl(trimmed, "video") ??
+      sanitizeMediaUrl(trimmed, "audio")
+    );
   }
   if (HAS_SCHEME_RE.test(trimmed)) {
     return sanitizeMediaUrl(trimmed, "image");
