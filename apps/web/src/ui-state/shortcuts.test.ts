@@ -81,6 +81,57 @@ describe("daily keyboard shortcuts", () => {
     expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx({ inContentEditable: true }))).toBeNull();
   });
 
+  it("resolves Cmd+K / Ctrl+K globally for Command Palette without touching Cmd+F or macOS Ctrl+K", () => {
+    // macOS Cmd+K works everywhere: normal focus, composer, inputs, terminal, and while overlay is open (toggle).
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, code: "KeyK" }), macCtx())).toEqual({
+      type: "open_command_palette",
+    });
+    expect(
+      resolveDailyShortcut(
+        keyEvent("k", { metaKey: true }),
+        macCtx({ inEditable: true, inContentEditable: true, inNonComposerInput: false }),
+      ),
+    ).toEqual({ type: "open_command_palette" });
+    expect(
+      resolveDailyShortcut(
+        keyEvent("k", { metaKey: true }),
+        macCtx({ inEditable: true, inNonComposerInput: true }),
+      ),
+    ).toEqual({ type: "open_command_palette" });
+    expect(
+      resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ inTerminal: true })),
+    ).toEqual({ type: "open_command_palette" });
+    expect(
+      resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ hasOverlay: true })),
+    ).toEqual({ type: "open_command_palette" });
+
+    // Windows / Linux use Ctrl+K.
+    expect(
+      resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ platform: "Linux x86_64" })),
+    ).toEqual({ type: "open_command_palette" });
+    expect(
+      resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ platform: "Win32" })),
+    ).toEqual({ type: "open_command_palette" });
+
+    // macOS Ctrl+K stays free for readline kill-to-end-of-line; Shift/Alt+Cmd+K do not match.
+    expect(resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ inEditable: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, shiftKey: true }), macCtx())).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, altKey: true }), macCtx())).toBeNull();
+
+    // IME / repeat / keybinding capture still block Cmd+K.
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, isComposing: true }), macCtx())).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, repeat: true }), macCtx())).toBeNull();
+    expect(
+      resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ inKeybindingCapture: true })),
+    ).toBeNull();
+
+    // Cmd+F / Ctrl+F remain completely untouched (owned by P5-U ThreadFindBar).
+    expect(resolveDailyShortcut(keyEvent("f", { metaKey: true }), macCtx())).toBeNull();
+    expect(
+      resolveDailyShortcut(keyEvent("f", { ctrlKey: true }), macCtx({ platform: "Win32" })),
+    ).toBeNull();
+  });
+
   it("extracts visible sidebar thread IDs in display order while skipping pagination rows", () => {
     const fakeRows = [
       { getAttribute: () => "goat2-local::t1" },

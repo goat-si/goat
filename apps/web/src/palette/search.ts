@@ -1,0 +1,494 @@
+// Global thread search helpers & debounced host search RPC adapter for Wave 6-W2 Command Palette.
+// Matches P5-S SearchRequest / SearchMatch / SearchResults shapes (crates/goat2-host/src/search/mod.rs)
+// while providing instant local fuzzy search over HostState.cards and honest offline/error fallback.
+import { useEffect, useRef, useState } from "react";
+import type { Project, ThreadCard } from "@goat2/contracts-rs";
+
+export const DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS = 160;
+const LOCAL_RECENT_LIMIT = 8;
+const LOCAL_QUERY_LIMIT = 15;
+const COMBINED_QUERY_LIMIT = 20;
+
+export interface PaletteThreadSearchRequest {
+  readonly query: string;
+  readonly projectId?: string;
+  readonly includeArchived?: boolean;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export interface PaletteThreadSearchMatch {
+  readonly threadId: string;
+  readonly projectId?: string | null;
+  readonly title: string;
+  readonly status?: string;
+  readonly updatedAt: string;
+  readonly archived?: boolean;
+  readonly source: "title" | "user_message" | "assistant_message" | string;
+  readonly snippet?: string;
+  readonly messageId?: string | null;
+  readonly messageCreatedAt?: string | null;
+}
+
+export interface PaletteThreadSearchProgress {
+  readonly indexed: number;
+  readonly total: number;
+}
+
+export interface PaletteThreadSearchResult {
+  readonly matches: ReadonlyArray<PaletteThreadSearchMatch>;
+  readonly hasMore?: boolean;
+  readonly indexComplete?: boolean;
+  readonly indexProgress?: PaletteThreadSearchProgress | null;
+}
+
+export type HostThreadSearcher = (
+  request: PaletteThreadSearchRequest,
+  signal?: AbortSignal,
+) => Promise<PaletteThreadSearchResult>;
+
+export interface MergedThreadHit {
+  readonly threadId: string;
+  readonly title: string;
+  readonly projectName: string | null;
+  readonly status: string;
+  readonly statusLabel: string;
+  readonly updatedAt: string;
+  readonly archived: boolean;
+  readonly kind: "bot" | "user";
+  readonly botId: string | null;
+  readonly source: "local" | "title" | "user_message" | "assistant_message" | string;
+  readonly snippet: string | null;
+  readonly messageId: string | null;
+  readonly score: number;
+}
+
+export interface RemoteThreadSearchState {
+  readonly matches: ReadonlyArray<PaletteThreadSearchMatch>;
+  readonly loading: boolean;
+  readonly failed: boolean;
+  readonly statusMessage: string | null;
+  readonly indexProgress: PaletteThreadSearchProgress | null;
+}
+
+const EMPTY_REMOTE_STATE: RemoteThreadSearchState = {
+  matches: [],
+  loading: false,
+  failed: false,
+  statusMessage: null,
+  indexProgress: null,
+};
+
+const STATUS_LABELS: Readonly<Record<string, string>> = {
+  running: "Running",
+  queued: "Queued",
+  needs_approval: "Needs approval",
+  needs_input: "Needs input",
+  idle: "Idle",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  completed: "Completed",
+  stopped: "Stopped",
+};
+
+export function formatThreadStatusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+}
+
+/** Lowercases, strips diacritics, and normalizes whitespace for forgiving search matching. */
+export function normalizeSearchText(input: string): string {
+  return input
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isWordBoundary(text: string, index: number): boolean {
+  if (index <= 0) return true;
+  const prev = text.charCodeAt(index - 1);
+  // Space, punctuation, hyphen, underscore, slash, dot.
+  return (
+    prev === 32 ||
+    prev === 45 ||
+    prev === 95 ||
+    prev === 47 ||
+    prev === 92 ||
+    prev === 46 ||
+    prev === 58
+  );
+}
+
+/** Scores a single normalized token against a normalized haystack; null means no match. */
+function scoreToken(token: string, haystack: string): number | null {
+  if (!token) return 0;
+  if (!haystack) return null;
+  if (haystack === token) return 1000;
+  if (haystack.startsWith(token)) return 420 - Math.min(haystack.length - token.length, 60);
+
+  const idx = haystack.indexOf(token);
+  if (idx !== -1) {
+    const boundaryBonus = isWordBoundary(haystack, idx) ? 120 : 0;
+    return 180 + boundaryBonus - Math.min(idx, 80);
+  }
+
+  // Ordered subsequence fuzzy match (e.g. "appst" -> "appearance settings").
+  let ti = 0;
+  let firstMatch = -1;
+  let lastMatch = -1;
+  let boundaryHits = 0;
+  for (let hi = 0; hi < haystack.length && ti < token.length; hi++) {
+    if (haystack[hi] === token[ti]) {
+      if (firstMatch === -1) firstMatch = hi;
+      lastMatch = hi;
+      if (isWordBoundary(haystack, hi)) boundaryHits++;
+      ti++;
+    }
+  }
+  if (ti < token.length) return null;
+  const span = Math.max(1, lastMatch - firstMatch + 1);
+  const density = token.length / span;
+  return Math.round(50 + density * 60 + boundaryHits * 15 - Math.min(firstMatch, 30));
+}
+
+/** Multi-token fuzzy score against a single candidate string. Returns null if any token misses. */
+export function fuzzyScore(query: string, candidate: string): number | null {
+  const normQuery = normalizeSearchText(query);
+  if (!normQuery) return 0;
+  const normCandidate = normalizeSearchText(candidate);
+  if (!normCandidate) return null;
+
+  const fullScore = scoreToken(normQuery, normCandidate);
+  if (fullScore !== null && !normQuery.includes(" ")) return fullScore;
+
+  const tokens = normQuery.split(" ");
+  let total = 0;
+  for (const token of tokens) {
+    const s = scoreToken(token, normCandidate);
+    if (s === null) return null;
+    total += s;
+  }
+  return fullScore !== null ? Math.max(fullScore + 40, total) : total;
+}
+
+export interface WeightedField {
+  readonly text: string | null | undefined;
+  readonly weight: number;
+}
+
+/** Scores a query across weighted fields, allowing multi-token queries to span fields. */
+export function scoreFields(query: string, fields: ReadonlyArray<WeightedField>): number | null {
+  const normQuery = normalizeSearchText(query);
+  if (!normQuery) return 0;
+
+  let bestSingle: number | null = null;
+  const normalizedFields: Array<{ readonly norm: string; readonly weight: number }> = [];
+  for (const field of fields) {
+    if (!field.text) continue;
+    const norm = normalizeSearchText(field.text);
+    if (!norm) continue;
+    normalizedFields.push({ norm, weight: field.weight });
+    const s = fuzzyScore(normQuery, norm);
+    if (s !== null) {
+      const weighted = Math.round(s * field.weight);
+      if (bestSingle === null || weighted > bestSingle) bestSingle = weighted;
+    }
+  }
+  if (bestSingle !== null) return bestSingle;
+
+  const tokens = normQuery.split(" ");
+  if (tokens.length <= 1) return null;
+  let combined = 0;
+  for (const token of tokens) {
+    let tokenBest: number | null = null;
+    for (const field of normalizedFields) {
+      const s = scoreToken(token, field.norm);
+      if (s !== null) {
+        const weighted = Math.round(s * field.weight);
+        if (tokenBest === null || weighted > tokenBest) tokenBest = weighted;
+      }
+    }
+    if (tokenBest === null) return null;
+    combined += tokenBest;
+  }
+  return combined;
+}
+
+function projectNameOf(
+  projectId: string | null | undefined,
+  cwd: string | null | undefined,
+  projectById: ReadonlyMap<string, Project>,
+): string | null {
+  if (projectId) {
+    const project = projectById.get(projectId);
+    if (project) return project.title;
+  }
+  if (cwd) {
+    const trimmed = cwd.replace(/[/\\]+$/, "");
+    const parts = trimmed.split(/[/\\]/);
+    const leaf = parts.at(-1);
+    if (leaf) return leaf;
+  }
+  return null;
+}
+
+export function searchLocalThreads(
+  cards: Readonly<Record<string, ThreadCard>>,
+  projects: ReadonlyArray<Project>,
+  query: string,
+  opts: { readonly limit?: number } = {},
+): MergedThreadHit[] {
+  const projectById = new Map<string, Project>(projects.map((p) => [p.id, p]));
+  const normQuery = normalizeSearchText(query);
+  const limit = opts.limit ?? (normQuery ? LOCAL_QUERY_LIMIT : LOCAL_RECENT_LIMIT);
+  const hits: MergedThreadHit[] = [];
+
+  for (const card of Object.values(cards)) {
+    if (card.sideChatOf) continue;
+    const archived = Boolean(card.archivedAt);
+    if (!normQuery && archived) continue;
+
+    const projectName = projectNameOf(card.projectId, card.engine.cwd, projectById);
+    const statusLabel = formatThreadStatusLabel(card.status);
+    const title = card.title?.trim() || (card.kind === "bot" ? "Bot chat" : "Untitled thread");
+
+    let score = 0;
+    if (normQuery) {
+      const matched = scoreFields(normQuery, [
+        { text: title, weight: 1.5 },
+        { text: projectName, weight: 1.1 },
+        { text: card.engine.cwd, weight: 0.7 },
+        { text: statusLabel, weight: 0.9 },
+        { text: card.status, weight: 0.8 },
+        { text: card.latestAnswerExcerpt, weight: 0.85 },
+      ]);
+      if (matched === null) continue;
+      score = archived ? Math.max(1, Math.round(matched * 0.75)) : matched;
+    }
+
+    hits.push({
+      threadId: card.id,
+      title,
+      projectName,
+      status: card.status,
+      statusLabel,
+      updatedAt: card.updatedAt,
+      archived,
+      kind: card.kind === "bot" ? "bot" : "user",
+      botId: card.botId ?? null,
+      source: "local",
+      snippet: null,
+      messageId: null,
+      score,
+    });
+  }
+
+  hits.sort((a, b) => {
+    if (a.archived !== b.archived) return a.archived ? 1 : -1;
+    if (b.score !== a.score) return b.score - a.score;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  return hits.slice(0, limit);
+}
+
+export function mergeThreadSearchResults(
+  localHits: ReadonlyArray<MergedThreadHit>,
+  remoteMatches: ReadonlyArray<PaletteThreadSearchMatch>,
+  cards: Readonly<Record<string, ThreadCard>>,
+  projects: ReadonlyArray<Project>,
+  limit = COMBINED_QUERY_LIMIT,
+): MergedThreadHit[] {
+  if (remoteMatches.length === 0) return localHits.slice(0, limit);
+
+  const projectById = new Map<string, Project>(projects.map((p) => [p.id, p]));
+  const remoteByThread = new Map<string, PaletteThreadSearchMatch>();
+  for (const match of remoteMatches) {
+    if (!remoteByThread.has(match.threadId)) {
+      remoteByThread.set(match.threadId, match);
+    }
+  }
+
+  const seen = new Set<string>();
+  const merged: MergedThreadHit[] = [];
+
+  for (const local of localHits) {
+    seen.add(local.threadId);
+    const remote = remoteByThread.get(local.threadId);
+    if (remote) {
+      merged.push({
+        ...local,
+        source: remote.source || local.source,
+        snippet: remote.snippet?.trim() ? remote.snippet.trim() : local.snippet,
+        messageId: remote.messageId ?? local.messageId,
+      });
+    } else {
+      merged.push(local);
+    }
+  }
+
+  for (const remote of remoteMatches) {
+    if (seen.has(remote.threadId)) continue;
+    seen.add(remote.threadId);
+    const card = cards[remote.threadId];
+    const status = card?.status ?? remote.status ?? "idle";
+    const projectName = projectNameOf(
+      card?.projectId ?? remote.projectId,
+      card?.engine.cwd,
+      projectById,
+    );
+    merged.push({
+      threadId: remote.threadId,
+      title: (card?.title?.trim() || remote.title?.trim() || "Untitled thread"),
+      projectName,
+      status,
+      statusLabel: formatThreadStatusLabel(status),
+      updatedAt: card?.updatedAt ?? remote.updatedAt,
+      archived: Boolean(card?.archivedAt ?? remote.archived),
+      kind: card?.kind === "bot" ? "bot" : "user",
+      botId: card?.botId ?? null,
+      source: remote.source || "title",
+      snippet: remote.snippet?.trim() ? remote.snippet.trim() : null,
+      messageId: remote.messageId ?? null,
+      score: 100,
+    });
+  }
+
+  return merged.slice(0, limit);
+}
+
+/**
+ * Runtime detection of a P5-S `searchThreads` RPC on `HostClient` (or an injected test/host adapter).
+ * Returns null when the connected client does not expose a search RPC yet, so the palette stays on
+ * instant local card search without showing false errors.
+ */
+export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher | null {
+  if (!client || typeof client !== "object") return null;
+  const candidate = (client as { searchThreads?: unknown }).searchThreads;
+  if (typeof candidate !== "function") return null;
+  return async (request, signal) => {
+    const raw = await (candidate as (req: PaletteThreadSearchRequest, sig?: AbortSignal) => Promise<unknown>).call(
+      client,
+      request,
+      signal,
+    );
+    if (!raw || typeof raw !== "object") {
+      return { matches: [] };
+    }
+    const obj = raw as Record<string, unknown>;
+    // Support either direct SearchResults `{ matches }` or command_result-style `{ ok, value, error }`.
+    if ("ok" in obj) {
+      if (obj.ok === false) {
+        const errObj = obj.error as { message?: string } | undefined;
+        throw new Error(errObj?.message || "Thread search failed.");
+      }
+      const value = (obj.value ?? {}) as Record<string, unknown>;
+      const nested = (value.searchThreads ?? value) as PaletteThreadSearchResult;
+      return {
+        matches: Array.isArray(nested.matches) ? nested.matches : [],
+        ...(nested.hasMore !== undefined ? { hasMore: nested.hasMore } : {}),
+        ...(nested.indexComplete !== undefined ? { indexComplete: nested.indexComplete } : {}),
+        ...(nested.indexProgress !== undefined ? { indexProgress: nested.indexProgress } : {}),
+      };
+    }
+    const result = obj as unknown as PaletteThreadSearchResult;
+    return {
+      matches: Array.isArray(result.matches) ? result.matches : [],
+      ...(result.hasMore !== undefined ? { hasMore: result.hasMore } : {}),
+      ...(result.indexComplete !== undefined ? { indexComplete: result.indexComplete } : {}),
+      ...(result.indexProgress !== undefined ? { indexProgress: result.indexProgress } : {}),
+    };
+  };
+}
+
+/**
+ * Debounced live host thread search hook.
+ * - Cancels stale in-flight requests via monotonic request ID + AbortController.
+ * - Never caches failures (retyping, reconnecting, or reopening retries cleanly).
+ * - Gracefully degrades to local matches when offline, unavailable, or errored.
+ */
+export function usePaletteRemoteThreadSearch(input: {
+  readonly query: string;
+  readonly active: boolean;
+  readonly connected: boolean;
+  readonly searcher: HostThreadSearcher | null;
+  readonly debounceMs?: number;
+}): RemoteThreadSearchState {
+  const {
+    query,
+    active,
+    connected,
+    searcher,
+    debounceMs = DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS,
+  } = input;
+  const [state, setState] = useState<RemoteThreadSearchState>(EMPTY_REMOTE_STATE);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!active || !trimmed || !searcher) {
+      requestSeqRef.current++;
+      setState(EMPTY_REMOTE_STATE);
+      return;
+    }
+
+    if (!connected) {
+      requestSeqRef.current++;
+      setState({
+        matches: [],
+        loading: false,
+        failed: false,
+        statusMessage: "Offline — showing local matches.",
+        indexProgress: null,
+      });
+      return;
+    }
+
+    const seq = ++requestSeqRef.current;
+    const controller = new AbortController();
+    setState((prev) => ({
+      ...prev,
+      loading: true,
+      failed: false,
+      statusMessage: null,
+    }));
+
+    const timer = setTimeout(() => {
+      void searcher({ query: trimmed, limit: 20 }, controller.signal)
+        .then((result) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) return;
+          const indexProgress =
+            result.indexComplete === false && result.indexProgress
+              ? result.indexProgress
+              : null;
+          setState({
+            matches: result.matches,
+            loading: false,
+            failed: false,
+            statusMessage: indexProgress
+              ? `Indexing ${indexProgress.indexed} of ${indexProgress.total} threads…`
+              : null,
+            indexProgress,
+          });
+        })
+        .catch(() => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) return;
+          setState({
+            matches: [],
+            loading: false,
+            failed: true,
+            statusMessage: "Couldn't search thread messages — showing local matches.",
+            indexProgress: null,
+          });
+        });
+    }, debounceMs);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [active, connected, debounceMs, query, searcher]);
+
+  return state;
+}

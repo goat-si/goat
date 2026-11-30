@@ -194,6 +194,26 @@ export declare const ProvidersSettingsScreen: ComponentType<{ instanceId?: strin
 /** Settings > Appearance (Wave 6-W3, Part 6): reactive theme mode, contrast, diff colors, typography, and motion. */
 export declare const AppearanceSettingsScreen: ComponentType;
 
+/** Reactive theme mode & appearance store (Wave 6-W3 / Wave 6-W2 Command Palette theme switching). */
+export type ThemeMode = "system" | "light" | "dark";
+export type ResolvedAppearance = "light" | "dark";
+export declare function useTheme(): {
+  readonly theme: ThemeMode;
+  readonly resolvedTheme: ResolvedAppearance;
+  readonly systemDark: boolean;
+  readonly setTheme: (next: ThemeMode) => boolean;
+  readonly themeHalves: null;
+};
+export declare function setTheme(next: ThemeMode): boolean;
+
+/** GOAT 2 view of v1's commandPaletteBus (preserves P5-U AddProjectPalette `open: "add-project"`). */
+export interface CommandPaletteBusDetail {
+  readonly open?: "add-project" | "new-thread-in";
+  readonly query?: string;
+}
+export declare function openCommandPalette(detail?: CommandPaletteBusDetail): void;
+export declare function onOpenCommandPalette(listener: (detail: CommandPaletteBusDetail) => void): () => void;
+
 /** Bootstraps the reactive theme store and live appearance CSS variables on document.documentElement. */
 export declare function initializeAppearance(): void;
 

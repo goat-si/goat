@@ -2,6 +2,7 @@
 // Pure resolver + DOM guard helpers so every shortcut and IME/input/modal guard is directly unit-tested.
 
 export type DailyShortcutAction =
+  | { readonly type: "open_command_palette" }
   | { readonly type: "toggle_sidebar" }
   | { readonly type: "new_thread" }
   | { readonly type: "jump_slot"; readonly index: number }
@@ -72,6 +73,11 @@ export function resolveDailyShortcut(
   if (event.altKey) {
     if (key === "b" || event.code === "KeyB") return { type: "toggle_right_panel" };
     return null;
+  }
+
+  // Cmd+K (macOS) / Ctrl+K (Windows/Linux) -> open/toggle command palette globally, including from composer/inputs.
+  if (key === "k" || event.code === "KeyK") {
+    return { type: "open_command_palette" };
   }
 
   // Cmd+B -> toggle main sidebar (skip contenteditable rich text bold).

@@ -11,7 +11,12 @@ import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-route
 import { installProviderPort as installPort, type ProviderPort } from "./providerPort";
 import { ProvidersSettingsScreen as ProvidersScreen } from "./ProvidersSettingsScreen";
 import { AppearanceSettingsScreen as AppearanceScreen } from "./AppearanceSettingsScreen";
+import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import { initializeAppearance as initializeAppearanceFn } from "../hooks/useAppearancePrefs";
+import {
+  onOpenCommandPalette as onOpenCommandPaletteBus,
+  openCommandPalette as openCommandPaletteBus,
+} from "../../commandPaletteBus";
 import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
 import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
 import { SettingsNavFrame } from "./SettingsNavFrame";
@@ -130,6 +135,16 @@ export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 export const installProviderPort: typeof Api.installProviderPort = (port) => installPort(port as ProviderPort | null);
 export const ProvidersSettingsScreen: typeof Api.ProvidersSettingsScreen = ProvidersScreen;
 export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = AppearanceScreen;
+export const useTheme: typeof Api.useTheme = useThemeFn;
+export const setTheme: typeof Api.setTheme = setThemeFn;
+export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
+export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) =>
+  onOpenCommandPaletteBus((detail) => {
+    listener({
+      ...(detail.open !== undefined ? { open: detail.open } : {}),
+      ...(detail.query !== undefined ? { query: detail.query } : {}),
+    });
+  });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
