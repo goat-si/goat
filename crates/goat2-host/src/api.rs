@@ -23,6 +23,28 @@ pub use envelope::{ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult};
 
 use crate::store::ThreadStore;
 
+/// Agent workspace listing arguments (v1 agentWorkspace.ts:33).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceListArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+/// Agent workspace file page arguments (v1 agentWorkspace.ts:14).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceReadArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: String,
+    pub offset: Option<u64>,
+    pub max_bytes: Option<u32>,
+}
+
 // ---------------------------------------------------------------- live updates
 
 /// One whole host_status value.
@@ -517,6 +539,8 @@ pub trait McpHost: Send + Sync + 'static {
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
+    async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;
+    async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult;
     async fn project_list(
         &self,
         caller: &Caller,
