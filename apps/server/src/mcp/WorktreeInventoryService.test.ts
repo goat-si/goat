@@ -375,8 +375,9 @@ describe("WorktreeInventoryService", () => {
 
   it.effect(
     "a sweep whose removals outlast its budget returns what it removed and the count remaining",
-    () =>
-      Effect.gen(function* () {
+    () => {
+      const probed = new Set<string>();
+      return Effect.gen(function* () {
         const { service, fs, addWorktree, setThreads } = yield* fixture;
         const paths = [yield* addWorktree("a"), yield* addWorktree("b"), yield* addWorktree("c")];
         setThreads(paths.map((path, i) => ({ id: "t" + i, worktreePath: path })));
@@ -384,6 +385,7 @@ describe("WorktreeInventoryService", () => {
         const first = yield* service.cleanup({ dryRun: false });
         expect(first.removed).toHaveLength(2);
         expect(first.remaining).toBe(1);
+        expect(probed.has(paths[2]!)).toBe(false);
         expect(yield* service.cleanup({ dryRun: true })).toMatchObject({ remaining: 0 });
         const second = yield* service.cleanup({ dryRun: false });
         expect(second.removed).toHaveLength(1);
@@ -393,12 +395,17 @@ describe("WorktreeInventoryService", () => {
         // Each removal takes 40 s of a 60 s budget, as on a host with large checkouts.
         Effect.updateService(GitVcsDriver.GitVcsDriver, (git) => ({
           ...git,
+          execute: (input) => {
+            if (input.args[0] === "status") probed.add(input.cwd);
+            return git.execute(input);
+          },
           removeWorktree: (input) =>
             git.removeWorktree(input).pipe(Effect.tap(() => TestClock.adjust("40 seconds"))),
         })),
         Effect.provide(testLayer),
         Effect.scoped,
-      ),
+      );
+    },
   );
 
   it.effect(
@@ -503,6 +510,20 @@ describe("WorktreeInventoryService", () => {
       expect(result.removed).toHaveLength(1);
       expect(result.remaining).toBe(1);
       expect((yield* fs.exists(first)) && (yield* fs.exists(second))).toBe(false);
+    }).pipe(Effect.provide(testLayer), Effect.scoped),
+  );
+
+  it.effect("keeps a checkout claimed by an unfinished thread after listing", () =>
+    Effect.gen(function* () {
+      const { service, fs, addWorktree, setThreads, setDuringScan } = yield* fixture;
+      const path = yield* addWorktree("newly-claimed");
+      setDuringScan(
+        Effect.sync(() => setThreads([{ id: "new", worktreePath: path, status: "idle" }])),
+      );
+      const result = yield* service.cleanup({ dryRun: false });
+      expect(result.removed).toHaveLength(0);
+      expect(result.kept[0]?.reason).toContain("has not finished a run");
+      expect(yield* fs.exists(path)).toBe(true);
     }).pipe(Effect.provide(testLayer), Effect.scoped),
   );
 
