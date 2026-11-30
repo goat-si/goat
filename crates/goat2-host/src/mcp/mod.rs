@@ -417,6 +417,14 @@ async fn dispatch(
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
                 .await
         }
+        "project.list" => {
+            host.project_list(caller, decode!(args, e, goat2_contracts::ProjectListInput))
+                .await
+        }
+        "project.read" => {
+            host.project_read(caller, decode!(args, e, goat2_contracts::ProjectReadInput))
+                .await
+        }
         "thread.read" => {
             host.thread_read(caller, decode!(args, e, api::ThreadReadArgs))
                 .await
@@ -596,6 +604,17 @@ impl Service {
             }
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
+            }
+            "project.list" if args.get("host").is_none() => {
+                serde_json::from_value::<goat2_contracts::ProjectListInput>(args.clone())
+                    .map(|_| ())
+            }
+            "project.read" if args.get("host").is_none() => {
+                serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone())
+                    .map(|_| ())
+            }
+            "project.list" | "project.read" => {
+                serde_json::from_value::<()>(args.clone()).map(|_| ())
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
