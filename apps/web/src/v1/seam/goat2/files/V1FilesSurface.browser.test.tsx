@@ -15,6 +15,8 @@ import { ThreadId } from "@goat/contracts";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { FILES_TREE_WIDTH, V1FilesSurface } from "./V1FilesSurface";
+// v1's PDF fixture (apps/web/src/components/files/pdf/fixtures/mixed.pdf @916b5ccc1b2): three pages of text.
+import mixedPdfUrl from "./fixtures/mixed.pdf?url";
 
 const cleanups: Array<() => void> = [];
 const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("p3f-test"));
@@ -127,7 +129,15 @@ class ScriptedHost implements Transport {
   files = new Map<string, string>();
   reads: string[] = [];
   assets: string[] = [];
+  /** A served URL per asset path (a Vite-served fixture); others get a token URL nothing serves. */
+  assetUrls = new Map<string, string>();
   subId: string | null = null;
+  /** Every live watch subscription (the tree's and the open file's folder). */
+  subIds = new Set<string>();
+  /** The host reports a change in `directories` to every subscription. */
+  changed(directories: string[]) {
+    for (const subId of this.subIds) this.emit({ type: "workspace_changed", subId, directories });
+  }
   send(frame: ClientFrame) {
     queueMicrotask(() => this.answer(frame));
   }
@@ -165,9 +175,11 @@ class ScriptedHost implements Transport {
       );
     } else if (frame.type === "workspace_asset_url") {
       this.assets.push(frame.relativePath);
-      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { assetUrl: { relativeUrl: "/api/assets/t0k3n/" + frame.relativePath, expiresAt: Date.now() + 3_600_000 } } });
+      const relativeUrl = this.assetUrls.get(frame.relativePath) ?? "/api/assets/t0k3n/" + frame.relativePath;
+      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { assetUrl: { relativeUrl, expiresAt: Date.now() + 3_600_000 } } });
     } else if (frame.type === "subscribe_workspace") {
       this.subId = frame.subId;
+      this.subIds.add(frame.subId);
       this.emit({ type: "workspace_watching", subId: frame.subId, directories: frame.directories, ...(this.refuseWatch ? { failed: [""] } : {}) });
     }
   }
@@ -301,4 +313,34 @@ it("opens a file link at its line, and a new line on the same file reveals it wi
   box.rerender({ initialPath: "src/app.ts", initialLine: 4, initialRevealId: 2 });
   await expect.poll(() => revealedLine(box), { timeout: 10_000 }).toBe("4");
   expect(host.reads).toEqual(["src/app.ts"]);
+});
+
+it("opens a PDF in v1's PDF viewer from the host's asset URL (S14)", async () => {
+  const host = new ScriptedHost();
+  host.entries = [{ path: "docs", kind: "directory" }];
+  host.assetUrls.set("docs/mixed.pdf", mixedPdfUrl);
+  const box = mountScripted(host, { initialPath: "docs/mixed.pdf" });
+  await expect.poll(() => host.assets).toContain("docs/mixed.pdf");
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  // PDF.js renders the first page's text layer from the real file.
+  await expect.poll(() => deepText(viewer()), { timeout: 20_000 }).toContain("First page. Search needle");
+  expect(deepText(viewer())).not.toContain("not available");
+  expect(viewer()?.querySelector("canvas")).not.toBeNull();
+});
+
+it("rereads the open file when its folder changes on disk (S14)", async () => {
+  const host = new ScriptedHost();
+  host.entries = [{ path: "notes", kind: "directory" }];
+  host.files.set("notes/today.md", "first version of the note\n");
+  const box = mountScripted(host, { initialPath: "notes/today.md" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("first version");
+  await expect.poll(() => host.subIds.size).toBeGreaterThan(1);
+  const readsBefore = host.reads.filter((path) => path === "notes/today.md").length;
+  host.files.set("notes/today.md", "second version from disk\n");
+  host.changed(["notes"]);
+  host.changed(["notes"]);
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("second version from disk");
+  // A burst of change events rereads once.
+  expect(host.reads.filter((path) => path === "notes/today.md").length).toBe(readsBefore + 1);
 });

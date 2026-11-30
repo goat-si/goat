@@ -71,3 +71,13 @@ apps/web/src/components/files/pdf/usePdfViewState.ts
 apps/web/src/components/ContextChip.tsx
 apps/web/src/components/composerInlineChip.ts
 apps/web/src/components/files/pdf/pdfLayout.ts
+# S14 PDF viewer (PRD part3/files.md decision 4: PDF in the first batch), replacing P3-R's placeholder seam.
+apps/web/src/components/files/pdf/PdfFilePreview.tsx
+apps/web/src/components/files/pdf/PdfPage.tsx
+apps/web/src/components/files/pdf/PdfToolbar.tsx
+adapted:apps/web/src/components/files/pdf/pdfEngine.ts 20a87f0f6ce54ea3c55dc971890c17309a9962e8d761776c7333b70c19252dfd
+apps/web/src/components/files/pdf/pdfLinks.ts
+apps/web/src/components/files/pdf/pdfSearch.ts
+apps/web/src/components/files/pdf/pdfShortcuts.ts
+apps/web/src/components/files/pdf/pdfViewer.css
+apps/web/src/components/files/pdf/usePdfDocument.ts

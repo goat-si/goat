@@ -122,6 +122,33 @@ export function V1FilesSurface({
       revealId: (previous?.revealId ?? 0) + 1,
       folderTrail,
     }));
+  // The open file follows changes on disk (PRD part3/files.md change detection; v1 rereads only on its own workspace
+  // mutations or Refresh). Its folder is watched like an open tree folder (the host shares one OS watch per folder);
+  // a change there bumps the viewer's workspaceMutationId, v1's own "the workspace changed" signal, so the viewer
+  // reads the file again (unsaved edits stay: v1's optimistic file wins) and images, PDFs and large-file pages load
+  // again. Bursts reread once.
+  const selectedPath = selected?.path ?? null;
+  const [diskRevision, setDiskRevision] = useState(0);
+  useEffect(() => {
+    if (selectedPath === null || selectedPath.startsWith("/") || selectedPath.startsWith("~")) return;
+    const cut = selectedPath.lastIndexOf("/");
+    const folder = cut < 0 ? "" : selectedPath.slice(0, cut);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const watch = client.watchWorkspace(cwd, [folder], (frame) => {
+      if (frame.type !== "workspace_changed") return;
+      if (!frame.overflow && !frame.directories.includes(folder)) return;
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        setDiskRevision((value) => value + 1);
+      }, 150);
+    });
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      watch.close();
+    };
+  }, [client, cwd, selectedPath]);
+  const viewerMutationId = diskRevision === 0 ? null : "disk-" + diskRevision;
   const markPending = (path: string, isPending: boolean) =>
     setPending((previous) => {
       if (previous.has(path) === isPending) return previous;
@@ -183,7 +210,7 @@ export function V1FilesSurface({
                 folderTrail={selected.folderTrail}
                 onPendingChange={markPending}
                 selectedFilePending={pending.has(selected.path)}
-                workspaceMutationId={null}
+                workspaceMutationId={viewerMutationId}
               />
             </Suspense>
           </div>
