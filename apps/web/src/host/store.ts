@@ -2,7 +2,7 @@
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, QueuedInput, RequestOpened, ThreadCard,
-  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
+  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary, PullRequestRef, PullRequestDetail,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
 import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem } from "@goat2/contracts-rs";
@@ -47,6 +47,7 @@ export interface ThreadView {
 }
 
 export interface HostState {
+  pullRequests: Record<string, PullRequestState>;
   cardsSubId: string | null;
   cardsCaughtUp: boolean;
   /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
@@ -66,6 +67,23 @@ export interface HostState {
    * (PRD part3/toolcalls.md 6.6). Cleared when the item completes, the thread resets or is closed.
    */
   toolOutput: Record<string, Record<string, ToolOutput>>;
+}
+
+export interface PullRequestState {
+  threadId: string;
+  subId: string;
+  status: "loading" | "ready" | "unavailable" | "error";
+  detail?: PullRequestDetail;
+}
+/** Collision-free key for a thread and the complete public PR identity. */
+export const pullRequestKey = (threadId: string, ref: PullRequestRef): string => JSON.stringify([threadId, ref.host, ref.repository, ref.number]);
+export function removePullRequestSubscription(state: HostState, subId: string): HostState {
+  const entries = Object.entries(state.pullRequests).filter(([, value]) => value.subId !== subId);
+  return entries.length === Object.keys(state.pullRequests).length ? state : { ...state, pullRequests: Object.fromEntries(entries) };
+}
+export function startPullRequestSubscription(state: HostState, threadId: string, ref: PullRequestRef, subId: string): HostState {
+  const clean = removePullRequestSubscription(state, subId);
+  return { ...clean, pullRequests: { ...clean.pullRequests, [pullRequestKey(threadId, ref)]: { threadId, subId, status: "loading" } } };
 }
 
 /** base: UTF-16 units of the stream before text that are not kept (a command's output keeps its last
@@ -130,7 +148,7 @@ export function isToolOutputKind(kind: ContentStreamKind | null | undefined): ki
 }
 
 export const emptyState = (): HostState => ({
-  cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {}, toolOutput: {},
+  cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {}, toolOutput: {}, pullRequests: {},
 });
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
@@ -261,6 +279,15 @@ export function cardsSettled(state: Pick<HostState, "cardsCaughtUp" | "machinesR
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
 export function apply(state: HostState, frame: HostFrame): ApplyResult {
   const none = (s: HostState): ApplyResult => ({ state: s, outgoing: [] });
+  if (frame.type === "pr_changed" || (frame.type === "error" && frame.subId !== undefined && Object.values(state.pullRequests).some((pr) => pr.subId === frame.subId))) {
+    const entry = Object.entries(state.pullRequests).find(([, value]) => value.subId === frame.subId);
+    if (!entry) return none(state);
+    const [key, current] = entry;
+    const next: PullRequestState = frame.type === "pr_changed"
+      ? { ...current, status: "ready", detail: frame.pullRequest }
+      : { threadId: current.threadId, subId: current.subId, status: frame.code === "not_available" ? "unavailable" : "error" };
+    return none({ ...state, pullRequests: { ...state.pullRequests, [key]: next } });
+  }
   switch (frame.type) {
     case "cards_reset": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -308,7 +335,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1 })), frame.threadId));
+      return none(dropToolOutput(withThread({ ...state, pullRequests: Object.fromEntries(Object.entries(state.pullRequests).filter(([, pr]) => pr.threadId !== frame.threadId)) }, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1 })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);

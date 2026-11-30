@@ -1,10 +1,10 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import { goat2PerfHook } from "./perfHook.ts";
-import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState } from "./store.ts";
+import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, pullRequestKey, removePullRequestSubscription, startPullRequestSubscription, type HostState, type PullRequestState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, PullRequestRef, PullRequestInput } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
@@ -58,7 +58,7 @@ export const CARD_PUBLISH_MS = 16;
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;
 /** Frames of one thread's stream: they change only that thread's view, never the cards. */
-const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage"]);
+const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage", "pr_changed"]);
 interface CardWatcher {
   readonly cb: (changes: CardChanges) => void;
   readonly intervalMs: number;
@@ -124,6 +124,7 @@ function capWatch(directories: readonly string[]): string[] {
 }
 
 export class HostClient {
+  private pullRequestWatches = new Map<string, { threadId: string; ref: PullRequestRef; subId: string | null; listeners: Set<(state: PullRequestState) => void> }>();
   private transport: Transport;
   private intentionallyClosed = false;
   private snapshot: HostSnapshot;
@@ -429,6 +430,7 @@ export class HostClient {
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
+      for (const watch of this.pullRequestWatches.values()) this.startPullRequestWatch(watch);
     } else if (s === "closed") {
       this.phonesFeed.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
@@ -438,6 +440,10 @@ export class HostClient {
       }
       this.terminalSubs.clear();
       this.workspaceSubs.clear();
+      for (const watch of this.pullRequestWatches.values()) {
+        if (watch.subId) this.setState(removePullRequestSubscription(this.snapshot.state, watch.subId));
+        watch.subId = null;
+      }
       for (const watch of this.workspaceWatches) watch.subId = null;
       this.terminalInput.clear();
       this.outbox.onDisconnect();
@@ -600,6 +606,11 @@ export class HostClient {
       if (toolOutput) this.setToolOutput(state);
       else this.setState(state);
     }
+    if (frame.type === "pr_changed" || (frame.type === "error" && frame.subId !== undefined)) {
+      const watch = [...this.pullRequestWatches.values()].find((w) => w.subId === frame.subId);
+      const pr = watch && state.pullRequests[pullRequestKey(watch.threadId, watch.ref)];
+      if (watch && pr && pr.subId === frame.subId) for (const cb of [...watch.listeners]) cb(pr);
+    }
     for (const f of outgoing) this.send(f);
     if (frame.type === "thread_event" && frame.line.type === "input.accepted") {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
@@ -711,6 +722,54 @@ export class HostClient {
       this.pending.set(reqId, (r) => { clearTimeout(timer); resolve(r); });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
     });
+  }
+
+  forgeProviders(projectId: string) { return this.command({ type: "forge_providers", projectId }); }
+  prForThread(threadId: string) { return this.command({ type: "pr_for_thread", threadId }); }
+  prGet(threadId: string, pullRequest: PullRequestRef, options: { fresh?: boolean } = {}) { return this.command({ type: "pr_get", threadId, pullRequest, ...options }); }
+  prLink(threadId: string, pullRequest: PullRequestInput, clientRequestId?: string) { return this.command({ type: "pr_link", threadId, pullRequest }, clientRequestId); }
+  prLinkMany(threadId: string, pullRequests: PullRequestInput[], clientRequestId?: string) { return this.command({ type: "pr_link_many", threadId, pullRequests }, clientRequestId); }
+  prUnlink(threadId: string, pullRequest: PullRequestInput, clientRequestId?: string) { return this.command({ type: "pr_unlink", threadId, pullRequest }, clientRequestId); }
+  prUnlinkMany(threadId: string, pullRequests: PullRequestInput[], clientRequestId?: string) { return this.command({ type: "pr_unlink_many", threadId, pullRequests }, clientRequestId); }
+
+  subscribePullRequest(threadId: string, ref: PullRequestRef, onChange: (state: PullRequestState) => void): () => void {
+    const key = pullRequestKey(threadId, ref);
+    let watch = this.pullRequestWatches.get(key);
+    if (!watch) {
+      watch = { threadId, ref: { ...ref }, subId: null, listeners: new Set() };
+      this.pullRequestWatches.set(key, watch);
+    }
+    const current = watch;
+    const listener = (state: PullRequestState) => onChange(state);
+    current.listeners.add(listener);
+    if (current.listeners.size === 1) this.startPullRequestWatch(current);
+    else {
+      const state = this.snapshot.state.pullRequests[key];
+      if (state) onChange(state);
+    }
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      current.listeners.delete(listener);
+      if (current.listeners.size !== 0) return;
+      this.pullRequestWatches.delete(key);
+      if (current.subId) {
+        const subId = current.subId;
+        current.subId = null;
+        this.setState(removePullRequestSubscription(this.snapshot.state, subId));
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId });
+      }
+    };
+  }
+
+  private startPullRequestWatch(watch: { threadId: string; ref: PullRequestRef; subId: string | null; listeners: Set<(state: PullRequestState) => void> }) {
+    const subId = `pull-request-${++this.subCounter}`;
+    watch.subId = subId;
+    this.setState(startPullRequestSubscription(this.snapshot.state, watch.threadId, watch.ref, subId));
+    const state = this.snapshot.state.pullRequests[pullRequestKey(watch.threadId, watch.ref)]!;
+    for (const cb of [...watch.listeners]) cb(state);
+    if (watch.subId === subId && this.snapshot.connection === "open") this.send({ type: "subscribe_pull_request", subId, threadId: watch.threadId, pullRequest: watch.ref });
   }
 
   /** Subscribe to a thread while at least one view shows it. */
