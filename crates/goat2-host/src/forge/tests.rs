@@ -150,6 +150,24 @@ impl ForgeBackend for FakeBackend {
 }
 
 #[tokio::test]
+async fn visible_detail_refresh_deadline_tracks_cached_open_and_merged_ttl() {
+    for (state, ttl) in [
+        (PullRequestState::Open, 60),
+        (PullRequestState::Merged, 600),
+    ] {
+        let (service, backend, clock) = setup();
+        backend.push(Reply::success("detail", state));
+        let lease = service.try_open_visible(request()).unwrap();
+        let detail = service.read_detail(lease.id()).await.unwrap();
+        assert_eq!(lease.refresh_after(&detail), Duration::from_secs(ttl));
+        clock.advance(ttl - 1);
+        assert_eq!(lease.refresh_after(&detail), Duration::from_secs(1));
+        clock.advance(1);
+        assert_eq!(lease.refresh_after(&detail), Duration::ZERO);
+    }
+}
+
+#[tokio::test]
 async fn fake_operations_isolate_flights_cache_and_invalidation() {
     let (service, backend, _) = setup();
     let gate = Arc::new(Semaphore::new(0));

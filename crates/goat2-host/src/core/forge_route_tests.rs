@@ -9,7 +9,11 @@ use goat2_contracts::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct Backend(AtomicUsize, std::sync::Mutex<Option<Arc<Gate>>>);
+struct Backend(
+    AtomicUsize,
+    std::sync::Mutex<Option<Arc<Gate>>>,
+    std::sync::atomic::AtomicBool,
+);
 
 struct Gate {
     started: tokio::sync::Semaphore,
@@ -43,7 +47,12 @@ impl ForgeBackend for Backend {
             number: r.number,
             url: "https://example.test/pr".into(),
             state: PullRequestState::Open,
-            title: "test".into(),
+            title: if self.2.load(Ordering::SeqCst) {
+                "changed"
+            } else {
+                "test"
+            }
+            .into(),
             head_branch: "head".into(),
             base_branch: "main".into(),
             is_draft: false,
@@ -164,7 +173,9 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     }
     let backend = Arc::new(Backend::default());
     let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
-    opts.forge = Some(ForgeService::new(backend.clone()));
+    let mut forge = ForgeService::new(backend.clone());
+    forge.use_tokio_clock();
+    opts.forge = Some(forge);
     let host = Host::open(
         opts,
         store.clone(),
@@ -280,7 +291,13 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     let service = host.inner.forge.clone().unwrap();
     let listener = crate::ws::test_listener();
     let address = listener.local_addr().unwrap();
-    let router = crate::ws::router(Arc::new(host.clone()));
+    let router = crate::ws::router_with(
+        Arc::new(host.clone()),
+        crate::ws::WsOptions {
+            ping_interval: Duration::from_secs(3600),
+            ..Default::default()
+        },
+    );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let (mut socket, _) =
         tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=token"))
@@ -303,6 +320,58 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     assert_eq!(frame["type"], "pr_changed");
     assert_eq!(frame["pullRequest"]["summary"]["title"], "test");
     assert_eq!(service.visible_surface_count(), 1);
+    backend.2.store(true, Ordering::SeqCst);
+    let public_ref = serde_json::from_value(subscribe["pullRequest"].clone()).unwrap();
+    let request = host
+        .authorize_pull_request(&ThreadId::new("t"), &public_ref)
+        .unwrap();
+    service.invalidate(&request);
+    let changed = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let changed: serde_json::Value = serde_json::from_str(changed.to_text().unwrap()).unwrap();
+    assert_eq!(changed["type"], "pr_changed");
+    assert_eq!(changed["pullRequest"]["summary"]["title"], "changed");
+    // An identical invalidated result is read once but never sent twice.
+    let calls = backend.0.load(Ordering::SeqCst);
+    service.invalidate(&request);
+    service.invalidate(&request);
+    service.invalidate(&request);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.0.load(Ordering::SeqCst) == calls {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), socket.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(backend.0.load(Ordering::SeqCst), calls + 1);
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(59)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(backend.0.load(Ordering::SeqCst), calls + 1);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.0.load(Ordering::SeqCst) == calls + 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(backend.0.load(Ordering::SeqCst), calls + 2);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), socket.next())
+            .await
+            .is_err()
+    );
+    tokio::time::resume();
     for rejected in [
         serde_json::json!({"type":"subscribe_terminal", "subId":"s", "terminalId":"missing", "cols":0, "rows":24}),
         serde_json::json!({"type":"subscribe_workspace", "subId":"s", "cwd":"/tmp", "directories":vec![""; goat2_contracts::limits::WORKSPACE_WATCH_DIRS_MAX + 1]}),
@@ -371,6 +440,13 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     })
     .await
     .unwrap();
+    let calls_after_unsubscribe = backend.0.load(Ordering::SeqCst);
+    service.invalidate(&request);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    assert_eq!(backend.0.load(Ordering::SeqCst), calls_after_unsubscribe);
     socket
         .send(tokio_tungstenite::tungstenite::Message::Text(
             subscribe.to_string().into(),
@@ -498,11 +574,21 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
         release: tokio::sync::Semaphore::new(0),
         dropped: AtomicUsize::new(0),
     });
-    *backend.1.lock().unwrap() = Some(gate.clone());
     socket.send(tokio_tungstenite::tungstenite::Message::Text(
         serde_json::json!({"type":"subscribe_pull_request", "subId":"inflight", "threadId":"inflight",
             "pullRequest":{"host":"github.com", "repository":"goat-si/goat", "number":2}}).to_string().into(),
     )).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let first: serde_json::Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(first["type"], "pr_changed");
+    *backend.1.lock().unwrap() = Some(gate.clone());
+    let mut inflight_request = request.clone();
+    inflight_request.number = 2.try_into().unwrap();
+    service.invalidate(&inflight_request);
     tokio::time::timeout(Duration::from_secs(5), gate.started.acquire())
         .await
         .unwrap()

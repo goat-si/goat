@@ -194,6 +194,14 @@ impl Clock for SystemClock {
         Instant::now()
     }
 }
+#[cfg(test)]
+struct TokioClock;
+#[cfg(test)]
+impl Clock for TokioClock {
+    fn now(&self) -> Instant {
+        tokio::time::Instant::now().into_std()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ReadScope {
@@ -248,6 +256,7 @@ struct Surface {
     request: PullRequestRef,
     scope: SurfaceScope,
     closed: watch::Sender<bool>,
+    changed: watch::Sender<()>,
 }
 #[derive(Default)]
 struct State {
@@ -284,6 +293,40 @@ impl VisibleSurface {
     pub fn id(&self) -> SurfaceId {
         self.id
     }
+
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.service
+            .state
+            .lock()
+            .expect("forge state poisoned")
+            .surfaces[&self.id]
+            .changed
+            .subscribe()
+    }
+
+    pub(crate) fn refresh_after(&self, detail: &PullRequestDetail) -> Duration {
+        let state = self.service.state.lock().expect("forge state poisoned");
+        let request = &state.surfaces[&self.id].request;
+        let expires = state
+            .cache
+            .iter()
+            .filter(|(key, entry)| {
+                &key.request == request
+                    && key.scope == ReadScope::Fake(ForgeOperation::PullRequestDetail)
+                    && matches!(&entry.value, ForgeRead::Detail(value) if value == detail)
+            })
+            .map(|(_, entry)| entry.expires_at)
+            .min();
+        expires
+            .map(|at| at.saturating_duration_since(self.service.clock.now()))
+            .unwrap_or_else(|| {
+                if detail.summary.state == PullRequestState::Merged {
+                    MERGED_DETAIL_TTL
+                } else {
+                    DETAIL_TTL
+                }
+            })
+    }
 }
 
 impl Drop for VisibleSurface {
@@ -292,6 +335,10 @@ impl Drop for VisibleSurface {
     }
 }
 impl ForgeService {
+    #[cfg(test)]
+    pub(crate) fn use_tokio_clock(&mut self) {
+        self.clock = Arc::new(TokioClock);
+    }
     #[cfg(test)]
     pub(crate) fn visible_surface_count(&self) -> usize {
         self.state
@@ -365,6 +412,7 @@ impl ForgeService {
                 .expect("surface ID space exhausted"),
         );
         let (closed, _) = watch::channel(false);
+        let (changed, _) = watch::channel(());
         self.state
             .lock()
             .expect("forge state poisoned")
@@ -375,6 +423,7 @@ impl ForgeService {
                     request,
                     scope,
                     closed,
+                    changed,
                 },
             );
         id
@@ -406,7 +455,15 @@ impl ForgeService {
     }
     /// Invalidates every credential scope for this exact PR and prevents stale completions.
     pub fn invalidate(&self, request: &PullRequestRef) {
-        invalidate_matching(&self.state, |key| &key.request == request);
+        let mut state = self.state.lock().expect("forge state poisoned");
+        invalidate_locked(&mut state, |key| &key.request == request);
+        for surface in state
+            .surfaces
+            .values()
+            .filter(|surface| &surface.request == request)
+        {
+            surface.changed.send_replace(());
+        }
     }
 
     /// Acquire identity only after lease admission and before consulting cache or flights.
