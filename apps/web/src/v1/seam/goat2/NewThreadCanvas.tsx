@@ -9,7 +9,9 @@
 import { ProjectId, type ThreadId } from "@goat/contracts";
 import { useEffect, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { NEW_THREAD_COMPOSER } from "../../../threads/mainComposer.ts";
 import { projectScriptActions } from "./projectScriptActions";
+import { useThreadComposerHandleRef } from "../composerHandleContext";
 import { useDesktopAvailableEditors } from "../state/shell";
 import { setGoat2RefsClient } from "../state/vcs";
 import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, setNewThreadDetailsPresentation } from "./newThreadDetails";
@@ -28,6 +30,7 @@ const NO_MACHINES: readonly never[] = [];
 
 export function NewThreadCanvas({ children }: { readonly children: ReactNode }) {
   const { editors: availableEditors } = useDesktopAvailableEditors();
+  const composerHandleRef = useThreadComposerHandleRef(NEW_THREAD_COMPOSER);
   // The toolbar's ref reads (list_refs) go through this window's host client. Set during render on purpose: the
   // picker's first read is a child effect, which runs before any effect of this component; the assignment is idempotent.
   const hostClient = useOptionalHostClient();
@@ -80,7 +83,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           envMode={draft.workspace.envMode}
           startFromOrigin={draft.workspace.startFromOrigin}
           onStartFromOriginChange={(startFromOrigin) => setNewThreadWorkspace({ startFromOrigin })}
-          onComposerFocusRequest={() => {}}
+          onComposerFocusRequest={() => composerHandleRef.current?.focusAtEnd()}
           onRunProjectScript={() => {}}
           onAddProjectScript={actions.add}
           onUpdateProjectScript={actions.update}

@@ -21,12 +21,15 @@ import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useProject, useProjects } from "../../../state/entities";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useThreadComposerHandleRef } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
+import { useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
+import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
@@ -52,6 +55,7 @@ export function projectOfFolder(cwd: string, projects: ReadonlyArray<Environment
 function Details({ card, threadId, agents }: { card: ThreadCard; threadId: string; agents?: ReactNode }) {
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
+  const composerHandleRef = useThreadComposerHandleRef(threadId);
   const { editors: availableEditors } = useDesktopAvailableEditors();
   const projects = useProjects();
   const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
@@ -62,7 +66,8 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
     worktreePath: card.engine.cwd, isServerThread: true, showGitControls: offersGit,
     envLocked: true, envMode: "local" as const, onEnvModeChange: noop,
-    startFromOrigin: false, onStartFromOriginChange: noop, onComposerFocusRequest: noop,
+    startFromOrigin: false, onStartFromOriginChange: noop,
+    onComposerFocusRequest: () => composerHandleRef.current?.focusAtEnd(),
     availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
   };
   return <div data-thread-details-card="" className="dropdown-glass isolate overflow-hidden rounded-2xl">
@@ -77,7 +82,7 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
         </AppAtomRegistryProvider>
       ) : (
         <ProjectScriptsControl environmentId={GOAT2_ENVIRONMENT_ID} displayMode="panel"
-          scripts={project.scripts} preferredScriptId={null} onRunScript={noop} onAddScript={refused}
+          scripts={project.scripts} preferredScriptId={null} onRunScript={undefined} onAddScript={refused}
           onUpdateScript={refused} onDeleteScript={refused} />
       ))}
     </ThreadDetailsSection>
@@ -100,13 +105,19 @@ export function V1ThreadDetailsPopover({ threadId, card, agents }: {
 }) {
   const [open, setOpen] = useState(false);
   const handle = useMemo(() => PopoverCreateHandle(), []);
+  const terminalDrawer = useThreadTerminalDrawer(threadId, card.engine.cwd);
+  const rightPanel = useThreadRightPanel(threadId);
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
     <Popover handle={handle} open={open} onOpenChange={setOpen}>
       <PanelLayoutControls showThreadPanelControl showTerminalControl={false} showRightPanelControl={false}
-        terminalAvailable={false} terminalOpen={false} terminalShortcutLabel={null}
+        terminalAvailable={terminalDrawer.available} terminalOpen={terminalDrawer.open}
+        terminalShortcutLabel={terminalDrawer.shortcutLabel}
         threadPanelOpen={open} threadPanelPresentation="popover" threadPanelPopoverHandle={handle}
-        threadPanelShortcutLabel={null} rightPanelAvailable={false} rightPanelOpen={false} rightPanelShortcutLabel={null}
-        onToggleTerminal={noop} onToggleThreadPanel={noop} onToggleRightPanel={noop} />
+        threadPanelShortcutLabel={null} rightPanelAvailable rightPanelOpen={rightPanel.open}
+        rightPanelShortcutLabel={null}
+        onToggleTerminal={terminalDrawer.toggle}
+        onToggleThreadPanel={() => setOpen((prev) => !prev)}
+        onToggleRightPanel={rightPanel.toggle} />
       {/* The popup has a 1px border on each side; its card is 320px wide. */}
       <PopoverPopup role="dialog" aria-label="Thread details" className="w-[322px] max-w-[calc(100vw-2rem)]" align="end" side="bottom" padding="none">
         {open && <div data-thread-details-panel="popover"><Details card={card} threadId={threadId} agents={agents} /></div>}

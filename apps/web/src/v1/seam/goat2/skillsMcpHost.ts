@@ -9,8 +9,8 @@ import type {
   McpServerInput,
 } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
-import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { DEFAULT_HOST_SETTINGS, type HostGeneralSettingsStatus } from "./generalSettingsHost.ts";
+import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 
 export type SkillsMcpSettingsField =
   | "agentToolListing"
@@ -49,21 +49,8 @@ export interface HostSkillsMcpState {
   readonly removeGlobalSkill: (name: string) => Promise<HostActionOutcome<GlobalSkillsInventory>>;
 }
 
-function initialStatusForClient(client: HostClient | null): HostGeneralSettingsStatus {
-  if (!client) return "unavailable";
-  const snap = client.getSnapshot();
-  if (snap.connection === "closed") return "unavailable";
-  if (snap.connection === "connecting" && snap.everConnected) return "unavailable";
-  return "loading";
-}
-
 export function useHostSkillsMcpSettings(): HostSkillsMcpState {
-  const client = useOptionalHostClient();
-  const [liveSettings, setLiveSettings] = useState<HostSettings | null>(null);
   const [externalMcpInjectionEnabled, setExternalMcpInjectionEnabled] = useState(false);
-  const [status, setStatus] = useState<HostGeneralSettingsStatus>(() =>
-    initialStatusForClient(client),
-  );
   const [saving, setSaving] = useState<Partial<Record<SkillsMcpSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<SkillsMcpSettingsField, string>>>({});
   const [skillsInventory, setSkillsInventory] = useState<GlobalSkillsInventory | null>(null);
@@ -72,81 +59,27 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
 
   const saveSeqRef = useRef<Partial<Record<SkillsMcpSettingsField, number>>>({});
   const skillsSeqRef = useRef(0);
+  const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
+    onReset: () => {
+      saveSeqRef.current = {};
+      skillsSeqRef.current += 1;
+      setSaving({});
+      setErrors({});
+      setSkillsInventory(null);
+      setSkillsError(null);
+      setSkillsLoading(false);
+      setExternalMcpInjectionEnabled(false);
+    },
+    onLiveFrame: (_next, activeClient) => {
+      setExternalMcpInjectionEnabled(activeClient.externalMcpInjectionEnabled());
+      setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    },
+    onRefused: () => {
+      setExternalMcpInjectionEnabled(false);
+    },
+  });
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
-
-  useEffect(() => {
-    saveSeqRef.current = {};
-    skillsSeqRef.current += 1;
-    setSaving({});
-    setErrors({});
-    setSkillsInventory(null);
-    setSkillsError(null);
-    setSkillsLoading(false);
-
-    if (!client) {
-      setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
-      setStatus("unavailable");
-      return;
-    }
-
-    let active = true;
-    let refused = false;
-    let latest: HostSettings | null = null;
-    let inWatchInit = true;
-
-    const syncStatus = () => {
-      if (!active) return;
-      const snap = client.getSnapshot();
-      if (snap.connection !== "open") {
-        refused = false;
-        latest = null;
-        if (snap.connection === "closed") {
-          setStatus("unavailable");
-        } else {
-          setStatus(snap.everConnected ? "unavailable" : "loading");
-        }
-        return;
-      }
-      if (refused) {
-        setStatus("unavailable");
-        return;
-      }
-      setStatus(latest !== null ? "live" : "loading");
-    };
-
-    const stopWatch = client.watchSettings((next) => {
-      if (!active) return;
-      if (next !== null) {
-        if (inWatchInit && client.getSnapshot().connection !== "open") {
-          latest = null;
-        } else {
-          refused = false;
-          latest = next;
-          setLiveSettings(next);
-          setExternalMcpInjectionEnabled(client.externalMcpInjectionEnabled());
-          setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-        }
-      } else if (!inWatchInit) {
-        refused = true;
-        latest = null;
-        setLiveSettings(null);
-        setExternalMcpInjectionEnabled(false);
-      }
-      syncStatus();
-    });
-    inWatchInit = false;
-
-    const stopConn = client.subscribe(syncStatus);
-    syncStatus();
-
-    return () => {
-      active = false;
-      stopConn();
-      stopWatch();
-    };
-  }, [client]);
 
   const rescanGlobalSkills = useCallback(async (): Promise<
     HostActionOutcome<GlobalSkillsInventory>

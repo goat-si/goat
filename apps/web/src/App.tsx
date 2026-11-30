@@ -358,7 +358,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           : ui.settingsPath === SETTINGS_ARCHIVED_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ArchivedThreadsMain />} />
           : ui.settingsPath === SETTINGS_PROJECTS_PATH
-            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ProjectsSettingsMain />} />
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
+                main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}

@@ -70,6 +70,7 @@ import { PersistentThreadTerminalPanel } from "../../components/PersistentThread
 import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 import { V1FilesSurface } from "../files/V1FilesSurface";
 import { V1ChangesSurface } from "../changes/V1ChangesSurface";
@@ -271,6 +272,7 @@ function PresentRightPanel(
   const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
   const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
   const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
+  const handleAddTerminalContext = useTerminalContextInserter(props.threadId);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
   // v1 ChatView feeds the tab frame its preview sessions and desktop overlays; GOAT 2's come from the local registry.
   const browser = useGoat2ThreadBrowser(ref);
@@ -351,6 +353,7 @@ function PresentRightPanel(
       splitVerticalShortcutLabel={TERMINAL_LABELS.splitVertical}
       newShortcutLabel={TERMINAL_LABELS.create}
       closeShortcutLabel={TERMINAL_LABELS.close}
+      onAddTerminalContext={handleAddTerminalContext}
     /></AppAtomRegistryProvider>
   ) : activeSurface.kind === "preview" ? (
     <V1BrowserTab

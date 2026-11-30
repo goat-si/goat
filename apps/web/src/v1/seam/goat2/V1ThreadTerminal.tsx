@@ -13,6 +13,7 @@ import { V1Boundary } from "../V1Boundary";
 import { installTerminalHost } from "../state/terminal";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { ThreadProjectScriptsControl, useProjectScriptRunError, useProjectScriptShortcuts, useThreadTerminalCwd } from "./terminal/projectScripts";
+import { useTerminalContextInserter } from "./terminal/terminalContextInsert";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
@@ -58,6 +59,7 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
   // P3-T project scripts: script.<id>.run shortcuts for the thread's project, and a failed run's message.
   useProjectScriptShortcuts(threadId, cwd);
   const runError = useProjectScriptRunError(threadId);
+  const handleAddTerminalContext = useTerminalContextInserter(threadId);
 
   const toggle = useEffectEvent((event: KeyboardEvent) => {
     if (threadId === null || event.defaultPrevented || event.repeat || event.isComposing) return;
@@ -93,7 +95,7 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
             newShortcutLabel={shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.new") ?? undefined}
             closeShortcutLabel={shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.close") ?? undefined}
             keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-            onAddTerminalContext={() => {}}
+            onAddTerminalContext={handleAddTerminalContext}
           />
         </AppAtomRegistryProvider>
       </V1Boundary>

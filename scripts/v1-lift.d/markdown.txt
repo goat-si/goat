@@ -2,7 +2,8 @@
 apps/web/src/components/ChatMarkdown.tsx
 apps/web/src/components/chat/markdownRenderer.ts
 apps/web/src/components/chat/markdownStreamBlocks.ts
-apps/web/src/components/chat/MarkdownCodeBlock.tsx
+# GOAT 2 adaptation (Perf #10): cap Shiki syntax-highlight LRU cache at 16 MB instead of 50 MB
+adapted:apps/web/src/components/chat/MarkdownCodeBlock.tsx 4fc6532f2fad702d741ab11140b4024018dea4d5aa280ef57ab0ebd84f75cf10
 apps/web/src/components/chat/MarkdownCodeBlock.logic.ts
 apps/web/src/components/chat/MarkdownTable.tsx
 apps/web/src/components/chat/MarkdownExternalLink.tsx

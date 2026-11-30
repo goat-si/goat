@@ -74,6 +74,7 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
 export function PersistentThreadTerminalDrawer({
   threadRef, threadId, active, composerHeight, launchContext, keybindings,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
+  onAddTerminalContext,
 }: Props) {
   const client = useClient();
   const connection = useHostSelector((snapshot) => snapshot.connection);
@@ -201,6 +202,7 @@ export function PersistentThreadTerminalDrawer({
         }}
         onCloseTerminal={(id) => close(id)}
         onHeightChange={(height) => useTerminalUiStateStore.getState().setTerminalHeight(threadRef, height)}
+        onAddTerminalContext={onAddTerminalContext}
         terminalLabelsById={labels}
         terminalLaunchLocationsById={launchLocations}
       />
@@ -226,6 +228,7 @@ export interface PersistentThreadTerminalPanelProps {
   readonly splitVerticalShortcutLabel?: string | undefined;
   readonly newShortcutLabel?: string | undefined;
   readonly closeShortcutLabel?: string | undefined;
+  readonly onAddTerminalContext?: ((selection: TerminalContextSelection) => void) | undefined;
 }
 
 /** A right-panel terminal tab (v1 PersistentThreadTerminalPanel + usePanelTerminalActions.ts): the lifted drawer in
@@ -233,6 +236,7 @@ export interface PersistentThreadTerminalPanelProps {
 export function PersistentThreadTerminalPanel({
   threadRef, threadId, surface, cwd, visible, keybindings,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
+  onAddTerminalContext,
 }: PersistentThreadTerminalPanelProps) {
   const client = useClient();
   const { registry, state: terminals } = useThreadTerminals(client, threadId);
@@ -311,6 +315,7 @@ export function PersistentThreadTerminalPanel({
           }}
           onCloseTerminal={(terminalId) => close(terminalId)}
           onHeightChange={() => undefined}
+          onAddTerminalContext={onAddTerminalContext}
           terminalLabelsById={labels}
           terminalLaunchLocationsById={launchLocations}
           keybindings={keybindings}

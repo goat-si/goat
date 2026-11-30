@@ -68,15 +68,19 @@ function ProjectDetails({ project }: { project: Project }) {
   </section>;
 }
 
-export function ProjectsSettingsMain() {
+export function ProjectsSettingsMain({ projectId = null, onSelect }: { projectId?: string | null; onSelect?: (projectId: string) => void } = {}) {
   const { projects, unavailable } = useHostProjects();
-  const [selected, setSelected] = useState<string | null>(null);
+  const [localSelected, setLocalSelected] = useState<string | null>(projectId);
+  useEffect(() => {
+    if (projectId !== null) setLocalSelected(projectId);
+  }, [projectId]);
+  const selected = onSelect ? projectId : localSelected;
   const project = projects.find((p) => p.id === selected) ?? projects[0];
   return <div data-settings-page="projects" style={{ background: "white", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px" }}>
       <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>Projects</h1>
       {unavailable ? <div role="alert" style={text(13, MUTED)}>{unavailable}</div> : projects.length === 0 ? <p style={text(13, MUTED)}>No projects yet.</p> : <>
-        <label style={text(13, INK, 500)}>Project <select aria-label="Project" value={project?.id ?? ""} onChange={(e) => setSelected(e.target.value)} style={{ marginLeft: 10, padding: 6, maxWidth: "70%" }}>{projects.map((p) => <option key={p.id} value={p.id}>{p.title}{p.archivedAt ? " (Archived)" : ""}</option>)}</select></label>
+        <label style={text(13, INK, 500)}>Project <select aria-label="Project" value={project?.id ?? ""} onChange={(e) => { if (onSelect) onSelect(e.target.value); else setLocalSelected(e.target.value); }} style={{ marginLeft: 10, padding: 6, maxWidth: "70%" }}>{projects.map((p) => <option key={p.id} value={p.id}>{p.title}{p.archivedAt ? " (Archived)" : ""}</option>)}</select></label>
         {project && <ProjectDetails key={project.id} project={project} />}
       </>}
     </div>

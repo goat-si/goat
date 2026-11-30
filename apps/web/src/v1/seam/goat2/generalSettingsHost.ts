@@ -1,11 +1,11 @@
 // GOAT 2 seam: host-backed general settings (crates/goat2-contracts/src/settings.rs HostSettings):
 // newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions over
 // HostClient.watchSettings + update_settings.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { HostSettings, ModelSelection, ProviderOptionSelection } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
-import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { CommandBody } from "../../../host/wire.ts";
+import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
 
 /** Matches crates/goat2-contracts/src/settings.rs THREAD_TITLE_INSTRUCTIONS_MAX_UTF16. */
 export const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16 = 4096;
@@ -40,7 +40,7 @@ export type HostGeneralSettingsPatch = Pick<
   HostGeneralSettingsField
 >;
 
-export type HostGeneralSettingsStatus = "loading" | "live" | "unavailable";
+export type HostGeneralSettingsStatus = HostSettingsFeedStatus;
 
 export type HostSettingsCommandClient = Pick<HostClient, "command">;
 
@@ -142,98 +142,24 @@ export interface HostGeneralSettingsState {
   ) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
 }
 
-function initialStatusForClient(client: HostClient | null): HostGeneralSettingsStatus {
-  if (!client) return "unavailable";
-  const snap = client.getSnapshot();
-  if (snap.connection === "closed") return "unavailable";
-  if (snap.connection === "connecting" && snap.everConnected) return "unavailable";
-  return "loading";
-}
-
 /** Subscribes to HostClient connection state and watchSettings, exposing safe save helpers for GeneralSettingsScreen. */
 export function useHostGeneralSettings(): HostGeneralSettingsState {
-  const client = useOptionalHostClient();
-  const [liveSettings, setLiveSettings] = useState<HostSettings | null>(null);
-  const [status, setStatus] = useState<HostGeneralSettingsStatus>(() =>
-    initialStatusForClient(client),
-  );
   const [saving, setSaving] = useState<Partial<Record<HostGeneralSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<HostGeneralSettingsField, string>>>({});
   /** Per-field monotonic request counter to guard against overlapping save completions. */
   const saveSeqRef = useRef<Partial<Record<HostGeneralSettingsField, number>>>({});
+  const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
+    onReset: () => {
+      saveSeqRef.current = {};
+      setSaving({});
+      setErrors({});
+    },
+    onLiveFrame: () => {
+      setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    },
+  });
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
-
-  useEffect(() => {
-    saveSeqRef.current = {};
-    setSaving({});
-    setErrors({});
-    if (!client) {
-      setLiveSettings(null);
-      setStatus("unavailable");
-      return;
-    }
-
-    let active = true;
-    let refused = false;
-    let latest: HostSettings | null = null;
-    let inWatchInit = true;
-
-    const syncStatus = () => {
-      if (!active) return;
-      const snap = client.getSnapshot();
-      if (snap.connection !== "open") {
-        // Leaving "open" invalidates any previous refusal or cached snapshot so a subsequent reopen
-        // always transitions cleanly through "loading" until the fresh subscribe_settings answers.
-        refused = false;
-        latest = null;
-        if (snap.connection === "closed") {
-          setStatus("unavailable");
-        } else {
-          setStatus(snap.everConnected ? "unavailable" : "loading");
-        }
-        return;
-      }
-      if (refused) {
-        setStatus("unavailable");
-        return;
-      }
-      setStatus(latest !== null ? "live" : "loading");
-    };
-
-    const stopWatch = client.watchSettings((next) => {
-      if (!active) return;
-      if (next !== null) {
-        if (inWatchInit && client.getSnapshot().connection !== "open") {
-          // Ignore stale cached replay when mounting while disconnected/connecting;
-          // a fresh settings frame will arrive once the socket opens.
-          latest = null;
-        } else {
-          refused = false;
-          latest = next;
-          setLiveSettings(next);
-          setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-        }
-      } else if (!inWatchInit) {
-        // An asynchronous null from watchSettings signals an explicit host refusal (subscribe_settings error frame),
-        // even on a reconnect after previously being live or before rAF delivers the "open" notification.
-        refused = true;
-        latest = null;
-        setLiveSettings(null);
-      }
-      syncStatus();
-    });
-    inWatchInit = false;
-
-    const stopConn = client.subscribe(syncStatus);
-    syncStatus();
-
-    return () => {
-      active = false;
-      stopConn();
-      stopWatch();
-    };
-  }, [client]);
 
   const save = useCallback(
     async (

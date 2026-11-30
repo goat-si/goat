@@ -9,10 +9,10 @@
 // GOAT 2 differences: projects come from the host's subscribe_projects (lane P5-P). While the host refuses it, the
 // filter shows v1's header icon button disabled, its reason on hover; with the feed served but empty,
 // v1 hides it. New thread stays enabled without projects (GOAT 2 threads may start without one; v1 disables it at
-// Sidebar.tsx:2782). Thread search matches titles only until message search exists (P5-S). The app has no client
-// command to add a project or open its settings yet (the project operations are agent tools), so those two items answer
-// with a one-line notice under the row. The scope lives for the app session (v1 persists it).
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+// Sidebar.tsx:2782). Thread search matches titles only until message search exists (P5-S). Project settings opens
+// `/settings/projects` through the GOAT 2 v1 navigator with the chosen project pre-selected. The scope lives for the
+// app session (v1 persists it).
+import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
@@ -23,6 +23,7 @@ import { SidebarMenuButton } from "../../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { openCommandPalette } from "../../../commandPaletteBus";
+import { useNavigate } from "../../npm/tanstack-react-router";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
 
 interface SidebarSearchState {
@@ -69,12 +70,7 @@ export function ThreadSidebarHeader(props: {
 }) {
   const search = useThreadSidebarSearch();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  useEffect(() => {
-    if (notice === null) return;
-    const timer = setTimeout(() => setNotice(null), 6000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+  const navigate = useNavigate();
   const groups = sidebarProjectGroupsOf(environmentProjectsOf(props.projects));
   const scoped = groups.filter((g) => search.scopeKeys.includes(g.projectKey));
   const isSearching = search.query.trim().length > 0;
@@ -125,7 +121,9 @@ export function ThreadSidebarHeader(props: {
       scopedProjectGroups={scoped}
       projectScopeKeys={search.scopeKeys}
       setProjectScopeKeys={(keys) => set({ scopeKeys: keys })}
-      openProjectSettings={(project) => setNotice(`Project settings for ${project.displayName} are not available yet.`)}
+      openProjectSettings={(project) => {
+        void navigate({ to: "/settings/projects", search: { projectId: project.id } });
+      }}
       showProjectEnvironments={false}
       primaryEnvironmentId={GOAT2_ENVIRONMENT_ID}
       environmentMachineById={new Map()}
@@ -152,7 +150,6 @@ export function ThreadSidebarHeader(props: {
         activeSearchResultIndex={active}
         onClearSearch={clear}
       />
-      {notice !== null ? <p role="status" data-sidebar-header-notice="" className="px-2 pt-1 text-xs text-sidebar-muted-foreground">{notice}</p> : null}
     </SidebarProvider>
   );
 }

@@ -142,7 +142,7 @@ function GeneralDisplaySection() {
       <SettingsRow
         id="time-format"
         title="Time format"
-        description="System default follows your browser or OS clock preference. Applied to diff panels and snooze menus."
+        description="System default follows your browser or OS clock preference. Applied to timelines, diff panels, and snooze menus."
         resetAction={
           timestampFormat !== DEFAULT_CLIENT_SETTINGS.timestampFormat ? (
             <SettingResetButton

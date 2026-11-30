@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import type { PanelLayoutControlsProps } from "../../../components/chat/PanelLayoutControls";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+
+const capturedControls: PanelLayoutControlsProps[] = [];
+
+vi.mock("../../../components/chat/PanelLayoutControls", () => ({
+  PanelLayoutControls: (props: PanelLayoutControlsProps) => {
+    capturedControls.push(props);
+    return createElement("button", {
+      type: "button",
+      "data-testid": "mock-panel-controls",
+      "aria-pressed": props.threadPanelOpen,
+      onClick: props.onToggleThreadPanel,
+    });
+  },
+}));
+
+import { V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover.tsx";
+import { NewThreadDetailsToggle } from "../NewThreadDetailsToggle.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+beforeEach(() => {
+  capturedControls.length = 0;
+  useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
+  useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: () => ({
+        matches: false,
+        media: "",
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+  }
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  document.body.innerHTML = "";
+});
+
+describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls", () => {
+  it("wires live terminal drawer, right panel, and thread panel toggles in V1ThreadDetailsPopover", () => {
+    const fixture = thread_card__example as unknown as ThreadCard;
+    const card: ThreadCard = { ...fixture, id: "t-details-live", engine: { ...fixture.engine, cwd: "/tmp/repo" } };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        createElement(V1ThreadDetailsPopover, {
+          threadId: card.id,
+          card,
+          cards: { [card.id]: card },
+        }),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const initial = capturedControls.at(-1)!;
+    expect(initial.terminalAvailable).toBe(true);
+    expect(initial.terminalOpen).toBe(false);
+    expect(initial.rightPanelAvailable).toBe(true);
+    expect(initial.rightPanelOpen).toBe(false);
+    expect(initial.threadPanelOpen).toBe(false);
+
+    // Toggling terminal updates terminalUiStateStore
+    act(() => initial.onToggleTerminal());
+    const termRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id));
+    expect(
+      selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, termRef)
+        .terminalOpen,
+    ).toBe(true);
+    expect(capturedControls.at(-1)!.terminalOpen).toBe(true);
+
+    // Toggling right panel updates rightPanelStore
+    act(() => capturedControls.at(-1)!.onToggleRightPanel());
+    const panelRef = rightPanelThreadRef(card.id);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef).isOpen,
+    ).toBe(true);
+    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
+
+    // Toggling thread panel flips popover open state
+    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(true);
+  });
+
+  it("wires live right panel state/toggle and honest terminal availability in NewThreadDetailsToggle", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(createElement(NewThreadDetailsToggle));
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const initial = capturedControls.at(-1)!;
+    expect(initial.terminalAvailable).toBe(false);
+    expect(initial.rightPanelAvailable).toBe(true);
+    expect(initial.rightPanelOpen).toBe(false);
+
+    act(() => initial.onToggleRightPanel());
+    const draftPanelRef = rightPanelThreadRef(null);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, draftPanelRef).isOpen,
+    ).toBe(true);
+    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
+  });
+});
