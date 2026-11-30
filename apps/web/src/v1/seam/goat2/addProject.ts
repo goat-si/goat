@@ -4,9 +4,7 @@
 // its latest unsettled thread, or a new thread in it; a new folder becomes a project (title from the folder name), then
 // a new thread in it; failures show v1's "Failed to add project" toast. GOAT 2's host does the lookup and the create in
 // one command (open_project_folder -> projectOpened {project, created}, lane C C5-15, v1's open-workspace rule).
-// GOAT 2 delta: the folder comes from the desktop folder picker (window.goat2Desktop.pickFolder, Neon 523430b); v1's
-// in-palette folder browsing waits for a host browse_directory command (asked of lane C), and a browser without the
-// desktop bridge says so in v1's error toast.
+// The add-project palette calls addProjectFromFolder after browsing; addProject retains the earlier desktop picker flow.
 import { useEffect, useRef } from "react";
 import { ProjectId } from "@goat/contracts";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
@@ -72,14 +70,20 @@ export async function addProject(deps: AddProjectDeps): Promise<void> {
     return;
   }
   if (folder === null || folder.trim() === "") return;
+  await addProjectFromFolder(deps, folder);
+}
+
+/** Finish the v1 add-project flow after a folder has been chosen. */
+export async function addProjectFromFolder(deps: AddProjectDeps, folder: string): Promise<boolean> {
   const opened = await deps.openProjectFolder(folder);
   if ("error" in opened) {
     deps.toastError("Failed to add project", opened.error);
-    return;
+    return false;
   }
   const latest = opened.created ? null : latestOpenThreadOf(deps.cards(), opened.project.id);
   if (latest !== null) deps.openThread(latest.id);
   else deps.newThreadIn(opened.project);
+  return true;
 }
 
 
