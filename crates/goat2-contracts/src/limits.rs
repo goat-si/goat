@@ -135,6 +135,10 @@ pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 ///    subscription stays open and continues with its next frame where it can. A command's answer
 ///    becomes `command_result` with `resource_exhausted` / `payload_too_large`. The host logs it.
 /// 3. A single unit over the cap (one log line, one item) is refused the same way and never cut.
+/// 4. In a multi-part sequence (inbox parts, C5-20), a part over the cap ends that snapshot with the
+///    error frame and no later part of it is sent, so "never a skipped part" holds; as C5-20 says
+///    for any part a host cannot send, that `acceptParts` subscription then ends (the client
+///    subscribes again with a new `subId`).
 pub const HOST_FRAME_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`
 /// (v1 `packages/contracts/src/terminal.ts:164-169` @916b5ccc1b2).
