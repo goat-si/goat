@@ -1,0 +1,546 @@
+//! The typed port between the screen-cell host-call dispatcher (P3-S) and the desktop-app
+//! engine (P3-U, crate::cua). Frozen once merged: a change needs both lanes' OK (owner ruling).
+//!
+//! The dispatcher resolves the cell's targetRef/binding, splits tab from app calls, enforces
+//! the per-cell call cap and reports effects back to the cell. An [AppEngine] only executes one
+//! already-routed app method. The mapping from [AppMethod] + args to cua-driver tool arguments
+//! lives inside the implementation (P3-U), not here.
+//!
+//! Effect rule (owner): [Effect::Unknown] is treated exactly like [Effect::Started] everywhere.
+//! Only [Effect::NotSent] may be reported to the cell as nothingSent, and nothing is ever
+//! retried automatically unless it is NotSent. Implementations map driver "unverifiable" and
+//! timeouts to Unknown, "refused" / dispatched:false to NotSent.
+
+use async_trait::async_trait;
+use goat2_contracts::{RunId, ThreadId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Every app method the screen cell sends (crates/goat2-screen-cell/src/prelude.js, exported
+/// low-level list and the app surface). Serde names are the JS wire names. No app method the
+/// cell sends is ever answered as unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppMethod {
+    ListApps,
+    ListWindows,
+    /// Refused NotSent by the engine (v1 manifest excludes menu_bar_extras).
+    ListMenuBarExtras,
+    BindApp,
+    LaunchApp,
+    BringToFront,
+    /// Host-side lease/foreground end; no driver call.
+    EndForeground,
+    GetWindowState,
+    GetAccessibilityTree,
+    VerifyState,
+    Screenshot,
+    Click,
+    RightClick,
+    /// move_cursor where the driver supports it, else a typed unsupported refusal (NotSent).
+    Hover,
+    Drag,
+    Scroll,
+    TypeText,
+    PressKey,
+    SetValue,
+    SelectText,
+    InvokeMenu,
+}
+
+impl AppMethod {
+    pub const ALL: [AppMethod; 21] = [
+        AppMethod::ListApps,
+        AppMethod::ListWindows,
+        AppMethod::ListMenuBarExtras,
+        AppMethod::BindApp,
+        AppMethod::LaunchApp,
+        AppMethod::BringToFront,
+        AppMethod::EndForeground,
+        AppMethod::GetWindowState,
+        AppMethod::GetAccessibilityTree,
+        AppMethod::VerifyState,
+        AppMethod::Screenshot,
+        AppMethod::Click,
+        AppMethod::RightClick,
+        AppMethod::Hover,
+        AppMethod::Drag,
+        AppMethod::Scroll,
+        AppMethod::TypeText,
+        AppMethod::PressKey,
+        AppMethod::SetValue,
+        AppMethod::SelectText,
+        AppMethod::InvokeMenu,
+    ];
+
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            AppMethod::ListApps => "list_apps",
+            AppMethod::ListWindows => "list_windows",
+            AppMethod::ListMenuBarExtras => "list_menu_bar_extras",
+            AppMethod::BindApp => "bind_app",
+            AppMethod::LaunchApp => "launch_app",
+            AppMethod::BringToFront => "bring_to_front",
+            AppMethod::EndForeground => "end_foreground",
+            AppMethod::GetWindowState => "get_window_state",
+            AppMethod::GetAccessibilityTree => "get_accessibility_tree",
+            AppMethod::VerifyState => "verify_state",
+            AppMethod::Screenshot => "screenshot",
+            AppMethod::Click => "click",
+            AppMethod::RightClick => "right_click",
+            AppMethod::Hover => "hover",
+            AppMethod::Drag => "drag",
+            AppMethod::Scroll => "scroll",
+            AppMethod::TypeText => "type_text",
+            AppMethod::PressKey => "press_key",
+            AppMethod::SetValue => "set_value",
+            AppMethod::SelectText => "select_text",
+            AppMethod::InvokeMenu => "invoke_menu",
+        }
+    }
+
+    pub fn from_wire(name: &str) -> Option<AppMethod> {
+        AppMethod::ALL.into_iter().find(|m| m.wire_name() == name)
+    }
+
+    /// Whether the method can change what the person sees or the app's state.
+    pub fn is_effecting(self) -> bool {
+        matches!(
+            self,
+            AppMethod::LaunchApp
+                | AppMethod::BringToFront
+                | AppMethod::EndForeground
+                | AppMethod::Click
+                | AppMethod::RightClick
+                | AppMethod::Hover
+                | AppMethod::Drag
+                | AppMethod::Scroll
+                | AppMethod::TypeText
+                | AppMethod::PressKey
+                | AppMethod::SetValue
+                | AppMethod::SelectText
+                | AppMethod::InvokeMenu
+        )
+    }
+}
+
+/// Whether an input could have reached the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Certain that nothing reached the app. The only value reported as nothingSent.
+    NotSent,
+    Started,
+    /// The engine cannot tell. Treated exactly like Started: never nothingSent, never retried.
+    Unknown,
+}
+
+impl Effect {
+    pub fn may_have_landed(self) -> bool {
+        !matches!(self, Effect::NotSent)
+    }
+}
+
+/// The window a bound app target refers to, as recorded by the dispatcher at bind time and
+/// passed to the engine untouched on every later call for that target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBinding {
+    pub pid: i64,
+    pub window_id: u64,
+}
+
+/// Who is calling, for which bound window, and until when. One per host call from the cell.
+#[derive(Debug, Clone)]
+pub struct AppCallCtx {
+    pub thread: ThreadId,
+    pub run_id: RunId,
+    pub turn_id: String,
+    pub cell_id: String,
+    pub call_id: u64,
+    /// None before a target is bound (list_apps, list_windows, bind_app, launch_app).
+    pub binding: Option<AppBinding>,
+    /// The engine must give up (and report the effect honestly) by this instant.
+    pub deadline: tokio::time::Instant,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppReply {
+    pub value: Value,
+    pub effect: Effect,
+}
+
+/// A refusal or failure from the app engine.
+///
+/// Owner rule: the text goes to logs and UI and must never carry secrets or typed text. A
+/// redactor cannot recognise ordinary typed text, so the port makes it impossible instead:
+/// code, message and next step are compile-time strings (&'static str) and the fields are
+/// private, so no driver output, window title, element name or typed value can enter them.
+/// An engine that wants to say more picks a more specific static code and message.
+///
+/// Runtime text does not compile:
+///
+/// ```compile_fail
+/// use goat2_host::screen::app_port::{AppError, Effect};
+/// let typed = String::from("confidential meeting notes");
+/// let _ = AppError::new("type_failed", &typed, Effect::Unknown);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppError {
+    code: &'static str,
+    message: &'static str,
+    effect: Effect,
+    next_step: Option<&'static str>,
+}
+
+impl AppError {
+    pub fn new(code: &'static str, message: &'static str, effect: Effect) -> Self {
+        AppError {
+            code,
+            message,
+            effect,
+            next_step: None,
+        }
+    }
+
+    pub fn with_next_step(mut self, next_step: &'static str) -> Self {
+        self.next_step = Some(next_step);
+        self
+    }
+
+    /// Stable machine code, e.g. computer_use_permission_missing, unsupported, stale_reference.
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    pub fn message(&self) -> &'static str {
+        self.message
+    }
+
+    pub fn effect(&self) -> Effect {
+        self.effect
+    }
+
+    pub fn next_step(&self) -> Option<&'static str> {
+        self.next_step
+    }
+
+    /// nothingSent for the cell: true only when the engine is certain.
+    pub fn nothing_sent(&self) -> bool {
+        !self.effect.may_have_landed()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppReadiness {
+    Ready,
+    /// e.g. computer_use_permission_missing / computer_use_identity_unverified with a next step
+    /// the person can act on. Static text for the same reason as [AppError].
+    NotReady {
+        code: &'static str,
+        next_step: &'static str,
+    },
+}
+
+#[async_trait]
+pub trait AppEngine: Send + Sync {
+    /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
+    /// not-ready answer.
+    async fn readiness(&self, thread: &ThreadId) -> AppReadiness;
+
+    /// Execute one routed app method.
+    ///
+    /// args is the cell's own argument object, passed through untouched except that the
+    /// dispatcher removes targetRef (resolved into ctx.binding) and the cell-only debug flag.
+    /// Everything else the cell attached stays, including its observation id (for example
+    /// baseObservationId, needed to turn an element ref into a driver element token) and the
+    /// requested delivery mode (background or foreground). The dispatcher has already checked
+    /// the binding; the engine still refuses anything it cannot verify.
+    async fn call(
+        &self,
+        ctx: AppCallCtx,
+        method: AppMethod,
+        args: Value,
+    ) -> Result<AppReply, AppError>;
+}
+
+/// Scripted app engine for P3-S dispatcher tests. Not used by production code.
+#[doc(hidden)]
+pub mod fake {
+    use super::*;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+
+    #[derive(Debug, Clone)]
+    pub struct FakeCall {
+        pub ctx: AppCallCtx,
+        pub method: AppMethod,
+        pub args: Value,
+    }
+
+    #[derive(Default)]
+    struct State {
+        not_ready: Option<(&'static str, &'static str)>,
+        scripted: HashMap<AppMethod, VecDeque<Result<AppReply, AppError>>>,
+        calls: Vec<FakeCall>,
+    }
+
+    /// Answers scripted results per method in order. Unscripted calls succeed with an empty
+    /// object and Started (effecting methods) or NotSent (reads).
+    #[derive(Default)]
+    pub struct FakeApp {
+        state: Mutex<State>,
+    }
+
+    impl FakeApp {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn set_not_ready(&self, code: &'static str, next_step: &'static str) {
+            self.state.lock().unwrap().not_ready = Some((code, next_step));
+        }
+
+        pub fn set_ready(&self) {
+            self.state.lock().unwrap().not_ready = None;
+        }
+
+        pub fn push(&self, method: AppMethod, result: Result<AppReply, AppError>) {
+            self.state
+                .lock()
+                .unwrap()
+                .scripted
+                .entry(method)
+                .or_default()
+                .push_back(result);
+        }
+
+        pub fn reply(&self, method: AppMethod, value: Value, effect: Effect) {
+            self.push(method, Ok(AppReply { value, effect }));
+        }
+
+        pub fn fail(&self, method: AppMethod, code: &'static str, effect: Effect) {
+            self.push(method, Err(AppError::new(code, "fake app failure", effect)));
+        }
+
+        pub fn calls(&self) -> Vec<FakeCall> {
+            self.state.lock().unwrap().calls.clone()
+        }
+    }
+
+    #[async_trait]
+    impl AppEngine for FakeApp {
+        async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
+            match &self.state.lock().unwrap().not_ready {
+                Some((code, next_step)) => AppReadiness::NotReady { code, next_step },
+                None => AppReadiness::Ready,
+            }
+        }
+
+        async fn call(
+            &self,
+            ctx: AppCallCtx,
+            method: AppMethod,
+            args: Value,
+        ) -> Result<AppReply, AppError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some((code, next_step)) = state.not_ready {
+                return Err(AppError::new(code, "app engine not ready", Effect::NotSent)
+                    .with_next_step(next_step));
+            }
+            state.calls.push(FakeCall { ctx, method, args });
+            match state
+                .scripted
+                .get_mut(&method)
+                .and_then(VecDeque::pop_front)
+            {
+                Some(result) => result,
+                None => Ok(AppReply {
+                    value: Value::Object(Default::default()),
+                    effect: if method.is_effecting() {
+                        Effect::Started
+                    } else {
+                        Effect::NotSent
+                    },
+                }),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::FakeApp;
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    fn ctx(call_id: u64) -> AppCallCtx {
+        AppCallCtx {
+            thread: ThreadId::new("t"),
+            run_id: RunId::new("r"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id,
+            binding: Some(AppBinding {
+                pid: 42,
+                window_id: 7,
+            }),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        }
+    }
+
+    /// Every app method the prelude exports has a variant, every variant is exported, and every
+    /// other exported method is a known tab method, so a new prelude method fails here.
+    #[test]
+    fn methods_match_the_prelude_export_list() {
+        let prelude = include_str!("../../../goat2-screen-cell/src/prelude.js");
+        let start = prelude
+            .find("...Object.fromEntries([")
+            .expect("prelude export list");
+        let end = start + prelude[start..].find("].map(").expect("end of export list");
+        let exported: BTreeSet<&str> = prelude[start..end].split('\'').skip(1).step_by(2).collect();
+        for method in AppMethod::ALL {
+            assert!(
+                exported.contains(method.wire_name()),
+                "{method:?} not exported"
+            );
+            let json = serde_json::to_value(method).unwrap();
+            assert_eq!(json, json!(method.wire_name()));
+            assert_eq!(serde_json::from_value::<AppMethod>(json).unwrap(), method);
+            assert_eq!(AppMethod::from_wire(method.wire_name()), Some(method));
+        }
+        let tab_only = [
+            "list_tabs",
+            "select_tab",
+            "open_tab",
+            "claim_tab",
+            "keep_tab",
+            "navigate_tab",
+            "reload_tab",
+            "back_tab",
+            "forward_tab",
+            "close_tab",
+            "observe",
+            "tab_status",
+            "read_page",
+            "select",
+            "wait_for",
+            "fetch_tab",
+            "tab_logs",
+            "tab_evaluate",
+            "tab_dialog",
+            "tab_upload",
+            "tab_fill_secret",
+            "tab_fill_login",
+            "tab_fill_card",
+            "tab_fill_one_time_code",
+        ];
+        for name in &exported {
+            assert!(
+                AppMethod::from_wire(name).is_some() || tab_only.contains(name),
+                "prelude exports {name}, which is neither an AppMethod nor a known tab method"
+            );
+        }
+        assert_eq!(exported.len(), AppMethod::ALL.len() + tab_only.len());
+    }
+
+    #[test]
+    fn binding_serializes_as_the_cell_sees_it() {
+        assert_eq!(
+            serde_json::to_value(AppBinding {
+                pid: 42,
+                window_id: 7
+            })
+            .unwrap(),
+            json!({"pid": 42, "windowId": 7})
+        );
+    }
+
+    #[test]
+    fn only_not_sent_is_nothing_sent() {
+        for (effect, nothing_sent) in [
+            (Effect::NotSent, true),
+            (Effect::Started, false),
+            (Effect::Unknown, false),
+        ] {
+            assert_eq!(AppError::new("x", "m", effect).nothing_sent(), nothing_sent);
+            assert_eq!(effect.may_have_landed(), !nothing_sent);
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_app_answers_each_effect_and_not_ready() {
+        let app = FakeApp::new();
+        let thread = ThreadId::new("t");
+        assert_eq!(app.readiness(&thread).await, AppReadiness::Ready);
+
+        app.reply(AppMethod::Click, json!({"ok": true}), Effect::Started);
+        app.fail(AppMethod::Click, "app_busy", Effect::NotSent);
+        app.fail(AppMethod::Click, "lost", Effect::Unknown);
+        app.fail(AppMethod::Click, "half", Effect::Started);
+        let ok = app.call(ctx(1), AppMethod::Click, json!({})).await.unwrap();
+        assert_eq!(ok.effect, Effect::Started);
+        assert!(
+            app.call(ctx(2), AppMethod::Click, json!({}))
+                .await
+                .unwrap_err()
+                .nothing_sent()
+        );
+        let unknown = app
+            .call(ctx(3), AppMethod::Click, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.effect(), Effect::Unknown);
+        assert!(!unknown.nothing_sent());
+        assert!(
+            !app.call(ctx(4), AppMethod::Click, json!({}))
+                .await
+                .unwrap_err()
+                .nothing_sent()
+        );
+
+        let read = app
+            .call(ctx(5), AppMethod::ListApps, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(read.effect, Effect::NotSent);
+        let args = json!({"text": "x", "baseObservationId": "obs-1", "delivery": "background"});
+        let input = app
+            .call(ctx(6), AppMethod::TypeText, args.clone())
+            .await
+            .unwrap();
+        assert_eq!(input.effect, Effect::Started);
+        let calls = app.calls();
+        assert_eq!(calls.len(), 6);
+        assert_eq!(calls[5].args, args, "args reach the engine untouched");
+        assert_eq!(
+            calls[5].ctx.binding,
+            Some(AppBinding {
+                pid: 42,
+                window_id: 7
+            })
+        );
+
+        app.set_not_ready("computer_use_permission_missing", "Grant Accessibility");
+        assert!(matches!(
+            app.readiness(&thread).await,
+            AppReadiness::NotReady { .. }
+        ));
+        let error = app
+            .call(ctx(7), AppMethod::Click, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "computer_use_permission_missing");
+        assert!(error.nothing_sent());
+        assert_eq!(error.next_step(), Some("Grant Accessibility"));
+        assert_eq!(
+            app.calls().len(),
+            6,
+            "a not-ready call never reaches the app"
+        );
+        app.set_ready();
+        assert_eq!(app.readiness(&thread).await, AppReadiness::Ready);
+    }
+}
