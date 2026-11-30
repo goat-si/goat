@@ -37,6 +37,26 @@ async fn ask(ws: &mut Ws, frame: Value) -> Value {
     until(ws, |f| f["reqId"] == req.as_str()).await
 }
 
+/// Waits until the host that ran on 'data' has let go of its store. A task still holding the host
+/// (a connection winding down) can outlive Running::shutdown on a loaded machine, longer than the
+/// second start's own one-second lock wait; a blocking lock on the same store.lock returns exactly
+/// when the store drops (pen-linux load flake, 2026-11-30).
+async fn store_released(data: &Path) {
+    let path = data.join("store.lock");
+    let locked = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.lock().unwrap();
+            file.unlock().unwrap();
+        }),
+    )
+    .await;
+    locked
+        .expect("the previous host let go of its store within 60 s")
+        .unwrap();
+}
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args([
@@ -347,6 +367,7 @@ async fn a_run_cut_off_by_a_host_restart_never_reads_as_the_previous_turn() {
     assert_ne!(second_run, first_run);
     drop(ws);
     running.shutdown().await;
+    store_released(&data).await;
     // Model a host that died before the checkpoint service reserved run 2's turn: the index has no
     // entry for it, only the thread log knows the run (final review r2).
     let index_path = data
