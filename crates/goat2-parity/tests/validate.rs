@@ -117,6 +117,26 @@ fn rejects_bad_declarations() {
     f.fails();
 }
 
+#[test]
+fn remote_worker_steps_require_a_start_and_cannot_mix_drivers() {
+    let f = Fixture::of("remote_worker_stop_cascade");
+    LoadedScenario::load(&f.0).unwrap();
+    f.edit(|v| {
+        v["steps"].as_array_mut().unwrap().remove(0);
+    });
+    f.fails_with("not started");
+    let f = Fixture::of("remote_worker_stop_cascade");
+    f.edit(|v| {
+        v["steps"].as_array_mut().unwrap().push(
+            serde_json::json!({"do":"archive","id":"other","thread":"worker","archived":true}),
+        )
+    });
+    f.fails_with("only remote worker steps");
+    let f = Fixture::of("remote_worker_stop_cascade");
+    f.edit(|v| v["steps"][0]["lostAnswer"] = "yes".into());
+    f.fails();
+}
+
 macro_rules! invalid_case {
     ($name:ident, $edit:expr) => {
         #[test]

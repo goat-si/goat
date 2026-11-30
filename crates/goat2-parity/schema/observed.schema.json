@@ -7,6 +7,120 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "enum": [
+                "remote.launched"
+              ],
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "machine",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "remote.binding"
+              ],
+              "type": "string"
+            },
+            "matched": {
+              "type": "boolean"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            },
+            "threads": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "matched",
+            "seq",
+            "thread",
+            "threads"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cascade": {
+              "type": "boolean"
+            },
+            "kind": {
+              "enum": [
+                "remote.interrupted"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cascade",
+            "kind",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "event": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "ledger.event"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "kind",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "from": {
               "$ref": "#/definitions/Origin"
             },

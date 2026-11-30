@@ -78,6 +78,120 @@
         {
           "additionalProperties": false,
           "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "remote.launched"
+              ],
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "machine",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "remote.binding"
+              ],
+              "type": "string"
+            },
+            "matched": {
+              "type": "boolean"
+            },
+            "thread": {
+              "type": "string"
+            },
+            "threads": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "matched",
+            "thread",
+            "threads"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cascade": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "remote.interrupted"
+              ],
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cascade",
+            "id",
+            "kind",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "event": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "ledger.event"
+              ],
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "id",
+            "kind",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "from": {
               "$ref": "#/definitions/Origin"
             },
@@ -946,6 +1060,56 @@
     },
     "Step": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "do": {
+              "enum": [
+                "remote_worker_start"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "lostAnswer": {
+              "type": "boolean"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "do",
+            "id",
+            "lostAnswer",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "do": {
+              "enum": [
+                "remote_worker_stop"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "do",
+            "id",
+            "thread"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -1865,6 +2029,10 @@
     },
     "TraceKind": {
       "enum": [
+        "remote.launched",
+        "remote.binding",
+        "remote.interrupted",
+        "ledger.event",
         "input.accepted",
         "input.refused",
         "queue.changed",

@@ -133,6 +133,10 @@ fn matches_event(expected: &TraceEvent, actual: &TraceEvent) -> bool {
 pub(crate) fn kind(e: &TraceEvent) -> crate::trace::TraceKind {
     use crate::trace::{TraceEvent as E, TraceKind as K};
     match e {
+        E::RemoteLaunched { .. } => K::RemoteLaunched,
+        E::RemoteBinding { .. } => K::RemoteBinding,
+        E::RemoteInterrupted { .. } => K::RemoteInterrupted,
+        E::LedgerEvent { .. } => K::LedgerEvent,
         E::InputAccepted { .. } => K::InputAccepted,
         E::InputRefused { .. } => K::InputRefused,
         E::QueueChanged { .. } => K::QueueChanged,
@@ -157,7 +161,11 @@ pub(crate) fn kind(e: &TraceEvent) -> crate::trace::TraceKind {
 pub(crate) fn thread(e: &TraceEvent) -> &str {
     use TraceEvent::*;
     match e {
-        InputAccepted { thread, .. }
+        RemoteLaunched { thread, .. }
+        | RemoteBinding { thread, .. }
+        | RemoteInterrupted { thread, .. }
+        | LedgerEvent { thread, .. }
+        | InputAccepted { thread, .. }
         | InputRefused { thread, .. }
         | QueueChanged { thread, .. }
         | RunStarted { thread, .. }

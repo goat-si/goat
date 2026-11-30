@@ -22,7 +22,7 @@ if [ "$unit" = true ]; then
   mkdir "$dest" || { echo "refusing existing or inaccessible destination: $dest" >&2; exit 1; }
   trap 'rm -rf "$dest"' EXIT HUP INT TERM
   cp "$src"/*.ts "$dest/"
-  pnpm --dir "$root/apps/server" exec vp test run "src/orchestration-v2/testkit/$name/traceFromV1Mcp.test.ts" "src/orchestration-v2/testkit/$name/traceFromV1Threads.test.ts" "src/orchestration-v2/testkit/$name/traceFromV1Terminal.test.ts" "src/orchestration-v2/testkit/$name/recordingScrub.test.ts"
+  pnpm --dir "$root/apps/server" exec vp test run "src/orchestration-v2/testkit/$name/traceFromV1Mcp.test.ts" "src/orchestration-v2/testkit/$name/traceFromV1Threads.test.ts" "src/orchestration-v2/testkit/$name/traceFromV1Terminal.test.ts" "src/orchestration-v2/testkit/$name/traceFromV1RemoteWorker.test.ts" "src/orchestration-v2/testkit/$name/recordingScrub.test.ts"
   exit
 fi
 [ -n "$root" ] && [ -n "$scenario" ] && [ -n "$out" ] || { echo 'expected --v1-root, --scenario and --out' >&2; exit 1; }
@@ -46,7 +46,9 @@ cp "$src"/*.ts "$dest/"
 # (thread starts, side chats, archive) through the thread driver; others with more than one thread or
 # any MCP step through the MCP driver.
 test_file=ParityScenarios.integration.test.ts
-if node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(s.steps.some(x=>x.do.startsWith("terminal_"))?0:1)' "$scenario/scenario.json"; then
+if node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(s.steps.some(x=>x.do.startsWith("remote_worker_"))?0:1)' "$scenario/scenario.json"; then
+  test_file=ParityRemoteWorkerScenarios.integration.test.ts
+elif node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(s.steps.some(x=>x.do.startsWith("terminal_"))?0:1)' "$scenario/scenario.json"; then
   test_file=ParityTerminalScenarios.integration.test.ts
 elif node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(Object.keys(s.streams).length===0?0:1)' "$scenario/scenario.json"; then
   test_file=ParityThreadScenarios.integration.test.ts

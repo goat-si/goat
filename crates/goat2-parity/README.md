@@ -216,3 +216,13 @@ absent) under a timeout (`MESH30_TIMEOUT_SECS`, default 900; the whole browser t
 or any missing or malformed measurement. `--host fake` is the only mode today; `--host real` is reserved for Part 4 phase 2 (the real goat2-host with
 30 fake remote machines). The interface for lane F (environment names, endpoints, phases, the spec's JSON, gates)
 is in `docs/parity/mesh-30.md`.
+
+Remote worker scenarios use `remote_worker_start` (`lostAnswer` selects the lost launch answer)
+followed optionally by `remote_worker_stop`. They declare one trace thread and no streams; these
+steps cannot be mixed with other drivers. The v1 remote worker driver uses the real channel
+layers with the v1 `RemoteMachine` SSH double. `remote.launched` records each launch,
+`remote.binding` the remote thread count and whether the bound ID matches, and
+`remote.interrupted` each stop's cascade flag. `ledger.event` records each task event kind from
+an ordered final ledger snapshot after transport observations; unknown ledger event kinds make
+its trace incomplete. The GOAT 2 target is pending until remote start wiring lands.
+This trace order is constructed by the driver and does not represent chronological interleaving.

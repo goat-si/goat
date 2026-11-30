@@ -82,21 +82,21 @@ separate surface with `threads.remote` profile checks and child-work admission
 
 The PRD's remote page describes note injection, remote approval answers, stop cascade and ledger
 reports as v1 behavior, while leaving the device-to-device preservation decision open
-(`prd-src/remote.md:69,119`; `prd-src/decisions.md:8`). The mesh design instead says to bring those
-behaviors over and accept `machine` on bot MCP thread start (`prd-src/mesh-design.md:139-142`).
+(`goat2-design/prd-src/remote.md:69,119`; `goat2-design/prd-src/decisions.md:8`). The mesh design instead says to bring those
+behaviors over and accept `machine` on bot MCP thread start (`goat2-design/prd-src/mesh-design.md:139-142`).
 R-G asks for v1 remote-worker scenarios and 20/200-fake-machine startup measurements; R-D's scope
 includes remote commands, subscriptions, result mailbox and bot remote work
-(`docs/lanes/PART4.md:94-100,151-152`).
+(`goat2/docs/lanes/PART4.md:94-100,151-152`).
 
 ## OBSERVED: GOAT 2 mapping
 
 | Surface | Evidence at GOAT 2 pin | Status |
 |---|---|---|
-| Machine selection | Contract `ThreadStartMcpInput` has an optional closed `machine` and says the host must refuse remote targets as `not_available` until R-D (`crates/goat2-contracts/src/mcp_ops.rs:10-12,38-46`). The MCP route actually decodes `api::ThreadStartArgs` (`crates/goat2-host/src/mcp/mod.rs:438-443`), which denies unknown fields and has no `machine` (`crates/goat2-host/src/api.rs:434-453`). | Contract exists; actual MCP decoder rejects the field rather than demonstrating the contract's intended refusal. |
-| Local child and first input | Start rejects children of workers, derives a keyed child ID, and resumes missing local start steps on retry (`crates/goat2-host/src/core/mcp_ops.rs:1681-1687,1703-1724`). It creates a worker with parent and inherited engine details (`crates/goat2-host/src/core/mcp_ops.rs:1841-1875`), records `ChildStarted` and sends `task` as system input (`crates/goat2-host/src/core/mcp_ops.rs:1881-1909`). | Local mechanism exists; remote note injection not established. |
-| Stop | MCP `stopCascade:true` returns `not_available` (`crates/goat2-host/src/mcp/mod.rs:1031-1037`; `crates/goat2-host/src/core/mcp_ops.rs:2087-2100`). A separate agents-view child stop checks the local store and sends an interrupt with cascade false (`crates/goat2-host/src/core/stop_agents.rs:71-99`). | Explicit MCP cascade unavailable. |
-| Report | `thread.report_result` is worker-only and records outcome and clamped summary in runtime state; its response says the parent receives it when the run ends (`crates/goat2-host/src/core/mcp_ops.rs:2161-2182`). | Local report API exists; this does not establish remote delivery to a bot ledger. |
-| UI command | The fallback for `StartThread` with a machine returns `NotAvailable` (`crates/goat2-host/src/core/commands.rs:1610-1617`). | This is a command fallback, not proof that every remote UI path is unavailable. |
+| Machine selection | Contract `ThreadStartMcpInput` has an optional closed `machine` and says the host must refuse remote targets as `not_available` until R-D (`goat2/crates/goat2-contracts/src/mcp_ops.rs:10-12,38-46`). The MCP route actually decodes `api::ThreadStartArgs` (`goat2/crates/goat2-host/src/mcp/mod.rs:438-443`), which denies unknown fields and has no `machine` (`goat2/crates/goat2-host/src/api.rs:434-453`). | Contract exists; actual MCP decoder rejects the field rather than demonstrating the contract's intended refusal. |
+| Local child and first input | Start rejects children of workers, derives a keyed child ID, and resumes missing local start steps on retry (`goat2/crates/goat2-host/src/core/mcp_ops.rs:1681-1687,1703-1724`). It creates a worker with parent and inherited engine details (`goat2/crates/goat2-host/src/core/mcp_ops.rs:1841-1875`), records `ChildStarted` and sends `task` as system input (`goat2/crates/goat2-host/src/core/mcp_ops.rs:1881-1909`). | Local mechanism exists; remote note injection not established. |
+| Stop | MCP `stopCascade:true` returns `not_available` (`goat2/crates/goat2-host/src/mcp/mod.rs:1031-1037`; `goat2/crates/goat2-host/src/core/mcp_ops.rs:2087-2100`). A separate agents-view child stop checks the local store and sends an interrupt with cascade false (`goat2/crates/goat2-host/src/core/stop_agents.rs:71-99`). | Explicit MCP cascade unavailable. |
+| Report | `thread.report_result` is worker-only and records outcome and clamped summary in runtime state; its response says the parent receives it when the run ends (`goat2/crates/goat2-host/src/core/mcp_ops.rs:2161-2182`). | Local report API exists; this does not establish remote delivery to a bot ledger. |
+| UI command | The fallback for `StartThread` with a machine returns `NotAvailable` (`goat2/crates/goat2-host/src/core/commands.rs:1610-1617`). | This is a command fallback, not proof that every remote UI path is unavailable. |
 
 GOAT 2 remote approval routing, ledger settlement, remote launch failure and restart recovery remain
 unverified at the GOAT 2 pin. In particular, do not infer an end-to-end implementation from the local
@@ -105,11 +105,11 @@ report API or the presence of remote-mesh components.
 ## Harness gaps and proposed scenarios
 
 **OBSERVED.** The v1 runner selects separate terminal, thread, MCP and replay drivers based on
-scenario steps and streams (`crates/goat2-parity/v1-runner/run-v1.sh:45-56`). Its thread driver
+scenario steps and streams (`goat2/crates/goat2-parity/v1-runner/run-v1.sh:45-56`). Its thread driver
 rejects non-user starts and first-message starts without a recording
-(`crates/goat2-parity/v1-runner/ParityThreadScenarios.integration.test.ts:88-98`). Its MCP
+(`goat2/crates/goat2-parity/v1-runner/ParityThreadScenarios.integration.test.ts:88-98`). Its MCP
 driver uses orchestrator and thread toolkits with thread-start mocks
-(`crates/goat2-parity/v1-runner/ParityMcpScenarios.integration.test.ts:59-70`).
+(`goat2/crates/goat2-parity/v1-runner/ParityMcpScenarios.integration.test.ts:59-70`).
 
 **OBSERVED: reusable v1 tests**, all at `916b5ccc1b2`. These are existing test cases, not
 recordings that this investigation ran:
@@ -137,19 +137,39 @@ identified by this bounded source review; test cases above are the concrete star
 |---|---|---|
 | `remote_worker_brief_first_message` | Needs parity harness; v1 test exists | Blocked on remote MCP start wiring; local first input exists |
 | `remote_worker_approval_answered` | Needs parity harness; v1 test exists | Remote approval path not established; requires R-D wiring assessment |
-| `remote_worker_stop_cascade` | Needs parity harness; v1 test exists | MCP cascade explicitly unavailable |
+| `remote_worker_stop_cascade` | Runnable: driver commits cancellation as a stand-in for reception; v1 sends one cascading interrupt | Pending: MCP cascade explicitly unavailable |
 | `remote_worker_result_to_ledger` | Needs parity harness; v1 duplicate and outcome tests exist | Local worker report exists; remote ledger path unverified |
-| `remote_worker_disconnect_restart` | Needs parity harness; lost-answer and observer cases exist | Remote recovery unverified |
+| `remote_worker_lost_launch_answer` | Runnable: one launch and one bound thread after the lost answer | Pending: remote recovery unverified |
+| `remote_worker_disconnect_restart` | Proposed: observer restart from persisted remote-worker state (`apps/server/src/channels/ChannelRuntime.ts:364-365`, `apps/server/src/channels/ChannelRemoteWorkers.ts:2723-2741`) | Pending: remote recovery unverified |
 
-These are proposed statuses from source inspection, not claims of executed scenarios.
+The two runnable cases were selected because their upstream fixtures are self-contained: the
+lost-answer test (`apps/server/src/channels/ChannelRemoteWorkers.test.ts:1638-1649`) needs one transport switch, while the
+cascade test (`apps/server/src/channels/ChannelRemoteWorkers.test.ts:2990-3044`) needs one cancellation and one interrupt. Neither needs a provider
+recording or model call. The parity driver uses the v1 `ChannelHarness`, real gateway, runtime,
+ledger and remote workers, and `testing/RemoteMachine.ts` for SSH. The lost-answer trace has one
+`remote.launched`, a `remote.binding` with one thread and a matching bound ID, followed by the
+created, dispatch-claimed, brief-frozen and worker-bound ledger event kinds. The cascade case adds
+one `remote.interrupted` with `cascade: true` and `task.cancelled`. Ledger kinds are a final
+snapshot, not a claim of their interleaving with the transport observations. An unrecognized
+ledger event marks the trace incomplete. Other table rows remain proposed, not executed scenarios.
+For the stop case the driver commits `task.cancelled` with `forward:true` and calls
+`ChannelRemoteWorkers.stop`, matching the v1 test helper
+(`apps/server/src/channels/ChannelRemoteWorkers.test.ts:2990-3016`). This cancellation stands in
+for reception's stop commit (`apps/server/src/channels/ChannelReceptionService.ts:1372`); v1's
+stop logic determines the single interrupt and its `stopCascade:true` flag. The older-remote
+fallback to a second plain interrupt (`apps/server/src/channels/ChannelRemoteWorkers.test.ts:3038-3063`),
+approval answers, result delivery and duplicate reports, and observer restart are not covered by
+these scenarios.
 
 ## Open questions
 
 1. How should the explicit mesh-design parity direction be reconciled with the unchecked older
-   device-to-device decision in `prd-src/decisions.md:8` and `prd-src/remote.md:69,119`?
+   device-to-device decision in `goat2-design/prd-src/decisions.md:8` and `goat2-design/prd-src/remote.md:69,119`?
 2. Which v1 test fixtures can be lifted into a recording-backed parity scenario without exposing
    notes, credentials or host-specific identifiers?
 3. Which host owns idempotency and reconciliation when a remote start or report has an unknown
    outcome? Compare the v1 probe and binding rules above with the eventual R-D implementation.
 
-NOT RUN: builds, tests, servers, model calls, scenarios, live two-machine checks, or live v1 or GOAT 2 behavior. No parity or runtime certification is claimed.
+The initial research did not run builds, tests, servers, model calls, scenarios or live two-machine
+checks. The two v1 scenarios above now run with a fake remote transport; they are not live
+two-machine checks and do not establish GOAT 2 remote behavior.
