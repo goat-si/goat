@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
-import { createPenPairing, pairingDevice } from "./penPairing";
+import { createPenPairing, pairingDevice, PenPairingBusyError } from "./penPairing";
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -228,5 +228,20 @@ describe("Pen mobile pairing", () => {
     const post = (s.native.pairRequest.mock.calls as unknown as unknown[][]).find((call) => call[1] === "POST")!;
     expect(JSON.parse(post[3] as string)).toMatchObject({ name: "Phone", platform: "ios" });
     expect(s.native.pairRequest.mock.calls.every((call) => (call as unknown[])[4] === 35000)).toBe(true);
+  });
+it("rejects identity completion with PenPairingBusyError while a pairing runs, and completes after it", async () => {
+    const s = setup([{ status: 200, body: JSON.stringify(answer) }]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const opened = s.native.pair.getMockImplementation()!;
+    s.native.pair.mockImplementationOnce(async (options) => { await gate; return opened(options); });
+    const pairing = s.client.pair(qr);
+    await vi.waitFor(() => expect(s.native.pair).toHaveBeenCalled());
+    await expect(s.client.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" }))
+      .rejects.toBeInstanceOf(PenPairingBusyError);
+    release();
+    await pairing;
+    await s.client.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
+    expect(await s.client.machines.load(nodeId)).toMatchObject({ environmentId: "env-1", label: "Mac" });
   });
 });

@@ -10,7 +10,7 @@ import { Platform } from "react-native";
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
-import { createPenPairing, type PairingView } from "./penPairing";
+import { createPenPairing, PenPairingBusyError, type PairingView } from "./penPairing";
 import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 
 const registerPen = createRuntimeCommand(connectionAtomRuntime, {
@@ -42,4 +42,22 @@ export async function createMobilePenPairing(show: (view: PairingView) => void) 
     device: { name: Device.deviceName ?? "Phone", platform: Platform.OS, appVersion: Application.nativeApplicationVersion ?? "unknown" },
     show, requestId: Crypto.randomUUID,
   });
+}
+export { PenPairingBusyError };
+export type MobilePenMachines = Pick<Awaited<ReturnType<typeof createMobilePenPairing>>, "completeMachineIdentity" | "noteMachineSession">
+  & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
+let mobilePenMachines: Promise<MobilePenMachines> | undefined;
+/**
+ * The app-level handle the GOAT 2 session uses after the host's first frame (M-B): the stored Pen machines, identity
+ * completion for a machine recovered from a lost 200, and noteMachineSession after the first accepted session. It
+ * shares the secure storage, write queues and busy flag with every pairing controller; while a pairing runs,
+ * completeMachineIdentity rejects with PenPairingBusyError and the caller retries after it ends.
+ */
+export function getMobilePenMachines(): Promise<MobilePenMachines> {
+  return mobilePenMachines ??= createMobilePenPairing(() => undefined).then((pairing) => ({
+    completeMachineIdentity: pairing.completeMachineIdentity,
+    noteMachineSession: pairing.noteMachineSession,
+    list: pairing.machines.list,
+    load: pairing.machines.load,
+  }), (error: unknown) => { mobilePenMachines = undefined; throw error; });
 }
