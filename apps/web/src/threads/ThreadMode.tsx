@@ -13,7 +13,7 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
-import { cardsSettled, FENCED_TEXT, type TranscriptEntry, type WorkStep } from "../host/store.ts";
+import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip } from "../planned/registry.ts";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -519,7 +519,9 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   // Lane C C5-3: the host stopped writing this thread after a failed log write. Its card may be stale; the thread shows
   // stopped, with no live run, queue or starting rows, until GOAT restarts.
   const fenced = card?.fenced !== undefined && card?.fenced !== null;
-  const running = !fenced && thread.activeRunId !== null;
+  // P5-W: while the workspace preparation has failed nothing runs; the input waits for Retry (v1 failed run).
+  const prepFailed = preparationFailed(card);
+  const running = !fenced && !prepFailed && thread.activeRunId !== null;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
@@ -743,7 +745,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}
-            starting={!fenced && thread.starting.length > 0}
+            starting={!fenced && !prepFailed && thread.starting.length > 0}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
             onRetryWorkspacePreparation={retryPreparation}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.

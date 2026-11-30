@@ -157,6 +157,9 @@ function withThread(state: HostState, threadId: string, f: (t: ThreadView) => Th
   return { ...state, threads: { ...state.threads, [threadId]: f(cur) } };
 }
 
+/** P5-W: the thread's workspace preparation failed. No run exists, and the waiting input starts none until a retry (v1 run
+ * status failed), so nothing about the thread shows running. */
+export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | undefined): boolean => card?.workspace?.preparation === "failed";
 /** True when a card status means no run is currently live (needs_you keeps live run items). */
 export function isEndedCardStatus(status: ThreadCard["status"]): boolean {
   return status === "idle" || status === "queued" || status === "failed";

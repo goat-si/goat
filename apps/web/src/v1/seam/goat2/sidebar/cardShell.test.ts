@@ -39,6 +39,15 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const shell = cardShell(stale, { ...all, [stale.id]: stale })!;
     expect(resolveThreadListStatus(shell)).toBe("failed");
   });
+  it("shows a thread whose workspace preparation failed as failed, not live, while its input waits (P5-W S7)", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const waiting = { ...base, id: "x-prep", status: "queued", needsYou: null, workspace: { preparation: "failed" } };
+    expect(resolveThreadListStatus(cardShell(waiting, { ...all, [waiting.id]: waiting })!)).toBe("failed");
+    // Preparing (the worktree is still being made) is the queued input it is.
+    const preparing = { ...waiting, id: "x-preparing", workspace: { preparation: "preparing" } };
+    expect(resolveThreadListStatus(cardShell(preparing, { ...all, [preparing.id]: preparing })!)).not.toBe("failed");
+  });
   it("marks a side chat, so v1's isSideChatThread keeps it out of the thread list (P3-T wp5b)", () => {
     const all = cards();
     const main = Object.values(all)[0]!;

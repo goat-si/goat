@@ -26,6 +26,8 @@ export interface Goat2SidebarCard {
   readonly kind: string;
   readonly title: string;
   readonly fenced?: unknown;
+  /** P5-W: a failed preparation shows the thread as a failed run. */
+  readonly workspace?: { readonly preparation: string | null } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly sideChatOf?: string | undefined;
@@ -69,7 +71,8 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
 /** The v1 wire shell for a card (exported for tests). */
 export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
   const fenced = card.fenced !== undefined && card.fenced !== null;
-  const status = fenced ? "failed" : card.status;
+  // A failed workspace preparation (P5-W) is a failed run, never a live one, whatever the waiting input folds the card to.
+  const status = fenced || card.workspace?.preparation === "failed" ? "failed" : card.status;
   const runStatus = RUN_STATUS[status];
   // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
   const answered = card.latestAnswerExcerpt.length > 0 || card.unread === true;

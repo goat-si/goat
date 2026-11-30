@@ -1400,6 +1400,28 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
   expect(await received(page, "send_input")).toHaveLength(sentBefore);
 });
 
+test("a failed workspace preparation shows no Working row and no Stop while its input waits, and the message stays (P5-W S7)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const tl = page.locator("[data-timeline=t-billing]");
+  // The scene's running turn ends first: the thread is idle.
+  await fakeAppend(page, "t-billing", { type: "run.finished", runId: "run-b2", outcome: "completed" });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
+  // The host admits the message to start the next run; the workspace is being prepared first.
+  await fakeAppend(page, "t-billing", { type: "input.accepted", inputId: "in-prep", from: { kind: "user" }, mode: "followup", text: "make it in a worktree", clientRequestId: "c-prep", startsRun: true });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(1);
+  // Preparation fails: no run exists and the card folds to queued (the input waits for Retry).
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const prev = fake.world.threads["t-billing"]!.card;
+    const card = { ...prev, status: "queued", cardSeq: (prev.cardSeq as number) + 1,
+      workspace: { mode: "worktree", root: "/Users/you/api-server", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "failed" } };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
+  await expect(page.getByLabel("Stop")).toHaveCount(0);
+  await expect(tl).toContainText("make it in a worktree");
+});
+
 test("a fenced bot thread takes nothing from bot home: the draft stays with the notice (lane C C5-3)", async ({ page }) => {
   await open(page, "2R-1");
   await page.evaluate(() => {
