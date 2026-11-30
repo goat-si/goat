@@ -21,6 +21,17 @@ const REFUSED_INVITE = "the machine refused this invite: it was used, expired or
 const KNOWN_REFUSALS: ReadonlySet<string> = new Set(["mismatch", "declined", "expired", "full"]);
 const REFUSED_PAIRING = "the machine refused this pairing";
 
+// The goat2 host answers 400 unless the name is 1-64 characters, trimmed, with no control or line/paragraph separator
+// characters, and the lowercased platform matches ^[a-z0-9][a-z0-9._-]{0,31}$ (R-D, goat2_mesh_pairing).
+const PLATFORM = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+export function pairingDevice(device: PairingDeps["device"]): PairingDeps["device"] {
+  const name = [...device.name.replace(/[\p{Cc}\u2028\u2029]/gu, " ").trim()].slice(0, 64).join("").trim();
+  const platform = device.platform.toLowerCase();
+  return { ...device, name: name || "Phone", platform: PLATFORM.test(platform) ? platform : "unknown" };
+}
+// The host holds GET /api/pen/pair/result for 25 s before answering 204; the request waits longer than that.
+const PAIR_REQUEST_TIMEOUT_MS = 35000;
+
 /** v1's record with each private key replaced by the SecureStore item that holds it (goat.pen.key.<publicKey>). */
 type StoredKey = { readonly publicKey: string; readonly privateKeyRef: string };
 type StoredSlot = { readonly key: StoredKey } & Record<string, unknown>;
@@ -142,7 +153,7 @@ export function createPenPairing(options: PenPairingOptions) {
   const explain = (view: PairingView): PairingView =>
     view.tag === "not-paired" && refusedAtDial ? { tag: "not-paired", reason: REFUSED_INVITE } : view;
   const deps: PairingDeps = {
-    store: pairingStore, random: options.random, clock: options.clock, device: options.device,
+    store: pairingStore, random: options.random, clock: options.clock, device: pairingDevice(options.device),
     show: (view) => { if (view.tag !== "paired") options.show(explain(view)); },
     async openPairing({ qr, key }) {
       // inviteId/psk from v1's flow use v1's "pen/1" labels; Pen 2 derives both in Go from the raw invite secret.
@@ -163,7 +174,7 @@ export function createPenPairing(options: PenPairingOptions) {
         throw new Error("invalid Pen handshake hash");
       }
       const response = async (method: "GET" | "POST", path: string, body: string): Promise<PairResponse> => {
-        const result = await options.native.pairRequest(opened.pairingId, method, path, body, 30000);
+        const result = await options.native.pairRequest(opened.pairingId, method, path, body, PAIR_REQUEST_TIMEOUT_MS);
         if (result.status === 202 || result.status === 204) return { status: result.status };
         if (result.status === 409) {
           let body: unknown;

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/v1/pen-protocol/src/client/bytes";
-import { createPenPairing } from "./penPairing";
+import { createPenPairing, pairingDevice } from "./penPairing";
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -214,5 +214,19 @@ describe("Pen mobile pairing", () => {
     expect(JSON.stringify([view, s.views, log.mock.calls])).not.toContain(toBase64Url(secret));
     expect(JSON.stringify([view, s.views, log.mock.calls])).not.toContain(s.native.pair.mock.calls[0]![0].noiseKey);
     log.mockRestore();
+  });
+
+  it("sends a device name and platform the goat2 host accepts, and waits past its 25 s result hold", async () => {
+    const long = "J".repeat(70);
+    expect(pairingDevice({ name: `  Jun's\u2028iPhone\t\n `, platform: "iOS", appVersion: "1" }))
+      .toEqual({ name: "Jun's iPhone", platform: "ios", appVersion: "1" });
+    expect(pairingDevice({ name: long, platform: "ios", appVersion: "1" }).name).toBe("J".repeat(64));
+    expect(pairingDevice({ name: " \u0000 ", platform: "Windows Phone", appVersion: "1" }))
+      .toMatchObject({ name: "Phone", platform: "unknown" });
+    const s = setup([{ status: 200, body: JSON.stringify(answer) }]);
+    await s.client.pair(qr);
+    const post = (s.native.pairRequest.mock.calls as unknown as unknown[][]).find((call) => call[1] === "POST")!;
+    expect(JSON.parse(post[3] as string)).toMatchObject({ name: "Phone", platform: "ios" });
+    expect(s.native.pairRequest.mock.calls.every((call) => (call as unknown[])[4] === 35000)).toBe(true);
   });
 });
