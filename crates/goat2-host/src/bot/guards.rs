@@ -15,10 +15,17 @@
 //! - `channels/channelCopy.ts:10` sessionWorking, verbatim.
 //! - `channels/channelSessionReceipt.ts` sessionFinalText: a final answer that repeats the
 //!   session's first line sends only what follows.
+//! - `channels/ChannelSessionFirst.ts:393-416` (observe) with `channelSessionReceipt.ts`
+//!   sealedSessionReceipt: the session's first top-level assistant message of the run is the
+//!   message's receipt (source session) once a later item of the run that is neither a message
+//!   nor reasoning shows it was not the final answer. So a session that writes "I'll check the
+//!   logs" and goes on to work acks the person even when it never calls goat_send_to_user.
 //!
 //! Adapted: v1's 20 s line is written by the reception model from progressSummary; GOAT 2 has
 //! no reception model, so the host writes the line from the same progress facts. Not carried:
-//! deadlines across a restart (quitting the app ends the work, PART1 fixed decision).
+//! deadlines across a restart (quitting the app ends the work, PART1 fixed decision). v1 seals
+//! the message when the next item exists; the GOAT 2 log records items when they complete, so
+//! the next item seals it when that item completes.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -92,6 +99,11 @@ struct RunState {
     acks: usize,
     /// The session's last ack line (sessionFinalText).
     ack: Option<String>,
+    /// The run's first top-level assistant message, not yet sent as a receipt (v1 observe).
+    first_message: Option<String>,
+    /// The first message was looked at (sent, or a receipt already existed): later messages of
+    /// the run are never receipts.
+    first_settled: bool,
 }
 
 /// Per-host guard state.
@@ -99,6 +111,157 @@ struct RunState {
 pub struct Guards {
     pending: HashMap<InputId, Pending>,
     runs: HashMap<RunId, RunState>,
+}
+
+/// Items of a bot run seen in the log, in order, for [observe].
+#[derive(Debug)]
+pub(crate) enum Seen {
+    Message { run: RunId, text: String },
+    Work { thread: ThreadId, run: RunId },
+}
+
+/// Hook (every appended batch, inside Host::publish): pass the run items on to the observer
+/// task. Takes no lock here, since a receipt is written while the guards lock is held and that
+/// append publishes again. Only a bot's own session thread is looked at (a cheap memory check
+/// first), so other threads' items are never copied; the channel is unbounded and carries only
+/// those threads' items.
+pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
+    if !lines
+        .iter()
+        .any(|l| matches!(l.event, LogEvent::ItemCompleted(_)))
+        || !super::registry::is_bot_thread(host, thread)
+    {
+        return;
+    }
+    let mut seen = Vec::new();
+    for line in lines {
+        let LogEvent::ItemCompleted(done) = &line.event else {
+            continue;
+        };
+        match &done.item.body {
+            TurnItemBody::AssistantMessage { text, .. } => {
+                if done.item.parent_item_id.is_none() {
+                    seen.push(Seen::Message {
+                        run: done.run_id.clone(),
+                        text: text.clone(),
+                    });
+                }
+            }
+            TurnItemBody::Reasoning { .. } => {}
+            _ => seen.push(Seen::Work {
+                thread: thread.clone(),
+                run: done.run_id.clone(),
+            }),
+        }
+    }
+    if seen.is_empty() {
+        return;
+    }
+    if let Some(tx) = host.inner.bot.seen.lock().expect("seen").as_ref()
+        && tx.send(seen).is_ok()
+    {
+        host.inner
+            .bot
+            .seen_batches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Batches [observed] passed on (tests: other threads' appends pass nothing).
+pub fn seen_batches(host: &Host) -> u64 {
+    host.inner
+        .bot
+        .seen_batches
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Host start: the one task that turns a session's first message into its receipt, in log order.
+pub(crate) fn start(host: &Host) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<Seen>>();
+    *host.inner.bot.seen.lock().expect("seen") = Some(tx);
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        while let Some(batch) = rx.recv().await {
+            for seen in batch {
+                observe(&h, seen).await;
+            }
+        }
+    });
+    host.track(&task);
+}
+
+async fn observe(host: &Host, seen: Seen) {
+    let (thread, run) = match seen {
+        Seen::Message { run, text, .. } => {
+            let mut guards = host.inner.bot.guards.lock().expect("guards");
+            if let Some(state) = guards.runs.get_mut(&run)
+                && !state.first_settled
+                && state.first_message.is_none()
+            {
+                let text = text.trim();
+                if !text.is_empty() {
+                    state.first_message = Some(text.to_owned());
+                }
+            }
+            return;
+        }
+        Seen::Work { thread, run } => (thread, run),
+    };
+    let sealed = {
+        let guards = host.inner.bot.guards.lock().expect("guards");
+        guards
+            .runs
+            .get(&run)
+            .filter(|s| !s.first_settled)
+            .and_then(|s| s.first_message.clone())
+    };
+    let Some(text) = sealed else {
+        return;
+    };
+    // Under the thread's fence, as goat_send_to_user and the 55 s line write theirs.
+    let fence = host.fence_lock(&thread);
+    let _fenced = fence.lock().await;
+    session_first(host, &thread, &run, text);
+}
+
+/// v1 commit(source session): the oldest message of the run still owed a receipt gets the
+/// session's first line. Written under the guards lock, like [commit].
+fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
+    let mut guards = host.inner.bot.guards.lock().expect("guards");
+    let Guards { pending, runs } = &mut *guards;
+    let Some(state) = runs.get_mut(run) else {
+        return;
+    };
+    if state.first_settled {
+        return;
+    }
+    state.first_settled = true;
+    state.first_message = None;
+    let Some(input) = state
+        .inputs
+        .iter()
+        .find(|i| pending.get(*i).is_some_and(|p| p.receipt.is_none()))
+        .cloned()
+    else {
+        return;
+    };
+    let event = LogEvent::UserNotified(UserNotified {
+        run_id: Some(run.clone()),
+        kind: NotifyKind::Ack,
+        text: text.clone(),
+        source: Some(Source::Session.wire()),
+    });
+    if let Err(err) = host.append(thread, vec![event]) {
+        tracing::warn!(%thread, %err, "session's first line not written");
+        state.first_settled = false;
+        state.first_message = Some(text);
+        return;
+    }
+    state.acks += 1;
+    state.ack = Some(text);
+    if let Some(p) = pending.get_mut(&input) {
+        p.receipt = Some(Source::Session);
+    }
 }
 
 /// v1 sessionProgress.
@@ -460,6 +623,9 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
         NotifyKind::Ack => {
             state.acks += 1;
             state.ack = Some(text.to_owned());
+            // The session's own ack: its first message is no longer a receipt.
+            state.first_settled = true;
+            state.first_message = None;
             state.inputs.iter().find(|i| !receipted(i)).cloned()
         }
         NotifyKind::Result => {

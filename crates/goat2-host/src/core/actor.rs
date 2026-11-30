@@ -1842,10 +1842,13 @@ impl Actor {
         let store = &self.host.inner.store;
         let parent = store.card(&self.id).and_then(|card| card.side_chat_of);
         let host = &self.host;
-        let inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q), |parent| {
+        let mut inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q), |parent| {
             live_answers(host, parent)
         })
         .await;
+        if matches!(q.source, InputSource::User) {
+            crate::bot::frame_steer(&self.host, &self.id, &mut inputs);
+        }
         // Bound before the engine can answer for it (the steer window).
         let one = std::slice::from_ref(&q.input_id);
         crate::bot::inputs_bound(&self.host, &run_id, one);

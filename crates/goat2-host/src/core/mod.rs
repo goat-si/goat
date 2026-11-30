@@ -1492,6 +1492,7 @@ impl Host {
         }
         crate::bot::attention::noted(self, id, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
+        crate::bot::guards::observed(self, id, &appended.lines);
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
