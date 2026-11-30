@@ -263,6 +263,9 @@ fn send_whole_if_large(tx: &Tx, full: &Tx, frame: impl serde::Serialize) {
 }
 
 fn send_text(tx: &Tx, text: String) {
+    // C5-28: a frame over the cap becomes its refusal before the queue sees it, so the
+    // subscription queue's overflow drop below never swallows it (and the queue never holds it).
+    let text = within_frame_cap(text);
     if let Some(dropped) = &tx.dropped
         && (dropped.load(Ordering::SeqCst)
             || tx.queued.load(Ordering::SeqCst) + text.len()
@@ -277,6 +280,105 @@ fn send_text(tx: &Tx, text: String) {
     if tx.inner.send(text).is_err() {
         tx.queued.fetch_sub(len, Ordering::SeqCst);
         tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+    }
+}
+
+/// `code` of the `error` frame, and `reason` of the `command_result`, that replace a frame over
+/// [limits::HOST_FRAME_MAX_BYTES] (C5-28).
+const PAYLOAD_TOO_LARGE: &str = "payload_too_large";
+/// Fixed text of a refused subscription or connection frame (never its size or content).
+const FRAME_TOO_LARGE: &str = "this frame was larger than the host sends and was not sent";
+/// Fixed text of a refused answer to a request.
+const ANSWER_TOO_LARGE: &str =
+    "the answer was larger than the host sends and was not sent; narrow the request";
+
+/// The ids of an outgoing frame, read from its text only when it is over the cap: every other
+/// field is skipped without being kept.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct FrameIds {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    sub_id: Option<String>,
+    req_id: Option<String>,
+}
+
+/// C5-28 backstop on each frame's text where it enters a host socket's outgoing path, so every
+/// producer is covered and nothing is serialized twice: [send_text], which every queued frame of
+/// the UI connection and of the peer router ([peer]) goes through, before its queue's overflow
+/// decision; and the UI connection's writer for the terminal and terminal/files channels, which
+/// do not use that queue. A frame within [limits::HOST_FRAME_MAX_BYTES] goes on as it is; a
+/// larger one is never cut and goes on as its refusal ([over_cap_refusal]). Inbox parts never
+/// reach this over the cap: their producer applies the same refusal first and ends the
+/// subscription (C5-28 rule 4, [inbox]).
+fn within_frame_cap(text: String) -> String {
+    if text.len() <= limits::HOST_FRAME_MAX_BYTES {
+        return text;
+    }
+    let bytes = text.len();
+    // A host frame is always a JSON object with string ids; anything else is refused without ids.
+    let ids: FrameIds = serde_json::from_str(&text).unwrap_or_default();
+    drop(text);
+    let refusal = over_cap_refusal(ids.kind.as_deref(), bytes, ids.sub_id, ids.req_id);
+    serde_json::to_string(&refusal).expect("a refusal frame serializes")
+}
+
+/// The frame that replaces one of `bytes` over [limits::HOST_FRAME_MAX_BYTES] (C5-28), logged at
+/// warn with the frame type, its size and its ids only:
+/// - `command_result`: the same `reqId` answered `resource_exhausted` / `payload_too_large`;
+/// - a subscription frame: `error` `payload_too_large` for its `subId`; the subscription stays
+///   open and its next frames go out;
+/// - another answer to a request (`page`, `vcs_diff`, ...): `error` `payload_too_large` with its
+///   `reqId`, as those requests are refused today;
+/// - a frame with neither id: `error` `payload_too_large` without ids; the connection stays open.
+fn over_cap_refusal(
+    kind: Option<&str>,
+    bytes: usize,
+    sub_id: Option<String>,
+    req_id: Option<String>,
+) -> HostFrame {
+    let frame_type = kind
+        .filter(|t| {
+            !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .unwrap_or("unknown");
+    tracing::warn!(
+        frame_type = %frame_type,
+        bytes,
+        cap = limits::HOST_FRAME_MAX_BYTES,
+        sub_id = ?sub_id.as_deref(),
+        req_id = ?req_id.as_deref(),
+        "a frame over the host frame cap was not sent (C5-28)"
+    );
+    match (frame_type, sub_id, req_id) {
+        ("command_result", _, Some(req_id)) => HostFrame::command_err(
+            req_id,
+            goat2_contracts::CommandError {
+                code: goat2_contracts::AgentSurfaceErrorCode::ResourceExhausted,
+                reason: PAYLOAD_TOO_LARGE.into(),
+                message: ANSWER_TOO_LARGE.into(),
+                retryable: false,
+                details: None,
+            },
+        ),
+        (_, Some(sub_id), _) => HostFrame::Error {
+            sub_id: Some(sub_id),
+            req_id: None,
+            code: PAYLOAD_TOO_LARGE.into(),
+            message: FRAME_TOO_LARGE.into(),
+        },
+        (_, None, Some(req_id)) => HostFrame::Error {
+            sub_id: None,
+            req_id: Some(req_id),
+            code: PAYLOAD_TOO_LARGE.into(),
+            message: ANSWER_TOO_LARGE.into(),
+        },
+        (_, None, None) => HostFrame::Error {
+            sub_id: None,
+            req_id: None,
+            code: PAYLOAD_TOO_LARGE.into(),
+            message: FRAME_TOO_LARGE.into(),
+        },
     }
 }
 fn error(
@@ -500,8 +602,8 @@ async fn connection(socket: WebSocket, app: App) {
                 if text == AFTER_CARDS_SENT { app.host.cards_caught_up(); continue; }
                 let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
-            Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
-            Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
+            Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
                 if silence >= app.options.ping_interval.saturating_mul(3) { break; }
@@ -584,7 +686,10 @@ fn split_inbox_chunks(
 /// With `accept_parts`: lists larger than [limits::INBOX_PART_MAX_BYTES] are split back-to-back
 /// into `inbox` frames carrying `part: { snapshotId, index, last }` bounded at
 /// [limits::INBOX_PART_MAX_BYTES] bytes of `items` JSON per part (single oversized items travel
-/// alone without being cut).
+/// alone without being cut). A part over [limits::HOST_FRAME_MAX_BYTES] (C5-28 rule 4) is never
+/// sent: the parts before it go out, then the `payload_too_large` error frame for this `subId`
+/// ([over_cap_refusal]), and the subscription ends (no later part, no later list); the client
+/// subscribes again with a new `subId`.
 async fn inbox(
     mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>,
     tx: Tx,
@@ -623,7 +728,8 @@ async fn inbox(
                             let snapshot_id = format!("s-{snapshot_seq}");
                             let total = chunks.len();
                             let mut serialized = Vec::with_capacity(total);
-                            let mut oversized_bytes: Option<usize> = None;
+                            // C5-28 rule 4: the first part over the cap ends this snapshot.
+                            let mut over_cap: Option<usize> = None;
                             let mut ok = true;
                             for (idx, chunk) in chunks.into_iter().enumerate() {
                                 let part_frame = HostFrame::Inbox {
@@ -636,9 +742,10 @@ async fn inbox(
                                     }),
                                 };
                                 match serde_json::to_string(&part_frame) {
-                                    Ok(part_text) if part_text.len() > INBOX_FRAME_MAX_BYTES => {
-                                        oversized_bytes = Some(part_text.len());
-                                        ok = false;
+                                    Ok(part_text)
+                                        if part_text.len() > limits::HOST_FRAME_MAX_BYTES =>
+                                    {
+                                        over_cap = Some(part_text.len());
                                         break;
                                     }
                                     Ok(part_text) => serialized.push(part_text),
@@ -651,28 +758,22 @@ async fn inbox(
                                     }
                                 }
                             }
-                            if let Some(bytes) = oversized_bytes {
-                                if !warned {
-                                    tracing::warn!(
-                                        items = items.len(),
-                                        bytes,
-                                        "a chunked inbox part is larger than a WebSocket message; not sent"
-                                    );
-                                    warned = true;
-                                }
-                                if !refused {
-                                    error(
-                                        &full,
-                                        Some(sub_id.clone()),
-                                        None,
-                                        "not_available",
-                                        "the inbox is too large to send in one frame",
-                                    );
-                                    refused = true;
-                                }
-                            } else if ok {
+                            if ok {
                                 for part_text in serialized {
                                     send_text(&full, part_text);
+                                }
+                                if let Some(bytes) = over_cap {
+                                    send(
+                                        &full,
+                                        over_cap_refusal(
+                                            Some("inbox"),
+                                            bytes,
+                                            Some(sub_id.clone()),
+                                            None,
+                                        ),
+                                    );
+                                    tx.burst_done();
+                                    return;
                                 }
                                 tx.burst_done();
                                 refused = false;
@@ -2678,7 +2779,14 @@ mod tests {
         serves_attention: std::sync::atomic::AtomicBool,
         /// [WsHost::attention_after] fails (an unreadable event store in the real host).
         attention_fails: std::sync::atomic::AtomicBool,
+        /// Non-zero: stop_thread answers a thread id of this many bytes starting with
+        /// [ANSWER_MARK] (C5-28 frame cap tests); zero: "t".
+        answer_bytes: std::sync::atomic::AtomicUsize,
+        /// What [WsHost::store] answers instead of `store` while set.
+        store_override: std::sync::Mutex<Option<Arc<dyn ThreadStore>>>,
     }
+    /// The start of the large answers the fake host gives, so a test can tell content in a log.
+    const ANSWER_MARK: &str = "ANSWER-CONTENT-";
     #[async_trait]
     impl WsHost for Fake {
         fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
@@ -2708,7 +2816,10 @@ mod tests {
             "secret".into()
         }
         fn store(&self) -> Arc<dyn ThreadStore> {
-            self.store.clone()
+            match self.store_override.lock().unwrap().clone() {
+                Some(store) => store,
+                None => self.store.clone(),
+            }
         }
         fn bots(&self) -> Vec<BotProfile> {
             vec![]
@@ -2814,10 +2925,21 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             match command {
-                Command::StopThread { .. } => Ok(CommandValue {
-                    thread_id: Some("t".into()),
-                    ..Default::default()
-                }),
+                Command::StopThread { .. } => {
+                    let bytes = self.answer_bytes.load(std::sync::atomic::Ordering::SeqCst);
+                    let thread_id = if bytes == 0 {
+                        "t".to_owned()
+                    } else {
+                        format!(
+                            "{ANSWER_MARK}{}",
+                            "x".repeat(bytes.saturating_sub(ANSWER_MARK.len()))
+                        )
+                    };
+                    Ok(CommandValue {
+                        thread_id: Some(ThreadId::new(thread_id)),
+                        ..Default::default()
+                    })
+                }
                 Command::RefreshProviders { .. } => {
                     // Only the first refresh changes the list; later ones find it unchanged
                     // and must still put a providers frame before their answer.
@@ -2888,6 +3010,8 @@ mod tests {
             attention_served: std::sync::atomic::AtomicU64::new(0),
             serves_attention: std::sync::atomic::AtomicBool::new(false),
             attention_fails: std::sync::atomic::AtomicBool::new(false),
+            answer_bytes: std::sync::atomic::AtomicUsize::new(0),
+            store_override: std::sync::Mutex::new(None),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -3533,6 +3657,9 @@ mod tests {
         then: std::sync::Mutex<Option<Vec<LogEvent>>>,
         /// Epochs to answer first, in order (a recreate seen between reads), then the real one.
         epochs: std::sync::Mutex<Vec<Epoch>>,
+        /// What the next read_page answers instead of the store, once (a page the real store
+        /// cannot hold: one line over the host frame cap).
+        page: std::sync::Mutex<Option<(Vec<LogLine>, bool)>>,
     }
 
     impl crate::store::ThreadStore for Racing {
@@ -3603,6 +3730,9 @@ mod tests {
             before: u64,
             limit: usize,
         ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            if let Some(page) = self.page.lock().unwrap().take() {
+                return Ok(page);
+            }
             self.inner.read_page(id, before, limit)
         }
         fn read_blob(
@@ -3678,6 +3808,7 @@ mod tests {
                 json!({"type": "run.finished", "runId": "r2", "outcome": "completed"}),
             )])),
             epochs: std::sync::Mutex::new(Vec::new()),
+            page: std::sync::Mutex::new(None),
         };
         let replay = super::replay(&racing, &id, Some(cursor), None).unwrap();
         let mut subs: Vec<String> = replay
@@ -3706,6 +3837,7 @@ mod tests {
             then: std::sync::Mutex::new(None),
             // The first read sees an old epoch; the check after it sees the real one.
             epochs: std::sync::Mutex::new(vec![Epoch::new("old")]),
+            page: std::sync::Mutex::new(None),
         };
         let replay = super::replay(&racing, &id, None, None).unwrap();
         assert_eq!(
@@ -5258,6 +5390,8 @@ mod tests {
             attention_served: std::sync::atomic::AtomicU64::new(0),
             serves_attention: std::sync::atomic::AtomicBool::new(false),
             attention_fails: std::sync::atomic::AtomicBool::new(false),
+            answer_bytes: std::sync::atomic::AtomicUsize::new(0),
+            store_override: std::sync::Mutex::new(None),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -6879,22 +7013,291 @@ mod tests {
         assert_eq!(inbox_ids(&giant_parts[1]), ["giant"]);
         assert_eq!(inbox_ids(&giant_parts[2]), ["after"]);
 
-        // 3. P2-3: A single item whose frame exceeds INBOX_FRAME_MAX_BYTES (8 MiB) is refused
-        // cleanly without emitting a partial snapshot, and a later fitting list recovers.
-        let too_big_pad = "q".repeat(INBOX_FRAME_MAX_BYTES + 1024);
+        // 3. A part over the host frame cap ends the snapshot and the subscription (C5-28 rule 4):
+        // an_inbox_part_over_the_cap_ends_the_snapshot_and_the_subscription.
+    }
+
+    /// Warnings logged on this thread while the guard lives (a tokio test runs the host's tasks
+    /// on its own thread).
+    #[derive(Clone, Default)]
+    struct WarnLog(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for WarnLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl WarnLog {
+        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            let log = Self::default();
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish();
+            (log, tracing::subscriber::set_default(subscriber))
+        }
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// The fixed refusal of a subscription's frame over the host frame cap (C5-28).
+    fn over_cap_error(sub: &str) -> Value {
+        json!({"type":"error","subId":sub,"code":"payload_too_large","message":FRAME_TOO_LARGE})
+    }
+
+    /// Bytes of a stop_thread answer to `req` around its thread id (the fake host's
+    /// [Fake::answer_bytes] sets the id's length).
+    fn stop_answer_overhead(req: &str) -> usize {
+        let value = CommandValue {
+            thread_id: Some(ThreadId::new("")),
+            ..Default::default()
+        };
+        serde_json::to_string(&HostFrame::command_ok(req, value))
+            .unwrap()
+            .len()
+    }
+
+    /// Frames for `sub` until the answer to a stop_thread sent now, after giving the host time to
+    /// send anything it would.
+    async fn frames_for_before_a_command(ws: &mut Socket, sub: &str, req: &str) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write(
+            ws,
+            json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
+        )
+        .await;
+        let mut frames = Vec::new();
+        loop {
+            let v = read(ws).await;
+            if v["type"] == "command_result" && v["reqId"] == req {
+                return frames;
+            }
+            if v["subId"] == sub {
+                frames.push(v);
+            }
+        }
+    }
+
+    /// C5-28 rules 2 and 3: a subscription frame over the host frame cap (here one card) is never
+    /// sent, cut or whole; the subscription gets payload_too_large for its subId and its next
+    /// frame goes out. Default options: the queue cap equals the frame cap, so the refusal must
+    /// come before the queue's overflow drop, and the over-cap update is not in the store, so a
+    /// recovery from the cursor would never tell the client (review r1 P1).
+    #[tokio::test]
+    async fn a_subscription_frame_over_the_cap_is_refused_and_the_subscription_goes_on() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        read_until(&mut ws, |v| v["type"] == "cards_caught_up").await;
+        let mut huge = retitle(&host, "t", "first");
+        huge.title = "x".repeat(limits::HOST_FRAME_MAX_BYTES);
+        host.cards
+            .send(CardUpdate::Changed(Arc::new(huge)))
+            .unwrap();
+        let wanted = |v: &Value| v["type"] == "error" || v["type"] == "card_changed";
+        assert_eq!(read_until_slow(&mut ws, wanted).await, over_cap_error("c"));
+        let next = retitle(&host, "t", "second");
+        host.cards
+            .send(CardUpdate::Changed(Arc::new(next)))
+            .unwrap();
+        let frame = read_until_slow(&mut ws, wanted).await;
+        assert_eq!(
+            (&frame["type"], &frame["subId"], &frame["card"]["title"]),
+            (&json!("card_changed"), &json!("c"), &json!("second"))
+        );
+    }
+
+    /// C5-28: a command answer over the cap becomes command_result resource_exhausted /
+    /// payload_too_large for the same reqId, and the connection goes on.
+    #[tokio::test]
+    async fn a_command_answer_over_the_cap_gets_payload_too_large() {
+        let (_dir, host, url) = setup().await;
+        let bytes = limits::HOST_FRAME_MAX_BYTES + 1;
+        host.answer_bytes.store(
+            bytes - stop_answer_overhead("big"),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"stop_thread","reqId":"big","clientRequestId":"big","threadId":"t"}),
+        )
+        .await;
+        assert_eq!(
+            read_until_slow(&mut ws, |v| v["reqId"] == "big").await,
+            json!({"type":"command_result","reqId":"big","ok":false,"error":{
+                "code":"resource_exhausted","reason":"payload_too_large",
+                "message":ANSWER_TOO_LARGE,"retryable":false}})
+        );
+        host.answer_bytes
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        write(
+            &mut ws,
+            json!({"type":"stop_thread","reqId":"small","clientRequestId":"small","threadId":"t"}),
+        )
+        .await;
+        let small = read_until(&mut ws, |v| v["reqId"] == "small").await;
+        assert_eq!(small["ok"], true, "{small}");
+    }
+
+    /// C5-28: the refusal's warning names the frame type, its size and its ids, never the
+    /// content. A direct call on this thread, so the capture does not depend on which task logs.
+    #[test]
+    fn an_over_cap_frame_is_logged_without_its_content() {
+        let (log, _guard) = WarnLog::capture();
+        let bytes = limits::HOST_FRAME_MAX_BYTES + 1;
+        let id_bytes = bytes - stop_answer_overhead("big");
+        let value = CommandValue {
+            thread_id: Some(ThreadId::new(format!(
+                "{ANSWER_MARK}{}",
+                "x".repeat(id_bytes - ANSWER_MARK.len())
+            ))),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&HostFrame::command_ok("big", value)).unwrap();
+        assert_eq!(text.len(), bytes);
+        let sent: Value = serde_json::from_str(&within_frame_cap(text)).unwrap();
+        assert_eq!(sent["error"]["reason"], "payload_too_large", "{sent}");
+        let log = log.text();
+        assert!(
+            log.contains("frame_type=command_result")
+                && log.contains(&format!("bytes={bytes}"))
+                && log.contains("req_id=Some(\"big\")"),
+            "{log}"
+        );
+        assert!(
+            !log.contains(ANSWER_MARK) && !log.contains("xxxxxxxx"),
+            "the log holds frame content: {}",
+            &log[..log.len().min(500)]
+        );
+    }
+
+    /// C5-28: a frame exactly at the cap goes out whole.
+    #[tokio::test]
+    async fn a_frame_exactly_at_the_cap_goes_out() {
+        let (_dir, host, url) = setup().await;
+        let id_bytes = limits::HOST_FRAME_MAX_BYTES - stop_answer_overhead("at");
+        host.answer_bytes
+            .store(id_bytes, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"stop_thread","reqId":"at","clientRequestId":"at","threadId":"t"}),
+        )
+        .await;
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .expect("the answer within 10 s")
+                .unwrap()
+                .unwrap();
+            let text = msg.to_text().unwrap();
+            let v: Value = serde_json::from_str(text).unwrap();
+            if v["reqId"] == "at" {
+                assert_eq!(text.len(), limits::HOST_FRAME_MAX_BYTES);
+                assert_eq!(v["ok"], true);
+                assert_eq!(v["value"]["threadId"].as_str().unwrap().len(), id_bytes);
+                break;
+            }
+        }
+    }
+
+    /// C5-28: a request answered by its own frame (read_page's page) whose first line alone is
+    /// over the cap is never cut: the request gets an error with its reqId (payload_too_large),
+    /// which settles the client's waiter, and the connection goes on.
+    #[tokio::test]
+    async fn a_read_page_answer_over_the_cap_is_an_error_with_its_req_id() {
+        let (_dir, host, url) = setup().await;
+        let id = ThreadId::from("t");
+        let mut line = host.store.read_after(&id, 0).unwrap().remove(0);
+        line.event = LogEvent::ThreadChanged(Box::new(ThreadChanged {
+            title: Some("x".repeat(limits::HOST_FRAME_MAX_BYTES)),
+            ..Default::default()
+        }));
+        *host.store_override.lock().unwrap() = Some(Arc::new(Racing {
+            inner: host.store.clone(),
+            trigger: u64::MAX,
+            then: std::sync::Mutex::new(None),
+            epochs: std::sync::Mutex::new(Vec::new()),
+            page: std::sync::Mutex::new(Some((vec![line], false))),
+        }));
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"read_page","reqId":"p","threadId":"t","before":100,"limit":10}),
+        )
+        .await;
+        assert_eq!(
+            read_until_slow(&mut ws, |v| v["reqId"] == "p").await,
+            json!({"type":"error","reqId":"p","code":"payload_too_large","message":ANSWER_TOO_LARGE})
+        );
+        write(
+            &mut ws,
+            json!({"type":"read_page","reqId":"p2","threadId":"t","before":100,"limit":10}),
+        )
+        .await;
+        let page = read_until(&mut ws, |v| v["reqId"] == "p2").await;
+        assert_eq!(page["type"], "page", "{page}");
+        assert_eq!(page["lines"].as_array().unwrap().len(), 1, "{page}");
+    }
+
+    /// C5-28 rule 4 with C5-20: an inbox part over the cap is never sent and never skipped. The
+    /// parts before it go out, then the payload_too_large error for the subId, then nothing more
+    /// on that subId: its task has ended (it holds no inbox receiver any more), so no later part
+    /// and no later list can come; a new subscription gets the list.
+    #[tokio::test]
+    async fn an_inbox_part_over_the_cap_ends_the_snapshot_and_the_subscription() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
+        )
+        .await;
+        assert!(inbox_ids(&read(&mut ws).await).is_empty());
+        let pad = "q".repeat(limits::HOST_FRAME_MAX_BYTES);
         host.inbox.send_replace(Arc::new(vec![
-            decision("before_huge", "a"),
-            decision("over_8mib", &too_big_pad),
+            decision("before", "a"),
+            decision("over_cap", &pad),
+            decision("after", "b"),
         ]));
-        let refused = read(&mut ws).await;
-        assert_eq!(refused["type"], "error", "{refused}");
-        assert_eq!(refused["subId"], "in");
-        assert_eq!(refused["code"], "not_available");
+        let part0 = read_until_slow(&mut ws, |v| v["subId"] == "in").await;
+        assert_eq!(part0["type"], "inbox", "{part0}");
+        assert_eq!(part0["part"]["index"], 0, "{part0}");
+        assert_eq!(part0["part"]["last"], false, "{part0}");
+        assert_eq!(inbox_ids(&part0), ["before"]);
+        assert_eq!(
+            read_until_slow(&mut ws, |v| v["subId"] == "in").await,
+            over_cap_error("in")
+        );
+        // The subscription's task ended: it dropped its receiver (bounded wait, 10 s).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.inbox.receiver_count() > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the inbox subscription still runs after its refusal"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         host.inbox
-            .send_replace(Arc::new(vec![decision("recovered", "ok")]));
-        let recovered = read(&mut ws).await;
-        assert_eq!(recovered["type"], "inbox");
-        assert_eq!(inbox_ids(&recovered), ["recovered"]);
+            .send_replace(Arc::new(vec![decision("later", "")]));
+        let rest = frames_for_before_a_command(&mut ws, "in", "q").await;
+        assert!(rest.is_empty(), "frames after the refusal: {rest:?}");
+        write(
+            &mut ws,
+            json!({"type":"subscribe_inbox","subId":"in2","acceptParts":true}),
+        )
+        .await;
+        let again = read_until(&mut ws, |v| v["subId"] == "in2").await;
+        assert_eq!(inbox_ids(&again), ["later"]);
     }
 
     fn attention_event(sequence: u64, pad: &str) -> goat2_contracts::ChannelAttentionEvent {

@@ -3,7 +3,8 @@
 //! only Pen-delivered streams ([serve_peers]); the caller is the Pen node the delivery proved (pen/proof.rs), never a
 //! token. In this slice a peer may only read this host's cards: `subscribe_cards` (its `includeRemote` is forced off,
 //! so cards never travel two hops), `unsubscribe` and `pong`; every other frame is refused, nothing reaches the store
-//! or an actor. Each stream gets the UI's queue cap and in-place overflow catch-up (the same [cards] task), and the
+//! or an actor. Each stream gets the UI's queue cap and in-place overflow catch-up (the same [cards] task) and its
+//! host frame cap (C5-28: a frame over it is refused on the same queue path, never cut), and the
 //! Pen listener's caps (32 per node, 128 in total, proof before any byte is read) sit in front of it. Who may do what
 //! is one function, [PeerAccess::peer_may], so per-device rules, cordon and revoke plug in there later; a member
 //! that leaves the mesh loses its open streams at once.

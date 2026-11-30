@@ -212,3 +212,39 @@ async fn the_ui_socket_never_sends_mesh_hello() {
     assert_eq!(first["type"], "card_changed", "{first}");
     assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
 }
+
+/// C5-28 on the peer router: its frames take the same queue path as the UI connection's, so a card frame over the
+/// cap is refused with payload_too_large for its subId and later cards still go out. Default options: the refusal
+/// comes before the queue's overflow drop, and the over-cap update is not in the store (review r1 P1).
+#[tokio::test]
+async fn a_peer_card_frame_over_the_cap_is_refused_and_cards_go_on() {
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let streams = serve(&host, &access);
+    let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+    ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
+        .await
+        .unwrap();
+    while next_frame(&mut ws).await.unwrap()["type"] != "cards_caught_up" {}
+    let mut huge = retitle(&host, "t", "first");
+    huge.title = "x".repeat(limits::HOST_FRAME_MAX_BYTES);
+    host.cards.send(CardUpdate::Changed(Arc::new(huge))).unwrap();
+    async fn error_or_card(ws: &mut PeerSocket) -> Value {
+        loop {
+            let frame = next_frame(ws).await.unwrap();
+            if frame["type"] == "error" || frame["type"] == "card_changed" {
+                return frame;
+            }
+        }
+    }
+    assert_eq!(error_or_card(&mut ws).await, over_cap_error("c"));
+    let next = retitle(&host, "t", "second");
+    host.cards.send(CardUpdate::Changed(Arc::new(next))).unwrap();
+    let frame = error_or_card(&mut ws).await;
+    assert_eq!(
+        (&frame["type"], &frame["subId"], &frame["card"]["title"]),
+        (&json!("card_changed"), &json!("c"), &json!("second"))
+    );
+}
+
