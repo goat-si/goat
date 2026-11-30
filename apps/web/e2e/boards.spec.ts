@@ -983,6 +983,21 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
   expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
 });
 
+test("a snoozed row shows v1's wake time with the clock until it wakes (v1 SidebarThreadRow snoozeWakeLabelText)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Snooze/ }).hover();
+  await page.getByRole("menuitem", { name: /^In 1 hour/ }).click();
+  await expect.poll(async () => (await received(page, "snooze_thread")).length).toBe(1);
+  // The time column hides while the pointer is on the row (v1 group-any-hover), so look from elsewhere.
+  await page.mouse.move(5, 5);
+  await expect(row).toContainText(/\d{1,2}:\d{2}|AM|PM|Tomorrow|in /i);
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /^Wake/ })).toBeVisible();
+});
+
 test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
