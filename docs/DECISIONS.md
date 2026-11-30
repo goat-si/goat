@@ -200,3 +200,8 @@ Newest at the bottom.
   A rail icon jumps to its section and the rail selection follows the scroll position; search filters across every
   section, still a header per provider; arrow keys move through the whole list. The provider lock, the current model's
   check, stars, the effort column and the speed row stay as before. `apps/web/src/providers/ModelChip.tsx`.
+
+- **Composer keeps v1's two-row structure; only the resting editor is one line** (Jun 2026-12-01 03:15, corrects the
+  compact 1-line pill of 6d750f0a139): row 1 the editor (placeholder line), a gap, row 2 v1's controls row (+, runtime
+  mode, model chip, context ring, send) in v1's arrangement. Resting editor height = one line, grows with content to the
+  max. No single-row pill mode; expanded state = v1. No visible stash/bookmark button (42a33f90694). Threads and bots.
