@@ -106,8 +106,24 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      hour; `GOAT2_MERGE_FULL=1` forces the full gate.
   3. **Small slices, merge often.** One reviewable change per slice (aim: under ~400 changed lines); merge it the
      moment its review passes instead of stacking slices on one branch.
-  4. **At most two full review rounds per slice.** After round 2, P2/P3 findings are fixed forward in the next slice;
-     only a P0/P1 blocks, and then you split off and merge the part that passed.
+  4. **Review by risk, at most two rounds (owner rule 2026-11-30, replaces the old round rule).**
+     - **Full independent review** only for risky code: thread store / log / fold, secrets and redaction, mesh / Pen /
+       control (raft), computer use and screen_run, keyed MCP / idempotency, process/sandbox/permissions, contracts.
+     - **Light check** (one quick reviewer pass, or none when the gate + a screenshot/e2e proves it) for UI-only, test-only,
+       docs-only, provenance-only and small fix-forward slices.
+     - **Max two rounds.** Round 2 happens only if round 1 found a P0/P1. Only P0/P1 block; every P2/P3 merges and is fixed
+       forward in the next slice (a P2 never holds a merge). No third round: if round 2 still finds a P0/P1, split off and
+       merge what passed, and send the owner the open item.
+     - **Every review answers "what does GOAT 1 do here that this slice doesn't?"** (cite v1 `file:line` at the pin): missed
+       v1 conditions, half-merged features and cross-lane halves are the bugs reviews kept missing (G12, G16).
+  5. **Host changes are checked on macOS and Linux.** A squash that touches `crates/goat2-host` (or a crate it depends on)
+     merged from a Linux machine gets a post-merge `cargo test -p goat2-host` on mac-studio within the hour, and from a
+     Mac a post-merge run on a Linux lane machine; the merging lane owns any OS-only red it finds (fix forward at once).
+  6. **Split features ship behind a switch.** When one feature lands in pieces across lanes (host half + web half), the
+     first piece ships disabled (a host capability or settings flag) until the last piece lands, so a half feature is
+     never what the person sees (G12 lost text because the web half landed alone).
+  7. **Look at it after the Dev build.** Lane G, after each Dev install, opens the changed user-visible surfaces once
+     (screenshot) and pings the owning lane on anything wrong; the hourly gap audit stays as the second net.
 - **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
   worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
   `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It

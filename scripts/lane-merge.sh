@@ -166,6 +166,11 @@ for round in 1 2 3 4; do
   echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2"
 done
 [ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
+# Owner rule 2026-11-30: host changes get a post-merge run on the other OS.
+if git diff --name-only "$BASE" HEAD 2>/dev/null | grep -q '^crates/goat2-host/'; then
+  if [ "$(uname)" = Linux ]; then echo "REMINDER: this merge touched goat2-host from Linux: run 'cargo test -p goat2-host' on mac-studio at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."
+  else echo "REMINDER: this merge touched goat2-host from macOS: run 'cargo test -p goat2-host' on a Linux lane machine at $(git rev-parse --short HEAD) within the hour (PART1 Fast merge item 5)."; fi
+fi
 echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
 
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
