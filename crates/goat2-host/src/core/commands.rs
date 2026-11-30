@@ -612,6 +612,17 @@ pub(crate) async fn handle_merge_back_for(
             "secret answers are not available yet",
         ));
     }
+    // Pull request reads answer one fixed refusal until the forge route lands (P3-G S6), before
+    // the dedupe cache sees them, so a reused clientRequestId cannot turn it into a conflict.
+    if matches!(
+        frame,
+        Command::ForgeProviders { .. } | Command::PrForThread { .. } | Command::PrGet { .. }
+    ) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "pull requests are not available yet",
+        ));
+    }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
     };
@@ -3778,6 +3789,16 @@ mod dedupe_tests {
             );
             assert_eq!(error.reason, "not_available");
             assert_eq!(error.message, "pull requests are not available yet");
+        }
+        // A reused clientRequestId with other arguments still gets the fixed refusal (the
+        // refusal comes before the dedupe cache), never an idempotency conflict.
+        for value in [
+            serde_json::json!({"type":"forge_providers","reqId":"r","clientRequestId":"a","projectId":"other"}),
+            serde_json::json!({"type":"pr_get","reqId":"r","clientRequestId":"a","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":2}}),
+        ] {
+            let command = serde_json::from_value(value).unwrap();
+            let error = host.command(command).await.unwrap_err();
+            assert_eq!(error.reason, "not_available");
         }
     }
 

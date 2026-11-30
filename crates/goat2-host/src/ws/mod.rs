@@ -532,7 +532,12 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
-                            ClientFrame::SubscribePullRequest { sub_id, .. } => error(&tx,Some(sub_id),None,"not_available","pull requests are not available yet"),
+                            ClientFrame::SubscribePullRequest { sub_id, .. } => {
+                                // A reused subId replaces its stream as every subscribe does, even when refused.
+                                providers_subs.lock().expect("providers subs").remove(&sub_id);
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                error(&tx,Some(sub_id),None,"not_available","pull requests are not available yet")
+                            }
                             ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
@@ -3373,6 +3378,33 @@ mod tests {
         let reply = read(&mut ws).await;
         assert_eq!(reply["code"], "bad_frame");
         assert!(!reply.to_string().contains("SECRET_SENTINEL"));
+    }
+    /// A refused pull request subscription still replaces the stream its subId named.
+    #[tokio::test]
+    async fn a_refused_pull_request_subscription_replaces_the_stream_with_its_sub_id() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        host.inbox.send_replace(Arc::new(vec![decision("d1", "")]));
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"s"})).await;
+        assert_eq!(inbox_ids(&read(&mut ws).await), ["d1"]);
+        write(
+            &mut ws,
+            json!({"type":"subscribe_pull_request","subId":"s","threadId":"t",
+            "pullRequest":{"host":"github.com","repository":"a/b","number":1}}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["subId"], "s");
+        assert_eq!(reply["code"], "not_available");
+        host.inbox.send_replace(Arc::new(vec![decision("d2", "")]));
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q1")
+                .await
+                .is_empty(),
+            "the replaced inbox stream kept sending"
+        );
     }
     #[tokio::test]
     async fn auth_commands_bad_frame_and_page() {

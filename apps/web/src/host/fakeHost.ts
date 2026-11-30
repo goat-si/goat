@@ -287,6 +287,20 @@ export class FakeHost implements Transport {
     if (this.opts.latency > 0) setTimeout(run, this.opts.latency); else queueMicrotask(run);
   }
 
+  private dropSubscription(subId: string) {
+    this.cardSubs.delete(subId);
+    this.threadSubs.delete(subId);
+    this.terminals.unsubscribe(subId);
+    this.providerSubs.get(subId)?.();
+    this.providerSubs.delete(subId);
+    this.providerSubEmitters.delete(subId);
+    this.settingsSubs.delete(subId);
+    this.projectSubs.delete(subId);
+    this.hostStatusSubs.delete(subId);
+    this.fleetSubs.delete(subId);
+    this.phoneSubs.delete(subId);
+  }
+
   send(frame: ClientFrame) {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
@@ -321,17 +335,7 @@ export class FakeHost implements Transport {
         return;
       }
       case "unsubscribe":
-        this.cardSubs.delete(frame.subId);
-        this.threadSubs.delete(frame.subId);
-        this.terminals.unsubscribe(frame.subId);
-        this.providerSubs.get(frame.subId)?.();
-        this.providerSubs.delete(frame.subId);
-        this.providerSubEmitters.delete(frame.subId);
-        this.settingsSubs.delete(frame.subId);
-        this.projectSubs.delete(frame.subId);
-        this.hostStatusSubs.delete(frame.subId);
-        this.fleetSubs.delete(frame.subId);
-        this.phoneSubs.delete(frame.subId);
+        this.dropSubscription(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -416,6 +420,8 @@ export class FakeHost implements Transport {
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
       case "subscribe_pull_request":
+        // As the host: a reused subId replaces its stream even when the subscription is refused.
+        this.dropSubscription(frame.subId);
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "pull requests are not available yet" });
         return;
       case "resync_item":
