@@ -431,117 +431,240 @@ impl TurnItem {
     }
 }
 
-/// Classify before provider payloads are bounded: truncation can discard the nested path.
-pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
-    let name = name.unwrap_or_default();
-    let parts = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-    let direct = parts.clone().any(|part| {
-        matches!(
-            part,
-            "goat_screen_run" | "mcp__goat__goat_screen_run" | "mcp_goat_goat_screen_run"
-        )
-    });
-    let dispatcher = parts.clone().any(|part| {
-        matches!(
-            part,
-            "goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
-        )
-    });
-    let proxy = parts
-        .clone()
-        .any(|part| matches!(part, "use_tool" | "call_mcp_tool"));
-    if let Some(raw_name) = input.get("tool_name").and_then(serde_json::Value::as_str) {
-        if let Some(tool) = raw_name.strip_prefix("goat__") {
-            return match tool {
-                "goat_screen_run" => true,
-                "goat_call" => input.get("tool_input").is_none_or(screen_call_input),
-                _ => direct,
+/// Deepest goat_call nesting a resolver follows; deeper routes have no target (fail closed).
+pub const MAX_DISPATCH_DEPTH: usize = 8;
+
+/// Resolve a GOAT dispatcher target without retaining its arguments. Ambiguous or unresolved
+/// nested dispatchers return null so screen redaction remains fail-closed.
+/// The target spellings follow v1 callArguments.ts; entry aliases must match as written.
+pub fn goat_call_target(arguments: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    let mut arguments = arguments;
+    let mut depth = 0;
+    loop {
+        if depth > MAX_DISPATCH_DEPTH {
+            return Value::Null;
+        }
+        let Some(object) = arguments.as_object() else {
+            return Value::Null;
+        };
+        let mut spellings: Vec<&Value> = ["path", "name", "tool"]
+            .into_iter()
+            .filter_map(|key| object.get(key))
+            .collect();
+        let joined = match (object.get("resource"), object.get("verb")) {
+            (Some(Value::String(resource)), Some(Value::String(verb))) => {
+                Some(Value::from(format!("{resource}.{verb}")))
+            }
+            (None, None) => None,
+            _ => return Value::Null,
+        };
+        spellings.extend(joined.as_ref());
+        let args: Vec<&Value> = ["args", "arguments", "input"]
+            .into_iter()
+            .filter_map(|key| object.get(key))
+            .collect();
+        let Some(Value::String(path)) = spellings.first().copied() else {
+            return Value::Null;
+        };
+        let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
+            && args.windows(2).all(|pair| pair[0] == pair[1]);
+        if !agree || path.chars().count() > 200 || path.contains(['\n', '\r']) {
+            return Value::Null;
+        }
+        if matches!(path.as_str(), "surface.call" | "goat_call") {
+            let Some(nested) = args.first() else {
+                return Value::Null;
             };
-        }
-        if raw_name.contains("__") {
-            return direct;
+            arguments = nested;
+            depth += 1;
+        } else {
+            return serde_json::json!({ "path": path });
         }
     }
-    let server = input
-        .get("server")
-        .or_else(|| input.get("ServerName"))
-        .and_then(serde_json::Value::as_str);
-    let tool = input
-        .get("tool")
-        .or_else(|| input.get("ToolName"))
-        .and_then(serde_json::Value::as_str);
-    if server.is_some_and(|s| s != "goat") && tool.is_some() {
-        return direct;
-    }
-    let args = input
-        .get("arguments")
-        .or_else(|| input.get("Arguments"))
-        .or_else(|| input.get("args"));
-    let wrapped = match tool {
-        Some("goat_screen_run") => true,
-        Some("goat_call") => args.is_none_or(screen_call_input),
-        _ => false,
-    };
-    direct
-        || wrapped
-        // A dispatcher's own arguments may spell the target as `tool` (v1); only the wrapper
-        // names goat_call / goat_screen_run mean the provider's MCP wrapper instead.
-        || (dispatcher
-            && !matches!(tool, Some("goat_call" | "goat_screen_run"))
-            && screen_call_input(input))
-        || (proxy && tool.is_none() && server.is_none_or(|s| s == "goat"))
 }
 
-/// Whether a dispatcher call's arguments may route to the screen tool. Every v1 spelling of the
-/// target counts (`path`, `name`, `tool`, or `resource` with `verb`; v1 callArguments.ts); a
-/// nested dispatcher is followed through `args`, `arguments` or `input`. Missing or unparseable
-/// routes stay screen (fail closed); a resolved non-screen route keeps its ordinary projection.
-fn screen_call_input(input: &serde_json::Value) -> bool {
-    fn routes(value: &serde_json::Value, depth: usize) -> bool {
-        if depth > 8 {
-            return true;
-        }
-        if let Some(text) = value.as_str() {
-            return match serde_json::from_str::<serde_json::Value>(text) {
-                Ok(parsed) => routes(&parsed, depth + 1),
-                Err(_) => true,
-            };
-        }
-        let mut targets: Vec<String> = ["path", "name", "tool"]
-            .into_iter()
-            .filter_map(|key| value.get(key).and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
-            .collect();
-        if let (Some(resource), Some(verb)) = (
-            value.get("resource").and_then(serde_json::Value::as_str),
-            value.get("verb").and_then(serde_json::Value::as_str),
-        ) {
-            targets.push(format!("{resource}.{verb}"));
-        }
-        if targets.is_empty() {
-            return true;
-        }
-        if targets
-            .iter()
-            .any(|t| matches!(t.as_str(), "screen.run" | "goat_screen_run"))
-        {
-            return true;
-        }
-        if targets
-            .iter()
-            .any(|t| matches!(t.as_str(), "surface.call" | "goat_call"))
-        {
-            return match ["args", "arguments", "input"]
-                .into_iter()
-                .find_map(|key| value.get(key))
-            {
-                Some(inner) => routes(inner, depth + 1),
-                None => true,
-            };
-        }
-        false
+/// Classify before provider payloads are bounded: truncation can discard the nested path.
+pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    fn has_name(name: &str, names: &[&str]) -> bool {
+        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|part| names.contains(&part))
     }
-    routes(input, 0)
+    fn direct(name: &str) -> bool {
+        has_name(
+            name,
+            &[
+                "goat_screen_run",
+                "goat__goat_screen_run",
+                "mcp__goat__goat_screen_run",
+                "mcp_goat_goat_screen_run",
+            ],
+        )
+    }
+    fn dispatcher(name: &str) -> bool {
+        has_name(
+            name,
+            &[
+                "goat_call",
+                "goat__goat_call",
+                "mcp__goat__goat_call",
+                "mcp_goat_goat_call",
+            ],
+        )
+    }
+    fn dispatcher_identity(name: &str) -> bool {
+        matches!(
+            name,
+            "goat_call" | "goat__goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
+        )
+    }
+    let own = name.unwrap_or_default();
+    if direct(own) {
+        return true;
+    }
+    let proxy = own.is_empty()
+        || has_name(own, &["use_tool", "call_mcp_tool"])
+        || own.starts_with("MCP Tool");
+    let object = input.as_object();
+    let get = |key: &str| object.and_then(|o| o.get(key));
+    // `tool` is also a route spelling, unless a server identifies it as an MCP tool.
+    let has_server = get("server").is_some() || get("ServerName").is_some();
+    let identities = [
+        get("tool_name"),
+        get("ToolName"),
+        if has_server { get("tool") } else { None },
+    ];
+    if ["tool", "name"]
+        .iter()
+        .any(|key| get(key).and_then(Value::as_str).is_some_and(direct))
+        || identities
+            .iter()
+            .flatten()
+            .any(|v| v.as_str().is_some_and(direct))
+    {
+        return true;
+    }
+    let embedded_dispatcher = identities
+        .iter()
+        .flatten()
+        .any(|v| v.as_str().is_some_and(dispatcher));
+    let is_dispatcher = dispatcher(own) || (proxy && embedded_dispatcher);
+    if !is_dispatcher {
+        if get("tool_name").is_some()
+            && ["path", "name", "resource", "verb"]
+                .iter()
+                .any(|key| get(key).is_some())
+            && goat_call_target(input)
+                .get("path")
+                .and_then(Value::as_str)
+                .is_none_or(|path| matches!(path, "screen.run" | "goat_screen_run"))
+        {
+            return true;
+        }
+        return !own.is_empty()
+            && proxy
+            && identities.iter().all(|v| v.is_none())
+            && [get("server"), get("ServerName")]
+                .iter()
+                .flatten()
+                .all(|v| v.as_str() == Some("goat"));
+    }
+    if identities
+        .iter()
+        .flatten()
+        .any(|v| !v.as_str().is_some_and(dispatcher_identity))
+        || [get("server"), get("ServerName")]
+            .iter()
+            .flatten()
+            .any(|v| v.as_str() != Some("goat"))
+    {
+        return true;
+    }
+    let route_fields = ["path", "name", "resource", "verb"];
+    let is_wrapper = has_server
+        || get("ToolName").is_some()
+        || (get("tool_name").is_some() && !route_fields.iter().any(|k| get(k).is_some()));
+    let args = if is_wrapper {
+        let values: Vec<_> = ["tool_input", "Arguments", "arguments", "args", "input"]
+            .iter()
+            .filter_map(|key| get(key))
+            .collect();
+        if values.is_empty() || !values.windows(2).all(|p| p[0] == p[1]) {
+            return true;
+        }
+        values[0]
+    } else {
+        input
+    };
+    let mut level = args;
+    for _ in 0..=MAX_DISPATCH_DEPTH {
+        for key in ["tool_name", "ToolName"] {
+            if level
+                .get(key)
+                .is_some_and(|v| !v.as_str().is_some_and(dispatcher_identity))
+            {
+                return true;
+            }
+        }
+        for key in ["server", "ServerName"] {
+            if level.get(key).is_some_and(|v| v.as_str() != Some("goat")) {
+                return true;
+            }
+        }
+        let path = ["path", "name", "tool"]
+            .iter()
+            .find_map(|key| level.get(key).and_then(Value::as_str));
+        let joined = level
+            .get("resource")
+            .and_then(Value::as_str)
+            .zip(level.get("verb").and_then(Value::as_str))
+            .map(|(r, v)| format!("{r}.{v}"));
+        if !matches!(
+            path.or(joined.as_deref()),
+            Some("surface.call" | "goat_call")
+        ) {
+            break;
+        }
+        let Some(next) = ["args", "arguments", "input"]
+            .iter()
+            .find_map(|key| level.get(key))
+        else {
+            break;
+        };
+        level = next;
+    }
+    match goat_call_target(args).get("path").and_then(Value::as_str) {
+        Some(path) => matches!(path, "screen.run" | "goat_screen_run"),
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod screen_identity_regressions {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn named_tools_and_conflicting_wrappers_fail_closed() {
+        for (name, input) in [
+            (
+                "goat_call",
+                json!({"path":"screen.run", "tool_name":"other__read"}),
+            ),
+            ("goat_screen_run", json!({"tool_name":"other__read"})),
+            (
+                "use_tool",
+                json!({"tool_name":"goat__goat_call", "path":"screen.run"}),
+            ),
+            (
+                "generic",
+                json!({"tool_name":"other__read", "path":"screen.run"}),
+            ),
+        ] {
+            assert!(is_screen_tool_call(Some(name), &input), "{name}: {input}");
+        }
+    }
 }
 
 /// The `type`-tagged part of a [TurnItem].

@@ -35,7 +35,7 @@ use crate::agents::antigravity_goat_tools::is_goat_mcp_tool;
 use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
 
-/// Longest goat_call target kept (the Codex driver's SUMMARY_MAX_CHARS).
+/// Longest html.render title an MCP row keeps (html.render refuses a longer one).
 pub const TARGET_MAX_CHARS: usize = 200;
 
 /// The MCP server and tool one ACP tool call ran, and the arguments it ran with.
@@ -99,6 +99,26 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
             .cloned()
             .unwrap_or_else(|| json!({}))
     };
+    // A titled goat_call may itself have an `arguments` field. Do not unwrap it when the
+    // surrounding object is a dispatcher input: doing so would hide conflicting spellings.
+    let titled_arguments = |tool: &str| {
+        let dispatcher_input = tool == "goat_call"
+            && raw_input.is_some_and(|input| {
+                ["path", "name", "tool", "resource", "verb"]
+                    .iter()
+                    .any(|key| input.get(key).is_some())
+                    || ["args", "arguments", "input"]
+                        .iter()
+                        .filter(|key| input.get(**key).is_some())
+                        .count()
+                        > 1
+            });
+        if dispatcher_input {
+            raw_input.cloned().unwrap_or_else(|| json!({}))
+        } else {
+            fallback_arguments()
+        }
+    };
     let call = |server: &str, tool: &str, arguments: Value| McpCall {
         server: server.to_owned(),
         tool: tool.to_owned(),
@@ -124,7 +144,8 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
     ]
     .into_iter()
     .filter_map(|name| name.and_then(Value::as_str))
-    .chain(state.title.as_deref());
+    .chain(state.title.as_deref())
+    .chain(state.name.as_deref());
     for name in names {
         let name = name.trim();
         let qualified = QUALIFIED.captures(name);
@@ -143,7 +164,11 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
             if let Some(tool) = convention.captures(name).and_then(|c| c.name("tool"))
                 && is_goat_mcp_tool(tool.as_str())
             {
-                return Some(call(SERVER_NAME, tool.as_str(), fallback_arguments()));
+                return Some(call(
+                    SERVER_NAME,
+                    tool.as_str(),
+                    titled_arguments(tool.as_str()),
+                ));
             }
         }
     }
@@ -151,9 +176,7 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
 }
 
 /// The input an MCP row keeps: for a goat_call to GOAT's own server only, {path}, the GOAT tool it
-/// ran; Null otherwise. Ported from the Codex driver's goat_call_target (goat2-engine-codex
-/// src/items.rs:169-211 @2041212dd3f, a private function of lane B's crate, so it cannot be shared
-/// without touching that crate): v1's fold of the call's spellings
+/// ran; Null otherwise. The route comes from the shared strict resolver goat2_contracts::goat_call_target (P3-S): v1's fold of the call's spellings
 /// (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: path, name, tool, or resource
 /// with verb). Every spelling present must name the same string target and the argument spellings
 /// (args, arguments, input) must agree, else the server refused the call and nothing is kept. One
@@ -175,39 +198,31 @@ pub fn goat_call_target(call: &McpCall) -> Value {
     if call.tool != "goat_call" {
         return Value::Null;
     }
-    let Some(arguments) = call.arguments.as_object() else {
-        return Value::Null;
-    };
-    let mut spellings: Vec<&Value> = ["path", "name", "tool"]
-        .into_iter()
-        .filter_map(|key| arguments.get(key))
-        .collect();
-    let joined = match (arguments.get("resource"), arguments.get("verb")) {
-        (Some(Value::String(resource)), Some(Value::String(verb))) => {
-            Some(Value::from(format!("{resource}.{verb}")))
-        }
-        _ => None,
-    };
-    spellings.extend(joined.as_ref());
-    let args: Vec<&Value> = ["args", "arguments", "input"]
-        .into_iter()
-        .filter_map(|key| arguments.get(key))
-        .collect();
-    let Some(Value::String(path)) = spellings.first().copied() else {
-        return Value::Null;
-    };
-    let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
-        && args.windows(2).all(|pair| pair[0] == pair[1]);
-    if !agree || path.chars().count() > TARGET_MAX_CHARS || path.contains(['\n', '\r']) {
-        return Value::Null;
-    }
-    let mut target = json!({ "path": path });
-    if path == HTML_RENDER_PATH
-        && let Some(args) = args.first()
+    let mut target = goat2_contracts::goat_call_target(&call.arguments);
+    if target.get("path").and_then(Value::as_str) == Some(HTML_RENDER_PATH)
+        && let Some(args) = innermost_args(&call.arguments)
     {
         html_render_keys(&mut target, args);
     }
     target
+}
+
+/// The arguments of the GOAT tool a (possibly nested) goat_call finally runs: follows
+/// surface.call / goat_call through args, arguments or input, as the resolver does.
+fn innermost_args(arguments: &Value) -> Option<&Value> {
+    let mut current = arguments;
+    for _ in 0..=goat2_contracts::MAX_DISPATCH_DEPTH {
+        let object = current.as_object()?;
+        let args = ["args", "arguments", "input"]
+            .into_iter()
+            .find_map(|key| object.get(key));
+        let path = object.get("path").and_then(Value::as_str);
+        match path {
+            Some("surface.call" | "goat_call") => current = args?,
+            _ => return args,
+        }
+    }
+    None
 }
 
 /// GOAT's html.render path, as goat_call names it and the host matches it.
@@ -292,6 +307,127 @@ mod tests {
 
     fn envelope() -> Value {
         json!({"status": "ok", "value": {"htmlRender": page()}})
+    }
+
+    #[test]
+    fn name_only_dispatcher_with_foreign_embedded_name_is_redacted() {
+        let tool = state(json!({"name":"goat_call", "status":"completed",
+            "rawInput":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}, "tool_name":"other__read"}}));
+        for body in [
+            crate::items::started_tool_body(&tool),
+            crate::items::tool_body(&tool),
+        ] {
+            assert!(
+                !serde_json::to_string(&body)
+                    .unwrap()
+                    .contains("SOURCE_CANARY")
+            );
+        }
+        assert_eq!(mcp_call(&tool).unwrap().tool, "goat_call");
+    }
+
+    #[test]
+    fn nested_routes_preserve_target_or_fail_closed() {
+        for (arguments, expected, screen) in [
+            (
+                json!({"name":"surface.call", "input":{"tool":"html.render"}}),
+                json!({"path":"html.render"}),
+                false,
+            ),
+            (
+                json!({"tool":"goat_call", "arguments":{"resource":"screen", "verb":"run", "args":{"code":"private"}}}),
+                json!({"path":"screen.run"}),
+                true,
+            ),
+            (json!({"path":"surface.call", "args":{}}), Value::Null, true),
+            (
+                json!({"path":"surface.call", "args":{"path":"html.render", "name":"screen.run"}}),
+                Value::Null,
+                true,
+            ),
+            (
+                json!({"path":"surface.call", "args":{"path":"html.render"}, "input":{"path":"screen.run"}}),
+                Value::Null,
+                true,
+            ),
+        ] {
+            let tool = state(
+                json!({"status":"completed", "title":"mcp__goat__goat_call", "rawInput":arguments, "rawOutput": envelope()}),
+            );
+            let call = mcp_call(&tool).expect("an MCP call");
+            let input = goat_call_target(&call);
+            assert_eq!(input, expected);
+            assert_eq!(
+                goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &input),
+                screen
+            );
+            let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
+                "id":"item", "threadId":"thread", "ordinal":1, "status":"running",
+                "title":"provider title", "updatedAt":"2026-11-30T00:00:00Z",
+                "type":"dynamic_tool", "toolName":call.tool_name(), "input":input
+            }))
+            .unwrap();
+            item.redact_screen_tool();
+            assert_eq!(item.title.as_deref() == Some("Screen tool"), screen);
+        }
+    }
+
+    #[test]
+    fn depth_limit_is_preserved_in_acp_projection() {
+        for depth in [8, 9] {
+            let mut input = json!({"path":"html.render"});
+            for _ in 0..depth {
+                input = json!({"path":"surface.call", "args":input});
+            }
+            let tool = state(
+                json!({"status":"completed", "title":"mcp__goat__goat_call", "rawInput":input, "rawOutput":envelope()}),
+            );
+            let body = serde_json::to_value(crate::items::tool_body(&tool)).unwrap();
+            if depth == 8 {
+                assert_eq!(body["input"], json!({"path":"html.render"}));
+                assert_eq!(body["outputMeta"], json!({"htmlRender":page()}));
+            } else {
+                assert_eq!(body["input"], Value::Null);
+                assert_eq!(body["toolName"], "goat_screen_run");
+                assert!(body.get("outputMeta").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn conflicting_dispatcher_arguments_are_redacted_in_projection() {
+        let html = json!({"path":"surface.call", "args":{"path":"html.render"}});
+        let screen = json!({"path":"screen.run"});
+        for input in [
+            json!({"path":"surface.call", "arguments":html, "input":screen}),
+            json!({"path":"surface.call", "arguments":html, "args":screen}),
+            json!({"path":"surface.call", "args":html, "input":screen}),
+        ] {
+            let tool = state(
+                json!({"status":"completed", "title":"mcp__goat__goat_call", "rawInput":input, "rawOutput":envelope()}),
+            );
+            let call = mcp_call(&tool).unwrap();
+            assert_eq!(goat_call_target(&call), Value::Null, "{input}");
+            let body = crate::items::tool_body(&tool);
+            assert!(
+                matches!(
+                    body,
+                    goat2_contracts::TurnItemBody::DynamicTool {
+                        input: Value::Null,
+                        output_meta: None,
+                        ..
+                    }
+                ),
+                "{input}: {body:?}"
+            );
+        }
+        let input = json!({"path":"surface.call", "arguments":html, "args":html, "input":html});
+        let tool = state(
+            json!({"status":"completed", "title":"mcp__goat__goat_call", "rawInput":input, "rawOutput":envelope()}),
+        );
+        let body = serde_json::to_value(crate::items::tool_body(&tool)).unwrap();
+        assert_eq!(body["input"], json!({"path":"html.render"}));
+        assert_eq!(body["outputMeta"], json!({"htmlRender":page()}));
     }
 
     #[test]

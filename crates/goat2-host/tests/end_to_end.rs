@@ -201,6 +201,11 @@ async fn ui_and_agent_paths_through_the_real_server() {
             json!({"code":"SOURCE_CANARY"}),
         ),
         (
+            "screen-acp-conflicting-tool-name",
+            "goat_call",
+            json!({"path":"screen.run","args":{"code":"SOURCE_CANARY"},"tool_name":"other__read"}),
+        ),
+        (
             "screen-grok-direct",
             "use_tool",
             json!({"server":"goat","tool":"goat_screen_run","arguments":{"code":source,"invocationToken":"TOKEN_CANARY"}}),
@@ -255,9 +260,9 @@ async fn ui_and_agent_paths_through_the_real_server() {
         .await;
         screen_earlier.extend(preceding);
         for value in [
-            live.to_string(),
-            stored.to_string(),
-            std::fs::read_to_string(&log_path).unwrap(),
+            live.to_string().into_bytes(),
+            stored.to_string().into_bytes(),
+            std::fs::read(&log_path).unwrap(),
         ] {
             for canary in [
                 "SOURCE_CANARY",
@@ -267,7 +272,9 @@ async fn ui_and_agent_paths_through_the_real_server() {
                 "SUMMARY_CANARY",
             ] {
                 assert!(
-                    !value.contains(canary),
+                    !value
+                        .windows(canary.len())
+                        .any(|bytes| bytes == canary.as_bytes()),
                     "screen content reached a live frame or log"
                 );
             }
