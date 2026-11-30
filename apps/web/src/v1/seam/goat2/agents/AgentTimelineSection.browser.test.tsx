@@ -41,14 +41,14 @@ it.each([1, 3, 4, 12, 13, 30])('renders the %i-agent boundary', total => {
     if (total >= 4) {
       const buttons = [...host.querySelectorAll('button')]
       flushSync(() => buttons.find(b => b.getAttribute('aria-expanded') === 'false')!.click())
-      buttons.find(b => b.textContent === 'Stop all')!.click()
+      buttons.find(b => b.getAttribute('aria-label') === 'Stop all')!.click()
       buttons.find(b => b.textContent?.startsWith('View all'))!.click()
       buttons.find(b => b.dataset.testid === 'agent-running-chip')!.click()
       expect(stop).toHaveBeenCalledOnce()
       expect(all).toHaveBeenCalledOnce()
       expect(reveal).toHaveBeenCalledOnce()
       expect(host.querySelectorAll('[data-agent-row]').length).toBeLessThanOrEqual(12)
-      expect(host.textContent).toContain('Needs you')
+      expect(host.textContent).toContain('Waiting')
       expect(host.textContent).not.toMatch(/approve|answer/i)
     }
   } finally {
@@ -126,26 +126,26 @@ it('labels partial history as loaded rather than an exact total', () => {
     const partial = { ...projection(2), counts: { ...projection(2).counts, total: 4 }, complete: false, nativeAgentsDropped: 20 }
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={partial} onViewAll={all} /></V1Boundary>))
     expect(host.querySelectorAll('[data-testid="agent-summary"]')).toHaveLength(1)
-    expect(host.textContent).toContain('2 agents loaded')
+    expect(host.textContent).toContain('2 subagents loaded')
     expect(host.textContent).toContain('history partial')
     expect(host.textContent).not.toContain('+20 older')
-    expect(host.textContent).not.toContain('+1')
-    expect(host.textContent).not.toContain('22 agents')
+    expect(host.textContent).not.toContain('+20')
+    expect(host.textContent).not.toContain('22 subagents')
     const view = [...host.querySelectorAll('button')].find(b => b.textContent === 'View all 2 loaded')!
     view.click()
     expect(all).toHaveBeenCalledOnce()
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...partial, nativeAgentsDropped: 0 }} /></V1Boundary>))
     expect(host.textContent).toContain('partial')
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...projection(4), complete: true, nativeAgentsDropped: 0 }} onViewAll={all} /></V1Boundary>))
-    expect(host.textContent).toContain('4 agents')
+    expect(host.textContent).toContain('4 subagents')
     expect(host.textContent).toContain('View all 4')
     expect(host.textContent).not.toContain('loaded')
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...projection(0), complete: false, nativeAgentsDropped: 9 }} /></V1Boundary>))
-    expect(host.textContent).toContain('0 agents loaded')
+    expect(host.textContent).toContain('0 subagents loaded')
     expect(host.textContent).toContain('history partial')
     expect(host.textContent).not.toContain('+9 older')
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...projection(1), complete: false, nativeAgentsDropped: 20 }} /></V1Boundary>))
-    expect(host.textContent).toContain('1 agent loaded')
+    expect(host.textContent).toContain('1 subagent loaded')
   } finally {
     root.unmount()
     host.remove()
@@ -206,7 +206,7 @@ it('activates the named disclosure and chip from the keyboard', async () => {
       </V1Boundary>,
     ))
     const disclosure = host.querySelector<HTMLButtonElement>('[data-testid="agent-summary"] button')!
-    expect(disclosure.textContent).toContain('4 agents')
+    expect(disclosure.textContent).toContain('4 subagents')
     expect(disclosure.getAttribute('aria-expanded')).toBe('false')
     disclosure.focus()
     await userEvent.keyboard('{Enter}')
@@ -242,13 +242,8 @@ it('keeps narrow inline names visible and elapsed labels on one line', () => {
       </V1Boundary>,
     ))
     const title = [...host.querySelectorAll<HTMLElement>('span')].find(node => node.textContent === first.title)!
-    expect(host.textContent).toContain('GPT-6 · High')
     expect(title.getBoundingClientRect().width).toBeGreaterThan(0)
-    const model = [...host.querySelectorAll<HTMLElement>('span')].find(node => node.textContent === 'GPT-6 · High')!
-    expect(model.getBoundingClientRect().width).toBeGreaterThan(0)
-    const needsYou = host.querySelector<HTMLElement>('span[class*="composer-surface:sr-only"]')!
     expect(title.getBoundingClientRect().width).toBeGreaterThan(60)
-    expect(getComputedStyle(needsYou).position).toBe('absolute')
     flushSync(() => root.render(
       <V1Boundary style={{ width: 320, padding: 16, containerType: 'inline-size', containerName: 'composer-surface' }}>
         <AgentTimelineSection projection={p} expanded />
@@ -256,7 +251,7 @@ it('keeps narrow inline names visible and elapsed labels on one line', () => {
     ))
     const row = host.querySelector<HTMLElement>('[data-agent-row]')!
     const time = row.querySelector<HTMLElement>('.tabular-nums')!
-    expect(getComputedStyle(time.parentElement!).whiteSpace).toBe('nowrap')
+    expect(getComputedStyle(time).whiteSpace).toBe('nowrap')
     expect(time.getBoundingClientRect().height).toBeLessThan(25)
   } finally {
     root.unmount()
@@ -294,7 +289,7 @@ it('uses the parent bot face and renders a driver icon before provider metadata'
   }
 })
 
-it('prioritizes attention and failures once, and keeps done rows collapsed', () => {
+it('prioritizes attention and failures once for large lists', () => {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -305,11 +300,7 @@ it('prioritizes attention and failures once, and keeps done rows collapsed', () 
   try {
     flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={{ ...p, entries, counts: { ...p.counts, failed: 1, done: 1 } }} expanded /></V1Boundary>))
     expect(host.querySelectorAll('[data-agent-row="agent-0"]')).toHaveLength(1)
-    expect(host.querySelector('[data-agent-row="agent-12"]')).toBeNull()
-    const done = [...host.querySelectorAll('button')].find(b => b.textContent === 'Done · 1')!
-    expect(done.getAttribute('aria-expanded')).toBe('false')
-    flushSync(() => done.click())
-    expect(host.querySelector('[data-agent-row="agent-12"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('Done · 1')
   } finally {
     root.unmount()
     host.remove()
@@ -326,17 +317,45 @@ it('hides outcomes for replacement runs, including late responses', async () => 
   const render = (p: AgentProjection) => flushSync(() => root.render(<V1Boundary><AgentTimelineSection projection={p} stopAgents={stop} /></V1Boundary>))
   try {
     render(initial)
-    flushSync(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'Stop all')!.click())
+    flushSync(() => host.querySelector<HTMLButtonElement>('[aria-label="Stop all"]')!.click())
     render(replacement)
     finish(initial.entries.map(entry => ({ key: entry.key, status: 'stopped' })))
     await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).toContain('agent-1: stopped'))
     expect(host.querySelector('[role="status"]')?.textContent).not.toContain('agent-0: stopped')
     render(initial)
     await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).not.toContain('agent-0: stopped'))
-    flushSync(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'Stop all')!.click())
+    flushSync(() => host.querySelector<HTMLButtonElement>('[aria-label="Stop all"]')!.click())
     finish(initial.entries.map(entry => ({ key: entry.key, status: 'stopped' })))
     await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).toContain('agent-0: stopped'))
     render(replacement)
     expect(host.querySelector('[role="status"]')?.textContent).not.toContain('agent-0: stopped')
+  } finally { root.unmount(); host.remove() }
+})
+
+it('renders cleaned task titles and captures the requested agent states', async () => {
+  const { page } = await import('vitest/browser')
+  await page.viewport(900, 700)
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  const base = projection(5)
+  const entries = base.entries.map((a, i) => ({ ...a, title: `Subagent: Agent ${i + 1}`, task: '[CXC-SUBAGENT-SCOPE] This is one bounded delegated task...\n\nName the prime 5.', needsYou: false, lifecycle: 'done' as const, createdAt: Date.now() - 72000, updatedAt: Date.now() - 60000 }))
+  const done = { ...base, entries, counts: { ...base.counts, running: 0, needsYou: 0, done: 5 } }
+  const render = (p: AgentProjection, expanded = false) => flushSync(() => root.render(<V1Boundary style={{ width: 700, padding: 24, background: 'white' }}><AgentTimelineSection projection={p} expanded={expanded} onViewAll={() => {}} onOpen={() => {}} /></V1Boundary>))
+  try {
+    render({ ...done, entries: entries.slice(0, 1), counts: { ...done.counts, total: 1, done: 1 } })
+    expect(host.textContent).toContain('Name the prime 5.')
+    expect(host.textContent).not.toContain('CXC-SUBAGENT-SCOPE')
+    await page.screenshot({ element: host, path: '../../../../../../.vitest/rows-one.png' })
+    render(done)
+    expect(host.textContent).toContain('Ran 5 subagents · ✓ completed')
+    expect(host.textContent).not.toContain('Done · 5')
+    await page.screenshot({ element: host, path: '../../../../../../.vitest/rows-done.png' })
+    const running = { ...done, entries: entries.map((a, i) => i < 2 ? { ...a, lifecycle: 'running' as const } : a), counts: { ...done.counts, running: 2, done: 3 } }
+    render(running)
+    expect(host.textContent).toContain('2 working')
+    await page.screenshot({ element: host, path: '../../../../../../.vitest/rows-running.png' })
+    render(running, true)
+    expect(host.querySelectorAll('[data-agent-row]')).toHaveLength(5)
+    await page.screenshot({ element: host, path: '../../../../../../.vitest/rows-expanded.png' })
   } finally { root.unmount(); host.remove() }
 })

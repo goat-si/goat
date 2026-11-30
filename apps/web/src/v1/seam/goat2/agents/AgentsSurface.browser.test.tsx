@@ -203,7 +203,7 @@ it('shows the full recorded task and the agent source in detail', async () => {
     await expect.element(page.getByText('Provider subagent (engine)')).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: '← Back' }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
-    await expect.element(page.getByText('Inspect task 0')).toBeVisible()
+    await expect.element(page.getByLabelText('Agent detail').getByText('Inspect task 0')).toBeVisible()
     await expect.element(page.getByText('GOAT thread')).toBeVisible()
   } finally { root.unmount(); host.remove() }
 })
