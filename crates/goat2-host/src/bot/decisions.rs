@@ -265,6 +265,8 @@ impl<'a> Ctx<'a> {
                 questions,
                 approval,
             }),
+            // C5-21: P2-E calls DecisionItem::clamp_for_wire on the built item (lane E review).
+            truncated: false,
         }
     }
 }

@@ -1789,6 +1789,10 @@
         "title": {
           "type": "string"
         },
+        "truncated": {
+          "const": true,
+          "description": "`true` when the host shortened this item to the wire bounds (C5-21,\n[DecisionItem::clamp_for_wire]): some text was cut, or options or questions were left out.\nAbsent otherwise, never `false` or null. The full request or decision stays with the host:\nproducers clamp only what they send (the inbox feed, `decision.list` / `decision.read`\nresults), and every answer (`decision.answer`, the inbox answer path) is checked against\nthe full stored request, never the clamped item. A client still shows a truncated item, but\nanswers it from its thread (`dock` for a `pending_request`, the thread itself for a\ndecision), never from the inbox row, because options or questions may be missing here; an\nagent that reads a truncated item reads the full request from its thread before answering."
+        },
         "updatedAt": {
           "type": "string"
         }
@@ -7469,7 +7473,7 @@
         },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
-          "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). This field is the contract for the host and the UI; at this version\nthe host doesn't publish it yet (lane E wires it to the thread actor's fence after a\nfailed log write), so clients don't receive it today.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
+          "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log\nwrite it republishes the card at the same `cardSeq` with `fenced` set, and every later\ncards snapshot (resume and overflow catch-up included) carries it until the host restarts.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
         },
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"

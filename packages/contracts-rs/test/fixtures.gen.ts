@@ -1442,6 +1442,42 @@ export const decision_item__pending_request = {
   "updatedAt": "2026-11-28T13:01:00Z"
 } satisfies DecisionItem;
 
+export const decision_item__truncated = {
+  "answer": null,
+  "answeredBy": null,
+  "context": "The same e2e test fails on goat2; the change passes its own tests.",
+  "counted": false,
+  "createdAt": "2026-11-28T13:00:00Z",
+  "expiresAt": null,
+  "from": {
+    "parentThreadId": "thr-bot-1",
+    "parentThreadTitle": "GOAT",
+    "threadId": "thr-worker-1",
+    "threadTitle": "PR #12 review"
+  },
+  "humanRequired": false,
+  "id": "decision:3f2a",
+  "options": [
+    {
+      "consequence": "Lands the fix; goat2 stays red on that test.",
+      "id": "merge",
+      "label": "Merge now"
+    },
+    {
+      "consequence": "Holds the fix until the test is repaired.",
+      "id": "wait",
+      "label": "Wait for the e2e fix"
+    }
+  ],
+  "recommended": "merge",
+  "routedTo": "parent",
+  "source": "decision",
+  "status": "open",
+  "title": "Merge with the flaky e2e check failing?",
+  "truncated": true,
+  "updatedAt": "2026-11-28T13:00:00Z"
+} satisfies DecisionItem;
+
 export const decision_request_input__merge = {
   "context": "Both pass tests",
   "expiresAt": "2026-11-29T00:00:00Z",

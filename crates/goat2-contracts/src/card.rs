@@ -434,9 +434,9 @@ pub struct ThreadCard {
     #[schemars(with = "crate::MachineRef")]
     pub machine: Option<crate::MachineRef>,
     /// Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the
-    /// store strips it). This field is the contract for the host and the UI; at this version
-    /// the host doesn't publish it yet (lane E wires it to the thread actor's fence after a
-    /// failed log write), so clients don't receive it today.
+    /// store strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log
+    /// write it republishes the card at the same `cardSeq` with `fenced` set, and every later
+    /// cards snapshot (resume and overflow catch-up included) carries it until the host restarts.
     ///
     /// Contract for the host: set it only when the thread actor trips its fence after a failed
     /// log write. The fence lives in memory, so a host restart clears it. Tripping writes

@@ -456,6 +456,10 @@
     "title": {
       "type": "string"
     },
+    "truncated": {
+      "const": true,
+      "description": "`true` when the host shortened this item to the wire bounds (C5-21,\n[DecisionItem::clamp_for_wire]): some text was cut, or options or questions were left out.\nAbsent otherwise, never `false` or null. The full request or decision stays with the host:\nproducers clamp only what they send (the inbox feed, `decision.list` / `decision.read`\nresults), and every answer (`decision.answer`, the inbox answer path) is checked against\nthe full stored request, never the clamped item. A client still shows a truncated item, but\nanswers it from its thread (`dock` for a `pending_request`, the thread itself for a\ndecision), never from the inbox row, because options or questions may be missing here; an\nagent that reads a truncated item reads the full request from its thread before answering."
+    },
     "updatedAt": {
       "type": "string"
     }

@@ -5904,6 +5904,7 @@ mod tests {
             routed_to: Some(goat2_contracts::DecisionRoute::Person),
             escalation: None,
             pending: None,
+            truncated: false,
         }
     }
 

@@ -150,6 +150,128 @@ pub struct DecisionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending: Option<DecisionPending>,
+    /// `true` when the host shortened this item to the wire bounds (C5-21,
+    /// [DecisionItem::clamp_for_wire]): some text was cut, or options or questions were left out.
+    /// Absent otherwise, never `false` or null. The full request or decision stays with the host:
+    /// producers clamp only what they send (the inbox feed, `decision.list` / `decision.read`
+    /// results), and every answer (`decision.answer`, the inbox answer path) is checked against
+    /// the full stored request, never the clamped item. A client still shows a truncated item, but
+    /// answers it from its thread (`dock` for a `pending_request`, the thread itself for a
+    /// decision), never from the inbox row, because options or questions may be missing here; an
+    /// agent that reads a truncated item reads the full request from its thread before answering.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::serde_util::is_false",
+        deserialize_with = "crate::serde_util::true_when_present"
+    )]
+    #[ts(type = "true", optional)]
+    #[schemars(schema_with = "crate::serde_util::true_schema")]
+    pub truncated: bool,
+}
+
+impl DecisionItem {
+    /// Shortens this item to the wire bounds in [crate::limits] (C5-21) and returns whether anything
+    /// changed; every producer of a `DecisionItem` for the inbox feed or an agent tool calls it
+    /// last. Text fields are cut to their character bounds. Ids and answer values are never cut:
+    /// an option or question whose id is too long, or a question option whose answer value (its
+    /// `value`, or its `label` when it has none) is too long, is left out instead, and so are
+    /// options and questions past the count bounds; `recommended` is dropped whenever it names no
+    /// kept option. Anything changed sets `truncated`. Ids and timestamps the host makes itself
+    /// (the item `id`, thread and request ids, `botId`, `kind`, the timestamps) are not
+    /// clamped: producers keep each at most [crate::limits::DECISION_ID_MAX_CHARS] characters.
+    /// With every field at its bound, the item's JSON stays under
+    /// [crate::limits::DECISION_ITEM_MAX_BYTES] (tests/c521_decision_bounds.rs).
+    pub fn clamp_for_wire(&mut self) -> bool {
+        use crate::limits::*;
+        let mut cut = false;
+        let mut text = |s: &mut String, max: usize| {
+            if s.chars().nth(max).is_some() {
+                *s = crate::text::clamp_chars(s, max);
+                cut = true;
+            }
+        };
+        text(&mut self.title, DECISION_TITLE_MAX_CHARS);
+        text(&mut self.context, REQUEST_CONTEXT_MAX_CHARS);
+        for s in [
+            &mut self.from.thread_title,
+            &mut self.from.parent_thread_title,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text(s, DECISION_NAME_MAX_CHARS);
+        }
+        for s in [&mut self.answered_by, &mut self.answered_by_label]
+            .into_iter()
+            .flatten()
+        {
+            text(s, DECISION_NAME_MAX_CHARS);
+        }
+        if let Some(answer) = &mut self.answer {
+            text(answer, DECISION_ANSWER_MAX_CHARS);
+        }
+        if let Some(escalation) = &mut self.escalation {
+            text(&mut escalation.by, DECISION_NAME_MAX_CHARS);
+            text(&mut escalation.reason, DECISION_REASON_MAX_UTF16);
+        }
+        for option in &mut self.options {
+            text(&mut option.label, DECISION_LABEL_MAX_CHARS);
+            text(&mut option.consequence, DECISION_DETAIL_MAX_CHARS);
+        }
+        if let Some(pending) = &mut self.pending {
+            if let Some(prompt) = pending.approval.as_mut().and_then(|a| a.prompt.as_mut()) {
+                text(prompt, DECISION_PROMPT_MAX_CHARS);
+            }
+            for question in &mut pending.questions {
+                text(&mut question.header, DECISION_LABEL_MAX_CHARS);
+                text(&mut question.question, DECISION_QUESTION_MAX_CHARS);
+                if let Some(initial) = &mut question.initial_answer {
+                    text(initial, DECISION_DETAIL_MAX_CHARS);
+                }
+                for option in &mut question.options {
+                    // An option without a value is answered with its label: never cut that label
+                    // (the option is left out below when it is too long).
+                    if option.value.is_some() {
+                        text(&mut option.label, DECISION_LABEL_MAX_CHARS);
+                    }
+                    text(&mut option.description, DECISION_DETAIL_MAX_CHARS);
+                    if let Some(preview) = &mut option.preview {
+                        text(preview, DECISION_DETAIL_MAX_CHARS);
+                    }
+                }
+            }
+        }
+        let long_id = |id: &str| id.chars().nth(DECISION_ID_MAX_CHARS).is_some();
+        let before = self.options.len();
+        self.options.retain(|o| !long_id(&o.id));
+        self.options.truncate(DECISION_OPTIONS_MAX);
+        cut |= self.options.len() != before;
+        if let Some(r) = &self.recommended
+            && !self.options.iter().any(|o| &o.id == r)
+        {
+            self.recommended = None;
+            cut = true;
+        }
+        if let Some(pending) = &mut self.pending {
+            let before = pending.questions.len();
+            pending.questions.retain(|q| !long_id(&q.id));
+            pending.questions.truncate(DECISION_QUESTIONS_MAX);
+            cut |= pending.questions.len() != before;
+            for question in &mut pending.questions {
+                let before = question.options.len();
+                question.options.retain(|o| {
+                    let answer = o.value.as_deref().unwrap_or(&o.label);
+                    answer.chars().nth(DECISION_VALUE_MAX_CHARS).is_none()
+                });
+                question.options.truncate(DECISION_QUESTION_OPTIONS_MAX);
+                cut |= question.options.len() != before;
+            }
+        }
+        if cut {
+            self.truncated = true;
+        }
+        cut
+    }
 }
 
 /// v1 `DecisionRequestInput` (MCP `decision.request`): 1 to 20 options with distinct ids.
@@ -215,7 +337,7 @@ pub struct DecisionEscalateInput {
     pub reason: String,
 }
 
-const DECISION_OPTIONS_MAX: usize = 20;
+const DECISION_OPTIONS_MAX: usize = crate::limits::DECISION_OPTIONS_MAX;
 /// v1 `maxLength(2000)` on a JavaScript string: UTF-16 code units.
 pub const DECISION_REASON_MAX_UTF16: usize = 2000;
 

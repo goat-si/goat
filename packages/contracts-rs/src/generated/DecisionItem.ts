@@ -26,4 +26,16 @@ kind?: RequestKind, botId?: BotId,
 /**
  * True when listed and routed to the person; older rows default to false.
  */
-counted: boolean, dock?: DecisionDock, from: DecisionFrom, title: string, context: string, options: Array<DecisionOption>, recommended: string | null, expiresAt: string | null, status: DecisionStatus, answer: string | null, answeredBy: string | null, answeredByLabel?: string, createdAt: string, updatedAt: string, humanRequired: boolean, routedTo?: DecisionRoute, escalation?: DecisionEscalation, pending?: DecisionPending, };
+counted: boolean, dock?: DecisionDock, from: DecisionFrom, title: string, context: string, options: Array<DecisionOption>, recommended: string | null, expiresAt: string | null, status: DecisionStatus, answer: string | null, answeredBy: string | null, answeredByLabel?: string, createdAt: string, updatedAt: string, humanRequired: boolean, routedTo?: DecisionRoute, escalation?: DecisionEscalation, pending?: DecisionPending,
+/**
+ * `true` when the host shortened this item to the wire bounds (C5-21,
+ * [DecisionItem::clamp_for_wire]): some text was cut, or options or questions were left out.
+ * Absent otherwise, never `false` or null. The full request or decision stays with the host:
+ * producers clamp only what they send (the inbox feed, `decision.list` / `decision.read`
+ * results), and every answer (`decision.answer`, the inbox answer path) is checked against
+ * the full stored request, never the clamped item. A client still shows a truncated item, but
+ * answers it from its thread (`dock` for a `pending_request`, the thread itself for a
+ * decision), never from the inbox row, because options or questions may be missing here; an
+ * agent that reads a truncated item reads the full request from its thread before answering.
+ */
+truncated?: true, };

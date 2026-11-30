@@ -25,6 +25,40 @@ pub const BOT_INSTRUCTIONS_MAX_BYTES: usize = 16384;
 /// `RequestOpened.context`, in characters (lane P2-E; v1 decision context has no cap).
 pub const REQUEST_CONTEXT_MAX_CHARS: usize = 4000;
 
+// Wire bounds of one `DecisionItem` (C5-21, lane E): applied by `DecisionItem::clamp_for_wire`
+// when a host builds an item for the inbox feed or an agent tool, so one item always fits an inbox
+// part and a WebSocket message. Characters are Unicode scalar values. v1 bounded only the request
+// input (1 to 20 options, decisions.ts:112) and the reasons (2,000); the rest are GOAT 2's choice.
+/// Options of one decision (v1 `DecisionRequestInput`, decisions.ts:112).
+pub const DECISION_OPTIONS_MAX: usize = 20;
+/// Questions of one projected engine request kept on the item.
+pub const DECISION_QUESTIONS_MAX: usize = 4;
+/// Options of one projected question kept on the item.
+pub const DECISION_QUESTION_OPTIONS_MAX: usize = 8;
+/// An item's `title`.
+pub const DECISION_TITLE_MAX_CHARS: usize = 500;
+/// A question's text.
+pub const DECISION_QUESTION_MAX_CHARS: usize = 1000;
+/// An option label or a question header.
+pub const DECISION_LABEL_MAX_CHARS: usize = 200;
+/// An option's consequence or description, a question's initial answer, an option preview.
+pub const DECISION_DETAIL_MAX_CHARS: usize = 300;
+/// A thread title, `answeredBy`, `answeredByLabel`, `escalation.by`.
+pub const DECISION_NAME_MAX_CHARS: usize = 200;
+/// The shown `answer`.
+pub const DECISION_ANSWER_MAX_CHARS: usize = 4000;
+/// A projected approval's `prompt` (a command or a file change summary).
+pub const DECISION_PROMPT_MAX_CHARS: usize = 4000;
+/// An option or question id: never cut; a longer one leaves its option or question out.
+pub const DECISION_ID_MAX_CHARS: usize = 256;
+/// A question option's `value` (the answer sent back): never cut; a longer one leaves the
+/// option out.
+pub const DECISION_VALUE_MAX_CHARS: usize = 256;
+/// Most bytes of JSON one clamped `DecisionItem` serializes to, with every field at its bound
+/// (host-made ids and timestamps included, each at most [DECISION_ID_MAX_CHARS]) and every
+/// character escaped as `\u00XX`; half of [INBOX_PART_MAX_BYTES].
+pub const DECISION_ITEM_MAX_BYTES: usize = 512 * 1024;
+
 /// Format version of `card.json` (`CardFile.v`).
 pub const CARD_FILE_FORMAT_VERSION: u32 = 1;
 
