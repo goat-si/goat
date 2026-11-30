@@ -389,14 +389,17 @@ if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked
   exit 1
 fi
 
-echo "==> goat2-host, goat2-acp-mcp-bridge (cargo build --release)"
+echo "==> goat2-host, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
 # GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
 # running service host of another build from its own (lane R-L, PRD /lifecycle).
-GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge
+GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
 HOST_BIN="$REPO/target/release/goat2-host"
 # Lane P2-B: ACP agents reach GOAT tools through this stdio<->HTTP MCP proxy; the ACP driver looks
 # for it beside the running goat2-host.
 BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
+# Lane P3-S: the per-thread screen-cell child (goat_screen_run); the host resolves it beside goat2-host
+# and answers "screen runtime unavailable" without it. Same cargo profile as the host.
+SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
 
 echo "==> apps/web (vite build)"
 pnpm --filter @goat2/web build
@@ -521,6 +524,7 @@ cat > "$RES/app/build-info.json" <<EOF
 EOF
 cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
+cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
@@ -557,6 +561,9 @@ BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 [[ "$HC_CHECK" == "hc $HC_VERSION" ]] \
   || { echo "the bundled hc reports '$HC_CHECK', expected 'hc $HC_VERSION': not installing $APP_NAME" >&2; exit 1; }
+# The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
+[[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
+  || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
 
 if [[ -n "$BUILD_SHA" && -n "$OUT_TAG" ]]; then
   HANDOVER="$HOME/$OUT_ROOT/$OUT_TAG"
