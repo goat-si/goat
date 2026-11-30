@@ -178,8 +178,12 @@ async fn fork_accepts_latest_stable_and_explicit_run() {
     explicit.source_point = goat2_host::api::MergeBackSourcePoint::Run {
         run_id: "run".into(),
     };
+    explicit.title = Some("  Example fork  ".into());
     let run = value(t.host.thread_fork(&who, explicit).await);
     assert_ne!(latest["threadId"], run["threadId"]);
+    // Stored trimmed, as v1's TrimmedNonEmptyString decodes it.
+    let fork = ThreadId::new(run["threadId"].as_str().unwrap());
+    assert_eq!(t.host.store().card(&fork).unwrap().title, "Example fork");
     let mut missing = fork_args("missing");
     missing.source_point = goat2_host::api::MergeBackSourcePoint::Run {
         run_id: "missing".into(),
