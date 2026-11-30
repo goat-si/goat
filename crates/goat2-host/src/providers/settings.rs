@@ -336,36 +336,13 @@ pub fn tokenize_launch_args(input: &str) -> Vec<String> {
     tokens
 }
 
-/// Write `value` as JSON to `path`, readable by this user only (0600): a temporary file,
-/// synced, renamed over the old one, then the folder synced.
+/// Write `value` as JSON to `path`, readable by this user only (0600), atomically
+/// ([goat2_fs_private::write_private]).
 pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
-    use std::io::Write;
     #[cfg(test)]
     save_hook::run(path);
-    let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    #[cfg(unix)]
-    {
-        // An older temporary file keeps its mode on open: set it explicitly.
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    file.write_all(&body)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
+    goat2_fs_private::write_private(path, &body)
 }
 
 /// Create or check a person-chosen private home (`shadowHomePath`): the last component must be

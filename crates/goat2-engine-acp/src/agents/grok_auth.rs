@@ -97,7 +97,6 @@ impl GrokAuth {
     /// Write `key` atomically to `instance_id`'s credential file with 0600 permissions inside a
     /// 0700 directory.
     pub fn save_key(&self, instance_id: &str, key: &str) -> std::io::Result<()> {
-        use std::io::Write;
         let trimmed = key.trim();
         if trimmed.is_empty() {
             return Err(std::io::Error::new(
@@ -107,27 +106,7 @@ impl GrokAuth {
         }
         create_private_dir(&self.credentials_dir)?;
         let path = self.credential_path(instance_id);
-        let tmp = path.with_extension("key.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(trimmed.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
-        }
+        goat2_fs_private::write_private(&path, trimmed.as_bytes())?;
         Ok(())
     }
 

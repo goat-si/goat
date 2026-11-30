@@ -2016,6 +2016,12 @@ GOAT 2 decisions in this lane (no v1 source): BotFace.goat is read but never use
 Follow-up: `thread.start` also creates a child before appending `child.started`; unlike fork replay, it does not yet reconcile a missing parent event after that append fails or the host stops.
 MCP `thread.start` retains separate depth checks, budget reservations and `child.started` appends; consolidating those with command admission is a follow-up.
 | `core/fork/*_tests.rs`, `tests/fork_command.rs`, contract/fold fixtures | `CommandPolicy.test.ts:277-357`; `CommandPolicyBusyFork.test.ts:7-37`; `ContextHandoffService.test.ts:105-207` | adapted policy/error/Unicode cases plus new real-store reuse, replay/restart, native hold/cancellation, and actual first-input coverage. |
+## crates/goat2-fs-private (lane P3-V, owner routing 2026-11-30, Neon's dedup audit)
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| crates/goat2-fs-private/src/lib.rs `write_private`; callers crates/goat2-host/src/providers/settings.rs `save_private`, crates/goat2-engine-acp/src/agents/grok_auth.rs (API key), crates/goat2-engine-acp/src/registry/auth_state.rs (sign-in state) | written new; replaces three local writers | one atomic, owner-only write: a unique temporary name beside the file opened with O_CREAT/O_EXCL/O_NOFOLLOW at 0600 (mode set explicitly too), written, fsynced, renamed over the file (a symlink there is replaced, never followed), then the folder fsynced; a failure before the rename removes the temporary file and leaves the file as it was. The old writers reused a fixed `<name>.tmp` with truncate (a file or symlink already there was reused or followed), auth_state set no mode on reuse and never synced the folder. phones.rs moves onto it after R-D's 0600 fix merges. |
+
 ## packages/secret-redaction and goat2-host secrets::redact (lane P3-V, owner decision 2026-11-29)
 
 | GOAT 2 path | Source (goat 916b5ccc1b2) | How |

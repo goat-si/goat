@@ -11,6 +11,7 @@ members = [
   "crates/goat2-parity",
   "crates/goat2-host",
   "crates/goat2-secret-redaction",
+  "crates/goat2-fs-private",
   "crates/goat2-engine-sdk",
   "crates/goat2-fleet",
   "crates/goat2-control",

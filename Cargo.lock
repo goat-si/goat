@@ -1092,6 +1092,7 @@ dependencies = [
  "goat2-acp-mcp-bridge",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-fs-private",
  "goat2-secret-redaction",
  "libc",
  "regex",
@@ -1179,6 +1180,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-fs-private"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-host"
 version = "0.0.0"
 dependencies = [
@@ -1195,6 +1205,7 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-fleet",
+ "goat2-fs-private",
  "goat2-mesh",
  "goat2-secret-redaction",
  "goat2-thread-store",

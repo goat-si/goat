@@ -178,21 +178,7 @@ impl ConfirmedSignIn {
             if let Some(parent) = self.path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let tmp = self.path.with_extension("json.tmp");
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            {
-                use std::io::Write;
-                let mut file = options.open(&tmp)?;
-                file.write_all(serde_json::to_string(state)?.as_bytes())?;
-                file.sync_all()?;
-            }
-            std::fs::rename(&tmp, &self.path)
+            goat2_fs_private::write_private(&self.path, serde_json::to_string(state)?.as_bytes())
         })();
     }
 }

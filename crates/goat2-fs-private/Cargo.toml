@@ -1,0 +1,17 @@
+[package]
+name = "goat2-fs-private"
+version = "0.0.0"
+description = "GOAT 2: one atomic, owner-only file write (unique O_EXCL|O_NOFOLLOW temporary file, 0600, fsync, rename, folder fsync)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
