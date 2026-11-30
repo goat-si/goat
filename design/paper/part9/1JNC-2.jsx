@@ -2,7 +2,7 @@
     <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', height: '900px', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased', width: '1900px' }}>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '30px', paddingBlock: '40px', paddingInline: '48px' }}>
         <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '26px', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: '34px' }}>
+          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '26px', fontWeight: 600, letterSpacing: '-0.02em', lineHeight: '34px' }}>
             모바일 흐름: 봇 · 스레드 · 칸(멀티플렉서)
           </div>
           <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '15px', lineHeight: '22px' }}>
@@ -10,14 +10,14 @@
           </div>
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
-          <div style={{ boxSizing: 'border-box', color: '#6B6B70', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '18px', width: '110px' }}>
+          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '18px', width: '110px' }}>
             Bots 탭
           </div>
           <div style={{ backgroundColor: '#F3F3F4', borderRadius: '18px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '118px', paddingBlock: '14px', paddingInline: '16px', width: '210px' }}>
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               A1
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               Bots
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -25,13 +25,13 @@
             </div>
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', width: '150px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
               봇 누르기
             </div>
             <svg width="130" height="14" viewBox="0 0 130 14" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 7h124M120 1l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
               push
             </div>
           </div>
@@ -39,7 +39,7 @@
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               A2
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               봇 대화
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -47,13 +47,13 @@
             </div>
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', width: '150px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
               작업 링크 누르기
             </div>
             <svg width="130" height="14" viewBox="0 0 130 14" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 7h124M120 1l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
               push (MobileWorkThreadLink)
             </div>
           </div>
@@ -61,7 +61,7 @@
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               B5
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               스레드
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -70,14 +70,14 @@
           </div>
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
-          <div style={{ boxSizing: 'border-box', color: '#6B6B70', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '18px', width: '110px' }}>
+          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '18px', width: '110px' }}>
             Threads 탭
           </div>
           <div style={{ backgroundColor: '#F3F3F4', borderRadius: '18px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '118px', paddingBlock: '14px', paddingInline: '16px', width: '210px' }}>
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               B1
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               Threads
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -85,17 +85,17 @@
             </div>
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', width: '150px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
               행 누르기
             </div>
             <svg width="130" height="14" viewBox="0 0 130 14" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 7h124M120 1l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
               push
             </div>
           </div>
-          <div style={{ backgroundColor: '#0B0B0C', borderRadius: '18px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '118px', paddingBlock: '14px', paddingInline: '16px', width: '210px' }}>
+          <div style={{ backgroundColor: '#0D0D0D', borderRadius: '18px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '118px', paddingBlock: '14px', paddingInline: '16px', width: '210px' }}>
             <div style={{ boxSizing: 'border-box', color: '#9A9AA0', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               B5
             </div>
@@ -107,13 +107,13 @@
             </div>
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', width: '150px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
               ⋯ 또는 행 메뉴 Open beside
             </div>
             <svg width="130" height="14" viewBox="0 0 130 14" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 7h124M120 1l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
               칸 2개가 됨
             </div>
           </div>
@@ -121,7 +121,7 @@
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               M1
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               칸 보기
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -129,13 +129,13 @@
             </div>
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', width: '150px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
               제목 누르기 · 핀치
             </div>
             <svg width="130" height="14" viewBox="0 0 130 14" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 7h124M120 1l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
               260ms 줄어듦
             </div>
           </div>
@@ -143,7 +143,7 @@
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               X2
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               칸 한눈에
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -152,14 +152,14 @@
           </div>
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
-          <div style={{ boxSizing: 'border-box', color: '#6B6B70', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '18px', width: '110px' }}>
+          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '18px', width: '110px' }}>
             Inbox 탭
           </div>
           <div style={{ backgroundColor: '#F3F3F4', borderRadius: '18px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', height: '118px', paddingBlock: '14px', paddingInline: '16px', width: '210px' }}>
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               Inbox
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               결정 모음
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -167,13 +167,13 @@
             </div>
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '6px', width: '150px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', fontWeight: 600, lineHeight: '17px', textAlign: 'center' }}>
               항목 누르기
             </div>
             <svg width="130" height="14" viewBox="0 0 130 14" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 7h124M120 1l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
               그 질문 위치로 push
             </div>
           </div>
@@ -181,7 +181,7 @@
             <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"Geist Mono", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
               A2 / B5
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '17px', fontWeight: 600, lineHeight: '22px' }}>
               봇 대화 또는 스레드
             </div>
             <div style={{ boxSizing: 'border-box', color: '#5D5D62', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
@@ -191,11 +191,11 @@
         </div>
         <div style={{ boxSizing: 'border-box', display: 'flex', gap: '48px' }}>
           <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '860px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '15px', fontWeight: 600, lineHeight: '22px', marginBottom: '6px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '15px', fontWeight: 600, lineHeight: '22px', marginBottom: '6px' }}>
               제스처 규칙 (겹치지 않게)
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 하단 탭 누르기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -203,7 +203,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 왼쪽 끝 20pt에서 밀기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -211,7 +211,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 화면 가운데에서 좌우 밀기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -219,7 +219,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 목록 행을 왼쪽으로 밀기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -227,7 +227,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 목록 행 길게 누르기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -235,7 +235,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 스레드 제목 누르기 · 두 손가락 오므리기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -244,11 +244,11 @@
             </div>
           </div>
           <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '860px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '15px', fontWeight: 600, lineHeight: '22px', marginBottom: '6px' }}>
+            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '15px', fontWeight: 600, lineHeight: '22px', marginBottom: '6px' }}>
               하단 Muse 카드가 바뀌는 방식
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 Bots · Threads 탭
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -256,7 +256,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 Inbox · Library 탭
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -264,7 +264,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 봇 대화 · 스레드 · 칸
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -272,7 +272,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 나를 부르는 칸·스레드
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -280,7 +280,7 @@
               </div>
             </div>
             <div style={{ borderTopColor: '#EFEFF0', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '16px', paddingBlock: '9px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#0B0B0C', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
+              <div style={{ boxSizing: 'border-box', color: '#0D0D0D', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', width: '220px' }}>
                 접기 · 펼치기
               </div>
               <div style={{ boxSizing: 'border-box', color: '#3D3D42', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>

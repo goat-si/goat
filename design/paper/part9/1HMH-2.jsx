@@ -1,7 +1,7 @@
 (
     <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', height: '760px', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased', width: '1100px' }}>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '40px', paddingBlock: '40px', paddingInline: '48px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '20px', fontWeight: 600, lineHeight: '28px' }}>
+        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '20px', fontWeight: 600, lineHeight: '28px' }}>
           접기 · 펼치기: 보던 칸은 제자리, 다음 칸이 옆에 붙는다
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '20px' }}>
@@ -17,7 +17,7 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                     <path d="M5 18.5V7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6.5a2.5 2.5 0 0 1-2.5 2.5H9z" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinejoin="round" />
                   </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                     Fix empty
                   </div>
                 </div>
@@ -36,7 +36,7 @@
             <svg width="90" height="16" viewBox="0 0 90 16" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 8h84M80 2l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
               펼침<br />보던 칸 왼쪽 고정
             </div>
           </div>
@@ -52,7 +52,7 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                     <path d="M5 18.5V7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6.5a2.5 2.5 0 0 1-2.5 2.5H9z" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinejoin="round" />
                   </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                     Fix empty
                   </div>
                 </div>
@@ -69,7 +69,7 @@
                     <rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="#5D5D5D" strokeWidth="1.8" />
                     <path d="M7.5 10l2.5 2-2.5 2M12.5 14.5h4" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                     Lane 6
                   </div>
                 </div>
@@ -88,7 +88,7 @@
             <svg width="90" height="16" viewBox="0 0 90 16" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 8h84M80 2l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
               다시 접음<br />포커스 칸만 남김
             </div>
           </div>
@@ -104,7 +104,7 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                     <path d="M5 18.5V7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6.5a2.5 2.5 0 0 1-2.5 2.5H9z" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinejoin="round" />
                   </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                     Fix empty
                   </div>
                 </div>
@@ -128,7 +128,7 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                     <path d="M5 18.5V7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6.5a2.5 2.5 0 0 1-2.5 2.5H9z" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinejoin="round" />
                   </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                     Fix empty
                   </div>
                 </div>
@@ -147,7 +147,7 @@
             <svg width="90" height="16" viewBox="0 0 90 16" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
               <path d="M2 8h84M80 2l6 6-6 6" fill="none" stroke="#0B0B0C" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#6B6B70', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
+            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center', whiteSpace: 'pre-wrap' }}>
               펼침<br />1+2칸, 레일 생김
             </div>
           </div>
@@ -163,7 +163,7 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
                     <path d="M5 18.5V7a2.5 2.5 0 0 1 2.5-2.5h9A2.5 2.5 0 0 1 19 7v6.5a2.5 2.5 0 0 1-2.5 2.5H9z" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinejoin="round" />
                   </svg>
-                  <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                     Fix empty
                   </div>
                 </div>
@@ -181,7 +181,7 @@
                       <rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="#5D5D5D" strokeWidth="1.8" />
                       <path d="M7.5 10l2.5 2-2.5 2M12.5 14.5h4" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
-                    <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                    <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                       Lane 6
                     </div>
                   </div>
@@ -198,7 +198,7 @@
                       <rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="#5D5D5D" strokeWidth="1.8" />
                       <path d="M7.5 10l2.5 2-2.5 2M12.5 14.5h4" fill="none" stroke="#5D5D5D" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
-                    <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
+                    <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '14px', whiteSpace: 'pre' }}>
                       Lane 9
                     </div>
                   </div>
