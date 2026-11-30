@@ -583,8 +583,15 @@ pub trait McpHost: Send + Sync + 'static {
         thread: &ThreadId,
         handoff_id: &str,
     ) -> Result<HandoffObservation, SurfaceError>;
-    /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
-    /// arm come with P5-M.
+    /// Read-only authorization: does not use a key or cause an effect. A retry authorized
+    /// at admission may receive the already-admitted result; a revocation after admission
+    /// does not retract it.
+    async fn authorize_thread_organize(
+        &self,
+        caller: &Caller,
+        args: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(), SurfaceError>;
+    /// Organize the caller's own thread or child.
     async fn thread_organize(
         &self,
         caller: &Caller,

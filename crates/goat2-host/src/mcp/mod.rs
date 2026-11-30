@@ -415,6 +415,13 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
+        "thread.organize" => {
+            host.thread_organize(
+                caller,
+                decode!(args, e, goat2_contracts::ThreadOrganizeInput),
+            )
+            .await
+        }
         "thread.send" => {
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
                 .await
@@ -612,6 +619,10 @@ impl Service {
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartArgs>(args.clone()).map(|_| ())
             }
+            "thread.organize" => {
+                serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone())
+                    .map(|_| ())
+            }
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
             }
@@ -732,10 +743,24 @@ impl Service {
                 return invalid(e, "clientRequestId is required".into());
             }
         }
+        if path == "thread.organize"
+            && args
+                .get("clientRequestId")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return invalid(e, "clientRequestId is required".into());
+        }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        if path == "thread.organize" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_thread_organize(&caller, &decoded).await {
+                return error.into();
+            }
+        }
         if path == "thread.report_result" && caller.kind != goat2_contracts::ThreadKind::Worker {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,

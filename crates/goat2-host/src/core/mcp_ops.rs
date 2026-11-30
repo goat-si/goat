@@ -131,6 +131,7 @@ impl Host {
     }
 
     /// The caller's own child, or a refusal.
+    /// card.parent is immutable; a future reparent must hold the old parent's fence lock.
     fn own_child(
         &self,
         caller: &Caller,
@@ -151,6 +152,30 @@ impl Host {
             )));
         }
         Ok(card)
+    }
+
+    fn organize_target(
+        &self,
+        caller: &Caller,
+        args: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(ThreadId, bool), Box<SurfaceResult>> {
+        use goat2_contracts::ThreadOrganizeInput as In;
+        let target = match args {
+            In::Pin { thread_id, .. }
+            | In::Unpin { thread_id, .. }
+            | In::Snooze { thread_id, .. }
+            | In::Unsnooze { thread_id, .. }
+            | In::Settle { thread_id, .. }
+            | In::Unsettle { thread_id, .. }
+            | In::Archive { thread_id, .. }
+            | In::Unarchive { thread_id, .. }
+            | In::MarkUnread { thread_id, .. } => thread_id.as_ref(),
+        };
+        match target {
+            None => Ok((caller.thread_id.clone(), true)),
+            Some(id) if *id == caller.thread_id => Ok((id.clone(), true)),
+            Some(id) => self.own_child(caller, id).map(|card| (card.id, false)),
+        }
     }
 
     fn workspace_root(
@@ -1183,14 +1208,23 @@ impl McpHost for Host {
         }
     }
 
-    /// v1 `goat_thread_organize` (apps/server/src/mcp/toolkits/thread/handlers.ts:452-491):
-    /// pin, unpin, snooze, unsnooze, settle, unsettle, archive, unarchive. A thread acts on
-    /// itself (threadId omitted or its own) or on its own children, as every GOAT 2 agent path
-    /// does (v1 let an agent organize any thread of its project; projects come with P5-P).
-    /// Settling itself during its turn arms an end-of-turn settle and answers
-    /// `settlesWhenTurnEnds` (v1 ThreadManagementService.ts:1661-1673). Every other action
-    /// answers the card's `appliedSeq` as v1's dispatch `sequence`. The actions are state
-    /// changes that repeat without a second effect, so a retry needs no key store.
+    async fn authorize_thread_organize(
+        &self,
+        caller: &Caller,
+        args: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(), crate::api::SurfaceError> {
+        self.organize_target(caller, args)
+            .map(|_| ())
+            .map_err(|result| match *result {
+                SurfaceResult::Error { error } => error,
+                _ => unreachable!("ownership checks only return errors"),
+            })
+    }
+
+    /// v1 `goat_thread_organize` (apps/server/src/mcp/toolkits/thread/handlers.ts:452-491).
+    /// Settling the caller during its turn arms an end-of-turn settle and answers
+    /// `settlesWhenTurnEnds` (v1 ThreadManagementService.ts:1661-1673); other actions
+    /// return the card's `appliedSeq` as `sequence`.
     async fn thread_organize(
         &self,
         caller: &Caller,
@@ -1198,30 +1232,17 @@ impl McpHost for Host {
     ) -> SurfaceResult {
         use crate::thread_actions::OrganizeOp;
         use goat2_contracts::ThreadOrganizeInput as In;
-        let target = match &args {
-            In::Pin { thread_id, .. }
-            | In::Unpin { thread_id, .. }
-            | In::Snooze { thread_id, .. }
-            | In::Unsnooze { thread_id, .. }
-            | In::Settle { thread_id, .. }
-            | In::Unsettle { thread_id, .. }
-            | In::Archive { thread_id, .. }
-            | In::Unarchive { thread_id, .. }
-            | In::MarkUnread { thread_id, .. } => thread_id.clone(),
-        };
-        let own = target.as_ref().is_none_or(|t| *t == caller.thread_id);
-        let id = if own {
-            caller.thread_id.clone()
-        } else {
-            match self.own_child(caller, target.as_ref().expect("checked")) {
-                Ok(card) => card.id,
-                Err(e) => return *e,
-            }
+        let (id, own) = match self.organize_target(caller, &args) {
+            Ok(target) => target,
+            Err(error) => return *error,
         };
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        if !own && let Err(error) = self.own_child(caller, &id) {
+            return *error;
+        }
         // The caller's own actor takes this fence to end its run: waiting on that actor while
         // holding it would deadlock with a run that is ending. Its own thread's actions are
         // ordered by that actor instead (an end-of-turn settle checks the run there).
