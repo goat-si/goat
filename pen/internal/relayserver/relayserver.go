@@ -7,12 +7,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,10 +81,13 @@ type Hooks struct {
 	// or pongs).
 	OnMessage func(nodeID, role string, text bool)
 	// OnSocketStart is called when an upgraded socket joins its node's room (role "node" or "client";
-	// control is a client's declared control channel), and OnRead with the size of each message a
-	// socket sent, before OnMessage (relaytest's event log counts sessions and bytes with them).
+	// control is a client's declared control channel), and OnRead with each message a socket sent, after
+	// OnMessage and under the room's lock: its size, the session id (a client's own, or an uplink frame's;
+	// 0 when none) and its kind: "text", "auth" (an uplink's answer), "data" (a client's), or an uplink
+	// frame's "open", "data", "close" or "frame<n>" (relaytest's event log counts sessions, bytes and
+	// round trips with them).
 	OnSocketStart func(nodeID, role string, control bool)
-	OnRead        func(nodeID, role string, text bool, n int)
+	OnRead        func(nodeID, role string, text bool, n int, sid uint32, kind string)
 	// OnEnd is called when the relay ends a socket with a close code (role "node" or "client"),
 	// and OnWriteFailed when a socket's write failed or timed out (tests count exit paths).
 	OnEnd         func(role string, code uint16)
@@ -792,13 +797,6 @@ func (k *sock) readLoop() {
 
 // handle passes one message to the room; it reports whether the socket is done.
 func (k *sock) handle(typ websocket.MessageType, data []byte, preAuth bool) bool {
-	if f := k.srv.Hooks.OnRead; f != nil {
-		role := "client"
-		if k.role == roleNode {
-			role = "node"
-		}
-		f(k.nodeID, role, typ == websocket.MessageText, len(data))
-	}
 	if f := k.srv.Hooks.OnMessage; f != nil {
 		role := "client"
 		if k.role == roleNode {
@@ -809,6 +807,9 @@ func (k *sock) handle(typ websocket.MessageType, data []byte, preAuth bool) bool
 	rm := k.room
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	if f := k.srv.Hooks.OnRead; f != nil {
+		k.reportRead(f, typ, data)
+	}
 	if k.closed {
 		return true
 	}
@@ -1098,4 +1099,39 @@ func sendable(code uint16) uint16 {
 		return code
 	}
 	return 1000
+}
+
+// reportRead tells OnRead about one message k sent; the caller holds k's room lock (a client's sid is set under it).
+func (k *sock) reportRead(f func(nodeID, role string, text bool, n int, sid uint32, kind string), typ websocket.MessageType, data []byte) {
+	text := typ == websocket.MessageText
+	if k.role != roleNode {
+		kind := "data"
+		if text {
+			kind = "text"
+		}
+		f(k.nodeID, "client", text, len(data), k.sid, kind)
+		return
+	}
+	var sid uint32
+	kind := "text"
+	switch {
+	case text:
+	case !k.authed:
+		kind = "auth"
+	case len(data) < wire.HeaderLen:
+		kind = "frame"
+	default:
+		sid = binary.LittleEndian.Uint32(data[1:wire.HeaderLen])
+		switch data[0] {
+		case wire.FrameOpen:
+			kind = "open"
+		case wire.FrameData:
+			kind = "data"
+		case wire.FrameClose:
+			kind = "close"
+		default:
+			kind = "frame" + strconv.Itoa(int(data[0]))
+		}
+	}
+	f(k.nodeID, "node", text, len(data), sid, kind)
 }

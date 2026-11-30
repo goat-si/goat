@@ -193,10 +193,12 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 	}
 
 	// The fake members log their close after the caller's end; wait for it.
-	want := map[string]bool{"members_ready": false, "session_close": false, "service_close": false, "service_ended": false, "session_refused": false, "socket_open": false, "msg": false, "uplink": false}
+	want := map[string]bool{"members_ready": false, "session_close": false, "service_close": false, "service_ended": false, "session_refused": false, "socket_open": false, "msg": false, "uplink": false, "sid_both_ways": false, "auth": false}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var last int64 = -1
+		// A session's client messages and its uplink frames carry the same sid, so a harness pairs requests and answers.
+		clientSids, nodeSids := map[float64]bool{}, map[float64]bool{}
 		for _, e := range buf.events(t) {
 			ts := int64(e["ts_ms"].(float64))
 			if ts < last {
@@ -212,6 +214,19 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 			case "service_close":
 				want[ev] = want[ev] || e["name"] == "goat2" && e["to"] == f.Members[5].NodeID() && e["result"] == "piped" && e["bytes_in"].(float64) == 10 && e["bytes_out"].(float64) == 10
 				want["service_ended"] = want["service_ended"] || e["to"] == f.Members[1].NodeID() && e["result"] == "ended"
+			case "msg":
+				want[ev] = true
+				if e["node"] == f.Members[5].NodeID() {
+					sid := e["sid"].(float64)
+					switch {
+					case e["role"] == "client" && e["kind"] == "data" && sid > 0:
+						clientSids[sid] = true
+					case e["role"] == "node" && e["kind"] == "data" && sid > 0:
+						nodeSids[sid] = true
+					case e["role"] == "node" && e["kind"] == "auth":
+						want["auth"] = true
+					}
+				}
 			default:
 				if _, ok := want[ev]; ok {
 					want[ev] = true
@@ -219,6 +234,11 @@ func TestAFleetAnswersTheNodeUnderTestAndLogsEachEvent(t *testing.T) {
 			}
 		}
 		missing := ""
+		for sid := range clientSids {
+			if nodeSids[sid] {
+				want["sid_both_ways"] = true
+			}
+		}
 		for k, ok := range want {
 			if !ok {
 				missing += " " + k
