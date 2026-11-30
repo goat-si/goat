@@ -756,7 +756,7 @@ async fn attention(
             }
             let h = host.clone();
             let from = last;
-            let Ok(page) = tokio::task::spawn_blocking(move || h.attention_after(from)).await
+            let Ok(Ok(page)) = tokio::task::spawn_blocking(move || h.attention_after(from)).await
             else {
                 // The subscription ends; the client is told, so it never takes the silence for
                 // an idle feed (it may subscribe again from its last sequence).
@@ -2676,7 +2676,7 @@ mod tests {
         attention_seq: tokio::sync::watch::Sender<u64>,
         attention_served: std::sync::atomic::AtomicU64,
         serves_attention: std::sync::atomic::AtomicBool,
-        /// [WsHost::attention_after] panics (a poisoned lock in the real host).
+        /// [WsHost::attention_after] fails (an unreadable event store in the real host).
         attention_fails: std::sync::atomic::AtomicBool,
     }
     #[async_trait]
@@ -2783,13 +2783,17 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst)
                 .then(|| self.attention_seq.subscribe())
         }
-        fn attention_after(&self, sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
-            assert!(
-                !self
-                    .attention_fails
-                    .load(std::sync::atomic::Ordering::SeqCst),
-                "attention store failed"
-            );
+        fn attention_after(
+            &self,
+            sequence: u64,
+        ) -> Result<Vec<goat2_contracts::ChannelAttentionEvent>, crate::bot::alerts::AlertsError>
+        {
+            if self
+                .attention_fails
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(crate::bot::alerts::AlertsError::Read);
+            }
             let page: Vec<_> = self
                 .attention
                 .lock()
@@ -2803,7 +2807,7 @@ mod tests {
                 self.attention_served
                     .fetch_max(last.sequence, std::sync::atomic::Ordering::SeqCst);
             }
-            page
+            Ok(page)
         }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {

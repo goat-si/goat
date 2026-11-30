@@ -3406,7 +3406,10 @@ impl WsHost for Host {
         Some(crate::bot::alerts::watch(self))
     }
 
-    fn attention_after(&self, sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+    fn attention_after(
+        &self,
+        sequence: u64,
+    ) -> Result<Vec<goat2_contracts::ChannelAttentionEvent>, crate::bot::alerts::AlertsError> {
         crate::bot::alerts::events_after(self, sequence)
     }
 

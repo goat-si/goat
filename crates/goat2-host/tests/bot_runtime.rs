@@ -1981,6 +1981,74 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
     );
 }
 
+/// C5-21 (lane E): decision.list and decision.read return clamped items, but the parent can
+/// still answer with an option the clamp left out (answers are checked against the full item).
+#[tokio::test]
+async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cl-1", "plan it").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Pick one").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let mut ask = decision_args("Which of 25?");
+    ask.options = (0..25)
+        .map(|i| goat2_contracts::DecisionOption {
+            id: format!("o{i}"),
+            label: format!("Option {i}"),
+            consequence: String::new(),
+        })
+        .collect();
+    assert!(matches!(
+        t.host.request_ask(&wme, ask).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    let items = listed(&t, &me).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["truncated"], true);
+    assert_eq!(
+        items[0]["options"].as_array().unwrap().len(),
+        goat2_contracts::limits::DECISION_OPTIONS_MAX
+    );
+    let item_id = items[0]["id"].as_str().unwrap().to_owned();
+    let read = t
+        .host
+        .decision_read(
+            &me,
+            goat2_host::bot::decisions::DecisionReadArgs {
+                id: item_id.clone(),
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = read else {
+        panic!("{read:?}")
+    };
+    assert_eq!(value["item"]["truncated"], true);
+    assert!(
+        !value["item"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["id"] == "o24")
+    );
+    let done = t
+        .host
+        .decision_answer(
+            &me,
+            goat2_contracts::DecisionAnswerInput {
+                id: item_id,
+                option_id: Some("o24".into()),
+                answers: None,
+                decision: None,
+                reason: "the last one".into(),
+            },
+        )
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+}
+
 #[tokio::test]
 async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
     let t = setup().await;
@@ -2619,7 +2687,7 @@ async fn attention_events_for_new_asks_and_worker_results_with_dedupe_and_settin
         .await
         .unwrap()
         .unwrap();
-    let events = alerts::events_after(&t.host, 0);
+    let events = alerts::events_after(&t.host, 0).unwrap();
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].kind, ChannelAttentionKind::Question);
     assert_eq!(events[0].bot_id, b.bot_id);
@@ -2630,12 +2698,14 @@ async fn attention_events_for_new_asks_and_worker_results_with_dedupe_and_settin
     t.fake.finish_turn(&worker, "Done.");
     eventually("finished event", || {
         alerts::events_after(&t.host, first)
+            .unwrap()
             .iter()
             .any(|e| e.kind == ChannelAttentionKind::Finished && e.thread_id == worker)
     })
     .await;
     assert!(
         alerts::events_after(&t.host, 0)
+            .unwrap()
             .windows(2)
             .all(|w| w[0].sequence < w[1].sequence)
     );
@@ -2644,7 +2714,7 @@ async fn attention_events_for_new_asks_and_worker_results_with_dedupe_and_settin
     let stored = std::fs::read_to_string(t.dir.path().join("attention.jsonl")).unwrap();
     assert_eq!(
         stored.lines().count(),
-        alerts::events_after(&t.host, 0).len()
+        alerts::events_after(&t.host, 0).unwrap().len()
     );
     alerts::set_alerts_mode(&t.host, GoatBotAlerts::Off).unwrap();
     assert_eq!(alerts::alerts_mode(&t.host), GoatBotAlerts::Off);
@@ -2686,13 +2756,16 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
         t.host.request_ask(&me, decision_args("First?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
-    eventually("one event", || alerts::events_after(&t.host, 0).len() == 1).await;
-    let first = alerts::events_after(&t.host, 0)[0].clone();
+    eventually("one event", || {
+        alerts::events_after(&t.host, 0).unwrap().len() == 1
+    })
+    .await;
+    let first = alerts::events_after(&t.host, 0).unwrap()[0].clone();
     t.fake.finish_turn(&id, "Asked.");
     eventually("idle", || !running(&t, &id)).await;
     // Shutdown writes what the writer thread still holds.
     let t = reopen(t).await;
-    let kept = alerts::events_after(&t.host, 0);
+    let kept = alerts::events_after(&t.host, 0).unwrap();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].event_id, first.event_id);
     say(&t, &id, "ar-2", "again").await;
@@ -2702,11 +2775,90 @@ async fn attention_events_survive_a_restart_and_sequences_continue() {
         t.host.request_ask(&me, decision_args("Second?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
-    eventually("two events", || alerts::events_after(&t.host, 0).len() == 2).await;
-    let events = alerts::events_after(&t.host, 0);
+    eventually("two events", || {
+        alerts::events_after(&t.host, 0).unwrap().len() == 2
+    })
+    .await;
+    let events = alerts::events_after(&t.host, 0).unwrap();
     assert!(
         events[1].sequence > first.sequence,
         "the sequence never repeats"
+    );
+}
+
+/// Lane E / lane C (C5-22): a failed append must not let a restart hand its sequence out again,
+/// and the feed's watch starts at the newest sequence the store knows.
+#[tokio::test]
+async fn a_failed_append_never_reuses_its_sequence_after_a_restart() {
+    use goat2_host::bot::alerts::{self, AlertBounds};
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    assert_eq!(
+        *alerts::watch(&t.host).borrow(),
+        0,
+        "nothing handed out yet"
+    );
+    say(&t, &id, "fa-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("First?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("one event", || {
+        alerts::events_after(&t.host, 0).unwrap().len() == 1
+    })
+    .await;
+    let first = alerts::events_after(&t.host, 0).unwrap()[0].clone();
+    alerts::flush(&t.host);
+    // The events file cannot be appended to: the next event lives in memory only.
+    let path = t.dir.path().join("attention.jsonl");
+    let aside = t.dir.path().join("attention.jsonl.aside");
+    std::fs::rename(&path, &aside).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("Second?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("two events", || {
+        alerts::events_after(&t.host, 0).unwrap().len() == 2
+    })
+    .await;
+    let lost = alerts::events_after(&t.host, 0).unwrap()[1].clone();
+    assert_eq!(
+        alerts::bounds(&t.host).unwrap(),
+        AlertBounds {
+            oldest_kept: Some(first.sequence),
+            newest: lost.sequence
+        }
+    );
+    assert_eq!(*alerts::watch(&t.host).borrow(), lost.sequence);
+    alerts::flush(&t.host);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    t.fake.finish_turn(&id, "Asked.");
+    eventually("idle", || !running(&t, &id)).await;
+    let t = reopen(t).await;
+    let kept = alerts::events_after(&t.host, 0).unwrap();
+    assert_eq!(kept.len(), 1, "only the written event is back: {kept:?}");
+    assert_eq!(*alerts::watch(&t.host).borrow(), first.sequence);
+    say(&t, &id, "fa-2", "again").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("Third?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("two events", || {
+        alerts::events_after(&t.host, 0).unwrap().len() == 2
+    })
+    .await;
+    let next = alerts::events_after(&t.host, 0).unwrap()[1].clone();
+    assert!(
+        next.sequence > lost.sequence,
+        "{} came after the lost {}: a sequence never repeats",
+        next.sequence,
+        lost.sequence
     );
 }
 

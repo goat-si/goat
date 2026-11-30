@@ -289,9 +289,13 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// One page of attention events after `sequence`, oldest first (empty when caught up). May
-    /// block on disk (call it from spawn_blocking).
-    fn attention_after(&self, _sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
-        Vec::new()
+    /// block on disk (call it from spawn_blocking). Err = the event store cannot be read (fixed
+    /// text, retried on the next call).
+    fn attention_after(
+        &self,
+        _sequence: u64,
+    ) -> Result<Vec<goat2_contracts::ChannelAttentionEvent>, crate::bot::alerts::AlertsError> {
+        Ok(Vec::new())
     }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.

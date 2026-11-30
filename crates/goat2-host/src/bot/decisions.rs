@@ -265,7 +265,8 @@ impl<'a> Ctx<'a> {
                 questions,
                 approval,
             }),
-            // C5-21: P2-E calls DecisionItem::clamp_for_wire on the built item (lane E review).
+            // C5-21: clamped only where an item leaves the host (decision.list / decision.read
+            // here, the inbox feed in core): answers are checked against the full item.
             truncated: false,
         }
     }
@@ -376,6 +377,7 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
                 .iter()
                 .flat_map(|c| closed(&host2, c))
                 .filter(|i| i.status == status)
+                .map(wire)
                 .collect::<Vec<_>>()
         })
         .await
@@ -389,6 +391,7 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
         visible(&host2, &me)
             .iter()
             .flat_map(|c| items_of(&host2, c, limit.clone()))
+            .map(wire)
             .collect::<Vec<_>>()
     })
     .await
@@ -432,9 +435,16 @@ fn find(host: &Host, caller: &Caller, id: &str) -> Result<DecisionItem, Box<Surf
 
 pub(crate) async fn read(host: &Host, caller: &Caller, args: DecisionReadArgs) -> SurfaceResult {
     match find(host, caller, &args.id) {
-        Ok(item) => SurfaceResult::ok(json!({ "item": item })),
+        Ok(item) => SurfaceResult::ok(json!({ "item": wire(item) })),
         Err(e) => *e,
     }
+}
+
+/// An item as an agent tool returns it (C5-21 bounds). Only the tool results are clamped:
+/// [find] and [inbox] keep every option, so one the clamp left out can still be answered.
+fn wire(mut item: DecisionItem) -> DecisionItem {
+    item.clamp_for_wire();
+    item
 }
 
 pub(crate) async fn answer(

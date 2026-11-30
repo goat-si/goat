@@ -708,6 +708,7 @@ async fn the_attention_feed_serves_a_bots_question() {
     let host = t.host.clone();
     let page = tokio::task::spawn_blocking(move || host.attention_after(0))
         .await
+        .unwrap()
         .unwrap();
     let event = page
         .iter()
@@ -719,6 +720,7 @@ async fn the_attention_feed_serves_a_bots_question() {
     assert!(
         tokio::task::spawn_blocking(move || host.attention_after(newest))
             .await
+            .unwrap()
             .unwrap()
             .is_empty()
     );
