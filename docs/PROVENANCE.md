@@ -2117,3 +2117,6 @@ read semantics of v1 `apps/server/src/mcp/operations/handoffReads.ts` at `916b5c
 GOAT 2 request store. Open requests come from the fold; closed requests are read from the log
 without the actor. GOAT 2 maps a rejected or withdrawn request to cancelled and an approval
 without a persisted execution result to unknown. No existing request-id history index was found.
+
+| `crates/goat2-host/src/mcp/catalog/project.json` (`project.list`) | `packages/contracts/src/agentSurface/entries/project.ts:4` @ `916b5ccc1b2` | Adapted for local reads; dropped host argument. Pagination ported from `apps/server/src/mcp/toolkits/project/handlers.ts:125-135`. |
+| `crates/goat2-host/src/mcp/catalog/project.json` (`project.read`) | `packages/contracts/src/agentSurface/entries/project.ts:24` @ `916b5ccc1b2` | Adapted for local reads; dropped host argument. |

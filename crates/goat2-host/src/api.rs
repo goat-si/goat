@@ -498,6 +498,16 @@ pub trait McpHost: Send + Sync + 'static {
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
+    async fn project_list(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ProjectListInput,
+    ) -> SurfaceResult;
+    async fn project_read(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ProjectReadInput,
+    ) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
