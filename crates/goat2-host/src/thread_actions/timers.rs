@@ -221,16 +221,55 @@ impl Wakes {
         failures
     }
 
-    /// After a write or a lost race: forget the card until the next broadcast of that thread
-    /// (our own wake, or the write that came first) says what it is now.
+    /// After a write: forget the card until the next broadcast of that thread (our own wake)
+    /// says what it is now.
     fn settled(&mut self, id: &goat2_contracts::ThreadId) {
         self.cards.remove(id);
+    }
+
+    /// After a lost race: decide again on the card the store holds now (`None`: the thread is
+    /// gone). The write that came first may never be broadcast: one that changes no card field
+    /// moves only `appliedSeq`, and the store's card channel ([crate::core] relays it) announces
+    /// card changes only, so waiting for its broadcast could leave a snooze that is still due
+    /// asleep until the thread's next change. A card that is not newer than the last one seen
+    /// is forgotten, as after a write, so the timer never retries on the card it lost with.
+    pub(crate) fn redecide(&mut self, id: &goat2_contracts::ThreadId, current: Option<ThreadCard>) {
+        match current {
+            Some(card)
+                if self
+                    .seen
+                    .get(id)
+                    .is_none_or(|seen| *seen < (card.card_seq, card.applied_seq)) =>
+            {
+                self.update(Arc::new(card));
+            }
+            Some(_) => self.settled(id),
+            None => {
+                self.cards.remove(id);
+                self.retry_at.remove(id);
+            }
+        }
+    }
+
+    /// Start over from every card the store holds after cards were missed (this receiver lagged,
+    /// or the host's card relay fell behind): a thread missing from `cards` was deleted in the
+    /// gap and its snooze goes too.
+    pub(crate) fn reseed(&mut self, cards: Vec<ThreadCard>) {
+        let live: std::collections::HashSet<goat2_contracts::ThreadId> =
+            cards.iter().map(|card| card.id.clone()).collect();
+        self.cards.retain(|id, _| live.contains(id));
+        self.retry_at.retain(|id, _| live.contains(id));
+        for card in cards {
+            self.update(Arc::new(card));
+        }
     }
 }
 
 pub(crate) enum WakeResult {
-    /// Written, or no longer needed (the card changed first; the newer card decides again).
+    /// Written, or no longer needed.
     Done,
+    /// Another write came first: the card the store holds now decides again.
+    Raced,
     /// The write failed (store error): try again later.
     Retry,
 }
@@ -256,7 +295,8 @@ pub(crate) fn wake(host: &Host, card: &ThreadCard) -> WakeResult {
         &snapshot,
         vec![LogEvent::ThreadChanged(Box::new(wake_change(until)))],
     ) {
-        Ok(_) => WakeResult::Done,
+        Ok(Some(_)) => WakeResult::Done,
+        Ok(None) => WakeResult::Raced,
         Err(err) => {
             tracing::debug!(thread = %card.id, %err, "snooze wake could not be written");
             WakeResult::Retry
@@ -291,13 +331,14 @@ async fn wake_loop(host: Weak<Inner>) {
                 Ok(crate::api::CardUpdate::Removed { thread_id, card_seq }) => {
                     wakes.remove(&thread_id, card_seq)
                 }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                // Cards were missed (this receiver or the host's card relay fell behind): seed
+                // again from the store, dropping threads deleted in the gap.
+                Ok(crate::api::CardUpdate::Reset(_))
+                | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let Some(inner) = host.upgrade() else { return };
-                    for card in inner.store.cards() {
-                        wakes.update(Arc::new(card));
-                    }
+                    wakes.reseed(inner.store.cards());
                 }
+                Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             },
             () = async { sleep.expect("guarded").await }, if sleep.is_some() => {
@@ -313,6 +354,9 @@ async fn wake_loop(host: Weak<Inner>) {
                             }
                         }
                         WakeResult::Done => wakes.settled(&card.id),
+                        WakeResult::Raced => {
+                            wakes.redecide(&card.id, host_ref.inner.store.card(&card.id));
+                        }
                     }
                 }
             }

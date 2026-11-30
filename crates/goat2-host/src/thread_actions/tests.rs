@@ -763,6 +763,43 @@ fn the_wake_tracker_keeps_the_newest_card_of_each_thread() {
     assert!(w.due(NOW + 1_000).is_empty());
 }
 
+/// After a lost race the tracker takes the store's newer card (a write that only moved
+/// `appliedSeq` is never broadcast); the card it lost with is forgotten; a gone thread goes. A
+/// reseed after missed cards drops threads deleted in the gap.
+#[test]
+fn the_wake_tracker_decides_again_after_a_lost_race_and_a_reseed_drops_deleted_threads() {
+    use super::timers::Wakes;
+    let mut c = card();
+    snoozed(&mut c, NOW + 1_000, NOW - 1_000);
+    c = c.tap_seq(5, 10);
+    let mut w = Wakes::default();
+    w.update(std::sync::Arc::new(c.clone()));
+    w.redecide(&c.id, Some(c.clone().tap_seq(5, 11)));
+    assert_eq!(
+        w.due(NOW + 1_000)[0].applied_seq,
+        11,
+        "the store's newer card"
+    );
+    w.redecide(&c.id, Some(c.clone().tap_seq(5, 11)));
+    assert!(w.due(NOW + 1_000).is_empty(), "the card it lost with");
+    w.update(std::sync::Arc::new(c.clone().tap_seq(6, 12)));
+    w.redecide(&c.id, None);
+    assert_eq!(w.next_due(), None, "a gone thread");
+
+    let mut kept = card();
+    kept.id = ThreadId::from("kept");
+    snoozed(&mut kept, NOW + 2_000, NOW - 1_000);
+    w.update(std::sync::Arc::new(c.clone().tap_seq(7, 13)));
+    w.update(std::sync::Arc::new(kept.clone()));
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    w.reseed(vec![kept]);
+    assert_eq!(
+        w.next_due(),
+        Some(NOW + 2_000),
+        "the deleted thread's snooze is gone"
+    );
+}
+
 trait TapSeq {
     fn tap_seq(self, card_seq: u64, applied_seq: u64) -> Self;
 }

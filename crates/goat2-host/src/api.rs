@@ -107,7 +107,9 @@ pub struct HostStatusValue {
     pub admission: goat2_contracts::HostAdmission,
 }
 
-/// A card index change, broadcast to every `subscribe_cards`.
+/// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell
+/// behind the store across a deletion (no tombstones) and cards were missed; start over from the
+/// store, as after a lag, and tell clients with this reason.
 #[derive(Debug, Clone)]
 pub enum CardUpdate {
     Changed(Arc<ThreadCard>),
@@ -115,6 +117,7 @@ pub enum CardUpdate {
         thread_id: ThreadId,
         card_seq: u64,
     },
+    Reset(ResetReason),
     BotChanged(Arc<BotProfile>),
     /// The same card version served again with host-derived state changed (`unread` after
     /// `mark_read`, `fenced` when the thread's actor trips its write fence): cardSeq does not

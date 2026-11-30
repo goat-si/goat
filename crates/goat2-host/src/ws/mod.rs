@@ -668,15 +668,20 @@ async fn providers(
 
 /// Which card each thread was last sent at, for one cards subscription.
 ///
-/// Cards are published after the store append returns, outside any lock, so two threads' cards
-/// can reach a subscription out of cardSeq order (thread X's card 9 after thread Y's card 10).
 /// Each card is judged against its own thread's last one, never against the newest card of any
-/// thread: a global high-water mark dropped X's card 9 and X kept an old card until its next
-/// change (lane D, Part 1 demo criterion 2: a thread waiting for a run slot read idle). The
-/// cursor handed to the client is the store's ([cards_answer]).
+/// thread. That rule dates from when live cards could arrive out of cardSeq order (a global
+/// high-water mark dropped thread X's card 9 after Y's card 10; lane D, Part 1 demo criterion 2).
+/// Live cards now arrive in cardSeq order (core::card_forward); the rule stays, and it also
+/// drops a live card the store answer already covered. The cursor handed to the client is the
+/// store's ([cards_answer]).
 #[derive(Debug, Default)]
 struct CardsSeen {
-    /// Cards at or below this were in the client's cache when it subscribed (its resume cursor).
+    /// Cards at or below this are covered: while the store answer goes out, the client's resume
+    /// cursor (its cache has them); after it, the answer's own cursor ([cards_answer]): the
+    /// answer holds every change up to that cursor, a deletion included. A live card at or below
+    /// it was numbered before the answer's read and only arrived late (the card relay runs
+    /// behind the store); sent after cards_caught_up it would bring back a thread the answer
+    /// already showed deleted.
     floor: u64,
     by_thread: HashMap<ThreadId, u64>,
 }
@@ -691,12 +696,23 @@ impl CardsSeen {
 
     /// The subscriber already has this card version (a [CardUpdate::Refreshed] re-send of it).
     fn has(&self, thread: &ThreadId, card_seq: u64) -> bool {
-        card_seq <= self.by_thread.get(thread).copied().unwrap_or(self.floor)
+        card_seq
+            <= self
+                .by_thread
+                .get(thread)
+                .copied()
+                .unwrap_or(0)
+                .max(self.floor)
     }
 
     /// True when this card (or removal) is newer than what the thread was last sent at.
     fn fresh(&mut self, thread: &ThreadId, card_seq: u64) -> bool {
-        let seen = self.by_thread.get(thread).copied().unwrap_or(self.floor);
+        let seen = self
+            .by_thread
+            .get(thread)
+            .copied()
+            .unwrap_or(0)
+            .max(self.floor);
         if card_seq <= seen {
             return false;
         }
@@ -909,6 +925,10 @@ async fn cards(
                         client.bots.remove(&bot_id);
                     }
                 }
+                // The host's card relay fell behind the store across a deletion and missed cards:
+                // answer the client's cursor again, as after an overflow (the store decides
+                // whether that is a cards_reset).
+                Some(Ok(CardUpdate::Reset(_))) => lagged = true,
                 Some(Ok(_)) => {}
                 Some(Err(broadcast::error::RecvError::Lagged(_))) => lagged = true,
                 Some(Err(broadcast::error::RecvError::Closed)) => break,
@@ -1487,6 +1507,9 @@ fn cards_answer(
     // The store's cursor, read under its lock: the answer covers every change up to it, a
     // deletion included. The newest card's seq would sit below a later deletion, and every
     // answer for that cursor would be a reset.
+    // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
+    // remote cards keep their own positions (RemoteSide).
+    seen.floor = seen.floor.max(read.cursor.card_seq);
     client.bots = current;
     match remote {
         None => {
@@ -2816,6 +2839,80 @@ mod tests {
         // The store's reason for a cursor older than a deletion (lane A DESIGN.md cursor table).
         assert_eq!(reset["reason"], "thread_missing");
     }
+    /// The host's card relay missed cards across a deletion (core::card_forward): a live
+    /// subscription answers its client's cursor again, as after an overflow. That cursor is from
+    /// before the deletion, so the store answers cards_reset with its reason and every card; a
+    /// second relay reset, with nothing missed past the new cursor, sends no cards_reset.
+    #[tokio::test]
+    async fn a_relay_reset_answers_the_client_cursor_again() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        assert_eq!(read(&mut ws).await["type"], "card_changed");
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        // Changes the relay missed: no live frame reaches the subscription for them.
+        host.store
+            .create(&ThreadId::from("gone"), created())
+            .unwrap();
+        host.store.delete(&ThreadId::from("gone")).unwrap();
+        host.cards
+            .send(CardUpdate::Reset(ResetReason::ThreadMissing))
+            .unwrap();
+        let reset = read(&mut ws).await;
+        assert_eq!(
+            (reset["type"].as_str(), reset["reason"].as_str()),
+            (Some("cards_reset"), Some("thread_missing")),
+            "{reset}"
+        );
+        assert_eq!(read(&mut ws).await["card"]["id"], "t");
+        let caught_up = read(&mut ws).await;
+        assert_eq!(caught_up["type"], "cards_caught_up");
+        assert_eq!(card_cursor(&caught_up), host.store.cards_after(None).cursor);
+        host.cards
+            .send(CardUpdate::Reset(ResetReason::ThreadMissing))
+            .unwrap();
+        let again = read(&mut ws).await;
+        assert_eq!(again["type"], "cards_caught_up", "{again}");
+        assert_eq!(card_cursor(&again), host.store.cards_after(None).cursor);
+    }
+    /// A live card the store answer already covered arrives after it (the card relay runs behind
+    /// the store): a thread the answer showed deleted is not brought back after cards_caught_up.
+    #[tokio::test]
+    async fn a_late_card_of_a_thread_the_answer_showed_deleted_is_not_sent() {
+        let (_dir, host, url) = setup().await;
+        let gone = host
+            .store
+            .create(&ThreadId::from("gone"), created())
+            .unwrap();
+        host.store.delete(&ThreadId::from("gone")).unwrap();
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        assert_eq!(read(&mut ws).await["card"]["id"], "t");
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        // The relay hands on the deleted thread's last card only now, then a real change.
+        host.cards
+            .send(CardUpdate::Changed(Arc::new(gone.card)))
+            .unwrap();
+        let next = host
+            .store
+            .append(
+                &ThreadId::from("t"),
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    title: Some("next".into()),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+        host.cards
+            .send(CardUpdate::Changed(Arc::new(next.card)))
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["type"].as_str(), v["card"]["id"].as_str()),
+            (Some("card_changed"), Some("t")),
+            "{v}"
+        );
+    }
 
     /// P5-S: background work held back from start-up (the search backfill) starts only once the
     /// socket writer has written a cards subscription's first frames (every card, then
@@ -3104,6 +3201,15 @@ mod tests {
         }
         fn cards_after(&self, a: Option<&goat2_contracts::CardCursor>) -> crate::store::CardsAfter {
             self.inner.cards_after(a)
+        }
+        fn subscribe_cards(
+            &self,
+            a: Option<&goat2_contracts::CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(a)
         }
         fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
             self.inner.delete(id)

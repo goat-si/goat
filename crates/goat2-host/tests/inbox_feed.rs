@@ -466,7 +466,8 @@ async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
     eventually("running", || running(&t, &id)).await;
     let before = settled_recomputes(&t, QUIET).await;
     rx.borrow_and_update();
-    let mut cards = t.host.watch_cards();
+    let applied = |t: &T| t.host.store().card(&id).map_or(0, |c| c.applied_seq);
+    let applied_before = applied(&t);
     let turn_id = t.fake.active_turn(&id).unwrap();
     for n in 0..10 {
         let item = assistant_item(&id, &ItemId::new(format!("a-{n}")), &turn_id, "streaming");
@@ -479,17 +480,13 @@ async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
             },
         ));
     }
-    // The cards did change (ten times, the run's own lines).
-    let mut changed = 0;
-    while changed < 10 {
-        let update = tokio::time::timeout(Duration::from_secs(5), cards.recv())
-            .await
-            .expect("the bot's card did not change")
-            .unwrap();
-        if matches!(&update, goat2_host::api::CardUpdate::Changed(c) if c.id == id) {
-            changed += 1;
-        }
-    }
+    // The card did move (ten lines of the run applied). The store announces a card only when a
+    // card field changes (core::card_forward relays its channel), so this churn may reach no
+    // card subscriber at all; either way it must not recompute the inbox.
+    eventually("the run's lines applied", || {
+        applied(&t) >= applied_before + 10
+    })
+    .await;
     tokio::time::sleep(QUIET).await;
     assert_eq!(
         t.host.inbox_recomputes(),

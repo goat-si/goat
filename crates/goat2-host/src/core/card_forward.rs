@@ -1,0 +1,149 @@
+//! Live cards from the store to `cards_tx`, in cardSeq order.
+//!
+//! The store numbers cards (cardSeq) and tells its card subscribers under one shared lock, so its
+//! card channel is in cardSeq order across threads. A send from `Host::publish` after the store
+//! call returned was not: that ran under a per-thread lock only, and thread B's card 11 could reach
+//! `cards_tx` before thread A's card 10. A subscriber takes a card's cardSeq as its new cursor, so
+//! one that got 11 and then lost 10 never got 10 back. One forwarder thread per host relays the
+//! store's channel instead; it is the only source of `Changed` and `Removed` on `cards_tx`.
+//!
+//! The store drops a subscriber whose channel is full. The forwarder then subscribes again from
+//! the last cardSeq it relayed and relays the cards changed since (latest card per thread, in
+//! cardSeq order) before the live ones. When that read is a reset (a thread was deleted in the
+//! gap: no tombstones), it sends [CardUpdate::Reset] and every subscriber starts over from the
+//! store, as after its own lag.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use goat2_contracts::CardCursor;
+use tokio::sync::broadcast;
+
+use super::Inner;
+use crate::api::CardUpdate;
+use crate::store::{StoreCardUpdate, ThreadStore};
+
+/// How often an idle forwarder checks whether its host stopped or went away.
+const STOP_CHECK: Duration = Duration::from_millis(200);
+
+/// The host's handle on its forwarder thread.
+#[derive(Default)]
+pub(crate) struct CardForward {
+    /// Set to stop the forwarder; dropped with the host, which stops it too.
+    stop: Arc<AtomicBool>,
+    /// Test hook: while held for writing, the forwarder holds the next card it received and
+    /// reads no more, so the store's channel fills up.
+    #[cfg(test)]
+    pub(crate) pause: Arc<std::sync::RwLock<()>>,
+}
+
+impl CardForward {
+    /// Ends the forwarder (within [STOP_CHECK] when idle).
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Subscribe to the store's cards now and relay every later one on a thread of its own. The
+/// thread holds nothing of the host but weak references (no `Weak<Inner>` either: a test may
+/// still take `Arc::get_mut` of a host it has not started): it ends when the host stops it or
+/// is dropped.
+pub(crate) fn spawn(inner: &Arc<Inner>) {
+    let (read, rx) = inner.store.subscribe_cards(None);
+    let relay = Relay {
+        store: Arc::downgrade(&inner.store),
+        tx: inner.cards_tx.clone(),
+        cursor: read.cursor,
+        stop: Arc::downgrade(&inner.card_forward.stop),
+        #[cfg(test)]
+        pause: inner.card_forward.pause.clone(),
+    };
+    std::thread::Builder::new()
+        .name("goat2-cards-forward".into())
+        .spawn(move || relay.run(rx))
+        .expect("spawn the cards forwarder");
+}
+
+struct Relay {
+    store: Weak<dyn ThreadStore>,
+    tx: broadcast::Sender<CardUpdate>,
+    /// The last cardSeq relayed (or covered when the forwarder subscribed).
+    cursor: CardCursor,
+    stop: Weak<AtomicBool>,
+    #[cfg(test)]
+    pause: Arc<std::sync::RwLock<()>>,
+}
+
+impl Relay {
+    fn stopped(&self) -> bool {
+        self.stop
+            .upgrade()
+            .is_none_or(|stop| stop.load(Ordering::SeqCst))
+    }
+
+    fn run(mut self, mut rx: Receiver<StoreCardUpdate>) {
+        loop {
+            match rx.recv_timeout(STOP_CHECK) {
+                Ok(update) => {
+                    #[cfg(test)]
+                    let pause = self.pause.clone();
+                    #[cfg(test)]
+                    let _paused = pause.read().unwrap_or_else(|p| p.into_inner());
+                    self.relay(update);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.stopped() {
+                        return;
+                    }
+                }
+                // The store dropped the channel (it was full) or is gone. Every card before the
+                // drop was received above: the channel hands out what it holds first.
+                Err(RecvTimeoutError::Disconnected) => {
+                    if self.stopped() {
+                        return;
+                    }
+                    let Some(store) = self.store.upgrade() else {
+                        return;
+                    };
+                    let (read, next) = store.subscribe_cards(Some(&self.cursor));
+                    drop(store);
+                    rx = next;
+                    match read.reset {
+                        None => {
+                            for card in read.cards {
+                                self.relay(StoreCardUpdate::Changed(Box::new(card)));
+                            }
+                        }
+                        Some(reason) => {
+                            tracing::warn!(?reason, "cards forwarder fell behind across a reset");
+                            let _ = self.tx.send(CardUpdate::Reset(reason));
+                        }
+                    }
+                    self.cursor = read.cursor;
+                }
+            }
+        }
+    }
+
+    fn relay(&mut self, update: StoreCardUpdate) {
+        let update = match update {
+            StoreCardUpdate::Changed(card) => {
+                self.cursor.card_seq = card.card_seq;
+                CardUpdate::Changed(Arc::new(*card))
+            }
+            StoreCardUpdate::Removed {
+                thread_id,
+                card_seq,
+            } => {
+                self.cursor.card_seq = card_seq;
+                CardUpdate::Removed {
+                    thread_id,
+                    card_seq,
+                }
+            }
+        };
+        let _ = self.tx.send(update);
+    }
+}

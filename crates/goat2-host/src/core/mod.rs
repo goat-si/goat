@@ -6,6 +6,7 @@
 //! waiters, live broadcast channels and bots.
 
 pub mod actor;
+mod card_forward;
 pub mod commands;
 pub(crate) mod fork;
 pub mod inbox_feed;
@@ -24,6 +25,11 @@ use std::time::{Duration, Instant};
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
 pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
 const MERGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+
+/// Updates `cards_tx` keeps for a slow subscriber. A card relay the store dropped hands on the
+/// store's whole channel (1024 cards, lane A `SUB_CAPACITY`) and its catch-up at once
+/// ([card_forward]); twice that leaves subscribers room to read the burst without lagging.
+const CARDS_TX_CAPACITY: usize = 2048;
 
 /// An engine start admitted before shutdown (see `Inner::starting`).
 struct StartInFlight {
@@ -375,6 +381,8 @@ pub(crate) struct Inner {
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
+    /// Relays the store's cards to `cards_tx` in cardSeq order ([card_forward]).
+    card_forward: card_forward::CardForward,
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub runtime: Mutex<HashMap<ThreadId, Runtime>>,
@@ -564,7 +572,7 @@ impl Host {
         factories: std::collections::BTreeMap<String, Arc<dyn EngineFactory>>,
         stall: StallRecorder,
     ) -> StoreResult<Self> {
-        let (cards_tx, _) = broadcast::channel(1024);
+        let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
         let projects = crate::projects::Projects::open(
             crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
@@ -610,6 +618,7 @@ impl Host {
                 stall,
                 mcp_url: OnceLock::new(),
                 cards_tx,
+                card_forward: Default::default(),
                 live: Mutex::new(HashMap::new()),
                 actors: Mutex::new(HashMap::new()),
                 workspace_strategies: Mutex::new(HashMap::new()),
@@ -656,6 +665,7 @@ impl Host {
                 keys: Mutex::new(None),
             }),
         };
+        card_forward::spawn(&host.inner);
         Ok(host)
     }
 
@@ -1042,6 +1052,7 @@ impl Host {
         }
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
+        self.inner.card_forward.stop();
     }
 
     pub(crate) fn fence_lock(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
@@ -1165,18 +1176,15 @@ impl Host {
         tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
-    /// Delete a thread from the store and broadcast the card removal, under the thread's publish
-    /// lock so no write of it is broadcast after the removal.
+    /// Delete a thread from the store under the thread's publish lock, so no write of it is
+    /// broadcast after the deletion. The card removal reaches `cards_tx` through the store's card
+    /// channel ([card_forward]), in cardSeq order with every other card.
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
         let (seq, result) = self.inner.store.delete_seq(id);
-        if let Some(card_seq) = seq {
+        if seq.is_some() {
             self.set_queue_held(id, false);
-            let _ = self.inner.cards_tx.send(CardUpdate::Removed {
-                thread_id: id.clone(),
-                card_seq,
-            });
         }
         (seq, result)
     }
@@ -1347,6 +1355,8 @@ impl Host {
         }
         crate::bot::attention::noted(self, id, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
+        // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
+        // cardSeq order across threads; a send from here could overtake another thread's card.
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
             for line in &appended.lines {
                 match &line.event {
@@ -1366,10 +1376,6 @@ impl Host {
         {
             self.inner.inbox_feed.poke();
         }
-        let _ = self
-            .inner
-            .cards_tx
-            .send(CardUpdate::Changed(Arc::new(appended.card.clone())));
     }
 
     /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.
@@ -1916,8 +1922,11 @@ impl Host {
                     }
                     _ => None,
                 };
-                let reread = matches!(msg, Err(broadcast::error::RecvError::Lagged(_)))
-                    .then(|| inner.cards_with_fence());
+                let reread = matches!(
+                    msg,
+                    Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_))
+                )
+                .then(|| inner.cards_with_fence());
                 let changed = {
                     let mut guard = inner.fleet_work.lock().expect("fleet work");
                     let Some(counter) = guard.as_mut() else {
@@ -1931,11 +1940,13 @@ impl Host {
                             thread_id,
                             card_seq,
                         }) => counter.remove(thread_id.as_str(), card_seq),
-                        Ok(_) => false,
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Cards were missed (this receiver or the host's card relay fell
+                        // behind): count again from the store.
+                        Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
                             counter.reset(reread.iter().flatten());
                             true
                         }
+                        Ok(_) => false,
                         Err(broadcast::error::RecvError::Closed) => return,
                     }
                 };
@@ -2320,6 +2331,9 @@ mod command_tail_tests {
         assert_eq!((first.text.as_str(), first.base), ("more", 6));
     }
 }
+
+#[cfg(test)]
+mod card_order_tests;
 
 #[cfg(test)]
 mod shutdown_tests {

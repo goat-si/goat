@@ -16,6 +16,8 @@ use goat2_contracts::{
     BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, RunId, ThreadCard,
     ThreadCreated, ThreadCursor, ThreadId,
 };
+/// A live card from the store's card channel ([ThreadStore::subscribe_cards]).
+pub use goat2_thread_store::CardUpdate as StoreCardUpdate;
 use goat2_thread_store::{CardFilter, Store, StoreOptions};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 
@@ -130,6 +132,13 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
+    /// [ThreadStore::cards_after] plus a live channel registered in the same step: every card the
+    /// store numbers after the read (and every deletion) arrives on it in cardSeq order. The store
+    /// drops a channel that is full; its receiver then reads what it holds, then `Disconnected`.
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>);
     fn delete(&self, id: &ThreadId) -> StoreResult<()>;
     /// [Self::delete], also answering the `cardSeq` of the card removal when the thread left
     /// the index (an error reported after that included). Stores that cannot tell answer `None`.
@@ -398,6 +407,21 @@ impl ThreadStore for LaneAStore {
             cards: read.cards,
             cursor: read.cursor,
         }
+    }
+
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
+        let (read, rx) = self.store.subscribe_cards(after);
+        (
+            CardsAfter {
+                reset: read.reset,
+                cards: read.cards,
+                cursor: read.cursor,
+            },
+            rx,
+        )
     }
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {

@@ -505,6 +505,15 @@ impl ThreadStore for Counting {
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
         self.inner.cards_after(after)
     }
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (
+        CardsAfter,
+        std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
+    }
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.inner.delete(id)
     }
@@ -1062,6 +1071,15 @@ impl ThreadStore for NoReads {
     fn cards_after(&self, _: Option<&CardCursor>) -> CardsAfter {
         unreachable!()
     }
+    fn subscribe_cards(
+        &self,
+        _: Option<&CardCursor>,
+    ) -> (
+        CardsAfter,
+        std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+    ) {
+        unreachable!()
+    }
     fn delete(&self, _: &ThreadId) -> StoreResult<()> {
         unreachable!()
     }
@@ -1259,6 +1277,15 @@ impl ThreadStore for Blocking {
     }
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
         self.inner.cards_after(after)
+    }
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (
+        CardsAfter,
+        std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
     }
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.inner.delete(id)

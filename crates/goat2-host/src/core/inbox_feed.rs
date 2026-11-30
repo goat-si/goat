@@ -207,6 +207,9 @@ impl Seen {
                 true
             }
             CardUpdate::BotChanged(_) | CardUpdate::BotRemoved { .. } => false,
+            // The host's card relay missed cards (core::card_forward): the feed loop reads every
+            // card again, as after a lag.
+            CardUpdate::Reset(_) => true,
         }
     }
 
@@ -305,6 +308,8 @@ async fn run(
     loop {
         tokio::select! {
             update = cards.recv() => match update {
+                // The host's card relay fell behind the store and missed cards: as after a lag.
+                Ok(CardUpdate::Reset(_)) => { lagged = true; dirty = true; }
                 Ok(update) => dirty |= seen.affects(&update),
                 Err(broadcast::error::RecvError::Lagged(_)) => { lagged = true; dirty = true; }
                 Err(broadcast::error::RecvError::Closed) => return,

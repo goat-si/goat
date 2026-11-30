@@ -5147,6 +5147,15 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     ) -> goat2_host::store::CardsAfter {
         self.inner.cards_after(after)
     }
+    fn subscribe_cards(
+        &self,
+        after: Option<&goat2_contracts::CardCursor>,
+    ) -> (
+        goat2_host::store::CardsAfter,
+        std::sync::mpsc::Receiver<goat2_host::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
+    }
     fn delete(&self, id: &ThreadId) -> goat2_host::store::StoreResult<()> {
         self.inner.delete(id)
     }

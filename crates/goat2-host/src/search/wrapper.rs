@@ -174,6 +174,16 @@ impl ThreadStore for SearchingStore {
         self.inner.cards_after(after)
     }
 
+    fn subscribe_cards(
+        &self,
+        after: Option<&goat2_contracts::CardCursor>,
+    ) -> (
+        CardsAfter,
+        std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
+    }
+
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.inner.delete(id)?;
         self.index.remove(id);
