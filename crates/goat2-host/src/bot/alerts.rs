@@ -91,8 +91,8 @@ pub struct Alerts {
 enum FileWrite {
     Append(Vec<ChannelAttentionEvent>),
     Rewrite(Vec<ChannelAttentionEvent>),
-    /// Reserve sequences below this; answers whether it is on disk when asked to.
-    Reserve(u64, Option<std::sync::mpsc::Sender<bool>>),
+    /// Reserve sequences below this (nothing to write when already reserved).
+    Reserve(u64),
     /// Answered once every earlier write is done (host shutdown).
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -111,7 +111,8 @@ fn start_writer(
                 let (result, written) = match write {
                     FileWrite::Append(events) => (append_events(&path, &events), events),
                     FileWrite::Rewrite(events) => (rewrite_events(&path, &events), events),
-                    FileWrite::Reserve(upto, reply) => {
+                    FileWrite::Reserve(upto) if upto <= seq.reserved => (Ok(()), Vec::new()),
+                    FileWrite::Reserve(upto) => {
                         let before = seq;
                         seq.reserved = seq.reserved.max(upto);
                         let result = write_seq(&seq_path, &seq);
@@ -120,9 +121,6 @@ fn start_writer(
                                 confirmed.fetch_max(seq.reserved, Ordering::SeqCst);
                             }
                             Err(_) => seq = before,
-                        }
-                        if let Some(reply) = reply {
-                            let _ = reply.send(result.is_ok());
                         }
                         (result, Vec::new())
                     }
@@ -308,25 +306,22 @@ fn load(host: &Host, a: &mut Alerts) -> Result<(), AlertsError> {
     Ok(())
 }
 
-/// Make sure `a.next` is reserved on disk: ask the writer for the next block halfway through
-/// this one, and wait for it (at most 2 s) only when the block already ran out.
+/// Whether `a.next` is reserved on disk. Asks the writer for the next block halfway through
+/// this one; never waits (it runs inside Host::publish): when the block already ran out (the
+/// writer is behind, or attention.seq cannot be written) it asks again and the caller drops the
+/// event rather than hand out a sequence that could repeat.
 fn ensure_reserved(a: &mut Alerts, writer: &std::sync::mpsc::Sender<FileWrite>) -> bool {
     if a.next + SEQ_BLOCK / 2 >= a.requested {
         a.requested = a.next + SEQ_BLOCK;
-        let _ = writer.send(FileWrite::Reserve(a.requested, None));
+        let _ = writer.send(FileWrite::Reserve(a.requested));
     }
     if a.next < a.reserved.load(Ordering::SeqCst) {
         return true;
     }
-    let (reply, wait) = std::sync::mpsc::channel();
-    if writer
-        .send(FileWrite::Reserve(a.next + SEQ_BLOCK, Some(reply)))
-        .is_err()
-    {
-        return false;
-    }
-    let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
-    a.next < a.reserved.load(Ordering::SeqCst)
+    // A failed reservation leaves `next` where it is, so ask on every miss (the writer keeps
+    // the largest).
+    let _ = writer.send(FileWrite::Reserve(a.next + SEQ_BLOCK));
+    false
 }
 
 /// v1 pruneOwner: older than 7 days, or beyond the newest 500. Returns whether anything left.
@@ -444,8 +439,11 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
         return;
     };
     let mut a = host.inner.bot.alerts.lock().expect("alerts");
-    if let Err(err) = load(host, &mut a) {
-        tracing::warn!(%err, "attention events not recorded");
+    // The store is loaded at host start (preload) or by a feed read (events_after, bounds, off
+    // the async workers); the publish path never reads the disk, so until then events are
+    // dropped.
+    if !a.loaded {
+        tracing::warn!("attention events not recorded: the event store is not loaded");
         return;
     }
     let writer = match &a.writer {
@@ -557,6 +555,38 @@ pub fn set_alerts_mode(host: &Host, mode: GoatBotAlerts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cc-02 P2: a used-up reservation never waits inside publish; it asks the writer again on
+    /// every miss and the event is dropped.
+    #[test]
+    fn a_used_up_reservation_never_waits_and_asks_again() {
+        let (tx, rx) = std::sync::mpsc::channel::<FileWrite>();
+        let mut a = Alerts {
+            loaded: true,
+            next: 10,
+            reserved: Arc::new(AtomicU64::new(10)),
+            requested: 1010,
+            ..Alerts::default()
+        };
+        let start = std::time::Instant::now();
+        assert!(!ensure_reserved(&mut a, &tx), "nothing reserved at 10");
+        assert!(!ensure_reserved(&mut a, &tx));
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        let asked: Vec<u64> = rx
+            .try_iter()
+            .filter_map(|w| match w {
+                FileWrite::Reserve(upto) => Some(upto),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            [10 + SEQ_BLOCK, 10 + SEQ_BLOCK],
+            "asked on every miss"
+        );
+        a.reserved.store(1010, Ordering::SeqCst);
+        assert!(ensure_reserved(&mut a, &tx));
+    }
 
     fn line(sequence: u64) -> String {
         let e = ChannelAttentionEvent {
