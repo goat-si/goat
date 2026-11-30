@@ -1,23 +1,17 @@
 // GOAT 1 CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2: refresh only while visible and mounted.
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
+import type { ComputerUsePermissions } from "@goat2/contracts-rs";
 
-// Replace this interface with the generated ComputerUsePermissions type when C5-38 lands.
-export interface ComputerUsePermissions {
-  platform: string;
-  state: string;
-  accessibility: string;
-  screenRecording: string;
-  nextStep: string | null;
-  panes: { accessibility: { url: string; name: string }; screenRecording: { url: string; name: string } };
-  checkedAt: number;
-}
+// Lane C's generated contract (C5-38, goat2 80285478915). Its enums are open, so the reply is still checked
+// field by field below: a malformed or newer host never reads as granted.
+export type { ComputerUsePermissions };
 
 type Command = (body: CommandBody) => Promise<CommandResult>;
-/** The flag and result field are the pending P3-U integration seam, absent from current host contracts. */
+/** Sent only while host_status.computerUsePermissions is true (P3-U's host handler sets it). */
 export async function readComputerUsePermissions(enabled: boolean, command: Command): Promise<ComputerUsePermissions | null> {
   if (!enabled) return null;
-  const result = await command({ type: "computer_use_permissions" } as unknown as CommandBody);
+  const result = await command({ type: "computer_use_permissions" });
   if (!result.ok) throw new Error(result.error?.message ?? "Could not check permissions.");
   const value = (result.value as { computerUsePermissions?: unknown } | undefined)?.computerUsePermissions;
   const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
