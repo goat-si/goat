@@ -258,15 +258,19 @@ mod manager {
             self.deadline
                 .checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
-                .ok_or_else(|| "service command timed out after 60 seconds".into())
+                .ok_or_else(|| "service command timed out after 180 seconds".into())
         }
         fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
+            self.run_with_timeout(program, args, Duration::from_secs(10))
+        }
+        fn run_with_timeout(
+            &self,
+            program: &str,
+            args: &[&str],
+            limit: Duration,
+        ) -> Result<String, String> {
             self.runner
-                .run(
-                    program,
-                    args,
-                    self.remaining()?.min(Duration::from_secs(10)),
-                )
+                .run(program, args, self.remaining()?.min(limit))
                 .map(|o| o.stdout)
                 .map_err(|e| format!("{program} {}: {e:?}", args.join(" ")))
         }
@@ -577,9 +581,15 @@ mod manager {
                 return Err("launchd job is not loaded or plist changed".into());
             }
             if verb == "kickstart" {
-                self.run("launchctl", &[verb, "-k", &self.target()])?;
+                self.run("launchctl", &[verb, &self.target()])?;
+            } else if verb == "restart" {
+                self.run("launchctl", &["kickstart", "-k", &self.target()])?;
             } else if verb == "bootout" {
-                self.run("launchctl", &[verb, "--wait", &self.target()])?;
+                self.run_with_timeout(
+                    "launchctl",
+                    &[verb, "--wait", &self.target()],
+                    Duration::from_secs(120),
+                )?;
             } else {
                 return Err("unsupported launchd mutation".into());
             }
@@ -634,7 +644,7 @@ mod manager {
             plist: agent_dir.join(format!("{label}.plist")),
             label,
             domain: format!("gui/{uid}"),
-            deadline: Instant::now() + Duration::from_secs(60),
+            deadline: Instant::now() + Duration::from_secs(180),
         };
         std::fs::create_dir_all(agent_dir).map_err(|e| e.to_string())?;
         let _lock = systemd::lock_unit(
@@ -691,8 +701,10 @@ mod manager {
                 let previous = job.as_ref().and_then(|j| j.pid).map(u64::from);
                 if job.is_none() {
                     ctx.bootstrap()?;
+                    ctx.mutate("kickstart")?;
+                } else {
+                    ctx.mutate("restart")?;
                 }
-                ctx.mutate("kickstart")?;
                 ctx.verify_running(previous)
             }
             ServiceCommand::Uninstall => {
@@ -720,7 +732,9 @@ mod manager {
         struct Fake {
             job: RefCell<Option<String>>,
             calls: RefCell<Vec<String>>,
-            host: Value,
+            host: RefCell<Value>,
+            bootstrap_job: String,
+            bootout_delay: Duration,
             contest: bool,
         }
         impl ManagerRunner for Fake {
@@ -751,7 +765,28 @@ mod manager {
                     Some("print-disabled") => Ok(Output {
                         stdout: "disabled services = {\n}\n".into(),
                     }),
+                    Some("bootstrap") => {
+                        *self.job.borrow_mut() = Some(self.bootstrap_job.clone());
+                        Ok(Output {
+                            stdout: String::new(),
+                        })
+                    }
+                    Some("kickstart") if args.get(1) == Some(&"-k") => {
+                        let updated = self
+                            .job
+                            .borrow()
+                            .as_ref()
+                            .map(|s| s.replace("\tpid = 42", "\tpid = 43"));
+                        *self.job.borrow_mut() = updated;
+                        self.host.borrow_mut()["pid"] = json!(43);
+                        Ok(Output {
+                            stdout: String::new(),
+                        })
+                    }
                     Some("bootout") => {
+                        if timeout < self.bootout_delay {
+                            return Err(RunError::Timeout);
+                        }
                         *self.job.borrow_mut() = None;
                         Ok(Output {
                             stdout: String::new(),
@@ -763,7 +798,7 @@ mod manager {
                 }
             }
             fn host_status(&self, _: &Path, _: Duration) -> Value {
-                self.host.clone()
+                self.host.borrow().clone()
             }
             fn before_boundary(&self, operation: &str, path: &Path) {
                 if self.contest && operation == "replace" {
@@ -794,9 +829,13 @@ mod manager {
                 spec.data_dir.display()
             );
             Fake {
-                job: RefCell::new(Some(job)),
+                job: RefCell::new(Some(job.clone())),
                 calls: RefCell::new(Vec::new()),
-                host: json!({"running":true,"owner":"service","pid":42,"dataDir":spec.data_dir}),
+                host: RefCell::new(
+                    json!({"running":true,"owner":"service","pid":42,"dataDir":spec.data_dir}),
+                ),
+                bootstrap_job: job,
+                bootout_delay: Duration::ZERO,
                 contest: false,
             }
         }
@@ -843,8 +882,8 @@ mod manager {
         fn status_requires_host_pid_to_match_job() {
             let (_tmp, dir, agents, spec) = setup();
             owned(&agents, &spec);
-            let mut runner = fake(&spec);
-            runner.host["pid"] = json!(43);
+            let runner = fake(&spec);
+            runner.host.borrow_mut()["pid"] = json!(43);
             let status =
                 execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).unwrap();
             assert_eq!(status["mainPid"], 42);
@@ -863,6 +902,88 @@ mod manager {
             assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"important");
             assert!(runner.calls.borrow().iter().any(|s| s.contains("bootout")));
         }
+        #[test]
+        fn delayed_bootout_gets_enough_time_for_graceful_exit() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            let mut runner = fake(&spec);
+            // A simulated 119-second stop fails immediately if the caller's timeout is shorter.
+            runner.bootout_delay = Duration::from_secs(119);
+            let report =
+                execute_for(&runner, ServiceCommand::Uninstall, &dir, &agents, &spec).unwrap();
+            assert_eq!(report["installed"], false);
+            assert!(!plist(&agents, &spec).exists());
+        }
+
+        #[test]
+        fn bootstrap_uses_plain_kickstart_and_loaded_restart_uses_force() {
+            let (_tmp, dir, agents, spec) = setup();
+            let runner = fake(&spec);
+            *runner.job.borrow_mut() = None;
+            let installed = execute_for(
+                &runner,
+                ServiceCommand::Install {
+                    no_start: false,
+                    allow_dev_binary: true,
+                },
+                &dir,
+                &agents,
+                &spec,
+            )
+            .unwrap();
+            assert_eq!(installed["mainPid"], 42);
+            let target = format!("gui/501/{}", service::label(&dir));
+            let calls = runner.calls.borrow();
+            let bootstrap = calls
+                .iter()
+                .position(|s| s.starts_with("launchctl bootstrap "))
+                .unwrap();
+            let kickstart = calls
+                .iter()
+                .position(|s| s == &format!("launchctl kickstart {target}"))
+                .unwrap();
+            assert!(bootstrap < kickstart);
+            assert!(
+                !calls
+                    .iter()
+                    .any(|s| s.starts_with("launchctl kickstart -k "))
+            );
+            drop(calls);
+            let restarted =
+                execute_for(&runner, ServiceCommand::Restart, &dir, &agents, &spec).unwrap();
+            assert_eq!(restarted["mainPid"], 43);
+            assert!(
+                runner
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|s| s == &format!("launchctl kickstart -k {target}"))
+            );
+        }
+
+        #[test]
+        fn restart_after_unloaded_install_bootstraps_with_plain_kickstart() {
+            let (_tmp, dir, agents, spec) = setup();
+            owned(&agents, &spec);
+            let runner = fake(&spec);
+            *runner.job.borrow_mut() = None;
+            let report =
+                execute_for(&runner, ServiceCommand::Restart, &dir, &agents, &spec).unwrap();
+            assert_eq!(report["mainPid"], 42);
+            let calls = runner.calls.borrow();
+            assert!(calls.iter().any(|s| s.starts_with("launchctl bootstrap ")));
+            assert!(
+                calls
+                    .iter()
+                    .any(|s| s.starts_with("launchctl kickstart gui/"))
+            );
+            assert!(
+                !calls
+                    .iter()
+                    .any(|s| s.starts_with("launchctl kickstart -k "))
+            );
+        }
+
         #[test]
         fn contested_swap_never_swaps_back_or_unlinks_the_displaced_file() {
             let (_tmp, dir, agents, spec) = setup();
