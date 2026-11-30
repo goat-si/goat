@@ -1185,7 +1185,6 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "tempfile",
- "uuid",
 ]
 
 [[package]]

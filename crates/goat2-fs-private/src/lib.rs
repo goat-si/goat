@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 /// the folder is synced. If any step before the rename fails, the temporary file is removed and
 /// `path` is left as it was.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = temp_path(path)?;
-    let written = write_new(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let tmp = create_temp(path, bytes)?;
+    let written = std::fs::rename(&tmp, path);
     if let Err(error) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
@@ -31,18 +31,43 @@ fn folder(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// `.<name>.<random>.tmp` in the same folder (so the rename stays on one file system).
-fn temp_path(path: &Path) -> io::Result<PathBuf> {
+/// Creates and fills a fresh temporary file beside `path` and returns its name. The name is unique
+/// (process id, time and a per-process counter); O_EXCL refuses anything already there, and a taken
+/// name only means another try with the next one.
+fn create_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "a private file needs a file name",
         )
     })?;
+    let mut last = None;
+    for _ in 0..16 {
+        let tmp = path.with_file_name(temp_name(name));
+        match write_new(&tmp, bytes) {
+            Ok(()) => return Ok(tmp),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = Some(error),
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(error);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free temporary name")))
+}
+
+/// `.<name>.<pid>.<nanos>.<counter>.tmp` in the same folder (so the rename stays on one file
+/// system); std only, no random crate (structure/40_deps: libc only).
+fn temp_name(name: &std::ffi::OsStr) -> OsString {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let mut tmp = OsString::from(".");
     tmp.push(name);
-    tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-    Ok(path.with_file_name(tmp))
+    tmp.push(format!(".{}.{nanos}.{count}.tmp", std::process::id()));
+    tmp
 }
 
 fn write_new(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
