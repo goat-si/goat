@@ -2987,3 +2987,17 @@ Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim vi
 | `crates/goat2-host/src/shell_environment.rs` | `apps/server/src/os-jank.ts:25-112,137-150`, `packages/shared/src/shell.ts:180-241`, `packages/shared/src/shellEnvironmentCapture.ts:8-83,106-130`, `packages/shared/src/cliPath.ts:18-53`, `packages/shared/src/shellPathEntries.ts:1-23` | Ported to Rust; Windows headless probing remains unimplemented. |
 | `crates/goat2-host/src/main.rs` | `apps/server/src/os-jank.ts:112-150` | Adapted for single-threaded startup before the Tokio runtime. |
 | `apps/desktop/src/main.ts` | `apps/server/src/os-jank.ts:118-137` | Adapted: `GOAT2_SHELL_ENV=desktop` marks a desktop-prepared host environment. |
+| GOAT 2 path | v1 source | How |
+|---|---|---|
+| `apps/desktop/src/updates/updateChannels.ts` | same path:1-21 @ `916b5ccc1b2` | Adapted; adds GOAT 2 Dev channel. |
+| `apps/desktop/src/updates/releaseNotes.ts` | same path:1-236 @ `916b5ccc1b2` | Adapted; local types replace v1 contracts. |
+| `apps/desktop/src/updates/automaticDownloadRetry.ts` | same path:1-25 @ `916b5ccc1b2` | Adapted Effect retry to injected asynchronous sleep. |
+| `apps/desktop/src/updates/updateHelpers.test.ts` | `apps/desktop/src/updates/releaseNotes.test.ts:1-48`, `DesktopUpdates.automatic.test.ts` @ `916b5ccc1b2` | Adapted node:test cases; Dev channel tests are new. |
+| `apps/desktop/src/updates/updateFailures.ts` | same path:30-109 @ `916b5ccc1b2` | Adapted redaction and failure descriptions; Effect causes replaced with ordinary errors. |
+| `apps/desktop/src/updates/UpdaterPort.ts`, `FakeUpdateFeed.ts` | `apps/desktop/src/updates/DesktopUpdates.ts:291-327,1298-1350`, `updatesTestHarness.ts` @ `916b5ccc1b2` | Adapted updater boundary and test fake, replacing Effect and electron-updater with injected ports. |
+| `apps/desktop/src/updates/updateMachine.ts` | same path:1-243 @ `916b5ccc1b2` | Adapted state reducers and local types; omitted persistence and runtime architecture fields. |
+| `apps/desktop/src/updates/DesktopUpdates.ts` | same path:291-510,750-930,970-1219,1298-1456 @ `916b5ccc1b2` | Adapted plain-TS check, download, retry, channel and install control; running-work prompt is GOAT 2-specific. |
+| `apps/desktop/src/updates/DesktopUpdates.test.ts` | `DesktopUpdates.test.ts`, `.automatic.test.ts`, `.channel.test.ts`, `.downloadFailure.test.ts`, `.refresh.test.ts`, `.releaseNotes.test.ts` @ `916b5ccc1b2` | Adapted behavior tests; Dev and running-work prompt cases are GOAT 2-specific. |
+| `apps/desktop/src/updates/updateInstallRecord.ts`, `UpdateStoragePort.ts`, `FakeUpdateStorage.ts` | `apps/desktop/src/updates/updateInstallRecord.ts:1-49`, `updateTransfer.ts:55-145`, `updatesTestHarness.ts` @ `916b5ccc1b2` | Adapted install record and injected pending-update/file storage boundary; fake is for tests. |
+| `apps/desktop/src/updates/semver.ts` | `packages/shared/src/semver.ts:1-147` @ `916b5ccc1b2` | Adapted semver parsing and ordering excerpt. |
+| `apps/desktop/src/updates/updateInstallation.ts`, `updateInstallation.test.ts` | same paths @ `916b5ccc1b2` | Adapted installation classification, messages, and node:test cases; environment inspection remains for wiring. |
