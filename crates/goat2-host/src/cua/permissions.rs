@@ -54,8 +54,7 @@ impl HostTcc {
                 Ok(pid) if pid > 1 => HostTcc::Responsible {
                     pid,
                     bundle_id: executable_of(pid)
-                        .and_then(|exe| enclosing_app(&exe))
-                        .and_then(|app| signed_bundle_id(&app)),
+                        .and_then(|exe| bundle_id_of_main_executable(&exe)),
                 },
                 _ => HostTcc::Unknown,
             }
@@ -102,32 +101,133 @@ pub fn enclosing_app(exe: &std::path::Path) -> Option<std::path::PathBuf> {
         .then(|| app.to_path_buf())
 }
 
-/// The bundle id of a validly signed app bundle: `codesign --verify --strict` must pass (an
-/// edited Info.plist or executable breaks the seal, ad-hoc Dev signatures included) and the
-/// signing identifier must equal CFBundleIdentifier. Runs the system codesign twice; call it once
-/// per driver start (it reads the whole bundle).
+/// How long one codesign / plutil run may take before the host gives up and refuses.
 #[cfg(target_os = "macos")]
-pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let bundle_id = read_bundle_id(app)?;
-    let verified = Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict"])
-        .arg(app)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?
-        .success();
-    if !verified {
+const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Run a system tool with no input and a deadline; None when it cannot start, fails to be
+/// waited on, or is still running at the deadline (then it is killed and reaped). Output goes to
+/// private temp files, not pipes, so a descendant that inherited them cannot hold the host past
+/// the deadline waiting for end of file.
+#[cfg(target_os = "macos")]
+fn run_bounded(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    let out = CaptureFile::new("out")?;
+    let err = CaptureFile::new("err")?;
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(out.file.try_clone().ok()?)
+        .stderr(err.file.try_clone().ok()?)
+        .spawn()
+        .ok()?;
+    let status = wait_bounded(child, timeout)?;
+    Some(std::process::Output {
+        status,
+        stdout: out.read()?,
+        stderr: err.read()?,
+    })
+}
+
+/// Wait for `child` until `timeout`; past it the child is killed and reaped and None returned.
+#[cfg(target_os = "macos")]
+fn wait_bounded(
+    mut child: std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// A 0600 temp file a tool writes into; removed when dropped.
+#[cfg(target_os = "macos")]
+struct CaptureFile {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+}
+
+#[cfg(target_os = "macos")]
+impl CaptureFile {
+    fn new(kind: &str) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!(
+            "goat2-cua-{}-{}.{kind}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .ok()?;
+        Some(Self { path, file })
+    }
+
+    fn read(&self) -> Option<Vec<u8>> {
+        std::fs::read(&self.path).ok()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for CaptureFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The GOAT-checkable bundle id for a running main executable: `exe` must be the bundle's own
+/// CFBundleExecutable (another file in Contents/MacOS is not the app), and the bundle must pass
+/// [signed_bundle_id].
+#[cfg(target_os = "macos")]
+pub fn bundle_id_of_main_executable(exe: &std::path::Path) -> Option<String> {
+    let app = enclosing_app(exe)?;
+    let main = plist_value(&app, "CFBundleExecutable")?;
+    if exe.file_name()? != std::ffi::OsStr::new(&main) {
         return None;
     }
-    let out = Command::new("/usr/bin/codesign")
-        .args(["-d", "--verbose=1"])
-        .arg(app)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    signed_bundle_id(&app)
+}
+
+/// The bundle id of a validly signed app bundle: `codesign --verify --strict` must pass (an
+/// edited Info.plist or executable breaks the seal, ad-hoc Dev signatures included) and the
+/// signing identifier must equal CFBundleIdentifier. Runs the system codesign twice, each bounded
+/// by [TOOL_TIMEOUT]; call it once per driver start (it reads the whole bundle). A hung or failed
+/// tool means None: refused.
+#[cfg(target_os = "macos")]
+pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
+    use std::process::Command;
+    let bundle_id = read_bundle_id(app)?;
+    let verified = run_bounded(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .arg(app),
+        TOOL_TIMEOUT,
+    )?;
+    if !verified.status.success() {
+        return None;
+    }
+    let out = run_bounded(
+        Command::new("/usr/bin/codesign")
+            .args(["-d", "--verbose=1"])
+            .arg(app),
+        TOOL_TIMEOUT,
+    )?;
     if !out.status.success() {
         return None;
     }
@@ -140,15 +240,20 @@ pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
 /// CFBundleIdentifier of an app bundle, read by the system's plutil (XML or binary plist).
 #[cfg(target_os = "macos")]
 pub fn read_bundle_id(app: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/plutil")
-        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-        .arg(app.join("Contents").join("Info.plist"))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let id = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (out.status.success() && !id.is_empty()).then_some(id)
+    plist_value(app, "CFBundleIdentifier")
+}
+
+/// One string value of an app bundle's Info.plist (plutil, bounded by [TOOL_TIMEOUT]).
+#[cfg(target_os = "macos")]
+fn plist_value(app: &std::path::Path, key: &str) -> Option<String> {
+    let out = run_bounded(
+        std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(app.join("Contents").join("Info.plist")),
+        TOOL_TIMEOUT,
+    )?;
+    let value = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !value.is_empty()).then_some(value)
 }
 
 /// A macOS privacy grant computer use needs.
@@ -536,11 +641,25 @@ mod tests {
     /// A minimal app bundle, ad-hoc signed by the system codesign with `identifier`.
     #[cfg(target_os = "macos")]
     fn signed_app(dir: &std::path::Path, bundle_id: &str, identifier: &str) -> std::path::PathBuf {
+        signed_app_with(dir, bundle_id, identifier, &[])
+    }
+
+    /// [signed_app] with extra executables in Contents/MacOS, added before signing (sealed).
+    #[cfg(target_os = "macos")]
+    fn signed_app_with(
+        dir: &std::path::Path,
+        bundle_id: &str,
+        identifier: &str,
+        extra: &[&str],
+    ) -> std::path::PathBuf {
         use std::process::Command;
         let app = dir.join("Probe.app");
         let macos = app.join("Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
         std::fs::copy("/usr/bin/true", macos.join("Probe")).unwrap();
+        for name in extra {
+            std::fs::copy("/usr/bin/true", macos.join(name)).unwrap();
+        }
         std::fs::write(
             app.join("Contents/Info.plist"),
             format!(
@@ -591,5 +710,83 @@ mod tests {
             None,
             "signing identifier != bundle id is refused"
         );
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_bundles_own_main_executable_is_the_app() {
+        // "Other" is sealed into the signature, so only the CFBundleExecutable rule refuses it.
+        let dir = tempfile::tempdir().unwrap();
+        let app = signed_app_with(
+            dir.path(),
+            "si.goat.goat2.dev",
+            "si.goat.goat2.dev",
+            &["Other"],
+        );
+        assert_eq!(
+            signed_bundle_id(&app).as_deref(),
+            Some("si.goat.goat2.dev"),
+            "seal intact"
+        );
+        let main = app.join("Contents/MacOS/Probe");
+        assert_eq!(
+            bundle_id_of_main_executable(&main).as_deref(),
+            Some("si.goat.goat2.dev")
+        );
+        let other = app.join("Contents/MacOS/Other");
+        assert_eq!(bundle_id_of_main_executable(&other), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tool_that_hangs_is_killed_and_reaped_at_the_deadline() {
+        use std::time::{Duration, Instant};
+        // AGENTS.md: the child proves it started (pid file) before the deadline is armed.
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("echo $$ > \"$1\"; exec /bin/sleep 30")
+            .arg("sh")
+            .arg(&pid_file)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "child never started"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(u32::try_from(pid).unwrap(), child.id());
+        let armed = Instant::now();
+        assert!(wait_bounded(child, Duration::from_millis(300)).is_none());
+        assert!(
+            armed.elapsed() < Duration::from_secs(25),
+            "{:?}",
+            armed.elapsed()
+        );
+        // Killed and reaped: the pid no longer names a process (no zombie left behind).
+        // SAFETY: kill with signal 0 only checks whether the pid exists.
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "pid {pid} is still there"
+        );
+
+        let quick = run_bounded(
+            std::process::Command::new("/bin/echo").arg("ok"),
+            Duration::from_secs(20),
+        )
+        .expect("a quick tool returns");
+        assert_eq!(String::from_utf8_lossy(&quick.stdout).trim(), "ok");
+        assert!(quick.status.success());
     }
 }
