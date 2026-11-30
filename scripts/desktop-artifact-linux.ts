@@ -23,6 +23,15 @@ export const LINUX_BROWSER_SECRET_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/browser-secret", to: "browser-secret" },
 ] as const;
 
+export function configureLinuxArchives(env: NodeJS.ProcessEnv, arch: string, target: string): void {
+  // fpm uses system xz through tar; threading cuts compression time on many-core runners.
+  env.XZ_DEFAULTS = "-T0";
+  if (arch !== "x64" || (target !== "AppImage" && target !== "deb")) return;
+  // AppImage builds also emit a deb. Sorting puts goat-desktop before the changing app.asar
+  // so its compressed blocks can be reused when the asar grows.
+  env.TAR_OPTIONS = [env.TAR_OPTIONS, "--sort=name"].filter(Boolean).join(" ");
+}
+
 export class LinuxPackagedAppMissingError extends Schema.TaggedError<LinuxPackagedAppMissingError>()(
   "LinuxPackagedAppMissingError",
   { stageDistDir: Schema.String },

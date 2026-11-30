@@ -16,6 +16,7 @@ export * from "./lib/mac-passkey-signing-errors.ts";
 import {
   LINUX_BROWSER_SECRET_EXTRA_RESOURCES,
   LINUX_CAPTURE_EXTRA_RESOURCES,
+  configureLinuxArchives,
   makeLinuxPackagedPayloadValidator,
 } from "./desktop-artifact-linux.ts";
 import { makeMacPackagedPayloadValidator } from "./desktop-artifact-mac.ts";
@@ -4287,8 +4288,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     }
   }
   if (options.platform === "linux") {
-    // fpm uses system xz through tar; threading cuts compression time on many-core runners.
-    buildEnv.XZ_DEFAULTS = "-T0";
+    configureLinuxArchives(buildEnv, options.arch, options.target);
   }
   if (options.platform === "win") {
     // Windows signs only through Azure Trusted Signing. Off Windows,
