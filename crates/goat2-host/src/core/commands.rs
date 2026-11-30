@@ -1428,16 +1428,16 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         | Command::WriteBotNotes { .. }
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
-        // C5-15 project commands for the UI: lane P5-P wires them to the projects module.
-        | Command::CreateProject { .. }
-        | Command::UpdateProject { .. }
-        | Command::DeleteProject { .. }
-        | Command::OpenProjectFolder { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
+        // C5-15 project commands for the UI (lane P5-P), over the projects module on a blocking thread.
+        Command::CreateProject { .. }
+        | Command::UpdateProject { .. }
+        | Command::DeleteProject { .. }
+        | Command::OpenProjectFolder { .. } => project_frame(host, &frame).await,
         // structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
@@ -1468,6 +1468,32 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
+}
+
+/// C5-15 project frames: decoded into their tool inputs and run by [crate::projects::frames]. A host
+/// whose projects.json could not be opened answers `not_available` with the reason.
+async fn project_frame(host: &Host, frame: &Command) -> Executed {
+    use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+    let projects = match &host.inner.projects {
+        Ok(projects) => projects.clone(),
+        Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+    };
+    let decoded = match ProjectFrame::decode(&args_of(frame)) {
+        Some(decoded) => decoded.map_err(|e| Refused::from(*e))?,
+        None => return Err(command_error(Reason::InvalidRequest, "not a project frame").into()),
+    };
+    let threads = StoreThreads(host.inner.store.clone());
+    let answer = tokio::task::spawn_blocking(move || decoded.run(&projects, &threads))
+        .await
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+        .map_err(|e| Refused::from(*e))?;
+    let mut value = CommandValue::default();
+    match answer {
+        FrameAnswer::Created(created) => value.project_created = Some(created),
+        FrameAnswer::Project(project) => value.project = Some(project),
+        FrameAnswer::Opened(opened) => value.project_opened = Some(opened),
+    }
+    Ok(value)
 }
 
 // v1 WireProjection.ts:38-60,315-346: detail output is limited to 256 KiB.

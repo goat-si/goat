@@ -806,6 +806,45 @@ impl Projects {
         Ok((self.create_locked(input)?, true))
     }
 
+    /// The host step of v1's open-workspace activation (C5-15 `open_project_folder`;
+    /// `apps/web/src/hooks/useOpenLocalWorkspace.ts:55-86` @ 916b5ccc1b2): the live project of that
+    /// folder, unarchived first when it is archived (v1 :80-86), or a new project titled after the folder
+    /// ([infer_project_title_from_path]) with no scripts and no auto-created folder (v1 :55-64). `true` when
+    /// it was created. Lookup, unarchive and create run under one operations lock.
+    pub fn open_folder(
+        &self,
+        workspace_root: &str,
+        project_id: ProjectId,
+        key: Option<ProjectKey>,
+    ) -> Result<(Project, bool), ProjectsError> {
+        let _op = self.op_lock();
+        if let Some(existing) = self.get_by_workspace_root(workspace_root, false)? {
+            if existing.archived_at.is_none() {
+                return Ok((existing, false));
+            }
+            let mut patch = ProjectPatch::new(existing.id.clone());
+            patch.archived = Some(false);
+            let project = self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), None)?;
+            return Ok((project, false));
+        }
+        let title =
+            ProjectText::parse(&infer_project_title_from_path(workspace_root)).map_err(|_| {
+                ProjectsError::Invalid {
+                    project_id: project_id.clone(),
+                    detail: "Workspace roots must not be empty.".to_owned(),
+                }
+            })?;
+        let project = self.create_locked(ProjectCreate {
+            project_id,
+            title,
+            workspace_root: workspace_root.to_owned(),
+            create_workspace_root_if_missing: false,
+            scripts: None,
+            key,
+        })?;
+        Ok((project, true))
+    }
+
     /// ProjectService.update (ProjectService.ts:482-529). A new root is normalized here; whether it is
     /// a move at all is decided against the current row when the change is planned.
     pub fn update(&self, mut patch: ProjectPatch) -> Result<Project, ProjectsError> {
@@ -896,4 +935,15 @@ impl Projects {
             key,
         )
     }
+}
+
+/// v1 inferProjectTitleFromPath (packages/client-runtime/src/state/projects.ts:149-157 @ 916b5ccc1b2): the
+/// last non-empty path segment (`/` or `\` separated) of the trimmed path, or the whole path when it has none.
+pub fn infer_project_title_from_path(value: &str) -> String {
+    let trimmed = value.trim();
+    trimmed
+        .split(['/', '\\'])
+        .rfind(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_owned()
 }

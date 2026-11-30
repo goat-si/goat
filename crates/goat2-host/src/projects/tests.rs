@@ -1317,3 +1317,13 @@ fn a_keyed_retry_after_a_restart_syncs_the_folder_before_replaying() {
     assert_eq!(replayed.id, pid("p1"));
     assert_eq!(projects.list(true).len(), 1);
 }
+
+// v1 inferProjectTitleFromPath (packages/client-runtime/src/state/projects.ts:149-157).
+#[test]
+fn an_opened_folder_is_titled_after_its_last_segment_like_v1() {
+    use super::infer_project_title_from_path as title;
+    assert_eq!(title("/Users/me/notes"), "notes");
+    assert_eq!(title("/Users/me/notes/"), "notes");
+    assert_eq!(title(" C:\\code\\app\\ "), "app");
+    assert_eq!(title("/"), "/");
+}
