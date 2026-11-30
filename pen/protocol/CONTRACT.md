@@ -564,7 +564,7 @@ An account join is a kind `0x04` session with `{"v":1,"stream":"account","name":
 
 Any refusal is a `refused` line and 4401. A queued joiner later fetches the set with a plain kind `0x01` mesh sync once a member approved it; a 4401 means "not approved yet".
 
-**Check.** A joiner that a listed machine refuses (4401) during its first syncs may ask that machine to check the records it holds: kind `0x04`, then `{"t":"check","assertion":<assertion>}`, then a mesh sync as initiator. The member checks the assertion as above (but serves even when it is not a member itself), sends its hello with `"pen":"1.1"` and `have`, merges the joiner's records into a scratch copy of its own set, and on the joiner's `done` answers with its records and `done` only if the scratch view makes the joiner a member through admitters that its own view does not revoke (walking from the joiner toward the founder, it accepts at the first key its own view counts as a member and refuses at the first key its own view revoked); otherwise it refuses (4401). It stores nothing the joiner sent.
+**Check.** A joiner that a listed machine refuses (4401) during its first syncs may ask that machine to check the records it holds: kind `0x04`, then `{"t":"check","assertion":<assertion>}`, then a mesh sync as initiator. The member checks the assertion as above (but serves even when it is not a member itself), sends its hello with `have` and the same `pen` announcement as a sync (`"2.0"` in a shared-epoch mesh, else `"1.1"`), merges the joiner's records into a scratch copy of its own set, and on the joiner's `done` answers with its records and `done` only if the scratch view makes the joiner a member through admitters that its own view does not revoke (walking from the joiner toward the founder, it accepts at the first key its own view counts as a member and refuses at the first key its own view revoked); otherwise it refuses (4401). It stores nothing the joiner sent.
 
 **Finishing.** After an account join the joiner syncs with every member of the set it received and with every machine the registry lists that this set does not count as a member. Any refusal (4401) that a check does not resolve aborts the join, as does a sync after which the joiner is no longer a member.
 
@@ -915,11 +915,10 @@ Not tied to a version number in the code: the shared epoch (record body version 
 
 Points where the Go code is unusual or inconsistent, recorded so other implementations do not copy them by accident:
 
-1. The account-join **check** (kind `0x04` `check`) always announces `"pen":"1.1"` in its hello, while a joiner holding a shared-epoch set closes any sync whose peer does not announce `"2.0"` with 4509. Against a shared-epoch mesh, which `up` and `login` now found, the check therefore cannot succeed. No test covers this path.
-2. In a shared-epoch mesh a record's `prev` is meant to hold at most 8 hashes, but the signer adds its admission record after choosing 8, so a record may carry 9. Verifiers allow up to 64, so this is accepted everywhere.
-3. On the relay only a `ping` resets a socket's idle timer; on the direct listener any message does.
-4. The relay forwards a client's abnormal close code (1006) to the node inside a CLOSE frame, although 1006 is never sent in a WebSocket close frame.
-5. The responder meters accepted `tcp` sessions into its traffic counters but not accepted `service` sessions; the dialing side's `pipe` reports both.
-6. The node takes the service invite id and psk from the program and never checks that `I` and `P` come from the same secret; a program that sends mismatched values only breaks its own pairings.
-7. Code comments call the token prefix `pen1_` and the pending request id "the first 8 characters" of the fingerprint; the code uses `goat2pen1_`/`goat2devpen1_` and 9 characters (8 hex digits and a space).
-8. The login proof prefixes and the pairing SAS label carry no channel tag, unlike every other domain separator, so they are the same for release and Dev builds.
+1. In a shared-epoch mesh a record's `prev` is meant to hold at most 8 hashes, but the signer adds its admission record after choosing 8, so a record may carry 9. Verifiers allow up to 64, so this is accepted everywhere.
+2. On the relay only a `ping` resets a socket's idle timer; on the direct listener any message does.
+3. The relay forwards a client's abnormal close code (1006) to the node inside a CLOSE frame, although 1006 is never sent in a WebSocket close frame.
+4. The responder meters accepted `tcp` sessions into its traffic counters but not accepted `service` sessions; the dialing side's `pipe` reports both.
+5. The node takes the service invite id and psk from the program and never checks that `I` and `P` come from the same secret; a program that sends mismatched values only breaks its own pairings.
+6. Code comments call the token prefix `pen1_` and the pending request id "the first 8 characters" of the fingerprint; the code uses `goat2pen1_`/`goat2devpen1_` and 9 characters (8 hex digits and a space).
+7. The login proof prefixes and the pairing SAS label carry no channel tag, unlike every other domain separator, so they are the same for release and Dev builds.

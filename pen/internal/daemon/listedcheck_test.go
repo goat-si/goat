@@ -318,3 +318,46 @@ func TestApproveOnAMachineThatIsNotAMemberRefuses(t *testing.T) {
 		t.Fatalf("y signed %d record(s)", n-before)
 	}
 }
+
+// The same join in a mesh of the shared epoch, which goat2-pen up and login found: the listed machine's check must
+// announce the epoch in its sync hello, or the joiner, holding a shared-epoch set, ends the check with 4509.
+func TestAListedNodeChecksAJoinerInASharedEpochMesh(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f := loginFake(t)
+	st := shortDir(t)
+	aid := identity(t, st, rs.URL, "a")
+	if _, err := mesh.FoundV(mesh.EpochShared, st, aid, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := start(t, ctx, rs, st, nil)
+	bindTo(t, a, f, f.Key())
+	x := joiner(t, ctx, rs, a.invite(t, time.Minute), "x")
+	b := joiner(t, ctx, rs, x.invite(t, time.Minute), "b")
+	y := joiner(t, ctx, rs, a.invite(t, time.Minute), "y")
+	var r map[string]any
+	for _, gone := range []*node{x, y} {
+		if err := Call(a.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(gone.id.SignPub)}, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := newcomer(t)
+	as := f.Issue(testSub, "me@example.com", j.SignPub, j.NoisePub, time.Now())
+	out, _, err := AccountJoin(ctx, []string{rs.URL}, j, "j", as, offeredBy(t, b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := mesh.CheckJoined(nil, j, out.MeshID, out.Records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Shared() {
+		t.Fatal("the joined set is not of the shared epoch")
+	}
+	listed := []login.OfferedMember{listedAs(a, "a"), listedAs(b, "b"), listedAs(y, "y")}
+	if _, _, err := FinishJoin(ctx, []string{rs.URL}, j, s, listed, as); err != nil {
+		t.Fatalf("the join failed in a shared-epoch mesh although y trusts the member that admitted j: %v", err)
+	}
+}

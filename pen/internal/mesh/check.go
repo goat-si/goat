@@ -21,7 +21,7 @@ func serveCheck(ctx context.Context, c *Lines, remoteStatic []byte, a AccountAdm
 	if claim.NoisePub != ident.B64.EncodeToString(remoteStatic) {
 		return refuse(c, "the assertion is not for this session's key")
 	}
-	if err := c.Write(Msg{T: "hello", Pen: Version, Have: a.Store.hashes()}); err != nil {
+	if err := c.Write(Msg{T: "hello", Pen: announce(a.Store, Version), Have: a.Store.hashes()}); err != nil {
 		return err
 	}
 	scratch := NewStore(nil, a.Store.MeshID)
