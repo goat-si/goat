@@ -17,6 +17,16 @@ export function parseItemKey(key: string): { readonly itemId: string; readonly r
   return at < 0 ? { itemId: key, runId: null } : { itemId: key.slice(0, at), runId: key.slice(at + RUN_SEPARATOR.length) };
 }
 
+/** The host's address of a row's item (get_turn_item itemId + runId, C5-27): a qualified id names its run; a plain id is
+ * the run that first completed it in the thread's lines (the host answers a read without runId with the newest copy,
+ * which for a plain row of a reused id is another run's). Unknown (not in the lines): no runId. */
+export function hostItemRef(key: string, lines: ReadonlyArray<{ readonly type: string; readonly runId?: string | null; readonly item?: { readonly id: string } }>): { readonly itemId: string; readonly runId: string | null } {
+  const parsed = parseItemKey(key);
+  if (parsed.runId !== null) return parsed;
+  for (const line of lines) if (line.type === "item.completed" && line.item?.id === parsed.itemId && line.runId) return { itemId: parsed.itemId, runId: line.runId };
+  return parsed;
+}
+
 /** Which run first completed each item id, in log order, and the timeline id for an item of any run. */
 export class ItemIdOwners {
   private readonly owners = new Map<string, string>();

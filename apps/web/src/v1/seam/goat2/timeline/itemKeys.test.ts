@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { apply, emptyState, emptyThread, type HostState } from "../../../../host/store.ts";
-import { item, line } from "../../../../host/fakeHost.ts";
+import { blankCard, FakeHost, item, line, type FakeWorld } from "../../../../host/fakeHost.ts";
+import type { HostClient } from "../../../../host/client.ts";
+import { fetchTurnItemDetail } from "./hostItems.ts";
 import type { HostFrame, LogLine } from "../../../../host/wire.ts";
 import { commandOutputSource } from "./commandOutput.ts";
-import { parseItemKey, qualifiedItemId } from "./itemKeys.ts";
+import { hostItemRef, parseItemKey, qualifiedItemId } from "./itemKeys.ts";
 
 // Owner P1 2026-11-30: a row of a later run that reused an item id reads its own run's output.
 describe("command output of an item id reused by later runs", () => {
@@ -32,5 +34,39 @@ describe("command output of an item id reused by later runs", () => {
       { type: "text_append", subId: "s1", threadId: "t", itemId: T, offset: 0, text: "live", streamKind: "command_output" });
     expect(commandOutputSource(s, "t", qualifiedItemId(T, "r2"))).toMatchObject({ kind: "text", text: "live", running: true });
     expect(commandOutputSource(s, "t", T)).toMatchObject({ kind: "text", text: "one", running: false });
+  });
+});
+
+// Lane E's host half (goat2 ad93259, C5-27): get_turn_item reads one run's copy of an item, so a row names its run.
+describe("get_turn_item names the row's run", () => {
+  const X = "acp-turn-sess-1:assistant:1";
+  const at = "2026-11-30T00:00:00Z";
+  const answer = (seq: number, runId: string, text: string): LogLine =>
+    line(seq, "t", { type: "item.completed", runId, engineLocator: null, item: item("t", runId, X, at, { type: "assistant_message", messageId: X, text, streaming: false }) });
+  const lines = [answer(1, "r1", "one"), answer(2, "r2", "two"), answer(3, "r3", "three")];
+
+  it("a plain row reads the run that first completed the id; a qualified row reads its own run", () => {
+    expect(hostItemRef(X, lines)).toEqual({ itemId: X, runId: "r1" });
+    expect(hostItemRef(qualifiedItemId(X, "r3"), lines)).toEqual({ itemId: X, runId: "r3" });
+    expect(hostItemRef("never-seen", lines)).toEqual({ itemId: "never-seen", runId: null });
+  });
+
+  it("each row's expand shows its own run's item, from the demo host as from the real one", async () => {
+    const world = { epoch: "e", bots: [], threads: { t: { card: blankCard("t", "user", "T", at, { botId: null, parent: null, model: "m", cwd: "~" }), lines } } } as unknown as FakeWorld;
+    const host = new FakeHost(world);
+    const sent: unknown[] = [];
+    const client = {
+      getSnapshot: () => ({ state: { threads: { t: { lines } } } }),
+      command: async (frame: Record<string, unknown>) => {
+        sent.push(frame);
+        const reply = (host as unknown as { run(f: unknown): { ok: boolean; value?: unknown; error?: unknown } }).run({ ...frame, reqId: "q", clientRequestId: "c" + sent.length });
+        return reply.ok ? { ok: true, value: reply.value } : { ok: false, error: reply.error };
+      },
+    } as unknown as HostClient;
+    const text = async (key: string) => ((await fetchTurnItemDetail(client, "t", key)).item as unknown as { text: string }).text;
+    expect(await text(X)).toBe("one");
+    expect(await text(qualifiedItemId(X, "r2"))).toBe("two");
+    expect(await text(qualifiedItemId(X, "r3"))).toBe("three");
+    expect(sent.map((f) => (f as { runId?: string }).runId)).toEqual(["r1", "r2", "r3"]);
   });
 });

@@ -4,7 +4,7 @@
 // same command, get_turn_item (goat2-contracts subscribe.rs:199 -> CommandValue.turnItem), answered by the host from the
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat/contracts";
-import { parseItemKey } from "./itemKeys.ts";
+import { hostItemRef } from "./itemKeys.ts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -45,9 +45,9 @@ export function turnItemDetailErrorText(reason: string | undefined): string {
 
 /** The item's full detail from the host; a refusal becomes a sentence for the person. */
 export async function fetchTurnItemDetail(client: HostClient, threadId: string, key: string): Promise<OrchestrationV2GetTurnItemResult> {
-  // A row's id may name its run (itemKeys.ts); the host knows the item by its own id. (Lane E adds get_turn_item's runId.)
-  const { itemId } = parseItemKey(key);
-  const result = await client.command({ type: "get_turn_item", threadId, itemId });
+  // A row is (runId, itemId) (itemKeys.ts): the read names the row's run, so a reused id reads that run's copy.
+  const { itemId, runId } = hostItemRef(key, client.getSnapshot().state.threads[threadId]?.lines ?? []);
+  const result = await client.command({ type: "get_turn_item", threadId, itemId, ...(runId !== null ? { runId } : {}) });
   if (!result.ok) throw new TurnItemDetailError(turnItemDetailErrorText(result.error?.reason));
   const raw = (result.value as { turnItem?: Record<string, unknown> } | undefined)?.turnItem;
   if (raw === undefined || raw === null) return { item: null };

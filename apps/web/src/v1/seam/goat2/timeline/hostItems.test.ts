@@ -4,7 +4,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import { fetchTurnItemDetail } from "./hostItems.ts";
 
 const refusing = (reason: string, message: string) =>
-  ({ command: async () => ({ ok: false, error: { code: "x", reason, message, retryable: false } }) }) as unknown as HostClient;
+  ({ getSnapshot: () => ({ state: { threads: {} } }), command: async () => ({ ok: false, error: { code: "x", reason, message, retryable: false } }) }) as unknown as HostClient;
 
 describe("fetchTurnItemDetail", () => {
   it("maps refusals to the person's sentence and never shows the host's message", async () => {
@@ -21,7 +21,7 @@ describe("fetchTurnItemDetail", () => {
   });
 
   it("an answer without an item is no item; an undecodable item is a plain failure", async () => {
-    const answering = (value: unknown) => ({ command: async () => ({ ok: true, value }) }) as unknown as HostClient;
+    const answering = (value: unknown) => ({ getSnapshot: () => ({ state: { threads: {} } }), command: async () => ({ ok: true, value }) }) as unknown as HostClient;
     await expect(fetchTurnItemDetail(answering({}), "t", "i")).resolves.toEqual({ item: null });
     await expect(fetchTurnItemDetail(answering({ turnItem: { type: "nonsense" } }), "t", "i")).rejects.toThrow("This item's detail could not be read.");
   });

@@ -861,11 +861,11 @@ export class FakeHost implements Transport {
       case "get_turn_item": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        // As the real host until it serves run-addressed reads (C5-27): never another run's item.
-        if (frame.runId !== undefined) {
-          return this.fail("not_available", "reading a turn item by run is not available in the demo host yet");
-        }
-        const item = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId ? [l.item] : []))[0];
+        // As the real host (C5-27, lane E goat2 ad93259): with runId exactly that run's item.completed of the id, else the
+        // newest; an engine may reuse an item id in later runs.
+        const copies = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId && (frame.runId === undefined || l.runId === frame.runId) ? [l.item] : []));
+        const item = copies.at(-1);
+        if (!item && frame.runId !== undefined) return this.unavailable("request_not_found", "not_found", "That run has no such item.");
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
         // As the real host: an omitted output it cannot read back (no engine detail) is not available.
         if ((item as { outputOmitted?: boolean }).outputOmitted === true && t.details?.[item.id] === undefined) {
