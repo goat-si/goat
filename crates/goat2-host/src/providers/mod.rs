@@ -2116,7 +2116,7 @@ impl Providers {
         };
         // Only the variables the instance names: a value left over from a save that failed
         // halfway is never used.
-        let env: BTreeMap<String, String> = {
+        let mut env: BTreeMap<String, String> = {
             let state = self.state.lock().expect("providers");
             let values = state.secrets.get(&instance.instance_id);
             instance
@@ -2125,6 +2125,18 @@ impl Providers {
                 .filter_map(|name| Some((name.clone(), values?.get(name)?.clone())))
                 .collect()
         };
+        if instance.driver == "claudeAgent"
+            && let Some(window) = instance
+                .config
+                .get(settings::AUTO_COMPACT_WINDOW)
+                .map(|v| v.trim())
+                .filter(|v| settings::is_valid_auto_compact_window(v))
+        {
+            env.insert(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(),
+                window.to_owned(),
+            );
+        }
         let binary = path_of(settings::BINARY_PATH);
         let args = instance
             .config
@@ -3718,6 +3730,47 @@ mod probe_full_usage_tests {
         assert!(
             wire_usage(&host).is_none(),
             "stale probe snapshot after settings change must be rejected"
+        );
+    }
+
+    #[test]
+    fn target_of_injects_claude_auto_compact_window_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        let instance = ProviderInstance {
+            instance_id: "claudeAgent".into(),
+            driver: "claudeAgent".into(),
+            enabled: true,
+            config: BTreeMap::from([(settings::AUTO_COMPACT_WINDOW.into(), "350000".into())]),
+            ..Default::default()
+        };
+        let target = providers.target_of(&instance).unwrap();
+        let launch = target
+            .launch
+            .expect("launch spec created for autoCompactWindow");
+        assert_eq!(
+            launch
+                .env
+                .get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+                .map(String::as_str),
+            Some("350000")
+        );
+
+        // Non-claudeAgent driver does not receive CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+        let codex = ProviderInstance {
+            instance_id: "codex".into(),
+            driver: "codex".into(),
+            enabled: true,
+            config: BTreeMap::from([(settings::AUTO_COMPACT_WINDOW.into(), "350000".into())]),
+            ..Default::default()
+        };
+        let codex_target = providers.target_of(&codex).unwrap();
+        assert!(
+            codex_target
+                .launch
+                .as_ref()
+                .and_then(|l| l.env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
+                .is_none()
         );
     }
 }

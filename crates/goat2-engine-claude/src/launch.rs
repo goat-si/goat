@@ -94,8 +94,12 @@ impl CompiledModel {
                 .find(|option| option.id == id)
                 .map(|option| &option.value)
         };
+        // `"default"` means "let Claude Code pick" (v1 ClaudeReportedModels.ts:73-77,
+        // ClaudeModelCatalog.ts:436-441): omit `--effort` because the CLI rejects `--effort default`.
         let effort = match option("effort") {
-            Some(ProviderOptionSelectionValue::Text(value)) if !value.trim().is_empty() => {
+            Some(ProviderOptionSelectionValue::Text(value))
+                if !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("default") =>
+            {
                 Some(value.trim().to_string())
             }
             _ => None,
@@ -334,6 +338,32 @@ pub fn build_launch(
     folds.append_system_prompt.retain(|text| !text.is_empty());
 
     let permission_mode = folds.permission_mode.unwrap_or(request.permission_mode);
+    // When `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is valid in the instance launch environment, fold
+    // `{ autoCompactWindow: N, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "N" } }` into `--settings`
+    // (preserving existing user `--settings` JSON keys), matching GOAT v1
+    // `ClaudeAdapterV2.ts:645-667` so Claude CLI compaction and `usage::resolve_auto_compact_window`
+    // stay 100% in sync.
+    if let Some(window) = options
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        .and_then(|(_, v)| valid_auto_compact_window(v))
+    {
+        settings.insert("autoCompactWindow".to_string(), json!(window));
+        let mut env_obj = settings
+            .remove("env")
+            .and_then(|v| match v {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default();
+        env_obj.insert(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            json!(window.to_string()),
+        );
+        settings.insert("env".to_string(), Value::Object(env_obj));
+    }
     folds.settings = settings.clone();
     let model = request.model;
     for (key, value) in &model.settings {
@@ -494,6 +524,22 @@ pub fn terminal_resume_args(
     }
     out.extend(["--resume".into(), session_id.into()]);
     Ok(out)
+}
+
+/// Base-10 integer in `100_000..=1_000_000` with no sign or leading zeros (matching GOAT v1
+/// `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN`).
+fn valid_auto_compact_window(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('0')
+        || !trimmed.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    trimmed
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (100_000..=1_000_000).contains(n))
 }
 
 fn resolve_path(cwd: &str, path: &str) -> PathBuf {

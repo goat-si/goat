@@ -7,6 +7,7 @@
 //! (`apps/server/src/provider/model-manifest.json`, copied verbatim into
 //! `data/model-manifest.claudeAgent.json`), filtered by each model's `claudeCode.minVersion`.
 
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::launch::LaunchOptions;
+use crate::models::{merge_reported_models, parse_reported_models};
 use crate::protocol::{self, Inbound};
 use crate::usage::{
     ClaudeScopedLimitNames, ClaudeUsageProbeOutcome, claude_usage_response_to_outcome,
@@ -31,31 +33,40 @@ pub(crate) const MANIFEST: &str = include_str!("../data/model-manifest.claudeAge
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Total envelope for `probe_instance_full` (leaving >= 6 s margin under host `PROBE_DEADLINE = 30s`).
 const PROBE_FULL_ENVELOPE: Duration = Duration::from_secs(24);
-/// Minimum remaining budget to attempt the optional `get_usage` probe.
-const MIN_USAGE_BUDGET: Duration = Duration::from_secs(1);
-/// Maximum budget for the optional `get_usage` control exchange (v1 uses a 4 s usage deadline).
-const MAX_USAGE_BUDGET: Duration = Duration::from_secs(5);
+/// Minimum remaining budget to attempt the optional stdio control probe (`initialize` + `get_usage`).
+const MIN_CONTROL_BUDGET: Duration = Duration::from_secs(1);
+/// Maximum budget for the combined stdio `initialize` (+ optional `get_usage`) exchange.
+const MAX_CONTROL_BUDGET: Duration = Duration::from_secs(10);
 /// Maximum single stdout line length and total stdout bytes read during `get_usage` probe.
 const MAX_PROBE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_PROBE_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 
-/// Isolated argv for the short-lived `get_usage` probe (v1 `ClaudeProvider.ts:293-296`): disables
-/// hooks, session persistence, tools, and user/project MCP servers.
-pub(crate) const PROBE_ARGS: [&str; 13] = [
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--input-format",
-    "stream-json",
-    "--no-session-persistence",
-    "--mcp-config",
-    "{\"mcpServers\":{}}",
-    "--strict-mcp-config",
-    "--allowed-tools",
-    "",
-    "--settings",
-    "{\"disableAllHooks\":true}",
-];
+/// Isolated argv for the short-lived control probe (v1 `ClaudeProvider.ts:293-296`): disables
+/// hooks, session persistence, tools, and user/project MCP servers. Omits `--strict-mcp-config`
+/// when enterprise `managed-mcp.json` exists (which already excludes user MCP servers and rejects
+/// the flag).
+pub(crate) fn probe_args(managed_mcp_config: bool) -> Vec<&'static str> {
+    let mut args = vec![
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--no-session-persistence",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+    ];
+    if !managed_mcp_config {
+        args.push("--strict-mcp-config");
+    }
+    args.extend([
+        "--allowed-tools",
+        "",
+        "--settings",
+        "{\"disableAllHooks\":true}",
+    ]);
+    args
+}
 
 /// The environment changes every CLI command the driver runs gets, as a session's launch does:
 /// host session variables, GOAT's own identity and the host's UI token are removed, then the
@@ -193,6 +204,39 @@ struct AuthProbeStatus {
     supports_rate_limits: bool,
 }
 
+fn is_first_party_api_provider(api_provider: &str) -> bool {
+    let trimmed = api_provider.trim();
+    trimmed.eq_ignore_ascii_case("firstparty") || trimmed.eq_ignore_ascii_case("first_party")
+}
+
+/// Canonical `(auth_type, label)` for cloud backends (v1 `apiProviderAuthMetadata`,
+/// `ClaudeProvider.ts:212-233`, extended for Vertex and Foundry).
+fn cloud_api_provider_metadata(api_provider: &str) -> Option<(&'static str, &'static str)> {
+    match api_provider.trim().to_ascii_lowercase().as_str() {
+        "bedrock" => Some(("bedrock", "Amazon Bedrock")),
+        "vertex" => Some(("vertex", "Google Vertex AI")),
+        "foundry" => Some(("foundry", "Microsoft Foundry")),
+        _ => None,
+    }
+}
+
+/// Apply cloud/third-party `apiProvider` metadata (`status = Authenticated`, `can_logout = false`,
+/// and canonical `auth_type` / `label` for Bedrock, Vertex, and Foundry). Returns `true` when
+/// `api_provider` identifies a non-first-party provider.
+fn apply_cloud_api_provider(auth: &mut ServerProviderAuth, api_provider: &str) -> bool {
+    let trimmed = api_provider.trim();
+    if trimmed.is_empty() || is_first_party_api_provider(trimmed) {
+        return false;
+    }
+    auth.status = ServerProviderAuthStatus::Authenticated;
+    auth.can_logout = Some(false);
+    if let Some((auth_type, label)) = cloud_api_provider_metadata(trimmed) {
+        auth.auth_type = Some(auth_type.to_owned());
+        auth.label = Some(label.to_owned());
+    }
+    true
+}
+
 /// Parse `claude auth status` JSON.
 pub fn parse_auth_status(text: &str) -> ServerProviderAuth {
     parse_auth_status_with_meta(text).auth
@@ -225,12 +269,12 @@ fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
         .or_else(|| value.get("orgName"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let first_party_provider = value
+    let api_provider = value
         .get("apiProvider")
         .and_then(Value::as_str)
-        .is_none_or(|p| {
-            p.eq_ignore_ascii_case("firstparty") || p.eq_ignore_ascii_case("first_party")
-        });
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let first_party_provider = api_provider.is_none_or(is_first_party_api_provider);
     let external_key_source = value
         .get("apiKeySource")
         .and_then(Value::as_str)
@@ -273,6 +317,14 @@ fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
         ServerProviderAuthStatus::Unauthenticated => Some(false),
         ServerProviderAuthStatus::Unknown => None,
     };
+    if let Some(provider) = api_provider {
+        apply_cloud_api_provider(&mut result, provider);
+    } else if result.status == ServerProviderAuthStatus::Authenticated
+        && let Some(method_name) = method
+        && cloud_api_provider_metadata(method_name).is_some()
+    {
+        apply_cloud_api_provider(&mut result, method_name);
+    }
     let supports_rate_limits = result.status == ServerProviderAuthStatus::Authenticated
         && first_party_provider
         && !external_key_source
@@ -283,26 +335,42 @@ fn parse_auth_status_with_meta(text: &str) -> AuthProbeStatus {
     }
 }
 
-fn has_env_keys(options: &LaunchOptions, keys: &[&str]) -> bool {
+fn env_value(options: &LaunchOptions, key: &str) -> Option<String> {
     let (removed, set) = cli_env(options);
-    for key in keys {
-        if let Some((_, val)) = set.iter().rev().find(|(k, _)| k == key) {
-            if !val.trim().is_empty() {
-                return true;
-            }
-            continue;
-        }
-        if removed.iter().any(|k| k == key) {
-            continue;
-        }
-        if std::env::var(key)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-        {
-            return true;
+    if let Some((_, val)) = set.iter().rev().find(|(k, _)| k == key) {
+        return Some(val.clone());
+    }
+    if removed.iter().any(|k| k == key) {
+        return None;
+    }
+    std::env::var(key).ok()
+}
+
+fn has_env_keys(options: &LaunchOptions, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|key| env_value(options, key).is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn is_truthy_env(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Detect cloud backend env flags (`CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_USE_VERTEX=1`,
+/// `CLAUDE_CODE_USE_FOUNDRY=1`).
+fn configured_cloud_api_provider(options: &LaunchOptions) -> Option<&'static str> {
+    for (env_key, provider) in [
+        ("CLAUDE_CODE_USE_BEDROCK", "bedrock"),
+        ("CLAUDE_CODE_USE_VERTEX", "vertex"),
+        ("CLAUDE_CODE_USE_FOUNDRY", "foundry"),
+    ] {
+        if env_value(options, env_key).is_some_and(|v| is_truthy_env(&v)) {
+            return Some(provider);
         }
     }
-    false
+    None
 }
 
 /// Whether the launch environment supplies `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
@@ -357,13 +425,24 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         },
     };
     let mut auth = meta.auth;
+    let mut supports_rate_limits = meta.supports_rate_limits && !has_env_api_key(options);
+    if let Some(cloud_provider) = configured_cloud_api_provider(options) {
+        if auth
+            .auth_type
+            .as_deref()
+            .and_then(cloud_api_provider_metadata)
+            .is_none()
+        {
+            apply_cloud_api_provider(&mut auth, cloud_provider);
+        }
+        supports_rate_limits = false;
+    }
     if auth.status == ServerProviderAuthStatus::Authenticated
         && auth.can_logout == Some(true)
         && has_env_anthropic_override(options)
     {
         auth.can_logout = Some(false);
     }
-    let supports_rate_limits = meta.supports_rate_limits && !has_env_api_key(options);
     let (status, message) = match auth.status {
         ServerProviderAuthStatus::Authenticated => (ServerProviderState::Ready, None),
         ServerProviderAuthStatus::Unauthenticated => (
@@ -433,6 +512,10 @@ impl ProbeChildGuard {
     async fn cleanup(mut self) {
         self.kill_now();
         let _ = self.child.wait().await;
+        #[cfg(unix)]
+        {
+            self.pgid = None;
+        }
     }
 }
 
@@ -491,16 +574,23 @@ async fn read_capped_line<R: AsyncBufRead + Unpin>(
         .map_err(|_| "claude probe stdout was not UTF-8".to_string())
 }
 
-/// Short-lived stdio control probe: `initialize` -> `get_usage { skip_behaviors: true }`
-/// (v1 `probeClaudeCapabilities`, `ClaudeProvider.ts:539-560`). Runs isolated in `temp_dir`,
-/// in its own process group with RAII kill-on-drop, and reads stdout with strict byte caps.
-async fn fetch_usage_via_control(
+struct ControlProbeResult {
+    init: Option<Value>,
+    usage: Option<Result<Value, String>>,
+}
+
+/// Short-lived stdio control probe: `initialize` (to read live `models` and `account`) and, when
+/// `include_usage` is true, `get_usage { skip_behaviors: true }` over the SAME isolated child
+/// (v1 `probeClaudeCapabilities`, `ClaudeProvider.ts:539-610`). Runs isolated in `temp_dir`, in
+/// its own process group with RAII kill-on-drop, and reads stdout with strict byte caps.
+async fn probe_control_initialize_and_usage(
     options: &LaunchOptions,
+    include_usage: bool,
     timeout: Duration,
-) -> Result<Value, String> {
+) -> ControlProbeResult {
     let mut command = Command::new(&options.binary);
     command
-        .args(PROBE_ARGS)
+        .args(probe_args(crate::text_generation::has_managed_mcp_config()))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -512,175 +602,303 @@ async fn fetch_usage_via_control(
     for name in removed {
         command.env_remove(name);
     }
-    command.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
-    command.env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0");
-    command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     for (key, value) in set {
         command.env(key, value);
     }
+    // Applied after instance env so probe isolation cannot be defeated by instance variables.
+    command.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+    command.env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0");
+    command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
 
-    let mut guard = ProbeChildGuard::new(command.spawn().map_err(|error| error.to_string())?);
-    let mut stdin = guard
-        .child
-        .stdin
-        .take()
-        .ok_or("claude probe stdin unavailable")?;
-    let stdout = guard
-        .child
-        .stdout
-        .take()
-        .ok_or("claude probe stdout unavailable")?;
-
-    let exchange = async {
-        let mut reader = BufReader::new(stdout);
-        let mut total_read = 0usize;
-
-        let init_req = protocol::control_request("probe_init", json!({"subtype": "initialize"}));
-        stdin
-            .write_all(format!("{init_req}\n").as_bytes())
-            .await
-            .map_err(|e| format!("write initialize: {e}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| format!("flush initialize: {e}"))?;
-
-        loop {
-            let Some(line) = read_capped_line(
-                &mut reader,
-                &mut total_read,
-                MAX_PROBE_LINE_BYTES,
-                MAX_PROBE_TOTAL_BYTES,
-            )
-            .await?
-            else {
-                return Err("claude probe exited before initialize".to_string());
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return ControlProbeResult {
+                init: None,
+                usage: include_usage.then(|| Err(error.to_string())),
             };
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Ok(Inbound::ControlResponse { request_id, result }) = protocol::parse_line(&line)
-                && request_id == "probe_init"
-            {
-                result?;
-                break;
-            }
-        }
-
-        let usage_req = protocol::control_request(
-            "probe_usage",
-            json!({"subtype": "get_usage", "skip_behaviors": true}),
-        );
-        stdin
-            .write_all(format!("{usage_req}\n").as_bytes())
-            .await
-            .map_err(|e| format!("write get_usage: {e}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| format!("flush get_usage: {e}"))?;
-
-        loop {
-            let Some(line) = read_capped_line(
-                &mut reader,
-                &mut total_read,
-                MAX_PROBE_LINE_BYTES,
-                MAX_PROBE_TOTAL_BYTES,
-            )
-            .await?
-            else {
-                return Err("claude probe exited before get_usage".to_string());
-            };
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Ok(Inbound::ControlResponse { request_id, result }) = protocol::parse_line(&line)
-                && request_id == "probe_usage"
-            {
-                return result;
-            }
         }
     };
+    let mut guard = ProbeChildGuard::new(child);
+    let Some(mut stdin) = guard.child.stdin.take() else {
+        guard.cleanup().await;
+        return ControlProbeResult {
+            init: None,
+            usage: include_usage.then(|| Err("claude probe stdin unavailable".to_string())),
+        };
+    };
+    let Some(stdout) = guard.child.stdout.take() else {
+        drop(stdin);
+        guard.cleanup().await;
+        return ControlProbeResult {
+            init: None,
+            usage: include_usage.then(|| Err("claude probe stdout unavailable".to_string())),
+        };
+    };
 
-    let outcome = match tokio::time::timeout(timeout, exchange).await {
-        Ok(result) => result,
-        Err(_) => Err("claude get_usage probe timed out".to_string()),
+    // Kept outside the timeout future so a successful `initialize` payload is preserved even if a
+    // subsequent `get_usage` request fails or times out.
+    let mut init_response: Option<Value> = None;
+    let outcome = {
+        let init_slot = &mut init_response;
+        let exchange = async {
+            let mut reader = BufReader::new(stdout);
+            let mut total_read = 0usize;
+
+            let init_req =
+                protocol::control_request("probe_init", json!({"subtype": "initialize"}));
+            stdin
+                .write_all(format!("{init_req}\n").as_bytes())
+                .await
+                .map_err(|e| format!("write initialize: {e}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| format!("flush initialize: {e}"))?;
+
+            loop {
+                let Some(line) = read_capped_line(
+                    &mut reader,
+                    &mut total_read,
+                    MAX_PROBE_LINE_BYTES,
+                    MAX_PROBE_TOTAL_BYTES,
+                )
+                .await?
+                else {
+                    return Err("claude probe exited before initialize".to_string());
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(Inbound::ControlResponse { request_id, result }) =
+                    protocol::parse_line(&line)
+                    && request_id == "probe_init"
+                {
+                    let init_val = result?;
+                    *init_slot = Some(init_val);
+                    break;
+                }
+            }
+
+            if !include_usage {
+                return Ok(None);
+            }
+
+            let usage_req = protocol::control_request(
+                "probe_usage",
+                json!({"subtype": "get_usage", "skip_behaviors": true}),
+            );
+            stdin
+                .write_all(format!("{usage_req}\n").as_bytes())
+                .await
+                .map_err(|e| format!("write get_usage: {e}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| format!("flush get_usage: {e}"))?;
+
+            loop {
+                let Some(line) = read_capped_line(
+                    &mut reader,
+                    &mut total_read,
+                    MAX_PROBE_LINE_BYTES,
+                    MAX_PROBE_TOTAL_BYTES,
+                )
+                .await?
+                else {
+                    return Err("claude probe exited before get_usage".to_string());
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(Inbound::ControlResponse { request_id, result }) =
+                    protocol::parse_line(&line)
+                    && request_id == "probe_usage"
+                {
+                    return result.map(Some);
+                }
+            }
+        };
+
+        match tokio::time::timeout(timeout, exchange).await {
+            Ok(result) => result,
+            Err(_) => Err("claude control probe timed out".to_string()),
+        }
     };
     drop(stdin);
     guard.cleanup().await;
-    outcome
+
+    let usage = if include_usage {
+        match outcome {
+            Ok(Some(value)) => Some(Ok(value)),
+            Ok(None) => Some(Err("claude get_usage returned no payload".to_string())),
+            Err(err) => Some(Err(err)),
+        }
+    } else {
+        None
+    };
+
+    ControlProbeResult {
+        init: init_response,
+        usage,
+    }
 }
 
-/// Probe the CLI and, when authenticated on a first-party account and time budget remains,
-/// fetch rate limits via `get_usage` (`ClaudeEngineFactory::probe_instance_full`).
+/// Apply `init.account` fields reported by Claude Code's `initialize` control response.
+/// Returns `true` when `init.account.apiProvider` identifies a non-first-party cloud backend.
+fn apply_init_account(probe: &mut ProviderProbeResult, init_response: &Value) -> bool {
+    let Some(account) = init_response.get("account").and_then(Value::as_object) else {
+        return false;
+    };
+    if probe.auth.email.is_none()
+        && let Some(email) = account
+            .get("email")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        probe.auth.email = Some(email.to_owned());
+    }
+    if probe.auth.label.is_none()
+        && let Some(sub) = account
+            .get("subscriptionType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        probe.auth.label = Some(sub.to_owned());
+    }
+    if let Some(api_provider) = account
+        .get("apiProvider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && apply_cloud_api_provider(&mut probe.auth, api_provider)
+    {
+        probe.status = ServerProviderState::Ready;
+        probe.message = None;
+        return true;
+    }
+    false
+}
+
+/// Combined outcome of `probe_with_usage`: provider probe result (with merged live models and
+/// cloud auth metadata), usage update, probed scoped limit names, and optional authoritative
+/// canonical->wire model routes (`Some(map)` replaces/clears cached routes; `None` preserves
+/// cached routes across transient failures/timeouts/unknown auth).
+pub struct ClaudeFullProbe {
+    pub probe: ProviderProbeResult,
+    pub usage: ProbeUsageUpdate,
+    pub scoped_limit_names: Option<ClaudeScopedLimitNames>,
+    pub model_routes: Option<BTreeMap<String, String>>,
+}
+
+/// Probe the CLI and, when authenticated and time budget remains, run a single isolated stdio
+/// `initialize` (+ `get_usage` for first-party subscription accounts) control probe
+/// (`ClaudeEngineFactory::probe_instance_full`).
 pub async fn probe_with_usage(
     options: &LaunchOptions,
     instance_id: &ProviderInstanceId,
-) -> (
-    ProviderProbeResult,
-    ProbeUsageUpdate,
-    Option<ClaudeScopedLimitNames>,
-) {
-    probe_with_usage_budget(options, instance_id, PROBE_FULL_ENVELOPE, MAX_USAGE_BUDGET).await
+) -> ClaudeFullProbe {
+    probe_with_usage_budget(
+        options,
+        instance_id,
+        PROBE_FULL_ENVELOPE,
+        MAX_CONTROL_BUDGET,
+    )
+    .await
 }
 
 pub(crate) async fn probe_with_usage_budget(
     options: &LaunchOptions,
     instance_id: &ProviderInstanceId,
     envelope: Duration,
-    max_usage_budget: Duration,
-) -> (
-    ProviderProbeResult,
-    ProbeUsageUpdate,
-    Option<ClaudeScopedLimitNames>,
-) {
+    max_control_budget: Duration,
+) -> ClaudeFullProbe {
     let started = Instant::now();
-    let (probe, supports_rate_limits) = probe_core(options).await;
+    let (mut probe, mut supports_rate_limits) = probe_core(options).await;
     if !probe.installed || probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
-        return (
+        return ClaudeFullProbe {
             probe,
-            ProbeUsageUpdate::Clear,
-            Some(ClaudeScopedLimitNames::default()),
-        );
+            usage: ProbeUsageUpdate::Clear,
+            scoped_limit_names: Some(ClaudeScopedLimitNames::default()),
+            model_routes: Some(BTreeMap::new()),
+        };
     }
     if probe.auth.status != ServerProviderAuthStatus::Authenticated {
-        return (probe, ProbeUsageUpdate::Unchanged, None);
-    }
-    if !supports_rate_limits {
-        return (
+        return ClaudeFullProbe {
             probe,
-            ProbeUsageUpdate::Clear,
-            Some(ClaudeScopedLimitNames::default()),
-        );
+            usage: ProbeUsageUpdate::Unchanged,
+            scoped_limit_names: None,
+            model_routes: None,
+        };
     }
     let remaining = envelope.saturating_sub(started.elapsed());
-    if remaining < MIN_USAGE_BUDGET {
-        return (probe, ProbeUsageUpdate::Unchanged, None);
+    if remaining < MIN_CONTROL_BUDGET {
+        return ClaudeFullProbe {
+            probe,
+            usage: if supports_rate_limits {
+                ProbeUsageUpdate::Unchanged
+            } else {
+                ProbeUsageUpdate::Clear
+            },
+            scoped_limit_names: (!supports_rate_limits).then(ClaudeScopedLimitNames::default),
+            model_routes: None,
+        };
     }
-    let usage_budget = remaining.min(max_usage_budget);
-    match fetch_usage_via_control(options, usage_budget).await {
-        Ok(response) => {
-            let checked_at = util::now_rfc3339();
-            match claude_usage_response_to_outcome(instance_id.clone(), &response, checked_at) {
-                ClaudeUsageProbeOutcome::Unsupported => (
-                    probe,
-                    ProbeUsageUpdate::Clear,
-                    Some(ClaudeScopedLimitNames::default()),
-                ),
-                ClaudeUsageProbeOutcome::Snapshot { snapshot, names } => {
-                    (probe, ProbeUsageUpdate::Snapshot(snapshot), Some(names))
+    let control_budget = remaining.min(max_control_budget);
+    let control =
+        probe_control_initialize_and_usage(options, supports_rate_limits, control_budget).await;
+    let model_routes = if let Some(init_response) = &control.init {
+        if apply_init_account(&mut probe, init_response) {
+            supports_rate_limits = false;
+        }
+        let reported = parse_reported_models(init_response);
+        if !reported.is_empty() {
+            let base = std::mem::take(&mut probe.models);
+            let (merged, routes) = merge_reported_models(base, &reported);
+            probe.models = merged;
+            Some(routes)
+        } else {
+            Some(BTreeMap::new())
+        }
+    } else {
+        None
+    };
+    let (usage, scoped_limit_names) = if !supports_rate_limits {
+        (
+            ProbeUsageUpdate::Clear,
+            Some(ClaudeScopedLimitNames::default()),
+        )
+    } else {
+        match control.usage {
+            Some(Ok(response)) => {
+                let checked_at = util::now_rfc3339();
+                match claude_usage_response_to_outcome(instance_id.clone(), &response, checked_at) {
+                    ClaudeUsageProbeOutcome::Unsupported => (
+                        ProbeUsageUpdate::Clear,
+                        Some(ClaudeScopedLimitNames::default()),
+                    ),
+                    ClaudeUsageProbeOutcome::Snapshot { snapshot, names } => {
+                        (ProbeUsageUpdate::Snapshot(snapshot), Some(names))
+                    }
                 }
             }
+            _ => (
+                ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
+                    instance_id.clone(),
+                    util::now_rfc3339(),
+                )),
+                None,
+            ),
         }
-        Err(_) => (
-            probe,
-            ProbeUsageUpdate::Snapshot(unavailable_usage_snapshot(
-                instance_id.clone(),
-                util::now_rfc3339(),
-            )),
-            None,
-        ),
+    };
+    ClaudeFullProbe {
+        probe,
+        usage,
+        scoped_limit_names,
+        model_routes,
     }
 }
 
@@ -794,10 +1012,16 @@ for line in sys.stdin:
                 ..LaunchOptions::default()
             };
             opts.env.push(("FAKE_MODE".into(), mode.into()));
-            // Ensure host process ANTHROPIC_API_KEY cannot leak into test.
+            // Ensure host process credentials / cloud flags cannot leak into test.
             opts.env.push(("ANTHROPIC_API_KEY".into(), String::new()));
             opts.env
                 .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+            opts.env
+                .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
+            opts.env
+                .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
+            opts.env
+                .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
             for (k, v) in extra_env {
                 opts.env.push(((*k).into(), (*v).into()));
             }
@@ -806,13 +1030,15 @@ for line in sys.stdin:
         let instance_id = ProviderInstanceId::new("claudeAgent");
 
         // 1. Authenticated first-party -> Snapshot with 4 windows + scoped name.
-        let (probe, update, names) = probe_with_usage(&make_opts("ok", &[]), &instance_id).await;
-        assert_eq!(probe.status, ServerProviderState::Ready);
+        let full = probe_with_usage(&make_opts("ok", &[]), &instance_id).await;
+        assert_eq!(full.probe.status, ServerProviderState::Ready);
         assert_eq!(
-            names.and_then(|n| n.overage_included).as_deref(),
+            full.scoped_limit_names
+                .and_then(|n| n.overage_included)
+                .as_deref(),
             Some("Opus")
         );
-        match update {
+        match full.usage {
             ProbeUsageUpdate::Snapshot(snap) => {
                 assert_eq!(snap.status, None);
                 assert_eq!(snap.windows.len(), 4);
@@ -828,28 +1054,31 @@ for line in sys.stdin:
         }
 
         // 2. Signed out -> Clear.
-        let (_, update, _) = probe_with_usage(&make_opts("signed_out", &[]), &instance_id).await;
-        assert_eq!(update, ProbeUsageUpdate::Clear);
+        let full = probe_with_usage(&make_opts("signed_out", &[]), &instance_id).await;
+        assert_eq!(full.usage, ProbeUsageUpdate::Clear);
 
-        // 3. Third-party Bedrock -> Clear without get_usage.
-        let (_, update, _) = probe_with_usage(&make_opts("bedrock", &[]), &instance_id).await;
-        assert_eq!(update, ProbeUsageUpdate::Clear);
+        // 3. Third-party Bedrock -> Clear without get_usage + canonical auth metadata.
+        let full = probe_with_usage(&make_opts("bedrock", &[]), &instance_id).await;
+        assert_eq!(full.usage, ProbeUsageUpdate::Clear);
+        assert_eq!(full.probe.auth.auth_type.as_deref(), Some("bedrock"));
+        assert_eq!(full.probe.auth.label.as_deref(), Some("Amazon Bedrock"));
+        assert_eq!(full.probe.auth.can_logout, Some(false));
 
         // 4. Direct env API key -> Clear without get_usage.
-        let (_, update, _) = probe_with_usage(
+        let full = probe_with_usage(
             &make_opts("ok", &[("ANTHROPIC_API_KEY", "sk-ant-test")]),
             &instance_id,
         )
         .await;
-        assert_eq!(update, ProbeUsageUpdate::Clear);
+        assert_eq!(full.usage, ProbeUsageUpdate::Clear);
 
         // 5. rate_limits_available: false -> Clear.
-        let (_, update, _) = probe_with_usage(&make_opts("unsupported", &[]), &instance_id).await;
-        assert_eq!(update, ProbeUsageUpdate::Clear);
+        let full = probe_with_usage(&make_opts("unsupported", &[]), &instance_id).await;
+        assert_eq!(full.usage, ProbeUsageUpdate::Clear);
 
         // 6. Transient get_usage failure -> Unavailable snapshot.
-        let (_, update, _) = probe_with_usage(&make_opts("error", &[]), &instance_id).await;
-        match update {
+        let full = probe_with_usage(&make_opts("error", &[]), &instance_id).await;
+        match full.usage {
             ProbeUsageUpdate::Snapshot(snap) => {
                 assert_eq!(
                     snap.status,
@@ -865,17 +1094,26 @@ for line in sys.stdin:
 
     #[test]
     fn probe_args_isolate_mcp_and_tools() {
-        assert!(PROBE_ARGS.contains(&"--strict-mcp-config"));
-        let mcp_pos = PROBE_ARGS
+        let normal = probe_args(false);
+        assert!(normal.contains(&"--strict-mcp-config"));
+        let mcp_pos = normal
             .iter()
             .position(|arg| *arg == "--mcp-config")
             .expect("--mcp-config present");
-        assert_eq!(PROBE_ARGS[mcp_pos + 1], "{\"mcpServers\":{}}");
-        let tools_pos = PROBE_ARGS
+        assert_eq!(normal[mcp_pos + 1], "{\"mcpServers\":{}}");
+        let tools_pos = normal
             .iter()
             .position(|arg| *arg == "--allowed-tools")
             .expect("--allowed-tools present");
-        assert_eq!(PROBE_ARGS[tools_pos + 1], "");
+        assert_eq!(normal[tools_pos + 1], "");
+
+        let managed = probe_args(true);
+        assert!(
+            !managed.contains(&"--strict-mcp-config"),
+            "managed-mcp.json forbids --strict-mcp-config"
+        );
+        assert!(managed.contains(&"--mcp-config"));
+        assert!(managed.contains(&"--allowed-tools"));
     }
 
     #[tokio::test]
@@ -934,10 +1172,16 @@ for line in sys.stdin:
         opts.env.push(("ANTHROPIC_API_KEY".into(), String::new()));
         opts.env
             .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+        opts.env
+            .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
+        opts.env
+            .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
+        opts.env
+            .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
         let instance_id = ProviderInstanceId::new("claudeAgent");
 
         let started = Instant::now();
-        let (probe, update, _) = probe_with_usage_budget(
+        let full = probe_with_usage_budget(
             &opts,
             &instance_id,
             Duration::from_secs(5),
@@ -949,8 +1193,8 @@ for line in sys.stdin:
             "slow usage probe must finish inside short budget, took {:?}",
             started.elapsed()
         );
-        assert_eq!(probe.status, ServerProviderState::Ready);
-        match update {
+        assert_eq!(full.probe.status, ServerProviderState::Ready);
+        match full.usage {
             ProbeUsageUpdate::Snapshot(snap) => {
                 assert_eq!(
                     snap.status,
@@ -959,6 +1203,207 @@ for line in sys.stdin:
             }
             other => panic!("expected unavailable snapshot on timeout, got {other:?}"),
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_auth_status_maps_cloud_api_providers() {
+        for (provider, expected_type, expected_label) in [
+            ("bedrock", "bedrock", "Amazon Bedrock"),
+            ("vertex", "vertex", "Google Vertex AI"),
+            ("foundry", "foundry", "Microsoft Foundry"),
+        ] {
+            let parsed = parse_auth_status(&format!(
+                r#"{{"loggedIn":false,"authMethod":"none","apiProvider":"{provider}"}}"#
+            ));
+            assert_eq!(parsed.status, ServerProviderAuthStatus::Authenticated);
+            assert_eq!(parsed.auth_type.as_deref(), Some(expected_type));
+            assert_eq!(parsed.label.as_deref(), Some(expected_label));
+            assert_eq!(parsed.can_logout, Some(false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_merges_live_models_extracts_routes_handles_cloud_env_and_falls_back_on_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-live-models-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+mode = os.environ.get("FAKE_MODE", "gateway")
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    if mode == "vertex_env":
+        print(json.dumps({"loggedIn": False, "authMethod": "none"}))
+    elif mode == "foundry_init":
+        print(json.dumps({"loggedIn": True, "authMethod": "third_party"}))
+    elif mode == "bedrock":
+        print(json.dumps({"loggedIn": True, "authMethod": "third_party", "apiProvider": "bedrock"}))
+    else:
+        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    if frame.get("type") != "control_request":
+        continue
+    rid = frame["request_id"]
+    sub = frame["request"].get("subtype")
+    if sub == "initialize":
+        if mode == "init_fail":
+            resp = {"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "init boom"}}
+        elif mode == "bedrock":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "account": {"apiProvider": "bedrock"},
+                "models": [
+                    {"value": "default", "displayName": "Default", "resolvedModel": "us.anthropic.claude-opus-4-6-v1"},
+                    {"value": "us.anthropic.claude-opus-4-6-v1", "displayName": "Opus 4.6", "resolvedModel": "us.anthropic.claude-opus-4-6-v1"},
+                    {"value": "gateway/bedrock-custom", "displayName": "Bedrock Custom", "supportsEffort": True, "supportedEffortLevels": ["low", "high"]}
+                ]
+            }}}
+        elif mode == "vertex_env":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "models": [
+                    {"value": "claude-opus-4-6@20250514", "displayName": "Opus 4.6"}
+                ]
+            }}}
+        elif mode == "foundry_init":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "account": {"apiProvider": "foundry"},
+                "models": []
+            }}}
+        else:
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "models": [
+                    {"value": "gateway/internal-1", "displayName": "Internal 1", "supportsEffort": True, "supportedEffortLevels": ["medium", "max"]}
+                ]
+            }}}
+    elif sub == "get_usage":
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"rate_limits_available": False}}}
+    else:
+        resp = {"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "unexpected"}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let make_opts = |mode: &str, extra_env: &[(&str, &str)]| {
+            let mut opts = LaunchOptions {
+                binary: fake_cli.clone(),
+                ..LaunchOptions::default()
+            };
+            opts.env.push(("FAKE_MODE".into(), mode.into()));
+            opts.env.push(("ANTHROPIC_API_KEY".into(), String::new()));
+            opts.env
+                .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+            opts.env
+                .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
+            opts.env
+                .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
+            opts.env
+                .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+            for (k, v) in extra_env {
+                opts.env.push(((*k).into(), (*v).into()));
+            }
+            opts
+        };
+        let instance_id = ProviderInstanceId::new("claudeAgent");
+        let base_count = manifest_models(Some("2.1.332")).len();
+
+        // 1. Bedrock: canonical catalog + custom model + wire route + Amazon Bedrock auth.
+        let bedrock = probe_with_usage(&make_opts("bedrock", &[]), &instance_id).await;
+        assert_eq!(bedrock.probe.status, ServerProviderState::Ready);
+        assert_eq!(bedrock.probe.auth.auth_type.as_deref(), Some("bedrock"));
+        assert_eq!(bedrock.probe.auth.label.as_deref(), Some("Amazon Bedrock"));
+        assert_eq!(bedrock.probe.auth.can_logout, Some(false));
+        assert_eq!(bedrock.usage, ProbeUsageUpdate::Clear);
+        assert_eq!(bedrock.probe.models.len(), base_count + 1);
+        assert!(
+            bedrock
+                .probe
+                .models
+                .iter()
+                .any(|m| m.slug == "gateway/bedrock-custom")
+        );
+        assert!(
+            !bedrock
+                .probe
+                .models
+                .iter()
+                .any(|m| m.slug == "us.anthropic.claude-opus-4-6-v1"),
+            "decorated Bedrock id must route canonical catalog slug instead of duplicating it"
+        );
+        assert_eq!(
+            bedrock
+                .model_routes
+                .as_ref()
+                .and_then(|r| r.get("claude-opus-4-6"))
+                .map(String::as_str),
+            Some("us.anthropic.claude-opus-4-6-v1")
+        );
+
+        // 2. Vertex via CLAUDE_CODE_USE_VERTEX=1 even when `auth status` says loggedIn: false.
+        let vertex = probe_with_usage(
+            &make_opts("vertex_env", &[("CLAUDE_CODE_USE_VERTEX", "1")]),
+            &instance_id,
+        )
+        .await;
+        assert_eq!(vertex.probe.status, ServerProviderState::Ready);
+        assert_eq!(
+            vertex.probe.auth.status,
+            ServerProviderAuthStatus::Authenticated
+        );
+        assert_eq!(vertex.probe.auth.auth_type.as_deref(), Some("vertex"));
+        assert_eq!(vertex.probe.auth.label.as_deref(), Some("Google Vertex AI"));
+        assert_eq!(vertex.probe.auth.can_logout, Some(false));
+        assert_eq!(
+            vertex
+                .model_routes
+                .as_ref()
+                .and_then(|r| r.get("claude-opus-4-6"))
+                .map(String::as_str),
+            Some("claude-opus-4-6@20250514")
+        );
+
+        // 3. Foundry discovered via `init.account.apiProvider`.
+        let foundry = probe_with_usage(&make_opts("foundry_init", &[]), &instance_id).await;
+        assert_eq!(foundry.probe.auth.auth_type.as_deref(), Some("foundry"));
+        assert_eq!(
+            foundry.probe.auth.label.as_deref(),
+            Some("Microsoft Foundry")
+        );
+        assert_eq!(foundry.probe.auth.can_logout, Some(false));
+
+        // 4. First-party with custom gateway model -> authoritative empty routes.
+        let gateway = probe_with_usage(&make_opts("gateway", &[]), &instance_id).await;
+        assert_eq!(gateway.probe.models.len(), base_count + 1);
+        assert!(
+            gateway
+                .probe
+                .models
+                .iter()
+                .any(|m| m.slug == "gateway/internal-1")
+        );
+        assert_eq!(gateway.model_routes, Some(BTreeMap::new()));
+
+        // 5. `initialize` failure falls back cleanly to manifest_models and returns `None` routes
+        // so previously cached Bedrock/Vertex routes are preserved across transient probe failures.
+        let fallback = probe_with_usage(&make_opts("init_fail", &[]), &instance_id).await;
+        assert_eq!(fallback.probe.status, ServerProviderState::Ready);
+        assert_eq!(fallback.probe.models.len(), base_count);
+        assert_eq!(fallback.model_routes, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -521,12 +521,25 @@ const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, string]> = [
   ["uvx", "uvx"],
 ];
 
+/** Match GOAT v1 `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN` (`100_000..=1_000_000`). */
+const CLAUDE_AUTO_COMPACT_WINDOW_PATTERN = /^(?:[1-9]\d{5}|1000000)$/;
+
+export function validateAutoCompactWindow(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return CLAUDE_AUTO_COMPACT_WINDOW_PATTERN.test(trimmed)
+    ? null
+    : "Enter an integer between 100000 and 1000000 tokens.";
+}
+
 function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boolean; onToggle: () => void }) {
   const call = useProviderCall();
   const act = useAction();
   const [name, setName] = useState(e.displayName ?? "");
   const [program, setProgram] = useState("");
   const [launchArgs, setLaunchArgs] = useState("");
+  const [autoCompactWindow, setAutoCompactWindow] = useState("");
+  const [autoCompactError, setAutoCompactError] = useState<string | null>(null);
   const [home, setHome] = useState("");
   const [shadowHome, setShadowHome] = useState("");
   const [agyMethod, setAgyMethod] = useState(() => {
@@ -552,7 +565,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   useEffect(() => {
     const t = e.probe.auth.type;
     setAgyMethod(t && ANTIGRAVITY_AUTH_MODES.some(([id]) => id === t) ? t : "oauth-personal");
-    setProgram(""); setLaunchArgs(""); setHome(""); setShadowHome("");
+    setProgram(""); setLaunchArgs(""); setAutoCompactWindow(""); setAutoCompactError(null); setHome(""); setShadowHome("");
     setAgyApiKey(""); setAgyGcpProject(""); setAgyGcpLocation("");
     setAcpCommandPath(""); setAcpCommandArgs(""); setAcpAuthMethodId(""); setAcpDistribution("auto");
     setVarName(""); setVarValue("");
@@ -561,6 +574,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const variables = e.environment ?? [];
   const homeKey = HOME_KEYS[e.driver];
   const customHome = homeKey ? config.includes(homeKey) : false;
+  const isClaude = e.driver === "claudeAgent";
   const isCodexExtra = e.driver === "codex" && e.instanceId !== e.driver;
   const isAntigravity = e.driver === "antigravity";
   const isAcp = e.driver === "acpRegistry";
@@ -569,6 +583,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const summary = [
     e.probe.binaryPath ? `Program ${e.probe.binaryPath}` : null,
     config.includes("launchArgs") ? "custom args" : null,
+    config.includes("autoCompactWindow") ? "auto-compact" : null,
     variables.length ? `${variables.length} variable${variables.length === 1 ? "" : "s"}` : null,
     customHome ? "custom home" : null,
     config.includes("shadowHomePath") ? "shadow home" : null,
@@ -612,6 +627,29 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
             : <Button onClick={() => void patch("launch-args", { config: { launchArgs: launchArgs.trim() } }).then((ok) => { if (ok) setLaunchArgs(""); })} disabled={act.busy !== null || !launchArgs.trim()}>Set</Button>}>
             {config.includes("launchArgs") ? "Custom launch arguments set" : field("Launch arguments", launchArgs, setLaunchArgs, "Extra CLI flags, e.g. --flag value")}
           </Row>
+          {isClaude ? (
+            <Row label="Auto-compact after" actions={config.includes("autoCompactWindow")
+              ? <Button onClick={() => { setAutoCompactError(null); void patch("auto-compact-clear", { config: { autoCompactWindow: null } }); }} disabled={act.busy !== null}>Clear</Button>
+              : <Button onClick={() => {
+                  const trimmed = autoCompactWindow.trim();
+                  const validationError = validateAutoCompactWindow(trimmed);
+                  if (validationError) { setAutoCompactError(validationError); return; }
+                  setAutoCompactError(null);
+                  void patch("auto-compact", { config: { autoCompactWindow: trimmed } }).then((ok) => { if (ok) setAutoCompactWindow(""); });
+                }} disabled={act.busy !== null || !autoCompactWindow.trim()}>Set</Button>}>
+              {config.includes("autoCompactWindow") ? (
+                "Configured"
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {field("Auto-compact after", autoCompactWindow, (v) => {
+                    setAutoCompactWindow(v);
+                    setAutoCompactError(v.trim() ? validateAutoCompactWindow(v) : null);
+                  }, "100000–1000000 (tokens)")}
+                  <ErrorLine error={autoCompactError} />
+                </div>
+              )}
+            </Row>
+          ) : null}
           {homeKey ? (
             <Row label="Home folder" actions={customHome
               ? <Button onClick={() => void patch("home-clear", { config: { [homeKey]: null } })} disabled={act.busy !== null}>Use the default</Button>

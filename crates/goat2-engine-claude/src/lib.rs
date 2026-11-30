@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod engine;
 pub mod items;
 pub mod launch;
+pub mod models;
 pub mod probe;
 pub mod process;
 pub mod protocol;

@@ -28,7 +28,7 @@
 //!   change reopens the session with `--resume` (v1 keys the query on its permission policy,
 //!   `claudeRuntimeQueryPolicyKey`, and declares no runtime-mode switch in session).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -145,6 +145,30 @@ struct CachedClaudeUsage {
 }
 
 type ClaudeUsageCache = Arc<Mutex<HashMap<String, CachedClaudeUsage>>>;
+type ClaudeModelRoutes = Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>;
+
+fn resolve_instance_model_id(
+    model_routes: &ClaudeModelRoutes,
+    instance_id: &str,
+    model_id: &str,
+) -> String {
+    model_routes
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.get(instance_id)
+                .map(|routes| crate::models::resolve_routed_model(model_id, routes))
+        })
+        .unwrap_or_else(|| model_id.to_owned())
+}
+
+fn apply_instance_model_route(
+    model_routes: &ClaudeModelRoutes,
+    instance_id: &str,
+    model: &mut CompiledModel,
+) {
+    model.api_model_id = resolve_instance_model_id(model_routes, instance_id, &model.api_model_id);
+}
 
 /// Starts one `claude` process per thread.
 #[derive(Debug, Clone, Default)]
@@ -154,6 +178,8 @@ pub struct ClaudeEngineFactory {
     auth: Arc<crate::auth::AuthFlows>,
     /// Probed scoped limit names and latest windows per provider instance.
     usage_cache: ClaudeUsageCache,
+    /// Probed canonical-slug -> wire-model routes (Bedrock / Vertex) per provider instance.
+    model_routes: ClaudeModelRoutes,
 }
 
 impl ClaudeEngineFactory {
@@ -162,6 +188,7 @@ impl ClaudeEngineFactory {
             options,
             auth: Arc::default(),
             usage_cache: Arc::default(),
+            model_routes: Arc::default(),
         }
     }
 }
@@ -169,7 +196,13 @@ impl ClaudeEngineFactory {
 #[async_trait]
 impl EngineFactory for ClaudeEngineFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-        start_session(self.options.clone(), spec, Arc::clone(&self.usage_cache)).await
+        start_session(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.usage_cache),
+            Arc::clone(&self.model_routes),
+        )
+        .await
     }
 
     fn terminal_resume(
@@ -182,10 +215,16 @@ impl EngineFactory for ClaudeEngineFactory {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
         let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        let mut compiled = CompiledModel::compile(&engine.model_selection);
+        apply_instance_model_route(
+            &self.model_routes,
+            target.instance_id.as_str(),
+            &mut compiled,
+        );
         let args = crate::launch::terminal_resume_args(
             &launch,
             &engine.cwd,
-            &CompiledModel::compile(&engine.model_selection),
+            &compiled,
             PermissionMode::for_runtime_mode(engine.runtime_mode.clone()),
             &session.id,
         )
@@ -237,10 +276,23 @@ impl EngineFactory for ClaudeEngineFactory {
     ) -> Result<ProbeOutcome, EngineError> {
         let (launch, _) = instance_launch(&self.options.launch, Some(target));
         let probe_started_ms = util::now_ms();
-        let (probe, usage, names) =
-            crate::probe::probe_with_usage(&launch, &target.instance_id).await;
+        let crate::probe::ClaudeFullProbe {
+            probe,
+            mut usage,
+            scoped_limit_names: names,
+            model_routes: routes,
+        } = crate::probe::probe_with_usage(&launch, &target.instance_id).await;
+        if let Some(routes) = routes
+            && let Ok(mut route_map) = self.model_routes.lock()
+        {
+            if routes.is_empty() {
+                route_map.remove(target.instance_id.as_str());
+            } else {
+                route_map.insert(target.instance_id.to_string(), routes);
+            }
+        }
         if let Ok(mut cache) = self.usage_cache.lock() {
-            match &usage {
+            match &mut usage {
                 ProbeUsageUpdate::Clear => {
                     cache.remove(target.instance_id.as_str());
                 }
@@ -269,6 +321,7 @@ impl EngineFactory for ClaudeEngineFactory {
                             }
                         }
                         usage::sort_usage_windows(&mut entry.windows);
+                        snapshot.windows = entry.windows.clone();
                     } else {
                         entry.windows = snapshot.windows.clone();
                         usage::sort_usage_windows(&mut entry.windows);
@@ -283,8 +336,13 @@ impl EngineFactory for ClaudeEngineFactory {
     async fn generate_text(
         &self,
         target: &ProviderTarget,
-        request: goat2_engine_api::TextGenerationRequest,
+        mut request: goat2_engine_api::TextGenerationRequest,
     ) -> Result<serde_json::Value, EngineError> {
+        request.model = resolve_instance_model_id(
+            &self.model_routes,
+            target.instance_id.as_str(),
+            &request.model,
+        );
         crate::text_generation::generate(&self.options, target, request).await
     }
 
@@ -338,6 +396,9 @@ impl EngineFactory for ClaudeEngineFactory {
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
         if let Ok(mut cache) = self.usage_cache.lock() {
             cache.remove(target.instance_id.as_str());
+        }
+        if let Ok(mut route_map) = self.model_routes.lock() {
+            route_map.remove(target.instance_id.as_str());
         }
         let (launch, _) = instance_launch(&self.options.launch, Some(target));
         self.auth.logout(&launch, target).await
@@ -619,6 +680,8 @@ struct Inner {
     home_from_instance: bool,
     /// Shared per-instance probed scoped limit names & cached windows.
     usage_cache: ClaudeUsageCache,
+    /// Shared per-instance canonical->wire model routes (Bedrock / Vertex).
+    model_routes: ClaudeModelRoutes,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<EngineEvent>,
     controls: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
@@ -649,6 +712,7 @@ async fn start_session(
     options: ClaudeEngineOptions,
     spec: SessionSpec,
     usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
 ) -> Result<EngineHandle, EngineError> {
     let (launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
     let identity = match &spec.resume {
@@ -663,7 +727,13 @@ async fn start_session(
         }
         None => SessionIdentity::New(util::uuid()),
     };
-    let model = CompiledModel::compile(&spec.engine.model_selection);
+    let provider_instance_id = spec
+        .instance
+        .as_ref()
+        .map(|target| target.instance_id.to_string())
+        .unwrap_or_else(|| spec.engine.provider_instance_id.to_string());
+    let mut model = CompiledModel::compile(&spec.engine.model_selection);
+    apply_instance_model_route(&model_routes, &provider_instance_id, &mut model);
     let permission_mode = PermissionMode::for_runtime_mode(spec.engine.runtime_mode);
     let (events, events_rx) = mpsc::unbounded_channel();
     let mut extra_secret_needles: Vec<String> = spec
@@ -674,7 +744,6 @@ async fn start_session(
         .collect();
     extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     extra_secret_needles.dedup();
-    let provider_instance_id = spec.engine.provider_instance_id.to_string();
     let inner = Arc::new(Inner {
         options,
         launch,
@@ -687,6 +756,7 @@ async fn start_session(
         extra_secret_needles,
         home_from_instance,
         usage_cache,
+        model_routes,
         append_system_prompt: spec
             .instructions
             .as_ref()
@@ -3071,7 +3141,8 @@ impl Inner {
     }
 
     async fn apply_settings(self: &Arc<Self>, settings: &TurnSettings) -> Result<(), String> {
-        let model = CompiledModel::compile(&settings.model_selection);
+        let mut model = CompiledModel::compile(&settings.model_selection);
+        apply_instance_model_route(&self.model_routes, &self.provider_instance_id, &mut model);
         let (current_model, current_mode, pinned, session_id) = {
             let state = self.state.lock().map_err(|_| "state poisoned")?;
             (
@@ -3756,7 +3827,8 @@ impl EngineSession for ClaudeSession {
         // One configuration change at a time, never beside a turn start's settings or reopen, so
         // each change acts on the mode the previous one left.
         let _gate = inner.stop_gate.lock().await;
-        let model = CompiledModel::compile(&settings.model_selection);
+        let mut model = CompiledModel::compile(&settings.model_selection);
+        apply_instance_model_route(&inner.model_routes, &inner.provider_instance_id, &mut model);
         let (current_model, current_mode, pinned) = {
             let state = inner
                 .state
@@ -4463,6 +4535,477 @@ for line in sys.stdin:
         );
         assert_eq!(snap.windows[1].used_percent, 22.0);
         assert_eq!(snap.windows[2].used_percent, 30.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bedrock_probe_routes_canonical_model_to_wire_model_on_start_session() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-route-start-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let argv_log = dir.join("argv.json");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "third_party", "apiProvider": "bedrock"}))
+    sys.exit(0)
+if "--no-session-persistence" not in args and os.environ.get("ARGV_LOG"):
+    with open(os.environ["ARGV_LOG"], "w") as f:
+        json.dump(args, f)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    if frame.get("type") != "control_request":
+        continue
+    rid = frame["request_id"]
+    sub = frame["request"].get("subtype")
+    if sub == "initialize":
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+            "account": {"apiProvider": "bedrock"},
+            "models": [
+                {"value": "us.anthropic.claude-opus-4-6-v1", "displayName": "Opus 4.6", "resolvedModel": "us.anthropic.claude-opus-4-6-v1"}
+            ]
+        }}}
+    elif sub == "mcp_set_servers":
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"added": [], "removed": [], "errors": {}}}}
+    else:
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        options
+            .launch
+            .env
+            .push(("ARGV_LOG".into(), argv_log.to_string_lossy().into_owned()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+        let factory = ClaudeEngineFactory::new(options);
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let probe_out = factory
+            .probe_instance_full(&target, &ProbeOptions::default())
+            .await
+            .expect("bedrock probe ok");
+        assert_eq!(probe_out.probe.auth.auth_type.as_deref(), Some("bedrock"));
+        assert_eq!(
+            probe_out.probe.auth.label.as_deref(),
+            Some("Amazon Bedrock")
+        );
+        assert_eq!(probe_out.probe.auth.can_logout, Some(false));
+
+        let spec = SessionSpec {
+            thread_id: ThreadId::from("thr-claude-bedrock-route"),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
+                    model: "claude-opus-4-6".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-claude-tok-012345".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: Some(target),
+            external_mcp_servers: Vec::new(),
+        };
+
+        let handle = factory.start(spec).await.expect("start bedrock claude");
+        handle.session.shutdown().await;
+
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&argv_log).unwrap()).unwrap();
+        let pos = recorded
+            .iter()
+            .position(|a| a == "--model")
+            .expect("--model flag passed");
+        assert_eq!(recorded[pos + 1], "us.anthropic.claude-opus-4-6-v1");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transient_probe_failure_preserves_routes_and_generate_text_uses_them_while_unauth_clears()
+     {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("goat2-claude-route-preserve-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let mode_file = dir.join("mode.txt");
+        let argv_log = dir.join("textgen-argv.json");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+mode = "bedrock"
+if os.environ.get("MODE_FILE") and os.path.exists(os.environ["MODE_FILE"]):
+    with open(os.environ["MODE_FILE"]) as f:
+        mode = f.read().strip()
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    if mode == "signed_out":
+        print(json.dumps({"loggedIn": False, "authMethod": "none"}))
+    else:
+        print(json.dumps({"loggedIn": True, "authMethod": "third_party", "apiProvider": "bedrock"}))
+    sys.exit(0)
+if "-p" in args:
+    if os.environ.get("ARGV_LOG"):
+        with open(os.environ["ARGV_LOG"], "w") as f:
+            json.dump(args, f)
+    _ = sys.stdin.read()
+    print(json.dumps({"type": "result", "is_error": False, "structured_output": {"title": "Routed"}}))
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    if frame.get("type") != "control_request":
+        continue
+    rid = frame["request_id"]
+    sub = frame["request"].get("subtype")
+    if sub == "initialize":
+        if mode == "init_fail":
+            resp = {"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "transient failure"}}
+        else:
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "account": {"apiProvider": "bedrock"},
+                "models": [
+                    {"value": "us.anthropic.claude-opus-4-6-v1", "displayName": "Opus 4.6", "resolvedModel": "us.anthropic.claude-opus-4-6-v1"}
+                ]
+            }}}
+    else:
+        resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        options
+            .launch
+            .env
+            .push(("MODE_FILE".into(), mode_file.to_string_lossy().into_owned()));
+        options
+            .launch
+            .env
+            .push(("ARGV_LOG".into(), argv_log.to_string_lossy().into_owned()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+        let factory = ClaudeEngineFactory::new(options);
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("claudeAgent-bedrock-sticky"),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+
+        // 1. Initial Bedrock probe caches `claude-opus-4-6 -> us.anthropic.claude-opus-4-6-v1`.
+        std::fs::write(&mode_file, "bedrock").unwrap();
+        factory
+            .probe_instance_full(&target, &ProbeOptions::default())
+            .await
+            .expect("initial bedrock probe ok");
+
+        // 2. Transient `init_fail` probe must NOT wipe cached routes.
+        std::fs::write(&mode_file, "init_fail").unwrap();
+        factory
+            .probe_instance_full(&target, &ProbeOptions::default())
+            .await
+            .expect("fallback probe ok");
+
+        // 3. `generate_text` still routes canonical `claude-opus-4-6` through the preserved route.
+        let answer = factory
+            .generate_text(
+                &target,
+                goat2_engine_api::TextGenerationRequest {
+                    thread_id: Some(ThreadId::from("thr-route-textgen")),
+                    model: "claude-opus-4-6".into(),
+                    reasoning_effort: Some("default".into()),
+                    prompt: "Hi".into(),
+                    output_schema: json!({"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}),
+                    cwd: dir.clone(),
+                    timeout: Duration::from_secs(5),
+                },
+            )
+            .await
+            .expect("generate_text ok");
+        assert_eq!(answer["title"], "Routed");
+        let recorded: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&argv_log).unwrap()).unwrap();
+        let model_pos = recorded.iter().position(|a| a == "--model").unwrap();
+        assert_eq!(recorded[model_pos + 1], "us.anthropic.claude-opus-4-6-v1");
+        assert!(
+            !recorded.contains(&"--effort".to_string()),
+            "default reasoning_effort must omit --effort"
+        );
+
+        // 4. Authoritative `Unauthenticated` probe clears cached routes.
+        std::fs::write(&mode_file, "signed_out").unwrap();
+        factory
+            .probe_instance_full(&target, &ProbeOptions::default())
+            .await
+            .expect("signed out probe ok");
+        assert!(
+            factory
+                .model_routes
+                .lock()
+                .unwrap()
+                .get("claudeAgent-bedrock-sticky")
+                .is_none(),
+            "unauthenticated probe must authoritatively clear cached routes"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_instance_full_returns_merged_live_windows_when_live_event_beats_probe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-p2-1-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_cli = dir.join("fake-claude");
+        let gate_file = dir.join("release-probe");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}))
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    kind = frame.get("type")
+    if kind == "control_request":
+        rid = frame["request_id"]
+        sub = frame["request"].get("subtype")
+        if sub == "initialize":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        elif sub == "get_usage":
+            gate = os.environ.get("PROBE_GATE")
+            deadline = time.time() + 5.0
+            while gate and not os.path.exists(gate) and time.time() < deadline:
+                time.sleep(0.02)
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "rate_limits_available": True,
+                "rate_limits": {
+                    "five_hour": {"utilization": 10, "resets_at": "2026-11-30T15:00:00Z"},
+                    "seven_day": {"utilization": 25, "resets_at": "2026-12-06T00:00:00Z"}
+                }
+            }}}
+        elif sub == "mcp_set_servers":
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"added": [], "removed": [], "errors": {}}}}
+        else:
+            resp = {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif kind == "user":
+        sys.stdout.write(json.dumps({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.88}
+        }) + "\n")
+        sys.stdout.flush()
+"#;
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        options.launch.env.push((
+            "PROBE_GATE".into(),
+            gate_file.to_string_lossy().into_owned(),
+        ));
+        options
+            .launch
+            .env
+            .push(("ANTHROPIC_API_KEY".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("ANTHROPIC_AUTH_TOKEN".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_BEDROCK".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_VERTEX".into(), String::new()));
+        options
+            .launch
+            .env
+            .push(("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()));
+        let factory = ClaudeEngineFactory::new(options);
+
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let spec = SessionSpec {
+            thread_id: ThreadId::from("thr-claude-p2-1"),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("claudeAgent"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model: "claude-sonnet-4-5".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-claude-tok-012345".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: Some(target.clone()),
+            external_mcp_servers: Vec::new(),
+        };
+
+        let mut handle = factory.start(spec).await.expect("start fake claude");
+
+        // Launch probe in background while it waits on gate_file.
+        let factory_for_probe = factory.clone();
+        let target_for_probe = target.clone();
+        let probe_task = tokio::spawn(async move {
+            factory_for_probe
+                .probe_instance_full(&target_for_probe, &ProbeOptions::default())
+                .await
+        });
+
+        // Give probe_instance_full a moment to record probe_started_ms, then fire a live event.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let settings = TurnSettings {
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "claude-sonnet-4-5".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+            run_id: None,
+        };
+        let _ = handle
+            .session
+            .start_turn(
+                vec![EngineInput {
+                    input_id: InputId::from("in-live"),
+                    text: "ping".into(),
+                    attachments: Vec::new(),
+                }],
+                &settings,
+            )
+            .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_live = false;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(500), handle.events.recv()).await {
+                Ok(Some(EngineEvent::ProviderUsage { .. })) => {
+                    saw_live = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(saw_live, "expected live ProviderUsage event during probe");
+
+        // Release the probe so it completes AFTER the live event.
+        std::fs::write(&gate_file, "go").unwrap();
+        let probe_out = probe_task.await.expect("probe join").expect("probe ok");
+        handle.session.shutdown().await;
+
+        match probe_out.usage {
+            ProbeUsageUpdate::Snapshot(snap) => {
+                assert_eq!(snap.windows.len(), 2);
+                assert_eq!(snap.windows[0].id, "five_hour");
+                assert!(
+                    (snap.windows[0].used_percent - 88.0).abs() < 1e-9,
+                    "ProbeOutcome.usage must return fresh live 88% instead of stale probed 10%, got {}",
+                    snap.windows[0].used_percent
+                );
+                assert_eq!(
+                    snap.windows[0].resets_at.as_deref(),
+                    Some("2026-11-30T15:00:00.000Z"),
+                    "probed resets_at must backfill sparse live window"
+                );
+                assert_eq!(snap.windows[1].id, "seven_day");
+                assert!((snap.windows[1].used_percent - 25.0).abs() < 1e-9);
+            }
+            other => panic!("expected merged snapshot, got {other:?}"),
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

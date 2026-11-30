@@ -14,6 +14,7 @@ pub const BINARY_PATH: &str = "binaryPath";
 pub const HOME_PATH: &str = "homePath";
 pub const SHADOW_HOME_PATH: &str = "shadowHomePath";
 pub const LAUNCH_ARGS: &str = "launchArgs";
+pub const AUTO_COMPACT_WINDOW: &str = "autoCompactWindow";
 // Antigravity auth settings (v1 AntigravitySettings, AntigravityDriver.ts:167-173).
 pub const AUTH_METHOD: &str = "authMethod";
 pub const API_KEY: &str = "apiKey";
@@ -34,7 +35,7 @@ const MAX_VARIABLES: usize = 32;
 fn allowed_keys(driver: &str) -> &'static [&'static str] {
     match driver {
         "codex" => &[BINARY_PATH, HOME_PATH, SHADOW_HOME_PATH, LAUNCH_ARGS],
-        "claudeAgent" => &[BINARY_PATH, HOME_PATH, LAUNCH_ARGS],
+        "claudeAgent" => &[BINARY_PATH, HOME_PATH, LAUNCH_ARGS, AUTO_COMPACT_WINDOW],
         "antigravity" => &[
             BINARY_PATH,
             LAUNCH_ARGS,
@@ -107,6 +108,14 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
         return Err(format!("config key {key}: contains a NUL character"));
     }
     match (driver, key) {
+        ("claudeAgent", AUTO_COMPACT_WINDOW) => {
+            if !is_valid_auto_compact_window(value) {
+                return Err(format!(
+                    "config key {key}: must be an integer between 100000 and 1000000"
+                ));
+            }
+            Ok(value.to_owned())
+        }
         ("antigravity", AUTH_METHOD) => {
             if goat2_engine_acp::agents::antigravity_auth::AntigravityAuthMethod::from_id(value)
                 .is_none()
@@ -176,6 +185,19 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
         }
         _ => Ok(value.to_owned()),
     }
+}
+
+/// Validate Claude `autoCompactWindow` (v1 `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN` in
+/// `packages/contracts/src/settings.ts:615,675-686`): base-10 integer in `100_000..=1_000_000`
+/// with no leading zeros, signs, or decimals.
+pub fn is_valid_auto_compact_window(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('0')
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|n| (100_000..=1_000_000).contains(&n))
 }
 
 /// Parse ACP `commandArgs`: accepts either a JSON array of strings (v1 wire format) or a
@@ -570,6 +592,53 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn claude_auto_compact_window_validates_range_and_format() {
+        let patch = |value: Option<&str>| {
+            ProviderConfigPatch(BTreeMap::from([(
+                AUTO_COMPACT_WINDOW.to_owned(),
+                value.map(str::to_owned),
+            )]))
+        };
+
+        for valid in ["100000", "300000", "1000000", " 250000 "] {
+            let applied =
+                apply_config("claudeAgent", true, &BTreeMap::new(), &patch(Some(valid))).unwrap();
+            assert_eq!(
+                applied.get(AUTO_COMPACT_WINDOW).map(String::as_str),
+                Some(valid.trim()),
+                "{valid}"
+            );
+        }
+
+        // Clearing via null or whitespace-only removes the key.
+        let seeded = BTreeMap::from([(AUTO_COMPACT_WINDOW.to_owned(), "300000".to_owned())]);
+        assert!(
+            apply_config("claudeAgent", true, &seeded, &patch(None))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            apply_config("claudeAgent", true, &seeded, &patch(Some("   ")))
+                .unwrap()
+                .is_empty()
+        );
+
+        for invalid in [
+            "99999", "1000001", "0100000", "-200000", "+200000", "200000.5", "300k", "abc",
+        ] {
+            let err = apply_config("claudeAgent", true, &BTreeMap::new(), &patch(Some(invalid)))
+                .unwrap_err();
+            assert!(err.contains(AUTO_COMPACT_WINDOW), "{invalid}: {err}");
+            assert!(!err.contains(invalid), "error must not echo value: {err}");
+        }
+
+        // Non-Claude drivers reject autoCompactWindow.
+        let err =
+            apply_config("codex", true, &BTreeMap::new(), &patch(Some("300000"))).unwrap_err();
+        assert!(err.contains(AUTO_COMPACT_WINDOW), "{err}");
     }
 }
 

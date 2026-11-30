@@ -83,7 +83,7 @@ impl Drop for Scratch {
 }
 
 /// v1 `hasClaudeManagedMcpConfig` (`provider/Drivers/ClaudeHome.ts:91-101`).
-fn has_managed_mcp_config() -> bool {
+pub(crate) fn has_managed_mcp_config() -> bool {
     let path = if cfg!(target_os = "macos") {
         Path::new("/Library/Application Support/ClaudeCode/managed-mcp.json")
     } else if cfg!(windows) {
@@ -308,7 +308,7 @@ async fn run_attempt(
         .reasoning_effort
         .as_deref()
         .map(str::trim)
-        .filter(|e| !e.is_empty())
+        .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("default"))
     {
         args.extend(["--effort".into(), effort.into()]);
     }

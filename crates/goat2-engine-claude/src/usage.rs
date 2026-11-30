@@ -549,20 +549,27 @@ pub fn catalog_context_window(api_model_id: &str) -> Option<u64> {
         Some(base) => (base.to_string(), true),
         None => (lower.clone(), false),
     };
+    let stripped = crate::models::strip_claude_backend_decoration(&base);
+    let stripped_no_date = crate::models::strip_date_suffix(&stripped);
     let model = manifest.get("models")?.as_array()?.iter().find(|model| {
-        model
-            .get("slug")
-            .and_then(Value::as_str)
-            .is_some_and(|slug| slug.eq_ignore_ascii_case(&base))
-            || model
-                .get("aliases")
-                .and_then(Value::as_array)
-                .is_some_and(|aliases| {
-                    aliases
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|alias| alias.eq_ignore_ascii_case(&base))
-                })
+        let matches = |candidate: &str| {
+            model
+                .get("slug")
+                .and_then(Value::as_str)
+                .is_some_and(|slug| slug.eq_ignore_ascii_case(candidate))
+                || model
+                    .get("aliases")
+                    .and_then(Value::as_array)
+                    .is_some_and(|aliases| {
+                        aliases
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|alias| alias.eq_ignore_ascii_case(candidate))
+                    })
+        };
+        matches(&base)
+            || (stripped != base && matches(&stripped))
+            || (stripped_no_date != stripped && matches(stripped_no_date))
     })?;
     let profile = model.get("profile")?.as_str()?;
     let runtime = manifest.pointer(&format!("/profiles/{profile}/adapter/claudeCode"))?;
@@ -623,11 +630,11 @@ pub fn settings_files(cwd: &str, config_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// v1 resolveAutoCompactWindow (`ClaudeCompactSettings.ts:39-91`) without the GOAT-side
-/// setting, which GOAT 2 does not have: disabled compaction (`autoCompactEnabled: false`,
-/// `DISABLE_COMPACT`, `DISABLE_AUTO_COMPACT`) gives None; otherwise
-/// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then the settings window. Settings env beats the process
-/// env; launch settings beat the files.
+/// v1 resolveAutoCompactWindow (`ClaudeCompactSettings.ts:39-91`): disabled compaction
+/// (`autoCompactEnabled: false`, `DISABLE_COMPACT`, `DISABLE_AUTO_COMPACT`) gives None;
+/// otherwise `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then the settings window (including the
+/// `autoCompactWindow` provider setting folded into `launch_settings` and env by `launch.rs`).
+/// Settings env beats the process env; launch settings beat the files.
 pub fn resolve_auto_compact_window(
     model: &str,
     launch_settings: &Map<String, Value>,
@@ -710,6 +717,14 @@ mod tests {
         assert_eq!(
             catalog_context_window("claude-sonnet-4-6[1m]"),
             Some(1_000_000)
+        );
+        assert_eq!(
+            catalog_context_window("global.anthropic.claude-sonnet-4-6-20250514-v1:0[1m]"),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            catalog_context_window("claude-haiku-4-5@20251001"),
+            Some(200_000)
         );
         assert_eq!(catalog_context_window("claude-sonnet-4-6"), None);
         assert_eq!(catalog_context_window("not-a-model"), None);

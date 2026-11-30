@@ -348,3 +348,102 @@ fn terminal_resume_keeps_configuration_and_drops_stream_json_flags() {
         ]
     );
 }
+
+#[test]
+fn auto_compact_window_env_folds_into_settings_and_preserves_user_keys() {
+    let model = model(None);
+    let identity = SessionIdentity::New("s-compact".into());
+    let options = LaunchOptions {
+        launch_args: vec![
+            "--settings".into(),
+            r#"{"cleanupPeriodDays":7,"env":{"CUSTOM_FLAG":"yes"}}"#.into(),
+        ],
+        env: vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "300000".into())],
+        ..LaunchOptions::default()
+    };
+    let (launch, folds, _) = build_launch(
+        &options,
+        &LaunchRequest {
+            cwd: "/tmp",
+            model: &model,
+            permission_mode: PermissionMode::Default,
+            identity: &identity,
+            mcp_url: None,
+        },
+    )
+    .unwrap();
+    let argv = args(&launch);
+    let settings_at = argv.iter().position(|a| a == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&argv[settings_at + 1]).unwrap();
+    assert_eq!(settings["cleanupPeriodDays"], 7);
+    assert_eq!(settings["autoCompactWindow"], 300_000);
+    assert_eq!(settings["env"]["CUSTOM_FLAG"], "yes");
+    assert_eq!(settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "300000");
+
+    // `folds.settings` also carries the folded window so `usage::resolve_auto_compact_window`
+    // stays in sync with Claude CLI.
+    assert_eq!(
+        folds.settings.get("autoCompactWindow"),
+        Some(&serde_json::json!(300_000))
+    );
+    assert_eq!(
+        goat2_engine_claude::usage::resolve_auto_compact_window(
+            "claude-opus-5-5",
+            &folds.settings,
+            &[],
+            &|_| None,
+        ),
+        Some(300_000)
+    );
+
+    // Invalid/out-of-range env values are not folded into `--settings`.
+    let invalid_options = LaunchOptions {
+        env: vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "99999".into())],
+        ..LaunchOptions::default()
+    };
+    let (invalid_launch, invalid_folds, _) = build_launch(
+        &invalid_options,
+        &LaunchRequest {
+            cwd: "/tmp",
+            model: &model,
+            permission_mode: PermissionMode::Default,
+            identity: &identity,
+            mcp_url: None,
+        },
+    )
+    .unwrap();
+    let invalid_argv = args(&invalid_launch);
+    let invalid_at = invalid_argv.iter().position(|a| a == "--settings").unwrap();
+    let invalid_settings: serde_json::Value =
+        serde_json::from_str(&invalid_argv[invalid_at + 1]).unwrap();
+    assert!(invalid_settings.get("autoCompactWindow").is_none());
+    assert!(invalid_folds.settings.get("autoCompactWindow").is_none());
+}
+
+#[test]
+fn default_effort_omits_effort_flag() {
+    for raw in ["default", "Default", "  DEFAULT  "] {
+        let compiled = model(Some(vec![ProviderOptionSelection {
+            id: "effort".into(),
+            value: ProviderOptionSelectionValue::Text(raw.into()),
+        }]));
+        assert_eq!(compiled.effort, None, "{raw} must not become --effort");
+        let identity = SessionIdentity::New("s-default-effort".into());
+        let (launch, _, _) = build_launch(
+            &LaunchOptions::default(),
+            &LaunchRequest {
+                cwd: "/tmp",
+                model: &compiled,
+                permission_mode: PermissionMode::Default,
+                identity: &identity,
+                mcp_url: None,
+            },
+        )
+        .unwrap();
+        let argv = args(&launch);
+        assert!(
+            !argv.contains(&"--effort".to_string()),
+            "{raw} must omit --effort: {argv:?}"
+        );
+    }
+}
