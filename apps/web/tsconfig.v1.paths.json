@@ -62,6 +62,9 @@
       "@goat/client-runtime/errors": [
         "./src/v1/packages/client-runtime/src/errors/index.ts"
       ],
+      "@goat/client-runtime/file-preview": [
+        "./src/v1/packages/client-runtime/src/filePreview.ts"
+      ],
       "@goat/client-runtime/goatBot": [
         "./src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
       ],
@@ -79,6 +82,9 @@
       ],
       "@goat/client-runtime/media-actions": [
         "./src/v1/packages/client-runtime/src/mediaActions.ts"
+      ],
+      "@goat/client-runtime/media-reference": [
+        "./src/v1/packages/client-runtime/src/mediaReference.ts"
       ],
       "@goat/client-runtime/media-source": [
         "./src/v1/packages/client-runtime/src/mediaSource.ts"
@@ -103,6 +109,12 @@
       ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"
+      ],
+      "@goat/client-runtime/state/assets": [
+        "./src/v1/seam/packages/client-runtime/src/state/assets.ts"
+      ],
+      "@goat/client-runtime/state/attachments": [
+        "./src/v1/seam/packages/client-runtime/src/state/attachments.ts"
       ],
       "@goat/client-runtime/state/cloud-task": [
         "./src/v1/packages/client-runtime/src/state/cloudTask.ts"
@@ -272,6 +284,9 @@
       "@goat/client-runtime/worktree-setup": [
         "./src/v1/packages/client-runtime/src/worktreeSetup.ts"
       ],
+      "@goat/client-runtime/zip/bounded-zip": [
+        "./src/v1/seam/packages/client-runtime/src/zip/boundedZip.ts"
+      ],
       "@goat/contracts": [
         "./src/v1/packages/contracts/src/index.ts"
       ],
@@ -377,6 +392,9 @@
       "@goat/shared/composerTrigger": [
         "./src/v1/packages/shared/src/composerTrigger.ts"
       ],
+      "@goat/shared/delimitedPreview": [
+        "./src/v1/packages/shared/src/delimitedPreview.ts"
+      ],
       "@goat/shared/favicon": [
         "./src/v1/packages/shared/src/favicon.ts"
       ],
@@ -412,6 +430,9 @@
       ],
       "@goat/shared/keybindings": [
         "./src/v1/packages/shared/src/keybindings.ts"
+      ],
+      "@goat/shared/markdownFrontmatter": [
+        "./src/v1/packages/shared/src/markdownFrontmatter.ts"
       ],
       "@goat/shared/markdownLinks": [
         "./src/v1/packages/shared/src/markdownLinks.ts"

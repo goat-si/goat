@@ -803,6 +803,21 @@ export class HostClient {
     return this.command({ type: "workspace_list_entries", cwd, directoryPath });
   }
 
+  /** A workspace file, whole or one page (lane P3-F file viewer; v1 projects.readFile). A read: never replayed. */
+  workspaceReadFile(input: Omit<CommandBody<"workspace_read_file">, "type">) {
+    return this.command({ type: "workspace_read_file", ...input });
+  }
+
+  /** Saves a workspace file (lane P3-F; v1 projects.writeFile): with `expectedVersion` only over that version. */
+  workspaceWriteFile(input: Omit<CommandBody<"workspace_write_file">, "type">) {
+    return this.command({ type: "workspace_write_file", ...input });
+  }
+
+  /** A short-lived URL for a workspace file (images, PDF, media; lane P3-F, v1 assetEnvironment.createUrl). */
+  workspaceAssetUrl(cwd: string, relativePath: string) {
+    return this.command({ type: "workspace_asset_url", cwd, relativePath });
+  }
+
   /** Watches exactly `directories` of `cwd` (subscribe_workspace): `receive` gets workspace_watching once the host
    * watches new folders (read them again), workspace_changed when listings may differ, and refusals. `update` replaces
    * the set; `close` drops every watch. After a reconnect the latest set is watched again. */

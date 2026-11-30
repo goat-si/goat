@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import { serverEnvironment, type Goat2ServerConfig } from "./server";
+import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
 
 export interface EnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -77,4 +78,10 @@ export function usePrimaryEnvironment(): EnvironmentPresentation | null {
 export function useConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
   const id = usePrimaryEnvironmentId();
   return id === null ? [] : [id];
+}
+
+/** P3-F (lifted FilePreviewPanel "Open in browser"): the host's HTTP origin for GOAT 2's environment (v1
+ * useEnvironmentHttpBaseUrl, state/environments.ts:81-84). */
+export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): string | null {
+  return environmentId === GOAT2_ENVIRONMENT_ID ? (hostHttpBase() ?? window.location.origin) : null;
 }

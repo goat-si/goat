@@ -5,8 +5,13 @@ export function useRenderedAppearance(): "light" | "dark" {
 }
 
 // P3-W (lifted RightPanelTabs.tsx reads resolvedTheme for file tab icons): light only, as above.
-export function useTheme(): { readonly theme: "light"; readonly resolvedTheme: "light" | "dark" } {
-  return { theme: "light", resolvedTheme: "light" };
+// P3-F (lifted FontViewer reads themeHalves for its sample colours): no custom theme halves in GOAT 2.
+export function useTheme(): {
+  readonly theme: "light";
+  readonly resolvedTheme: "light" | "dark";
+  readonly themeHalves: null;
+} {
+  return { theme: "light", resolvedTheme: "light", themeHalves: null };
 }
 
 // P3-D (lifted DiffWorkerPoolProvider.tsx follows the rendered appearance): light only, as above; it never changes.

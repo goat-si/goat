@@ -2,10 +2,12 @@
 // Mints short-lived asset URLs through GOAT 2's host RPCs (`create_asset_url` for thread attachments,
 // `workspace_asset_url` for workspace/media files), with an in-memory TTL cache cleared on disconnect
 // and subscriber notifications so Retry updates rendered media immediately without disconnect races.
+// P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
 import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
 
@@ -99,7 +101,10 @@ function resolveResourceCwd(
   timelineCwd: string | null,
 ): string | null {
   if (resource._tag === "draft-workspace-file" && resource.cwd) return resource.cwd;
-  return explicitCwd ?? timelineCwd ?? null;
+  // P3-F: v1's file viewer in a Files tab names files by thread and path with no timeline around it; the mounted tab
+  // registers its thread's folder (seam/goat2/files/hostFiles.ts).
+  const threadId = "threadId" in resource && typeof resource.threadId === "string" ? resource.threadId : null;
+  return explicitCwd ?? timelineCwd ?? (threadId !== null ? filesThreadFolder(threadId) : null);
 }
 
 function isFresh(minted: MintedAssetUrl): boolean {

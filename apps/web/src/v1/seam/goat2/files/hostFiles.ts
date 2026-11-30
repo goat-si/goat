@@ -1,0 +1,127 @@
+// GOAT 2 Files tab (lane P3-F): the host calls behind v1's project file atoms (seam/state/projects.ts) and asset URLs
+// (seam/state/assets.ts). The mounted Files surface installs its host client here; every call answers v1's result
+// shape or fails with v1's error (ProjectReadFileError / ProjectWriteFileError carrying the host's v1
+// ProjectFileFailure reason), so the lifted viewer, query state and save coordinator run unchanged.
+import {
+  type ProjectFileFailure,
+  type ProjectListEntriesResult,
+  ProjectReadFileError,
+  type ProjectReadFileResult,
+  ProjectWriteFileError,
+  type ProjectWriteFileResult,
+} from "@goat/contracts";
+
+import type { HostClient } from "../../../../host/client.ts";
+import { appAtomRegistry } from "../../../rpc/atomRegistry";
+import { timelineHostAtom } from "../timeline/hostItems.ts";
+import type { ProjectTextFormat } from "@goat/contracts";
+
+let filesClient: HostClient | null = null;
+
+/** The host client file reads, saves and asset URLs go through (null: no Files tab mounted). */
+export function setGoat2FilesClient(client: HostClient | null): void {
+  filesClient = client;
+}
+
+// v1 names a viewer's images and PDFs by thread and path (AssetResource "media-file"); the mounted Files tab says
+// which folder each thread's paths are in.
+const threadFolders = new Map<string, string>();
+/** The Files tab of `threadId` shows `cwd`; the returned function forgets it (on unmount). */
+export function registerFilesThread(threadId: string, cwd: string): () => void {
+  threadFolders.set(threadId, cwd);
+  return () => {
+    if (threadFolders.get(threadId) === cwd) threadFolders.delete(threadId);
+  };
+}
+export function filesThreadFolder(threadId: string): string | null {
+  return threadFolders.get(threadId) ?? null;
+}
+
+const FAILURES = new Set<string>([
+  "workspace_path_outside_root",
+  "resolved_path_outside_root",
+  "path_not_file",
+  "binary_file",
+  "changed_on_disk",
+  "deleted_on_disk",
+  "unsupported_text_format",
+  "operation_failed",
+]);
+
+type HostError = { readonly reason?: string; readonly message?: string } | undefined;
+const failureOf = (error: HostError): ProjectFileFailure =>
+  (error?.reason && FAILURES.has(error.reason) ? error.reason : "operation_failed") as ProjectFileFailure;
+
+function connected(): HostClient {
+  // A Files tab installs its client; without one (a timeline plan's "Save to workspace") the timeline's client serves.
+  const client = filesClient ?? appAtomRegistry.get(timelineHostAtom);
+  if (client === null) throw new Error("Not connected to GOAT host.");
+  return client;
+}
+
+export async function readWorkspaceFile(input: {
+  readonly cwd: string;
+  readonly relativePath: string;
+  readonly allowMissing?: boolean | undefined;
+}): Promise<ProjectReadFileResult> {
+  const answer = await connected().workspaceReadFile({
+    cwd: input.cwd,
+    relativePath: input.relativePath,
+    ...(input.allowMissing ? { allowMissing: true } : {}),
+  } as Parameters<HostClient["workspaceReadFile"]>[0]);
+  const file = answer.ok ? answer.value?.workspaceFile : undefined;
+  if (!file) {
+    throw new ProjectReadFileError({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      failure: failureOf(answer.error),
+    });
+  }
+  const { offset: _offset, nextOffset: _nextOffset, ...result } = file as typeof file & {
+    offset?: number;
+    nextOffset?: number;
+  };
+  return result as unknown as ProjectReadFileResult;
+}
+
+export async function writeWorkspaceFile(input: {
+  readonly cwd: string;
+  readonly relativePath: string;
+  readonly contents: string;
+  readonly expectedVersion?: string;
+  readonly textFormat?: ProjectTextFormat;
+}): Promise<ProjectWriteFileResult> {
+  const answer = await connected().workspaceWriteFile(
+    input as unknown as Parameters<HostClient["workspaceWriteFile"]>[0],
+  );
+  const written = answer.ok ? answer.value?.workspaceFileWritten : undefined;
+  if (!written) {
+    throw new ProjectWriteFileError({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      failure: failureOf(answer.error),
+    });
+  }
+  return written as unknown as ProjectWriteFileResult;
+}
+
+export async function listWorkspaceEntries(input: {
+  readonly cwd: string;
+  readonly directoryPath?: string | undefined;
+}): Promise<ProjectListEntriesResult> {
+  const answer = await connected().workspaceListEntries(input.cwd, input.directoryPath ?? "");
+  const listing = answer.ok ? answer.value?.workspaceListing : undefined;
+  if (!listing) throw new Error(answer.error?.message ?? "The folder could not be listed.");
+  return listing as unknown as ProjectListEntriesResult;
+}
+
+/** A host URL for a workspace file (images, PDF, media, large-file pages), relative to the host's origin. */
+export async function workspaceAssetUrl(cwd: string, relativePath: string): Promise<{
+  readonly relativeUrl: string;
+  readonly expiresAt: number;
+}> {
+  const answer = await connected().workspaceAssetUrl(cwd, relativePath);
+  const url = answer.ok ? answer.value?.assetUrl : undefined;
+  if (!url) throw new Error(answer.error?.message ?? "The file could not be shown.");
+  return url as { relativeUrl: string; expiresAt: number };
+}

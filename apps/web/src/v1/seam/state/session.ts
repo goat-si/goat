@@ -3,13 +3,15 @@ import { type AuthEnvironmentScope, type EnvironmentId, type SessionGrantInput, 
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { useHostSelector } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_OWNER_SESSION } from "../goat2/environment";
+import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
 
 export const environmentSession = {
   sessionStateAtom: Atom.family((id: EnvironmentId) =>
-    Atom.make(id === GOAT2_ENVIRONMENT_ID
+    Atom.make<AsyncResult.AsyncResult<SessionGrantInput, Error>>(id === GOAT2_ENVIRONMENT_ID
       ? AsyncResult.success(GOAT2_OWNER_SESSION)
-      : AsyncResult.initial<SessionGrantInput>())),
+      : AsyncResult.initial())),
 };
 
 export function sessionHasScope(result: AsyncResult.AsyncResult<SessionGrantInput, unknown>, scope: AuthEnvironmentScope): boolean {
@@ -47,4 +49,14 @@ export function useEnvironmentSessionState(environmentId: EnvironmentId) {
 /** wp7: no v1 prepared connection in GOAT 2 (the host WebSocket is GOAT 2's own). */
 export function readPreparedConnection(_environmentId: EnvironmentId): { readonly target: { readonly label: string }; readonly httpBaseUrl: string } | null {
   return null;
+}
+
+/** P3-F (lifted FilePreviewPanel retries its media once the connection is back): GOAT 2's one host while connected,
+ * with its HTTP origin (v1 usePreparedConnection, state/session.ts:91-97). */
+export function usePreparedConnection(
+  environmentId: EnvironmentId | null,
+): Option.Option<{ readonly target: { readonly label: string }; readonly httpBaseUrl: string }> {
+  const open = useHostSelector((s) => s.connection === "open", Object.is);
+  if (environmentId !== GOAT2_ENVIRONMENT_ID || !open) return Option.none();
+  return Option.some({ target: { label: "GOAT 2" }, httpBaseUrl: hostHttpBase() ?? window.location.origin });
 }

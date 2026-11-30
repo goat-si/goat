@@ -293,6 +293,8 @@ export interface Goat2ServerConfig {
   };
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly settings: ServerSettings;
+  /** P3-F (lifted FilePreviewPanel "Reveal in Finder"): GOAT 2 has no reveal yet, so absent (the action stays hidden). */
+  readonly shellRevealInFileManager?: undefined;
 }
 
 const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>

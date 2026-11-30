@@ -25,6 +25,9 @@ export const PLANNED = {
   "bot-settings": { state: "planned", what: "Change a bot's name, face, job and runtime" },
   // Right panel tabs (P3-W frame): each lane replaces its surface's shell with the real page.
   "panel-files": { state: "planned", what: "Read and edit the picked file in this tab (P3-F)" },
+  // File viewers that come with later P3-F slices (office documents; archives and SQLite need jszip and sql.js).
+  "files-office": { state: "planned", what: "Preview Word, Excel and PowerPoint files (P3-F)" },
+  "files-archive": { state: "planned", what: "List what is inside zip archives and SQLite files (P3-F)" },
   "panel-diff": { state: "planned", what: "Review the thread's changes (P3-D)" },
   "panel-pull-requests": { state: "planned", what: "The thread's pull requests (P3-G)" },
   "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },

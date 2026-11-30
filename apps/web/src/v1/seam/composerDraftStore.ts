@@ -223,3 +223,11 @@ export function composerDraftHasUserContent(
     draft.replyTo !== null
   );
 }
+
+/** P3-F (lifted FileMarkdownSelectionToolbar): v1 composerDraftStore.ts:1094-1099, verbatim. */
+export function composerTargetKey(target: ScopedThreadRef | DraftId): string {
+  if (typeof target === "string") {
+    return target.trim();
+  }
+  return scopedThreadKey(target);
+}

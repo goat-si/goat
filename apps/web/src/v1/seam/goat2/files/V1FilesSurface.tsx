@@ -1,14 +1,29 @@
-// GOAT 2 Files tab (lane P3-F / Wave 2C; PRD part3/files.md "트리는 패널 오른쪽 끝" and decision 8).
-// Shows the file viewer on the left (reading workspace files through `workspace_read_file` with optional line
-// highlight when opened from MarkdownFileLink) and v1's FileBrowserPanel tree at the right edge (216px wide).
-import { useEffect, useRef, useState } from "react";
+// GOAT 2 Files tab (lane P3-F; PRD part3/files.md "트리는 패널 오른쪽 끝" and decision 8). v1 kept the tree (`files`)
+// and a file (`file`) in separate tabs (rightPanelStore.ts:23-33); GOAT 2 puts both in one tab: the file on the left,
+// next to the chat, and v1's tree (the lifted FileBrowserPanel, unchanged) at the panel's right edge, 216px wide with a
+// 0.5px line on its left (Paper F1 `5TZ-2`). Below 480px of panel width the tree folds away by itself; opening or
+// closing it by hand is remembered per tab and wins over the width rule.
+// The picked file opens on the left in v1's FilePreviewPanel (lifted unchanged: text and code, Markdown, large files
+// paged from the host, images and PDF through host asset URLs).
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
-import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import FileBrowserPanel from "../../../components/files/FileBrowserPanel";
+import { FileSurfaceLoading } from "../../../components/files/fileSurfaceChrome";
+
+// The viewer (and its source, Markdown, PDF and large-file workers) loads when a file is first opened, not with the panel.
+const FilePreviewPanel = lazy(
+  () => import("../../../components/files/FilePreviewPanel"),
+);
 import { PanelRightIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
+import type { ScopedThreadRef } from "@goat/contracts";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+
+import { useClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { resolveSafeWorkspaceRelativePath } from "../timeline/assetUrl.ts";
+import { registerFilesThread, setGoat2FilesClient } from "./hostFiles";
+
+const NO_EDITORS: readonly never[] = [];
 
 export const FILES_TREE_WIDTH = 216;
 export const FILES_TREE_FOLD_BELOW = 480;
@@ -23,45 +38,52 @@ function readChoice(surfaceId: string): "open" | "closed" | null {
   }
 }
 
-type FileReadState =
-  | { readonly kind: "idle" }
-  | { readonly kind: "loading"; readonly path: string }
-  | { readonly kind: "ready"; readonly path: string; readonly contents: string; readonly truncated: boolean }
-  | { readonly kind: "error"; readonly path: string; readonly message: string };
-
 export function V1FilesSurface({
   cwd,
   surfaceId,
+  threadRef,
   initialPath,
   initialLine,
   initialRevealId,
 }: {
   readonly cwd: string;
   readonly surfaceId: string;
+  readonly threadRef: ScopedThreadRef;
+  /** A file to open at a line (Wave 2C: a MarkdownFileLink opens the Files tab on it). */
   readonly initialPath?: string | null | undefined;
   readonly initialLine?: number | null | undefined;
   readonly initialRevealId?: number | undefined;
 }) {
-  const client = useOptionalHostClient();
+  const client = useClient();
+  // The host client and this thread's folder for the viewer's reads, saves and asset URLs (seam/state/projects.ts,
+  // seam/assets/assetUrls.ts). Installed while rendering: the viewer is a child, and React runs its effects (its first
+  // read, a linked image's asset URL) before this component's. The effect forgets the folder on unmount.
+  setGoat2FilesClient(client);
+  registerFilesThread(threadRef.threadId, cwd);
+  useEffect(() => setGoat2FilesClient(client), [client]);
+  useEffect(
+    () => registerFilesThread(threadRef.threadId, cwd),
+    [threadRef.threadId, cwd],
+  );
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [choice, setChoice] = useState(() => readChoice(surfaceId));
-  const [selected, setSelected] = useState<{ path: string; line: number | null; revealId: number } | null>(() =>
+  const [selected, setSelected] = useState<{
+    path: string;
+    line: number | null;
+    revealId: number;
+    folderTrail?: string;
+  } | null>(() =>
     initialPath ? { path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 } : null,
   );
-  const [fileState, setFileState] = useState<FileReadState>({ kind: "idle" });
-  const selectedPath = selected?.path ?? null;
-  const selectedLine = selected?.line ?? null;
-  const selectedRevealId = selected?.revealId ?? 0;
-
   useEffect(() => setChoice(readChoice(surfaceId)), [surfaceId]);
+  // A Markdown file link opens this tab on a file and line (Wave 2C); each new link click bumps initialRevealId.
   useEffect(() => {
     if (initialPath) {
       setSelected({ path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 });
     }
   }, [initialPath, initialLine, initialRevealId]);
-
   useEffect(() => {
     const element = rootRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
@@ -72,68 +94,6 @@ export function V1FilesSurface({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-
-  useEffect(() => {
-    if (!selectedPath) {
-      setFileState({ kind: "idle" });
-      return;
-    }
-    if (!client) {
-      setFileState({ kind: "error", path: selectedPath, message: "Not connected to the host." });
-      return;
-    }
-    const safePath = resolveSafeWorkspaceRelativePath(selectedPath, cwd);
-    if (!safePath) {
-      setFileState({ kind: "error", path: selectedPath, message: "This path is outside the workspace." });
-      return;
-    }
-    let cancelled = false;
-    setFileState({ kind: "loading", path: safePath });
-    void client
-      .command({ type: "workspace_read_file", cwd, relativePath: safePath })
-      .then((result) => {
-        if (cancelled) return;
-        if (!result.ok || !result.value?.workspaceFile) {
-          setFileState({
-            kind: "error",
-            path: safePath,
-            message: result.error?.message ?? "Could not read this file.",
-          });
-          return;
-        }
-        const wf = result.value.workspaceFile;
-        setFileState({
-          kind: "ready",
-          path: wf.relativePath || safePath,
-          contents: wf.contents,
-          truncated: wf.truncated,
-        });
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setFileState({
-            kind: "error",
-            path: safePath,
-            message: error instanceof Error ? error.message : "Could not read this file.",
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, cwd, selectedPath]);
-
-  const readyPath = fileState.kind === "ready" ? fileState.path : null;
-  useEffect(() => {
-    if (readyPath === null || selectedLine === null) return;
-    const container = contentRef.current;
-    if (!container) return;
-    const lineEl = container.querySelector<HTMLElement>(`[data-file-line="${selectedLine}"]`);
-    if (lineEl && typeof lineEl.scrollIntoView === "function") {
-      lineEl.scrollIntoView({ block: "center" });
-    }
-  }, [readyPath, selectedLine, selectedRevealId]);
-
   const treeOpen = choice === null ? !narrow : choice === "open";
   const toggleTree = () => {
     const next = treeOpen ? "closed" : "open";
@@ -145,20 +105,47 @@ export function V1FilesSurface({
     }
   };
   const projectName = cwd.split(/[\\/]/).findLast(Boolean) ?? cwd;
-  const lines = fileState.kind === "ready" ? fileState.contents.split("\n") : null;
-
+  const openFile = (path: string) =>
+    setSelected((previous) => ({
+      path,
+      line: null,
+      revealId: (previous?.revealId ?? 0) + 1,
+    }));
+  // v1 FilePreviewPanel breadcrumbs: a folder opens as a listing, keeping the trail back to the file it came from.
+  const navigateFolder = (path: string, folderTrail: string) =>
+    setSelected((previous) => ({
+      path,
+      line: null,
+      revealId: (previous?.revealId ?? 0) + 1,
+      folderTrail,
+    }));
+  const markPending = (path: string, isPending: boolean) =>
+    setPending((previous) => {
+      if (previous.has(path) === isPending) return previous;
+      const next = new Set(previous);
+      if (isPending) next.add(path);
+      else next.delete(path);
+      return next;
+    });
   return (
-    <div ref={rootRef} data-files-surface className="flex min-h-0 min-w-0 flex-1 flex-row">
-      <section data-files-viewer className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div
+      ref={rootRef}
+      data-files-surface
+      className="flex min-h-0 min-w-0 flex-1 flex-row"
+    >
+      <section
+        data-files-viewer
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
         <div className="flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3">
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={selected?.path}>
+          <span
+            className="min-w-0 flex-1 truncate text-sm text-foreground"
+            title={selected?.path}
+          >
             {selected ? (
-              <>
-                {selected.path}
-                {selected.line ? <span className="text-muted-foreground">:{selected.line}</span> : null}
-              </>
+              selected.path
             ) : (
-              <span className="font-sans text-sm text-muted-foreground">{projectName}</span>
+              <span className="text-muted-foreground">{projectName}</span>
             )}
           </span>
           <Button
@@ -173,50 +160,37 @@ export function V1FilesSurface({
             <PanelRightIcon className="size-3.5" />
           </Button>
         </div>
-        {!selected ? (
+        {selected ? (
+          <div data-files-file className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <Suspense fallback={<FileSurfaceLoading />}>
+              <FilePreviewPanel
+                environmentId={GOAT2_ENVIRONMENT_ID}
+                cwd={cwd}
+                projectName={projectName}
+                relativePath={selected.path}
+                threadRef={threadRef}
+                composerDraftTarget={threadRef}
+                keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+                availableEditors={NO_EDITORS}
+                openInShortcutEnabled={false}
+                revealLine={selected.line}
+                revealRequestId={selected.revealId}
+                onOpenFile={openFile}
+                onNavigateFolder={navigateFolder}
+                folderTrail={selected.folderTrail}
+                onPendingChange={markPending}
+                selectedFilePending={pending.has(selected.path)}
+                workspaceMutationId={null}
+              />
+            </Suspense>
+          </div>
+        ) : (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-            <p className="max-w-xs text-muted-foreground text-sm">Pick a file in the tree to open it here.</p>
+            <p className="max-w-xs text-muted-foreground text-sm">
+              Pick a file in the tree to open it here.
+            </p>
           </div>
-        ) : fileState.kind === "loading" ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-muted-foreground text-sm">
-            Loading {selected.path}…
-          </div>
-        ) : fileState.kind === "error" ? (
-          <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-            <p className="max-w-xs text-muted-foreground text-sm">{fileState.message}</p>
-          </div>
-        ) : lines ? (
-          <div ref={contentRef} data-files-content="" className="min-h-0 flex-1 overflow-auto bg-background p-3 font-mono text-xs leading-5">
-            {lines.map((lineText, idx) => {
-              const lineNo = idx + 1;
-              const highlighted = selected.line === lineNo;
-              return (
-                <div
-                  key={lineNo}
-                  data-file-line={lineNo}
-                  data-highlighted={highlighted ? "true" : undefined}
-                  className={
-                    highlighted
-                      ? "flex gap-3 rounded bg-accent/70 px-1.5"
-                      : "flex gap-3 px-1.5"
-                  }
-                >
-                  <span className="w-9 shrink-0 select-none text-right text-muted-foreground/70 tabular-nums">
-                    {lineNo}
-                  </span>
-                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-all text-foreground">
-                    {lineText || " "}
-                  </span>
-                </div>
-              );
-            })}
-            {fileState.kind === "ready" && fileState.truncated ? (
-              <div className="mt-2 px-1.5 text-muted-foreground text-xs">
-                File preview truncated by host size limit.
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        )}
       </section>
       {treeOpen ? (
         <aside
@@ -230,7 +204,7 @@ export function V1FilesSurface({
             projectName={projectName}
             selectedPath={selected?.path ?? null}
             selectedPathRevealId={selected?.revealId ?? 0}
-            onOpenFile={(path) => setSelected((previous) => ({ path, line: null, revealId: (previous?.revealId ?? 0) + 1 }))}
+            onOpenFile={openFile}
             workspaceMutationId={null}
           />
         </aside>

@@ -10,10 +10,14 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { ThreadId } from "@goat/contracts";
 import { V1Boundary } from "../../V1Boundary";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { FILES_TREE_WIDTH, V1FilesSurface } from "./V1FilesSurface";
 
 const cleanups: Array<() => void> = [];
+const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("p3f-test"));
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   localStorage.clear();
@@ -29,7 +33,7 @@ function mount(width: number, surfaceId = "files-1") {
     root.render(
       <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
         <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
-          <V1FilesSurface key={id} cwd="/demo/web-dashboard" surfaceId={id} />
+          <V1FilesSurface key={id} cwd="/demo/web-dashboard" surfaceId={id} threadRef={threadRef} />
         </V1Boundary>
       </HostProvider>,
     );
@@ -119,6 +123,10 @@ class ScriptedHost implements Transport {
   private cbs = new Set<(frame: HostFrame) => void>();
   failRoot = false;
   refuseWatch = false;
+  entries: Array<{ path: string; kind: "file" | "directory" }> = [{ path: "a.txt", kind: "file" }];
+  files = new Map<string, string>();
+  reads: string[] = [];
+  assets: string[] = [];
   subId: string | null = null;
   send(frame: ClientFrame) {
     queueMicrotask(() => this.answer(frame));
@@ -131,8 +139,33 @@ class ScriptedHost implements Transport {
       this.emit(
         this.failRoot && frame.directoryPath === ""
           ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace root does not exist", retryable: false } }
-          : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries: [{ path: "a.txt", kind: "file" }], truncated: false } } },
+          : { type: "command_result", reqId: frame.reqId, ok: true, value: { workspaceListing: { entries: this.entries, truncated: false } } },
       );
+    } else if (frame.type === "workspace_read_file") {
+      const file = this.files.get(frame.relativePath);
+      this.reads.push(frame.relativePath);
+      this.emit(
+        file === undefined
+          ? { type: "command_result", reqId: frame.reqId, ok: false, error: { code: "internal", reason: "operation_failed", message: "The file operation failed.", retryable: false } }
+          : {
+              type: "command_result",
+              reqId: frame.reqId,
+              ok: true,
+              value: {
+                workspaceFile: {
+                  relativePath: frame.relativePath,
+                  contents: file,
+                  byteLength: file.length,
+                  truncated: false,
+                  version: "v1",
+                  textFormat: { encoding: "utf-8", lineEnding: "lf", hasBom: false },
+                },
+              },
+            },
+      );
+    } else if (frame.type === "workspace_asset_url") {
+      this.assets.push(frame.relativePath);
+      this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { assetUrl: { relativeUrl: "/api/assets/t0k3n/" + frame.relativePath, expiresAt: Date.now() + 3_600_000 } } });
     } else if (frame.type === "subscribe_workspace") {
       this.subId = frame.subId;
       this.emit({ type: "workspace_watching", subId: frame.subId, directories: frame.directories, ...(this.refuseWatch ? { failed: [""] } : {}) });
@@ -148,24 +181,28 @@ class ScriptedHost implements Transport {
   close() {}
 }
 
-function mountScripted(host: ScriptedHost) {
+type OpenAt = { initialPath?: string; initialLine?: number; initialRevealId?: number };
+
+function mountScripted(host: ScriptedHost, openAt: OpenAt = {}) {
   const box = document.createElement("div");
   box.style.cssText = "display:flex;width:900px;height:500px";
   document.body.append(box);
   const root = createRoot(box);
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
-  root.render(
-    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-      <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
-        <V1FilesSurface cwd="/w" surfaceId="scripted" />
-      </V1Boundary>
-    </HostProvider>,
-  );
+  const render = (at: OpenAt) =>
+    root.render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0 }}>
+          <V1FilesSurface cwd="/w" surfaceId="scripted" threadRef={threadRef} {...at} />
+        </V1Boundary>
+      </HostProvider>,
+    );
+  render(openAt);
   cleanups.push(() => {
     root.unmount();
     box.remove();
   });
-  return box;
+  return Object.assign(box, { rerender: render });
 }
 
 it("reads the root again when the host reports it changed after a failed read", async () => {
@@ -187,4 +224,81 @@ it("says when live updates are refused, and Refresh subscribes again", async () 
   const retry = [...box.querySelectorAll("button")].find((b) => b.textContent?.includes("Live updates stopped"))!;
   retry.click();
   await expect.poll(() => box.textContent?.includes("Live updates stopped")).toBe(false);
+});
+
+/** The text of an element including the shadow roots inside it (v1's source view draws with Pierre's diff component). */
+function deepText(el: Element | ShadowRoot | null): string {
+  if (!el) return "";
+  let text = el.textContent ?? "";
+  for (const child of el.querySelectorAll("*")) if (child.shadowRoot) text += deepText(child.shadowRoot);
+  return text;
+}
+
+/** Clicks the tree row for path `name` (v1's tree draws its rows in Pierre's shadow root). */
+function clickRow(box: HTMLElement, name: string): boolean {
+  const roots: Array<ParentNode> = [box];
+  for (const el of box.querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
+  for (const root of roots) {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-item-path]")) {
+      if (el.getAttribute("data-item-path") === name) {
+        el.click();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+it("opens a picked file in v1's viewer: Markdown rendered from the host's read, an image through a host asset URL", async () => {
+  const host = new ScriptedHost();
+  host.entries = [
+    { path: "README.md", kind: "file" },
+    { path: "logo.png", kind: "file" },
+  ];
+  host.files.set("README.md", "# Hello from S14\n\nSome *text*.\n");
+  const box = mountScripted(host);
+  await expect.poll(() => clickRow(box, "README.md")).toBe(true);
+  await expect.poll(() => host.reads).toContain("README.md");
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Hello from S14");
+  expect(box.textContent).not.toContain("Planned");
+  // Every image source the viewer sets (the test host serves no bytes, so v1 then shows its own load error).
+  const sources: string[] = [];
+  const observer = new MutationObserver(() => {
+    for (const img of box.querySelectorAll("img")) sources.push(img.getAttribute("src") ?? "");
+  });
+  observer.observe(box, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+  cleanups.push(() => observer.disconnect());
+  await expect.poll(() => clickRow(box, "logo.png")).toBe(true);
+  await expect.poll(() => host.assets).toContain("logo.png");
+  // Absolute in the workspace for v1, workspace-relative to the host's asset rules.
+  expect(host.assets).toContain("logo.png");
+  await expect
+    .poll(() => sources.some((src) => src.includes("/api/assets/t0k3n/logo.png")), { timeout: 10_000 })
+    .toBe(true);
+});
+
+/** The line v1's viewer marks as revealed (data-file-link-reveal on the line row, inside Pierre's shadow root). */
+function revealedLine(box: HTMLElement): string | null {
+  const roots: Array<ParentNode> = [box];
+  for (let i = 0; i < roots.length; i++) {
+    for (const el of roots[i]!.querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
+  }
+  for (const root of roots) {
+    const row = root.querySelector<HTMLElement>("[data-line][data-file-link-reveal]");
+    if (row) return row.getAttribute("data-line");
+  }
+  return null;
+}
+
+it("opens a file link at its line, and a new line on the same file reveals it without reading again", async () => {
+  const host = new ScriptedHost();
+  host.entries = [{ path: "src", kind: "directory" }];
+  host.files.set("src/app.ts", "const one = 1;\nconst two = 2;\nconst three = 3;\nconst four = 4;\n");
+  const box = mountScripted(host, { initialPath: "src/app.ts", initialLine: 2, initialRevealId: 1 });
+  await expect.poll(() => revealedLine(box), { timeout: 10_000 }).toBe("2");
+  expect(host.reads).toEqual(["src/app.ts"]);
+  box.rerender({ initialPath: "src/app.ts", initialLine: 4, initialRevealId: 2 });
+  await expect.poll(() => revealedLine(box), { timeout: 10_000 }).toBe("4");
+  expect(host.reads).toEqual(["src/app.ts"]);
 });

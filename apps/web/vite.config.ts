@@ -5,4 +5,11 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { v1Aliases } from "./vite-plugin-v1.ts";
 
-export default defineConfig({ plugins: [v1Aliases(fileURLToPath(new URL(".", import.meta.url))), react({ compiler: true })], server: { port: 5733 } });
+const webRoot = fileURLToPath(new URL(".", import.meta.url));
+
+// Workers build as their own graph: lifted v1 workers (P3-F large-file viewer, largeText.worker.ts) resolve v1 paths too.
+export default defineConfig({
+  plugins: [v1Aliases(webRoot), react({ compiler: true })],
+  worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },
+  server: { port: 5733 },
+});

@@ -368,6 +368,7 @@ function PresentRightPanel(
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
       cwd={props.cwd ?? ""}
       surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
+      threadRef={ref}
       {...(activeSurface.kind === "file"
         ? {
             initialPath: activeSurface.relativePath,

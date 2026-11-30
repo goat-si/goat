@@ -12,8 +12,6 @@ import { runWriteWorkspaceFile } from "../../state/projects.ts";
 import { MarkdownFileLink } from "../../components/chat/MarkdownFileLink.tsx";
 import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink.tsx";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
-import { V1FilesSurface } from "../files/V1FilesSurface.tsx";
-import { V1I18n } from "../i18n.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -174,83 +172,5 @@ describe("Timeline UX closures", () => {
     expect(btn?.textContent).toBe("Fix auth token refresh");
     act(() => btn!.click());
     expect(navigated).toEqual([{ to: "/goat2-local/t-linked" }]);
-  });
-
-  it("V1FilesSurface scrolls highlighted line into view without refetching when only line changes", async () => {
-    const command = vi.fn(async (body: Record<string, unknown>) => {
-      if (body.type === "workspace_read_file") {
-        return {
-          ok: true,
-          value: {
-            workspaceFile: {
-              relativePath: "src/app.ts",
-              contents: "line1\nline2\nline3\nline4",
-              truncated: false,
-            },
-          },
-        };
-      }
-      return { ok: false };
-    });
-    const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
-    const fakeClient = {
-      command,
-      getSnapshot: () => snapshot,
-      subscribe: () => () => {},
-      watchWorkspace: () => ({ update: () => {}, close: () => {} }),
-      workspaceListEntries: async () => ({
-        ok: true,
-        value: { workspaceListing: { entries: [], truncated: false } },
-      }),
-    } as unknown as HostClient;
-
-    const scrollSpy = vi.fn();
-    const origScrollIntoView = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = scrollSpy;
-    try {
-      const host = render(
-        <V1I18n>
-          <HostProvider value={{ client: fakeClient, now: () => new Date(), desktop: false, build: null }}>
-            <V1FilesSurface
-              cwd="/repo"
-              surfaceId="s-files-test"
-              initialPath="src/app.ts"
-              initialLine={2}
-              initialRevealId={1}
-            />
-          </HostProvider>
-        </V1I18n>,
-      );
-
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      expect(command).toHaveBeenCalledTimes(1);
-      expect(host.querySelector('[data-file-line="2"]')?.getAttribute("data-highlighted")).toBe("true");
-      expect(scrollSpy).toHaveBeenCalledTimes(1);
-
-      // Update only initialLine on the same file: must NOT refetch workspace_read_file, must scroll new line
-      host.rerender(
-        <V1I18n>
-          <HostProvider value={{ client: fakeClient, now: () => new Date(), desktop: false, build: null }}>
-            <V1FilesSurface
-              cwd="/repo"
-              surfaceId="s-files-test"
-              initialPath="src/app.ts"
-              initialLine={4}
-              initialRevealId={2}
-            />
-          </HostProvider>
-        </V1I18n>,
-      );
-
-      expect(command).toHaveBeenCalledTimes(1);
-      expect(host.querySelector('[data-file-line="4"]')?.getAttribute("data-highlighted")).toBe("true");
-      expect(scrollSpy).toHaveBeenCalledTimes(2);
-    } finally {
-      Element.prototype.scrollIntoView = origScrollIntoView;
-    }
   });
 });
