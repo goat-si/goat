@@ -494,6 +494,10 @@ async fn dispatch(
             host.project_create(caller, decode!(args, e, api::ProjectCreateArgs))
                 .await
         }
+        "project.update" => {
+            host.project_update(caller, decode!(args, e, api::ProjectUpdateArgs))
+                .await
+        }
         "thread.read" => {
             host.thread_read(caller, decode!(args, e, api::ThreadReadArgs))
                 .await
@@ -720,7 +724,9 @@ impl Service {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
             // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
-            "project.list" | "project.read" | "project.create" if args.get("host").is_some() => {
+            "project.list" | "project.read" | "project.create" | "project.update"
+                if args.get("host").is_some() =>
+            {
                 return invalid(
                     e,
                     "host is not supported: projects are read on this machine".into(),
@@ -736,6 +742,9 @@ impl Service {
             }
             "project.create" => {
                 serde_json::from_value::<api::ProjectCreateArgs>(args.clone()).map(|_| ())
+            }
+            "project.update" => {
+                serde_json::from_value::<api::ProjectUpdateArgs>(args.clone()).map(|_| ())
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
@@ -863,7 +872,7 @@ impl Service {
                 return invalid(e, "clientRequestId is required".into());
             }
         }
-        if (path == "thread.organize" || path == "project.create")
+        if (path == "thread.organize" || path == "project.create" || path == "project.update")
             && args
                 .get("clientRequestId")
                 .and_then(Value::as_str)
@@ -1019,6 +1028,12 @@ impl Service {
         if path == "project.create" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_project_create(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "project.update" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_project_update(&caller, &decoded).await {
                 return error.into();
             }
         }
