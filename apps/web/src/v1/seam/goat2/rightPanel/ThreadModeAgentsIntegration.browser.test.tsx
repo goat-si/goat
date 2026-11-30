@@ -1,0 +1,104 @@
+import { createRoot } from 'react-dom/client'
+import { expect, it, vi } from 'vitest'
+import { page } from 'vitest/browser'
+import { HostProvider } from '../../../../host/HostProvider'
+import { HostClient } from '../../../../host/client'
+import { memoryStorage } from '../../../../host/outbox'
+import { demoWorld } from '../../../../host/demoWorld'
+import { blankCard, FakeHost, item, line } from '../../../../host/fakeHost'
+import { ThreadMode } from '../../../../threads/ThreadMode'
+import { DEFAULT_UI } from '../../../../ui-state/uiState'
+import type { Transport } from '../../../../host/transport'
+import { useRightPanelStore } from '../../../rightPanelStore'
+import { rightPanelThreadRef } from './V1ThreadRightPanel'
+
+it('opens the Agents tab from thread details in the real thread frame', async () => {
+  await page.viewport(1440, 900)
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+  parent.card = { ...parent.card, children: { total: 2, running: 2 } }
+  for (let i = 0; i < 2; i++) {
+    const id = `details-child-${i}`
+    const card = blankCard(id, 'worker', `Details agent ${i}`, parent.card.updatedAt, { botId: 'reviewer', parent: { threadId: parent.card.id, byItemId: `item-${i}` }, model: 'test', cwd: '/demo' })
+    world.threads[id] = { card: { ...card, status: 'running', activeRunId: `run-${i}` }, lines: [] }
+  }
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
+  const root = createRoot(host)
+  const ref = rightPanelThreadRef(parent.card.id)
+  try {
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
+    host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-label="Thread details"]')).not.toBeNull())
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Thread details"]')!
+    await vi.waitFor(() => expect(dialog.textContent).toContain('Previous agents 2'))
+    expect(dialog.textContent).not.toMatch(/usage/i)
+    const previous = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('Previous agents'))!
+    previous.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 2"]')).not.toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Details agent 0'))
+    const list = document.querySelector<HTMLElement>('[aria-label="Agents"]')!
+    expect(list.textContent).toContain('Details agent 1')
+    expect([...list.querySelectorAll('button')].map(button => `${button.getAttribute('aria-label')} ${button.textContent}`).join(' ')).not.toMatch(/answer|approve/i)
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
+})
+
+it('opens the real Agents panel from View all in ThreadMode', async () => {
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+  parent.card = { ...parent.card, children: { total: 4, running: 4 } }
+  for (let i = 0; i < 4; i++) {
+    const id = `panel-child-${i}`
+    const card = blankCard(id, 'worker', `Panel agent ${i}`, parent.card.updatedAt, { botId: 'reviewer', parent: { threadId: parent.card.id, byItemId: `item-${i}` }, model: 'test', cwd: '/demo' })
+    const old = item(id, 'old-run', 'old-answer', parent.card.updatedAt, { type: 'assistant_message', messageId: 'old', text: 'Old run answer', phase: 'final_answer', streaming: false } as never)
+    world.threads[id] = { card: { ...card, status: 'running', activeRunId: `run-${i}` }, lines: [line(1, parent.card.updatedAt, { type: 'item.completed', runId: 'old-run', engineLocator: null, item: old })] }
+  }
+  const fake = new FakeHost(world)
+  let childSub = ''
+  let deliver: Parameters<Transport['onFrame']>[0] = () => {}
+  const transport: Transport = { get state() { return fake.state }, send: frame => { if (frame.type === 'subscribe_thread' && frame.threadId === 'panel-child-0') childSub = frame.subId; fake.send(frame) }, close: () => fake.close(), onState: cb => fake.onState(cb), onFrame: cb => { deliver = cb; return fake.onFrame(cb) } }
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
+  const root = createRoot(host)
+  const ref = rightPanelThreadRef(parent.card.id)
+  try {
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+    await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(button => button.textContent?.includes('View all 4'))).toBe(true))
+    ;[...host.querySelectorAll('button')].find(button => button.textContent?.includes('View all 4'))!.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 4"]')).not.toBeNull())
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Panel agent'))
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Details for Panel agent 0"]')).not.toBeNull())
+    document.querySelector<HTMLButtonElement>('[aria-label="Details for Panel agent 0"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('No final response recorded'))
+    expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).not.toContain('Old run answer')
+    const answer = item('panel-child-0', 'run-0', 'new-answer', parent.card.updatedAt, { type: 'assistant_message', messageId: 'new', text: 'New run answer', phase: 'final_answer', streaming: false } as never)
+    deliver({ type: 'thread_event', subId: childSub, threadId: 'panel-child-0', line: line(2, parent.card.updatedAt, { type: 'item.completed', runId: 'run-0', engineLocator: null, item: answer }) })
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('New run answer'))
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
+})
+
+it('opens native detail without a child and reads progress and result separately', async () => {
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+  const at = parent.card.updatedAt
+  const native = item(parent.card.id, 'run-r1', 'native-panel-item', at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: 'native-panel', providerInstanceId: 'codex', childThreadId: null, prompt: 'Inspect files', progress: 'Reading files', result: 'Review complete' } as never)
+  parent.lines.push(line(parent.lines.length + 1, at, { type: 'item.completed', runId: 'run-r1', engineLocator: null, item: native }))
+  parent.card = { ...parent.card, children: { total: 0, running: 0 }, appliedSeq: parent.lines.length }
+  const fake = new FakeHost(world)
+  const transport: Transport = { get state() { return fake.state }, send: frame => fake.send(frame), close: () => fake.close(), onState: cb => fake.onState(cb), onFrame: cb => fake.onFrame(frame => cb(frame.type === 'thread_caught_up' ? { ...frame, nativeAgents: [], nativeAgentsFrom: 1, nativeAgentsTruncated: 0 } : frame)) }
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: 'integration' })
+  const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
+  const root = createRoot(host)
+  const ref = rightPanelThreadRef(parent.card.id)
+  try {
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Open agent"]')).not.toBeNull())
+    host.querySelector<HTMLButtonElement>('[aria-label="Open agent"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Reading files'))
+    expect(document.querySelector('[aria-label="Agent detail"]')?.textContent).toContain('Review complete')
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(ref); client.close(); host.remove() }
+})

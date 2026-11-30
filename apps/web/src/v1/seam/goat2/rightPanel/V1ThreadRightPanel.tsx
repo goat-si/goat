@@ -83,7 +83,7 @@ const NO_PENDING: ReadonlySet<string> = new Set();
 /** Every v1 launcher surface except the pull request pair (see the header). */
 const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal">;
+type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
   files: "panel-files",
   file: "panel-files",
@@ -136,6 +136,9 @@ export interface V1ThreadRightPanelProps {
   readonly sideChatParent?: { readonly card: ThreadCard; readonly cards: Readonly<Record<string, ThreadCard>> } | null | undefined;
   /** Ask in a Browser tab: puts the page into this thread's composer. Absent when there is no composer (Ask hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  readonly agentsCount?: number | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
 }
 
 // The side chat tooltip's parent part (v1 sideChatParentStatus over the parent's shell, the same call V1SideChatSurface
@@ -173,7 +176,10 @@ export function useThreadRightPanel(threadId: string | null) {
     if (!open) return;
     useRightPanelStore.getState().setMaximized(ref, !maximized);
   });
-  return { ref, open, maximized, sheet, close, toggle, toggleMaximized };
+  const openAgents = useStableCallback((selectedAgentKey?: string) => {
+    if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey);
+  });
+  return { ref, open, maximized, sheet, close, toggle, toggleMaximized, openAgents };
 }
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
@@ -270,7 +276,9 @@ function PresentRightPanel(
   const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
   // v1's singleton side-chat surface never shows here: useSideChats reconciles it away (P3-T).
   // The terminal tab runs the drawer's atom commands (write, resize) in the app registry, as V1ThreadTerminal does.
-  const content = activeSurface === null ? null : activeSurface.kind === "side-chat" ? (
+  const content = activeSurface === null ? null : activeSurface.kind === "agents" ? (
+    open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision) ?? null : null
+  ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
       ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat(activeSideChat)}</div>
       : null
@@ -352,6 +360,7 @@ function PresentRightPanel(
       desktopByTabId={browser.desktopByTabId}
       previewRuntimeTabId={previewRuntimeTabId}
       terminalLabelsById={terminalLabels}
+      agentsCount={props.agentsCount ?? 0}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
       onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}

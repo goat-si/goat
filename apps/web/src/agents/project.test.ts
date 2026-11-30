@@ -1,0 +1,243 @@
+import { describe, expect, it } from 'vitest'
+import { blankCard, item } from '../host/fakeHost.ts'
+import { emptyState, emptyThread } from '../host/store.ts'
+import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+import { projectAgents } from './project.ts'
+import { filterAgents } from './select.ts'
+
+const at = '2026-11-30T00:00:00Z'
+const record = (patch: Partial<NativeAgentRecord> = {}): NativeAgentRecord => ({ epoch: 'e', nativeKey: 'n', itemId: 'i', runId: 'r', driver: 'd', subagentId: 's', childThreadId: null, status: 'running', title: null, task: 'task', provider: 'p', model: null, firstSeq: 1, lastSeq: 1, firstAt: 1, lastAt: 1, ...patch })
+const snapshot = (entries: NativeAgentRecord[], epoch = 'e', complete = true, truncatedCount = 0): RecoveredNativeSnapshot => ({ epoch, entries: new Map(entries.map((entry, index) => [String(index), entry])), complete, truncatedCount })
+const state = () => ({ ...emptyState(), cardsCaughtUp: true, threads: { p: { ...emptyThread('p', 'sub'), caughtUp: true, cursor: { epoch: 'e', seq: 10 } } } })
+const project = (s: ReturnType<typeof state>, recoveredNative: RecoveredNativeSnapshot, running?: { epoch: string; items: Record<string, ReturnType<typeof item>> }) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative, ...(running ? { running } : {}) })
+
+describe('projectAgents', () => {
+  it('matches creating and loaded intermediate items and clears resolved requests', () => {
+    const s = state()
+    const intermediate = item('p', 'r', 'middle', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: null })
+    s.threads.p.lines.push({ v: 1, seq: 2, at, type: 'item.completed', runId: 'r', engineLocator: null, item: intermediate })
+    s.threads.p.lines.push({ v: 1, seq: 3, at, type: 'request.opened', requestId: 'q', runId: 'r', itemId: 'middle', kind: 'approval', summary: 'Review' })
+    const records = snapshot([record({ itemId: 'latest', firstItemId: 'first', lastSeq: 9 })])
+    expect(project(s, records).counts.needsYou).toBe(1)
+    s.threads.p.lines.push({ v: 1, seq: 4, at, type: 'request.resolved', requestId: 'q', outcome: 'accept' })
+    expect(project({ ...s, threads: { p: { ...s.threads.p, lines: [...s.threads.p.lines] } } }, records).counts.needsYou).toBe(0)
+    const first = state()
+    first.threads.p.lines.push({ v: 1, seq: 1, at, type: 'request.opened', requestId: 'q', runId: 'r', itemId: 'first', kind: 'approval', summary: 'Review' })
+    expect(project(first, records).counts.needsYou).toBe(1)
+    expect(project(first, snapshot([record({ itemId: '' })])).counts.needsYou).toBe(0)
+  })
+  it('selects latest native sequence and terminal on an exact tie', () => {
+    const result = project(state(), snapshot([record({ lastSeq: 3, status: 'failed' }), record({ lastSeq: 2, status: 'running' })]))
+    expect(result.entries[0]?.lifecycle).toBe('failed')
+    expect(project(state(), snapshot([record(), record({ itemId: 'other', status: 'completed' })])).entries[0]?.lifecycle).toBe('done')
+  })
+  it('enriches missing metadata only for the same native event while retaining its state', () => {
+    const old = record({ status: 'completed', task: null, provider: null, title: 'kept', ordinal: null })
+    const loaded = record({ status: 'running', task: 'recovered', provider: 'provider', title: 'replacement', model: 'model', summary: 'summary', ordinal: 0 })
+    const result = project(state(), snapshot([old, loaded]))
+    expect(result.entries[0]).toMatchObject({ lifecycle: 'done', task: 'recovered', providerInstanceId: 'provider', title: 'kept', model: 'model', summary: 'summary' })
+    const current = { ...state(), cards: { p: { ...blankCard('p', 'user', 'Parent', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', activeRunId: 'r' } } }
+    const live = { ...item('p', 'r', 'next', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'live', result: null, ordinal: 1 }), status: 'running' as const }
+    expect(project(current, snapshot([old, loaded]), { epoch: 'e', items: { next: live } }).entries[0]?.itemId).toBe('next')
+  })
+  it('does not enrich from a different item, run, sequence, native key, or epoch', () => {
+    const old = record({ status: 'completed', task: null, lastSeq: 5 })
+    for (const patch of [{ itemId: 'other' }, { runId: 'other' }, { lastSeq: 4 }, { nativeKey: 'other' }, { epoch: 'old' }]) {
+      const other = record({ ...patch, status: 'running', task: 'wrong', lastAt: 0, lastSeq: patch.lastSeq ?? 5 })
+      expect(project(state(), snapshot([old, other])).entries[0]?.task).toBeNull()
+    }
+  })
+  it('rejects old epoch recovery and marks it incomplete', () => {
+    const result = project(state(), snapshot([record({ epoch: 'old' })], 'old'))
+    expect(result.entries).toEqual([])
+    expect(result.complete).toBe(false)
+    expect(filterAgents(result.entries, { status: 'running' })).toEqual([])
+  })
+  it('atomically replaces native child with its archived card', () => {
+    const s = state()
+    const native = record({ childThreadId: 'child' })
+    expect(project(s, snapshot([native])).counts.total).toBe(1)
+    const card = { ...blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' }), archivedAt: at, status: 'needs_you' as const }
+    const result = project({ ...s, cards: { child: card } }, snapshot([native]))
+    expect(result.entries.map(e => e.key)).toEqual(['thread:child'])
+    expect(result.counts).toMatchObject({ total: 1, needsYou: 0, running: 0 })
+  })
+  it('does not let stale running replace completed native state', () => {
+    const live = item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: null })
+    const result = project(state(), snapshot([record({ status: 'completed' })]), { epoch: 'e', items: { i: live } })
+    expect(result.entries[0]?.lifecycle).toBe('done')
+  })
+  it('accepts newer items in the current run after a native identity is reused', () => {
+    const s = state()
+    s.threads.p.lines.push({ v: 1, seq: 2, at, type: 'request.opened', requestId: 'q', runId: 'old-run', itemId: 'first', kind: 'approval', summary: 'Review' })
+    const parent = { ...blankCard('p', 'user', 'Parent', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', activeRunId: 'new-run' }
+    const current = { ...s, cards: { p: parent } }
+    const old = snapshot([record({ itemId: 'old-item', firstItemId: 'first', runId: 'old-run', status: 'completed', lastAt: Date.parse(at) })])
+    const live = { ...item('p', 'new-run', 'new-item', '2026-11-30T00:00:01Z', { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'new', result: null }), status: 'running' as const }
+    const next = { ...live, id: 'next-item', ordinal: 2, updatedAt: '2026-11-30T00:00:02Z' }
+    const result = project(current, old, { epoch: 'e', items: { live, next } })
+    expect(result.entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'next-item', runId: 'new-run', needsYou: true })
+    expect(result.counts).toMatchObject({ running: 1, done: 0 })
+    expect(project(current, old, { epoch: 'e', items: { live: { ...live, runId: 'stale' } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
+    expect(project(current, old, { epoch: 'e', items: { live: { ...live, id: 'old-item', runId: 'old-run' } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
+    expect(project(current, old, { epoch: 'e', items: { live: { ...live, id: 'old-item' } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'old-item' })
+    for (const updatedAt of [at, '2020-01-01T00:00:00Z']) {
+      expect(project(current, old, { epoch: 'e', items: { live: { ...live, updatedAt } } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'new-item', runId: 'new-run' })
+    }
+    const sameRun = snapshot([record({ itemId: 'later', runId: 'new-run', ordinal: 4 })])
+    expect(project(current, sameRun, { epoch: 'e', items: { live: { ...live, ordinal: 3 } } }).entries[0]).toMatchObject({ itemId: 'later', runId: 'new-run' })
+    expect(project(current, sameRun, { epoch: 'e', items: { live: { ...live, ordinal: 5, updatedAt: at } } }).entries[0]).toMatchObject({ itemId: 'new-item', runId: 'new-run' })
+    expect(project(current, snapshot([record({ itemId: 'later', runId: 'new-run' })]), { epoch: 'e', items: { live } }).entries[0]).toMatchObject({ itemId: 'later', runId: 'new-run' })
+    const completedWithoutOrdinal = snapshot([record({ itemId: 'later', runId: 'new-run', status: 'completed', lastAt: Date.parse('2026-11-30T00:00:10Z') })])
+    expect(project(current, completedWithoutOrdinal, { epoch: 'e', items: { live: { ...live, ordinal: 1 } } }).entries[0]).toMatchObject({ lifecycle: 'done', itemId: 'later' })
+    const oldRunning = snapshot([record({ itemId: 'old-item', runId: 'old-run', status: 'running', lastAt: Date.parse(at) })])
+    expect(project(current, oldRunning, { epoch: 'e', items: { live } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'new-item', runId: 'new-run' })
+    expect(project(current, oldRunning, { epoch: 'e', items: { live: { ...live, runId: 'stale' } } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'old-item', runId: 'old-run' })
+  })
+  it('prefers newer completed log entries over recovered records', () => {
+    const s = state()
+    const finished = { ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: 'done' }), status: 'completed' as const }
+    s.threads.p.lines.push({ v: 1, seq: 5, at, type: 'item.completed', runId: 'r', engineLocator: null, item: finished })
+    const result = project(s, snapshot([record({ lastSeq: 2 })]))
+    expect(result.entries[0]).toMatchObject({ lifecycle: 'done', summary: 'done' })
+  })
+  it('retains all recovered agents and reports incomplete recovery', () => {
+    const records = Array.from({ length: 300 }, (_, i) => record({ subagentId: String(i) }))
+    const result = project(state(), snapshot(records, 'e', false))
+    expect(result.counts).toMatchObject({ total: 300, running: 300 })
+    expect(result.complete).toBe(false)
+    expect(result.nativeAgentsTruncated).toBe(false)
+    expect(filterAgents(result.entries, { status: 'running' })).toHaveLength(300)
+  })
+  it('counts a running native agent with an open related request in both categories', () => {
+    const s = state()
+    s.threads.p.lines.push({ v: 1, seq: 1, at, type: 'request.opened', requestId: 'request', runId: 'r', itemId: 'i', kind: 'approval', summary: 'Review' })
+    const result = project(s, snapshot([record()]))
+    expect(result.counts).toMatchObject({ total: 1, running: 1, needsYou: 1 })
+  })
+  it('does not count a usage limit on an old card as attention', () => {
+    const s = state()
+    const card = { ...blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' }), status: 'needs_you' as const, needsYou: { kind: 'usage_limit', summary: 'limit' } }
+    expect(project({ ...s, cards: { child: card } }, snapshot([])).counts.needsYou).toBe(0)
+  })
+  it('only merges current live updates for the same item and run', () => {
+    const live = { ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'new', progress: 'working', result: null }), status: 'running' as const }
+    const base = snapshot([record({ task: 'old', lastSeq: 99 })])
+    const run = (i: typeof live, epoch = 'e') => project(state(), base, { epoch, items: { i } }).entries[0]
+    expect(run(live)).toMatchObject({ key: 'native:p:d:s', task: 'new', summary: 'working', lifecycle: 'running' })
+    expect(run({ ...live, id: 'other' })?.task).toBe('old')
+    expect(run({ ...live, runId: 'other' })?.task).toBe('old')
+    expect(run(live, 'old')?.task).toBe('old')
+    expect(run({ ...live, updatedAt: '1970-01-01T00:00:00.000Z' })?.task).toBe('old')
+    expect(project(state(), snapshot([record({ status: 'interrupted' })]), { epoch: 'e', items: { i: live } }).entries[0]?.lifecycle).toBe('interrupted')
+    expect(project(state(), snapshot([]), { epoch: 'old', items: { i: live } }).counts.total).toBe(0)
+    expect(project(state(), snapshot([]), { epoch: 'e', items: { i: live } }).counts.running).toBe(1)
+  })
+  it('derives app lifecycle from card outcomes and suppresses archived activity', () => {
+    const s = state()
+    const base = blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const get = (patch: Partial<typeof base>) => project({ ...s, cards: { child: { ...base, ...patch } } }, snapshot([])).entries[0]!
+    expect(get({ status: 'idle' }).lifecycle).toBe('unknown')
+    expect(get({ status: 'queued' }).lifecycle).toBe('queued')
+    expect(get({ status: 'idle', latestRunOutcome: 'completed' }).lifecycle).toBe('done')
+    expect(get({ status: 'idle', latestRunOutcome: 'failed' }).lifecycle).toBe('failed')
+    expect(get({ status: 'idle', latestRunOutcome: 'stopped_by_person' }).lifecycle).toBe('interrupted')
+    expect(get({ status: 'running', archivedAt: at, latestRunOutcome: 'failed', openAsks: 1 })).toMatchObject({ lifecycle: 'failed', needsYou: false, canStop: false })
+    expect(get({ status: 'running', fenced: { at, reason: 'write_failed' } as never }).canStop).toBe(false)
+  })
+  it('uses a child report as fallback and resolves native requests', () => {
+    const s = state()
+    const card = blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    s.threads.p.lines.push({ v: 1, seq: 1, at, type: 'child.reported', childThreadId: 'child', childRunId: null, status: 'completed', summary: 'result', childCursor: { epoch: 'e', seq: 1 } })
+    s.threads.p.lines.push({ v: 1, seq: 2, at, type: 'request.opened', requestId: 'q', runId: 'r', itemId: 'i', kind: 'approval', summary: 'Review' })
+    s.threads.p.lines.push({ v: 1, seq: 3, at, type: 'request.resolved', requestId: 'q', outcome: 'accept' })
+    const result = project({ ...s, cards: { child: card } }, snapshot([record()]))
+    expect(result.entries.find(e => e.key === 'thread:child')).toMatchObject({ lifecycle: 'done', summary: 'result' })
+    expect(result.counts.needsYou).toBe(0)
+  })
+  it('separates loading, completeness and truncation', () => {
+    expect(projectAgents({ state: emptyState(), parentThreadId: 'p', recoveredNative: snapshot([]) })).toMatchObject({ loading: true, complete: false, nativeAgentsTruncated: false })
+    expect(project({ ...state(), cardsCaughtUp: false }, snapshot([]))).toMatchObject({ loading: true, complete: false, nativeAgentsTruncated: false })
+    expect(project(state(), snapshot([], 'e', true, 3))).toMatchObject({ loading: false, complete: false, nativeAgentsTruncated: true, nativeAgentsDropped: 3, counts: { total: 0 } })
+    expect(project(state(), snapshot([], 'old', true, 3))).toMatchObject({ complete: false, nativeAgentsTruncated: false })
+  })
+  it('keeps loaded entries distinct from the total while recovering dropped agents', () => {
+    const records = Array.from({ length: 300 }, (_, i) => record({ subagentId: String(i) }))
+    const partial = project(state(), snapshot(records.slice(0, 256), 'e', false, 44))
+    expect(partial).toMatchObject({ counts: { total: 256, running: 256 }, nativeAgentsDropped: 44, complete: false })
+    expect(filterAgents(partial.entries, { status: 'running' })).toHaveLength(256)
+    const recovered = project(state(), snapshot(records))
+    expect(recovered).toMatchObject({ counts: { total: 300, running: 300 }, nativeAgentsDropped: 0, complete: true })
+  })
+  it('uses authoritative extended child counts without double counting child cards', () => {
+    const s = state()
+    const parent = { ...blankCard('p', 'user', 'Parent', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', children: { total: 4, running: 2, needsYou: 1, failed: 1, done: 1 } }
+    const child = { ...blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' }), status: 'running' as const }
+    const result = project({ ...s, cards: { p: parent, child } }, snapshot([record({ childThreadId: 'child' }), record({ subagentId: 'other' })], 'e', false, 2))
+    expect(result.counts).toEqual({ total: 5, running: 3, needsYou: 1, failed: 1, done: 1 })
+    expect(result.entries).toHaveLength(2)
+  })
+  it('requires all aggregate app children to be represented before completion', () => {
+    const s = state()
+    const parent = { ...blankCard('p', 'user', 'Parent', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', children: { total: 4, running: 2, needsYou: 0, failed: 0, done: 0 } }
+    const child = blankCard('child', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const cards = { p: parent, child }
+    expect(project({ ...s, cards }, snapshot([]))).toMatchObject({ complete: false, counts: { total: 4 }, entries: [expect.anything()] })
+    expect(project({ ...s, cards: { ...cards, p: { ...parent, children: { ...parent.children, total: 1 } } } }, snapshot([]))).toMatchObject({ complete: true, counts: { total: 1 } })
+    expect(project({ ...s, cards: { ...cards, p: { ...parent, children: { total: 4, running: 2 } } } }, snapshot([])).complete).toBe(false)
+  })
+  it('derives old-host counts from caught-up cards and keeps needs-you separate', () => {
+    const s = state()
+    const parent = { ...blankCard('p', 'user', 'Parent', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', children: { total: 20, running: 20 } }
+    const base = blankCard('c', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const result = project({ ...s, cards: { p: parent, c: { ...base, status: 'needs_you', latestRunOutcome: 'completed' }, d: { ...base, id: 'd', status: 'needs_you' } } }, snapshot([]))
+    expect(result.entries.map(e => e.lifecycle)).toEqual(['unknown', 'unknown'])
+    expect(result.entries.every(e => !e.canStop)).toBe(true)
+    expect(result.counts).toEqual({ total: 20, running: 20, needsYou: 2, failed: 0, done: 0 })
+  })
+  it('preserves command identifiers and refuses stops without an active app run', () => {
+    const s = state()
+    const base = blankCard('c', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const cards = { c: { ...base, status: 'running' as const, activeRunId: 'app-run' }, q: { ...base, id: 'q', status: 'queued' as const }, f: { ...base, id: 'f', activeRunId: 'fenced-run', fenced: { at, reason: 'write_failed' } as never } }
+    const entries = project({ ...s, cards }, snapshot([record({ itemId: 'native-item', runId: 'native-run' }), record({ subagentId: 'missing', itemId: '', runId: null })])).entries
+    expect(entries.map(({ itemId, runId, canStop }) => ({ itemId, runId, canStop }))).toEqual([
+      { itemId: null, runId: 'app-run', canStop: true },
+      { itemId: null, runId: null, canStop: false },
+      { itemId: null, runId: 'fenced-run', canStop: false },
+      { itemId: 'native-item', runId: 'native-run', canStop: true },
+      { itemId: null, runId: null, canStop: false },
+    ])
+  })
+  it('offers native stop only for nonterminal runs with an id', () => {
+    const entries = project(state(), snapshot([record(), record({ subagentId: 'pending', status: 'pending' }), record({ subagentId: 'waiting', status: 'waiting' }), record({ subagentId: 'done', status: 'completed' }), record({ subagentId: 'missing', runId: null }), record({ subagentId: 'idle', status: 'idle' }), record({ subagentId: 'unknown', status: 'unknown' })])).entries
+    expect(entries.map(e => e.canStop)).toEqual([true, true, true, false, false, false, false])
+  })
+  it('uses the active run rather than a previous outcome for needs-you children', () => {
+    const s = state()
+    const base = blankCard('c', 'worker', 'Child', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const cards = {
+      c: { ...base, status: 'needs_you' as const, activeRunId: 'current', latestRunOutcome: 'completed' as const },
+      d: { ...base, id: 'd', status: 'needs_you' as const, latestRunOutcome: 'completed' as const },
+      e: { ...base, id: 'e', status: 'needs_you' as const, latestRunOutcome: 'failed' as const },
+      f: { ...base, id: 'f', status: 'needs_you' as const, activeRunId: 'current', archivedAt: at, latestRunOutcome: 'failed' as const },
+    }
+    const result = project({ ...s, cards }, snapshot([]))
+    expect(result.entries.map(({ lifecycle, needsYou }) => ({ lifecycle, needsYou }))).toEqual([
+      { lifecycle: 'running', needsYou: true }, { lifecycle: 'unknown', needsYou: true },
+      { lifecycle: 'unknown', needsYou: true }, { lifecycle: 'failed', needsYou: false },
+    ])
+  })
+  it('accepts current same-item progress when recovered run identity is absent', () => {
+    const live = { ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'new', result: null }), status: 'running' as const }
+    expect(project(state(), snapshot([record({ runId: null, task: 'old' })]), { epoch: 'e', items: { i: live } }).entries[0]?.task).toBe('new')
+    expect(project(state(), snapshot([record({ runId: 'other', task: 'old' })]), { epoch: 'e', items: { i: live } }).entries[0]?.task).toBe('old')
+  })
+  it('does not count an eviction again when its agent is loaded from history', () => {
+    const s = state()
+    const finished = { ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: 'done' }), status: 'completed' as const }
+    s.threads.p.lines.push({ v: 1, seq: 5, at, type: 'item.completed', runId: 'r', engineLocator: null, item: finished })
+    const result = project(s, snapshot([record({ lastSeq: 2 })], 'e', false, 1))
+    expect(result).toMatchObject({ counts: { total: 1, done: 1 }, nativeAgentsDropped: 1, complete: false })
+    expect(result.entries).toHaveLength(1)
+  })
+})

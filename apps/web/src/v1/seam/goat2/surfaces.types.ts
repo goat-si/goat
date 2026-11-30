@@ -4,6 +4,20 @@
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
 
+export interface V1ProviderSubagentRowProps {
+  readonly provider: import("@goat2/contracts-rs").ServerProviderEntry | null;
+  readonly showInstanceBadge: boolean;
+  readonly modelLabel: string;
+  readonly effortLabel: string | null;
+  readonly status: { readonly status: "idle" | "pending" | "running" | "waiting" | "completed" | "interrupted" | "failed" | "cancelled" | "rolled_back"; readonly startedAt: string | null; readonly completedAt: string | null } | null;
+  readonly onOpenParent: (() => void) | null;
+  readonly actions?: ReactNode;
+}
+export declare const V1ProviderSubagentRow: ComponentType<V1ProviderSubagentRowProps>;
+export declare const V1AgentInlineRow: ComponentType<V1ProviderSubagentRowProps & { readonly avatar?: ReactNode; readonly onOpenAgent?: (() => void) | null }>;
+export declare const V1AgentProviderIcon: ComponentType<{ readonly provider: V1ProviderSubagentRowProps['provider']; readonly driver?: string | null }>;
+export declare const V1AgentTimeLabel: ComponentType<{ readonly startedAt: number | null; readonly endedAt?: number | null; readonly live: boolean }>;
+
 /** The [data-v1] boundary a lifted v1 surface renders inside (v1 CSS is scoped to it). */
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
@@ -282,6 +296,9 @@ export declare const V1ThreadRightPanel: ComponentType<{
   } | null | undefined;
   /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
   readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  readonly agentsCount?: number | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
 }>;
 /** P3-B: the app-root host of built-in browser tabs (v1 ElectronBrowserHost's role; seam goat2/browser/
  * Goat2BrowserHost.tsx). Mount once inside a V1Boundary; renders nothing outside the desktop app. A tab's <webview>
@@ -296,7 +313,14 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly toggle: () => void;
   readonly toggleMaximized: () => void;
   readonly close: () => void;
+  readonly openAgents: (selectedAgentKey?: string) => void;
 };
+export declare const V1AgentsDetailsSection: ComponentType<{
+  readonly threadId: string;
+  readonly card: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly onOpenThread: (threadId: string) => void;
+}>;
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;

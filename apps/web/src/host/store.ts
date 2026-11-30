@@ -2,7 +2,7 @@
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, QueuedInput, RequestOpened, ThreadCard,
-  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
+  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
 import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem } from "@goat2/contracts-rs";
@@ -40,6 +40,9 @@ export interface ThreadView {
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
+  nativeAgents?: NativeAgentSummary[] | undefined;
+  nativeAgentsTruncated?: number | undefined;
+  nativeAgentsFrom?: number | undefined;
 }
 
 export interface HostState {
@@ -230,6 +233,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
           next.checkpointFold = line.fold;
+          next.nativeAgents = line.fold.nativeAgents;
+          next.nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
+          next.nativeAgentsFrom = line.fold.nativeAgentsFrom;
         }
         if (line.type === "item.completed" && next.running[line.item.id] !== undefined) {
           const { [line.item.id]: _started, ...rest } = next.running;
@@ -249,7 +255,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, cursor: frame.cursor })));
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, cursor: frame.cursor,
+        nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
+        nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
+        nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
+      })));
     }
     case "page": {
       const t = state.threads[frame.threadId];

@@ -27,6 +27,19 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("replaces native snapshots, falls back to checkpoints and clears on reset", () => {
+    const agent = { driver: "codex" as const, subagentId: "s", runId: "r", status: "running" as const, firstSeq: 1, lastSeq: 2, firstAt: "2026-11-30T00:00:00Z", lastAt: "2026-11-30T00:00:00Z" };
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [], nativeAgents: [agent], nativeAgentsFrom: 1, nativeAgentsTruncated: 0 };
+    const caught = { type: "thread_caught_up" as const, subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 2 } };
+    let s = run(withSub(), ev(line(2, "t", { type: "checkpoint", card: card("t", 1), fold })), caught);
+    expect(s.threads.t!.nativeAgents).toEqual([agent]);
+    s = run(s, { ...caught, nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 3 });
+    expect(s.threads.t).toMatchObject({ nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 3 });
+    s = run(s, ev(line(3, "t", { type: "checkpoint", card: card("t", 1), fold })));
+    expect(s.threads.t!.nativeAgents).toEqual([agent]);
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.nativeAgents).toBeUndefined();
+  });
   it("renders a future item as a generic work step", () => {
     const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
     const s = run(withSub(),

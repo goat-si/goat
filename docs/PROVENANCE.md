@@ -1,5 +1,10 @@
 # Provenance
 
+P3-A: `apps/web/src/v1/components/chat/ProviderSubagentBar.tsx` is lifted verbatim from
+`goat-si/goat` commit `25cd07b7ba54d311791dc9ecbb012c6f181357a0`, same path (MIT).
+It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapter is in
+`apps/web/src/v1/seam/goat2/agents/V1ProviderSubagentRow.tsx`.
+
 | GOAT 2 path | v1 source | How |
 |---|---|---|
 | `crates/goat2-contracts/src/card.rs` `ThreadCard.active_run_id` | `apps/server/src/orchestration-v2/ProjectionAwareness.ts:6-15,27-33` @ `502ef3875c5028cdcdacfe1491b498f99cded29a` | GOAT 2-only card field; v1 derived per-thread run state from its projection. Store refresh is lane A's follow-up. |
@@ -2070,6 +2075,39 @@ PRD part4/plan.md §1 fleet row ("시도마다 키와 대상 고정, unknown은 
 | `crates/goat2-fleet/src/admission.rs` `admit`, constants | PlacementReservations.ts:10-16, 23-53, 181-227; PlacementAdmission.ts:124-140, 252 | ported to Rust: the key is the record's attempt identity (owner, attempt, stamp, fence) with no placer, which stays on the row only for the per-placer bound (**GOAT 2 difference**: v1 keyed by placer, PlacementReservations.ts:172-177, safe there because each v1 placer kept its own attempts; the shared record lets another machine resend after failover, docs/parity/placement-refusal.md); same order (known key by digest first, then watermark, +10 min future, 25-day window, 4,096 rows per placer, cordon, capacity); capacity is `pending + live >= maxThreads`, or 256 pending when the machine sets no maxThreads (lane C's HostSample `max_threads: Option<u32>`). The host reads the row and the counts in one transaction and writes the returned row. A cordon or capacity refusal returns a fenced row to write (`RefusedFenced`, GOAT 2 difference above), so a late copy of that key is answered from it and never starts there; v1 wrote no row. **Perf:** v1 ran two `COUNT(*)` scans of placement_reservations (per placer, then pending) inside every admit transaction; here the counts are inputs, so the host can keep them as counters |
 | `admission.rs` `Reservation::answer`, `TargetAnswer`, `AdmitRefusal::{classification,message}` | PlacementAdmission.ts:47-59, 84-89; PlacementLaunch.ts:63-128 | ported; classifications (`placement_full`, ...), texts and `mayHaveStarted` verbatim (`TargetAnswer::{classification, may_have_started, message}`), full and cordoned moved to `FencedRefusal` and answered as a not started naming them; `NoAnswer` is new (a send with no answer at all, v1's dispatch error) |
 | `admission/tests.rs`, `placement/tests.rs` | PlacementReservations.test.ts:71-260, PlacementAdmission.test.ts:132-165 | adapted: same cases on the pure functions (watermark, window edges, cordon, maxThreads full and the retry that joins, 256 default, placer bound, known-before-limits in every state, conflicting digest) |
+| crates/goat2-host/src/core/{actor.rs,mod.rs}, src/api.rs, src/ws/mod.rs | packages/client-runtime/src/state/threadDetail.ts:62-82 | New host live channel and bounded running-item snapshot supports v1's distinction between running and completed tool items; GOAT 2 keeps starts ephemeral and lets the completed log item supersede them. |
+### P3-A agent presentation
+
+`apps/web/src/agents/AgentTimelineSection.tsx`, `AgentListRow.tsx` and `AgentRunningChip.tsx` adapt the three-avatar disclosure, compact rows and running-chip interaction from [Synara](https://github.com/Emanuele-web04/synara) commit `e4556f38bd55e9dc3481119c2ca0c89168c92501`, `apps/web/src/components/chat/SubagentRunCard.tsx` and `SubagentRunningChip.tsx`. Synara is MIT licensed, copyright 2026 T3 Tools Inc. and Emanuele Di Pietro. GOAT uses its own projection, v1 tokens, shared clock and virtualized rows.
+
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+Copyright (c) 2026 Emanuele Di Pietro
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+`apps/web/src/v1/seam/goat2/agents/V1AgentInlineRow.tsx` wraps GOAT v1 `apps/web/src/components/chat/ProviderSubagentBar.tsx` at `25cd07b7ba54d311791dc9ecbb012c6f181357a0`, adding an app-owned face slot. `V1AgentTimeLabel.tsx` adapts v1 `apps/web/src/components/chat/ElapsedDuration.tsx` and `apps/web/src/lib/tickTextContent.ts` at `25cd07b7ba54d311791dc9ecbb012c6f181357a0` for numeric timestamps; those files are identical at `916b5ccc1b2`.
+
+P3-A ThreadMode integration composes those existing v1-derived agent rows and the Synara-adapted disclosure and chip into GOAT 2's existing timeline footer and composer banner. `apps/web/src/agents/rowsFilter.ts` is new GOAT 2 integration code: it removes duplicate agent presentations after v1 row derivation while preserving work summaries and unmatched rows.
+
+`apps/web/src/agents/AgentsSurface.tsx` and `AgentsVirtualList.tsx` adapt the compact agent roster, per-row stop action and side-by-side selection behavior from Synara `apps/web/src/components/chat/SubagentsDockPane.tsx` at `e4556f38bd55e9dc3481119c2ca0c89168c92501` (MIT notice above). The row metadata and eligible-running selection follow the approach in `ComposerSubagentStrip.logic.ts` at the same commit; GOAT's projection supplies identities and status, and its own run-fenced port supplies stop outcomes. Filtering, virtualization, detail loading and bulk outcomes are GOAT 2 code.
 | crates/goat2-contracts turn_item.rs ScreenCell, screen.rs ScreenCell* types; crates/goat2-thread-store known.rs (P3-C slice 6) | goat-si/goat @ 916b5ccc1b2: apps/server/src/screenCode/ScreenCellRowRecord.ts | adapted: a privacy-narrow persisted cell row (details in crates/goat2-contracts/PROVENANCE.md). |
 | crates/goat2-contracts tool_output_meta.rs, turn_item.rs DynamicTool.outputMeta; crates/goat2-thread-store known.rs (P3-C slice 12) | goat-si/goat @ 916b5ccc1b2: packages/shared/src/toolOutput.ts:21,43-62; htmlRender.ts:23-28; mcpApp.ts:33-55 | ported types, bounded 8 KiB metadata field kept when output is omitted (details in crates/goat2-contracts/PROVENANCE.md). |
 ### Automation port contract (lane P3-B, boundary agreed with P3-S, 2026-11-30)

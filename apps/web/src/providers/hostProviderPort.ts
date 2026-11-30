@@ -1,7 +1,7 @@
 // The GOAT 2 side of the provider seam: answers the v1 methods the lifted provider screens call (seam/state/server.ts)
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 // v1 methods GOAT 2 does not serve in Part 2 are refused with a plain sentence instead of pretending to work.
-import type { HostClient } from "../host/client.ts";
+import type { HostClient, ProviderFeedState } from "../host/client.ts";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "@v1/surfaces";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 
@@ -71,11 +71,16 @@ export const idleInstall = (driver: string): ProviderInstallState =>
   ({ driver, operationId: null, phase: "idle", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: null });
 
 export interface HostProviderPort extends ProviderPortShape {
-  /** The host refused the providers subscription (no providers module in this build): the reason, once. */
+  /** The host refused the providers subscription (no providers module in this build): the reason. A listener added
+   * later gets the current refusal; a list received after it clears it. */
   onRefused(listener: (message: string) => void): () => void;
+  /** The providers feed as one snapshot per transition (HostClient.watchProviderState); after dispose, `disposed`. */
+  watchState(listener: (state: PortProviderState) => void): () => void;
   /** Ends the port's providers subscription; calls still in flight, and any made later, reject (the app uninstalls the port). */
   dispose(): void;
 }
+
+export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "status"> & { readonly status: "disposed" });
 
 const CLOSED = "The provider connection was closed.";
 
@@ -95,9 +100,13 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
   const listeners = new Set<(list: ServerProviderEntry[]) => void>();
   /** Rejecters of calls still awaiting their command_result, so dispose settles them at once. */
   const inFlight = new Set<(error: Error) => void>();
+  // Declared before any client watch: the client replays its cached list synchronously to a later port.
+  let refusal: string | null = null;
+  const refusedListeners = new Set<(message: string) => void>();
   const stop = client.watchProviders((list) => {
     latest = list;
     frames += 1;
+    refusal = null;
     for (const listener of [...listeners]) listener(list);
   });
   const listen = (listener: (list: ServerProviderEntry[]) => void) => {
@@ -115,13 +124,23 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       (e: unknown) => { if (!inFlight.delete(abort)) return; reject(e instanceof Error ? e : new Error(String(e))); },
     );
   });
-  let refusal: string | null = null;
-  const refusedListeners = new Set<(message: string) => void>();
   const stopRefusal = client.onProvidersRefused((message) => {
     refusal = message;
     for (const l of [...refusedListeners]) l(message);
   });
+  let lastState: PortProviderState | null = null;
+  const stateListeners = new Set<(state: PortProviderState) => void>();
+  const stopState = client.watchProviderState((state) => {
+    lastState = state;
+    for (const l of [...stateListeners]) if (stateListeners.has(l)) l(state);
+  });
   return {
+    watchState: (listener) => {
+      if (disposed) { if (lastState) listener(lastState); return () => {}; }
+      stateListeners.add(listener);
+      if (lastState) listener(lastState);
+      return () => { stateListeners.delete(listener); };
+    },
     onRefused: (listener) => {
       if (disposed) return () => {};
       refusedListeners.add(listener);
@@ -157,6 +176,12 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
       disposed = true;
       stop();
       stopRefusal();
+      stopState();
+      if (lastState) {
+        lastState = Object.freeze({ ...lastState, status: "disposed" as const });
+        for (const l of [...stateListeners]) l(lastState);
+      }
+      stateListeners.clear();
       refusedListeners.clear();
       listeners.clear();
       for (const abort of [...inFlight]) abort(new Error(CLOSED));

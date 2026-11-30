@@ -14,6 +14,7 @@ import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
 import { V1ThreadNotesButton as ThreadNotesButton } from "./notes/V1ThreadNotesButton.tsx";
 import { V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
@@ -37,9 +38,16 @@ import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
 import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
+import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
+import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
+import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
 import { V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
+export const V1ProviderSubagentRow: typeof Api.V1ProviderSubagentRow = ProviderSubagentRow;
+export const V1AgentInlineRow: typeof Api.V1AgentInlineRow = AgentInlineRow;
+export const V1AgentProviderIcon: typeof Api.V1AgentProviderIcon = AgentProviderIcon;
+export const V1AgentTimeLabel: typeof Api.V1AgentTimeLabel = AgentTimeLabel;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
 export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
 export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
@@ -100,6 +108,7 @@ export const V1ThreadNotesButton: typeof Api.V1ThreadNotesButton = ThreadNotesBu
 export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
+export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = AgentsDetailsSection;
 export const Goat2BrowserHost: typeof Api.Goat2BrowserHost = BrowserHost;
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 

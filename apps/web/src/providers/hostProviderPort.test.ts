@@ -242,3 +242,56 @@ describe("fake host: an instance keeps its driver and agent (lane E's host rule)
     await port.call("goat2.setProviderInstance", { instanceId: "acp-kimi-code", driver: "acpRegistry", acpAgentId: "kimi-code", enabled: false, displayName: "Kimi Code" });
   });
 });
+describe("hostProviderPort: feed state and refusal recovery (P3-A usage ring)", () => {
+  it("a list after a refusal clears it, so a listener added after recovery is not told the host refused", async () => {
+    const { fake, port } = setup({ providers: false });
+    await tick(5);
+    const sub = fake.received.find((f) => (f as { type: string }).type === "subscribe_providers") as unknown as { subId: string };
+    const emit = (f: unknown) => (fake as unknown as { emit(f: unknown): void }).emit(f);
+    emit({ type: "error", subId: sub.subId, code: "not_available", message: "no module" });
+    await tick(5);
+    const early: string[] = [];
+    port.onRefused((m) => early.push(m));
+    expect(early).toEqual(["no module"]);
+    emit({ type: "providers", subId: sub.subId, providers: [] });
+    await tick(5);
+    const late: string[] = [];
+    port.onRefused((m) => late.push(m));
+    expect(late).toEqual([]);
+    const states: string[] = [];
+    port.watchState((s) => states.push(s.status));
+    expect(states).toEqual(["live"]);
+  });
+
+  it("dispose ends the state stream with one disposed snapshot; a later listener gets that snapshot only", async () => {
+    const { port } = setup();
+    await tick(5);
+    const states: string[] = [];
+    port.watchState((s) => states.push(s.status));
+    port.dispose();
+    expect(states.at(-1)).toBe("disposed");
+    const after: string[] = [];
+    const off = port.watchState((s) => after.push(s.status));
+    expect(after).toEqual(["disposed"]);
+    off();
+  });
+});
+describe("hostProviderPort: several ports on one client (review on 766a0529)", () => {
+  it("a port made after a list arrived gets that list without throwing, and both ports keep working", async () => {
+    const { client, port } = setup();
+    await tick(5);
+    const seenA: number[] = [];
+    port.subscribe((l) => seenA.push(l.length));
+    await tick(5);
+    const second = hostProviderPort(client);
+    const seenB: number[] = [];
+    second.subscribe((l) => seenB.push(l.length));
+    const states: string[] = [];
+    second.watchState((s) => states.push(s.status));
+    expect(seenB.length).toBeGreaterThan(0);
+    expect(states.at(-1)).toBe("live");
+    second.dispose();
+    expect(seenA.length).toBeGreaterThan(0);
+    port.dispose();
+  });
+});

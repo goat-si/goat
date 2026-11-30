@@ -105,6 +105,7 @@ export interface RightPanelTabsProps {
   /** Maps server-local session ids to desktop runtime ids; session ids cannot address desktop operations. */
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
   terminalLabelsById: ReadonlyMap<string, string>;
+  agentsCount?: number;
   onActivate: (surface: RightPanelSurface) => void;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
@@ -461,8 +462,11 @@ function surfaceTitle(
   surface: RightPanelSurface,
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
+  agentsCount: number,
 ): string {
   switch (surface.kind) {
+    case "agents":
+      return `Agents ${agentsCount}`;
     case "diff":
       return "Diff";
     case "files":
@@ -831,7 +835,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
               >
                 {props.surfaces.map((surface) => {
                   const previewTabId = previewTabIdOf(surface, props.previewSessions);
-                  const title = surfaceTitle(surface, props.previewSessions, props.terminalLabelsById);
+                  const title = surfaceTitle(surface, props.previewSessions, props.terminalLabelsById, props.agentsCount ?? 0);
                   const favicon = previewFaviconOf(
                     surface,
                     props.previewSessions,

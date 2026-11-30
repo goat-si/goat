@@ -3,6 +3,26 @@
 // (structure/60_planned.md): disabled, described by their Planned tooltip.
 import { expect, test, type Page } from "@playwright/test";
 
+test("thread details opens the Agents panel", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  await expect(page.locator('[data-timeline="t-copy"]')).toBeVisible();
+  try {
+    await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+    const details = page.getByRole("dialog", { name: "Thread details" });
+    await expect(details).toBeVisible();
+    await expect(details.getByText(/usage/i)).toHaveCount(0);
+    await details.getByRole("button", { name: /Previous agents/ }).click();
+    await expect(page.locator("[data-right-panel-tabbar]").getByRole("tab", { name: /^Agents/ })).toBeVisible();
+    await expect(page.getByText("No agents in this thread.")).toBeVisible();
+  } catch (error) {
+    await page.screenshot({ path: testInfo.outputPath("details-agents-failure.png") });
+    throw error;
+  }
+});
+
 test("an open thread's header shows notes, side chat, details, terminal and panel in that order", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
