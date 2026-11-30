@@ -13,6 +13,8 @@ struct Backend(
     AtomicUsize,
     std::sync::Mutex<Option<Arc<Gate>>>,
     std::sync::atomic::AtomicBool,
+    /// Every read fails (a provider error whose text must never reach the client).
+    std::sync::atomic::AtomicBool,
 );
 
 struct Gate {
@@ -40,6 +42,9 @@ impl ForgeBackend for Backend {
             let _drop = ReadDrop(gate.clone());
             gate.started.add_permits(1);
             gate.release.acquire().await.unwrap().forget();
+        }
+        if self.3.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("PROVIDER_SECRET_TEXT").into());
         }
         Ok(PullRequestSummary {
             host: r.host.clone(),
@@ -289,6 +294,46 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
     }
     assert_eq!(backend.0.load(Ordering::SeqCst), 3);
     let service = host.inner.forge.clone().unwrap();
+    // Even an initial frame too large for the connection queue reaches the client once it has
+    // caught up: the subscription never stays silently behind.
+    let capped_listener = crate::ws::test_listener();
+    let capped_address = capped_listener.local_addr().unwrap();
+    let capped_router = crate::ws::router_with(
+        Arc::new(host.clone()),
+        crate::ws::WsOptions {
+            queue_cap_bytes: 1,
+            ..Default::default()
+        },
+    );
+    let capped_server =
+        tokio::spawn(async move { axum::serve(capped_listener, capped_router).await.unwrap() });
+    let (mut capped, _) =
+        tokio_tungstenite::connect_async(format!("ws://{capped_address}/ws?token=token"))
+            .await
+            .unwrap();
+    capped
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::json!({"type":"subscribe_pull_request", "subId":"overflow", "threadId":"t",
+            "pullRequest":{"host":"github.com", "repository":"goat-si/goat", "number":1}})
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let overflow = tokio::time::timeout(Duration::from_secs(5), capped.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let overflow: serde_json::Value = serde_json::from_str(overflow.to_text().unwrap()).unwrap();
+    assert_eq!(overflow["subId"], "overflow", "{overflow}");
+    assert_eq!(overflow["type"], "pr_changed", "{overflow}");
+    assert_eq!(
+        overflow["pullRequest"]["summary"]["number"], 1,
+        "{overflow}"
+    );
+    capped.close(None).await.unwrap();
+    capped_server.abort();
     let listener = crate::ws::test_listener();
     let address = listener.local_addr().unwrap();
     let router = crate::ws::router_with(
@@ -371,6 +416,93 @@ async fn fake_reads_are_scoped_and_fresh_reads_bypass_cache() {
             .await
             .is_err()
     );
+    // A storm of invalidations costs at most two reads: one after the minimum gap and at most
+    // one follow-up; never one read per invalidation.
+    let before_storm = backend.0.load(Ordering::SeqCst);
+    for _ in 0..10 {
+        service.invalidate(&request);
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+    let storm_reads = backend.0.load(Ordering::SeqCst) - before_storm;
+    assert!(
+        (1..=2).contains(&storm_reads),
+        "{storm_reads} reads for 10 invalidations"
+    );
+    // An invalidation during a read never cancels the subscription's read loop: the fenced read
+    // is followed by exactly one more read.
+    let gate = Arc::new(Gate {
+        started: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+        dropped: AtomicUsize::new(0),
+    });
+    *backend.1.lock().unwrap() = Some(gate.clone());
+    let before_inflight = backend.0.load(Ordering::SeqCst);
+    service.invalidate(&request);
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+    tokio::time::timeout(Duration::from_secs(5), gate.started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    service.invalidate(&request);
+    service.invalidate(&request);
+    gate.release.add_permits(1);
+    for _ in 0..20 {
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+    tokio::time::timeout(Duration::from_secs(5), gate.started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    *backend.1.lock().unwrap() = None;
+    gate.release.add_permits(1);
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+    assert_eq!(backend.0.load(Ordering::SeqCst), before_inflight + 2);
+    // A failed refresh sends one fixed error without provider text and retries only at the TTL.
+    backend.3.store(true, Ordering::SeqCst);
+    service.invalidate(&request);
+    let failed = loop {
+        tokio::time::advance(Duration::from_millis(100)).await;
+        if let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(10), socket.next()).await
+        {
+            break frame.unwrap();
+        }
+    };
+    let failed: serde_json::Value = serde_json::from_str(failed.to_text().unwrap()).unwrap();
+    assert_eq!(failed["type"], "error", "{failed}");
+    assert_eq!(failed["subId"], "s");
+    assert_eq!(failed["message"], "pull request read failed");
+    assert!(!failed.to_string().contains("PROVIDER_SECRET_TEXT"));
+    let after_failure = backend.0.load(Ordering::SeqCst);
+    for _ in 0..58 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        backend.0.load(Ordering::SeqCst),
+        after_failure,
+        "retried before the TTL"
+    );
+    backend.3.store(false, Ordering::SeqCst);
+    let recovered = loop {
+        tokio::time::advance(Duration::from_millis(500)).await;
+        if let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(10), socket.next()).await
+        {
+            break frame.unwrap();
+        }
+    };
+    let recovered: serde_json::Value = serde_json::from_str(recovered.to_text().unwrap()).unwrap();
+    assert_eq!(recovered["type"], "pr_changed", "{recovered}");
+    assert_eq!(backend.0.load(Ordering::SeqCst), after_failure + 1);
     tokio::time::resume();
     for rejected in [
         serde_json::json!({"type":"subscribe_terminal", "subId":"s", "terminalId":"missing", "cols":0, "rows":24}),

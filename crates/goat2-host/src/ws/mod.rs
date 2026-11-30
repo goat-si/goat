@@ -731,12 +731,27 @@ struct PrFeed {
     projects: Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String>,
 }
 
+/// Least time between two re-reads a PR subscription starts because of an invalidation (a storm
+/// of invalidations costs at most one read per second per subscription; v1 re-reads on every one).
+const PR_INVALIDATION_MIN_GAP: Duration = Duration::from_secs(1);
+/// After a failed read the subscription tries again at the detail TTL, never in a tight loop.
+const PR_ERROR_RETRY: Duration = Duration::from_secs(60);
+
+/// What woke a waiting PR subscription.
+enum PrWake {
+    Refresh,
+    Invalidated,
+    Revoked,
+}
+
 async fn pull_request_feed(mut feed: PrFeed) {
     let Ok(mut projects) = std::mem::replace(&mut feed.projects, Err(String::new())) else {
         return;
     };
     let mut changes = feed.lease.changes();
-    let mut previous = None;
+    let mut previous: Option<crate::forge::protocol::PullRequestDetail> = None;
+    // Refusals always reach the client: a subscription that ends must not end silently because
+    // its frame was dropped over the queue cap.
     let authorized = |feed: &PrFeed| {
         if feed
             .host
@@ -746,7 +761,7 @@ async fn pull_request_feed(mut feed: PrFeed) {
             != Some(&feed.request)
         {
             error(
-                &feed.tx,
+                &feed.tx.unbounded(),
                 Some(feed.id.clone()),
                 None,
                 "not_allowed",
@@ -757,60 +772,112 @@ async fn pull_request_feed(mut feed: PrFeed) {
             true
         }
     };
-    'refresh: loop {
+    let mut last_invalidation_read: Option<tokio::time::Instant> = None;
+    let mut invalidated = false;
+    loop {
+        // An invalidation-driven read waits out the minimum gap (still watching for revocation).
+        if invalidated && let Some(last) = last_invalidation_read {
+            let until = last + PR_INVALIDATION_MIN_GAP;
+            if tokio::time::Instant::now() < until {
+                let gap = tokio::time::sleep_until(until);
+                tokio::pin!(gap);
+                loop {
+                    tokio::select! {
+                        _ = &mut gap => break,
+                        event = changes.changed() => { if event.is_err() { return; } }
+                        event = feed.cards.recv() => { if matches!(event, Err(broadcast::error::RecvError::Closed)) || !authorized(&feed) { return; } }
+                        event = projects.changed() => { if event.is_err() || !authorized(&feed) { return; } }
+                    }
+                }
+            }
+        }
+        if invalidated {
+            last_invalidation_read = Some(tokio::time::Instant::now());
+        }
+        invalidated = false;
+        let _ = changes.borrow_and_update();
         if !authorized(&feed) {
             return;
         }
+        // An invalidation during the read never cancels it: it asks for one more read afterwards.
         let read = feed.forge.read_detail(feed.lease.id());
         tokio::pin!(read);
         let detail = loop {
             tokio::select! {
                 detail = &mut read => break detail,
-                event = changes.changed() => { if event.is_err() { return; } continue 'refresh; },
-                event = feed.cards.recv() => { if matches!(event, Err(broadcast::error::RecvError::Closed)) || !authorized(&feed) { return; } },
-                event = projects.changed() => { if event.is_err() || !authorized(&feed) { return; } },
+                event = changes.changed() => { if event.is_err() { return; } invalidated = true; }
+                event = feed.cards.recv() => { if matches!(event, Err(broadcast::error::RecvError::Closed)) || !authorized(&feed) { return; } }
+                event = projects.changed() => { if event.is_err() || !authorized(&feed) { return; } }
             }
         };
         if changes.has_changed().unwrap_or(true) {
-            let _ = changes.borrow_and_update();
-            continue 'refresh;
+            invalidated = true;
         }
         if !authorized(&feed) {
             return;
         }
-        let detail = match detail {
-            Ok(detail) => detail,
+        let delay = match detail {
+            // The read was fenced by the invalidation that asked for the next one.
+            Err(crate::forge::ForgeError::Invalidated) if invalidated => continue,
             Err(_) => {
                 error(
-                    &feed.tx,
+                    &feed.tx.unbounded(),
                     Some(feed.id.clone()),
                     None,
                     "not_available",
                     "pull request read failed",
                 );
-                return;
+                previous = None;
+                PR_ERROR_RETRY
+            }
+            Ok(detail) => {
+                let delay = feed.lease.refresh_after(&detail);
+                if previous.as_ref() != Some(&detail) {
+                    send(
+                        &feed.tx,
+                        HostFrame::PrChanged {
+                            sub_id: feed.id.clone(),
+                            pull_request: Box::new(detail.clone().into()),
+                        },
+                    );
+                    if feed.tx.behind() {
+                        // Dropped over the cap: once the client has caught up it gets the current
+                        // state once, whole, as the other subscriptions recover.
+                        feed.tx.wait_drained().await;
+                        if !authorized(&feed) {
+                            return;
+                        }
+                        send(
+                            &feed.tx.unbounded(),
+                            HostFrame::PrChanged {
+                                sub_id: feed.id.clone(),
+                                pull_request: Box::new(detail.clone().into()),
+                            },
+                        );
+                        feed.tx.burst_done();
+                    }
+                    previous = Some(detail);
+                }
+                delay
             }
         };
-        let delay = feed.lease.refresh_after(&detail);
-        if previous.as_ref() != Some(&detail) {
-            send(
-                &feed.tx,
-                HostFrame::PrChanged {
-                    sub_id: feed.id.clone(),
-                    pull_request: Box::new(detail.clone().into()),
-                },
-            );
-            previous = Some(detail);
+        if invalidated {
+            continue;
         }
         let timer = tokio::time::sleep(delay);
         tokio::pin!(timer);
-        loop {
+        let wake = loop {
             tokio::select! {
-                _ = &mut timer => continue 'refresh,
-                event = changes.changed() => { if event.is_err() { return; } continue 'refresh; },
-                event = feed.cards.recv() => { if matches!(event, Err(broadcast::error::RecvError::Closed)) || !authorized(&feed) { return; } },
-                event = projects.changed() => { if event.is_err() || !authorized(&feed) { return; } },
+                _ = &mut timer => break PrWake::Refresh,
+                event = changes.changed() => { if event.is_err() { return; } break PrWake::Invalidated; }
+                event = feed.cards.recv() => { if matches!(event, Err(broadcast::error::RecvError::Closed)) || !authorized(&feed) { break PrWake::Revoked; } }
+                event = projects.changed() => { if event.is_err() || !authorized(&feed) { break PrWake::Revoked; } }
             }
+        };
+        match wake {
+            PrWake::Refresh => {}
+            PrWake::Invalidated => invalidated = true,
+            PrWake::Revoked => return,
         }
     }
 }

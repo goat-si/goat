@@ -1686,3 +1686,19 @@ fn a_fresh_admission_is_released_when_its_owner_unwinds() {
     assert!(result.is_err());
     assert_eq!(state.lock().unwrap().fresh_flights, 0);
 }
+
+#[tokio::test]
+async fn visible_surface_churn_leaves_no_surfaces_or_signals() {
+    let (service, _backend, _) = setup();
+    for _ in 0..200 {
+        let lease = service.try_open_visible(request()).unwrap();
+        let changes = lease.changes();
+        service.invalidate(&request());
+        drop(lease);
+        drop(changes);
+    }
+    assert_eq!(service.visible_surface_count(), 0);
+    let state = service.state.lock().unwrap();
+    assert!(state.surfaces.is_empty());
+    assert!(state.flights.is_empty());
+}
