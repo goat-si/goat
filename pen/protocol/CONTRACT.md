@@ -636,6 +636,14 @@ A running node serves a Unix-domain stream socket, `control.sock` in its state f
 - One request per connection: a JSON line of at most 64 KiB that must arrive within 10 s. Replies are JSON lines; each write to the client is bounded by 5 s.
 - At most 512 connections may be open at once (long-lived ones included); a connection past that is closed at once.
 - A failure is `{"error":"<text>"}`. A line that is not JSON gets `{"error":"bad request"}`; an unknown op gets `{"error":"unknown op \"<op>\""}`.
+- Two failure shapes exist: an op sent as a connection's first line fails with `{"error":"<text>"}`, while an op sent later on a service registration (section "Ops on the registration") is answered `{"t":"refused",...}`.
+
+### State folder
+
+The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOME` / `GOAT2_DEV_PEN_HOME` or `--home` override it) holds, besides the socket, two files other programs on the machine read:
+
+- `channel`: the text `release` or `dev`, written when a node of that channel first opens the folder. A node refuses a folder whose `channel` names the other channel, and a folder that already holds `identity.json` but no `channel` file unless it is the build's own default folder. A program talking to the node checks it before connecting to `control.sock`.
+- `left`: written by `goat2-pen leave`. While it exists a service-manager start (`goat2-pen up --foreground`) refuses to start the node; a person's `goat2-pen up` removes it. Its presence tells a program the node left its mesh.
 
 ### Ops
 
@@ -682,7 +690,7 @@ A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4
 
 `{"t":"snapshot","gen":<n>,"mesh":<meshId>,"self":<nodeId>,"members":[...],"revoked":[{"nodeId","name"}...],"relays":[{"url","uplink"}...]}`
 
-- `gen` starts at 1 when the node starts and grows by one with every published change (the node already publishes while it starts its uplinks); the first line carries the current value, and a later line always carries a higher one.
+- `gen` starts at 1 when the node starts and grows by one with every published change (the node already publishes while it starts its uplinks); the first line carries the current value, and each later line on the same watch carries exactly the previous line's `gen` plus one: the node sends a watcher every published line or disconnects it, so a watcher that sees any other step has missed lines.
 - Each member is `{"nodeId","signPub","noisePub","name","user","hostKeys","online"}`; `user` (possibly `""`) and `hostKeys` (possibly `[]`) are always present. Members and revoked keys are sorted by name, then nodeId. `online` is true for the node itself; for others it is how their last session with this node left them.
 - `relays` lists the configured relays in order with their uplink state (`connecting`, `up`, `replaced`).
 - A snapshot is published when the view changes, when a member's online state changes, and when the relay list or any uplink's state changes.
@@ -816,9 +824,9 @@ A handshake that finds no free slot is refused with 4401. With 8 per relay, phon
 
 `goat2-pen pipe` connects its stdin and stdout to a member's TCP port or service. The **exact** form takes the member by identity rather than by name:
 
-`goat2-pen pipe --node <nodeId> --noise <noisePub> (<port> | @<service>)`
+`goat2-pen pipe [--home <state folder>] --node <nodeId> --noise <noisePub> (<port> | @<service>)`
 
-The member must be in this machine's view with exactly that nodeId and exactly that `noisePub` text; there is no name or prefix lookup. For `@<service>` the command opens a kind `0x01` service session (racing direct paths and relays) and, once the handshake is confirmed and before it reads any stdin, writes exactly one line to stderr:
+`--home` names the node's state folder instead of `GOAT2_PEN_HOME` / `GOAT2_DEV_PEN_HOME` (a program that runs its own node passes it). The member must be in this machine's view with exactly that nodeId and exactly that `noisePub` text; there is no name or prefix lookup. For `@<service>` the command opens a kind `0x01` service session (racing direct paths and relays) and, once the handshake is confirmed and before it reads any stdin, writes exactly one line to stderr:
 
 `pen-ready v1 <nodeId> <noisePub>` LF
 
