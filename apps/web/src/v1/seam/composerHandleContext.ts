@@ -1,11 +1,13 @@
-// Seam for v1 apps/web/src/composerHandleContext.ts (goat 916b5ccc1b2). v1 hands menus the chat composer's handle so a
-// closing menu can refocus the editor; GOAT 2's composer is not the v1 ChatComposer, so there is no handle and menus
-// keep their own focus return (v1 composerEventScope.ts:20-21 handles a null handle).
-import { createContext, use } from "react";
+// Seam for v1 apps/web/src/composerHandleContext.ts (goat 916b5ccc1b2).
+// Bridges GOAT 2's published main composer (threads/mainComposer.ts) into v1's ComposerHandleContext
+// so Files tree "Add to chat", AssistantSelectionToolbar quote-reply, and Reply-to-Response insert
+// directly into the active thread's composer and focus it.
+import { createContext, createElement, use, useMemo, type ReactNode } from "react";
+import { useMainComposer, type MainComposerSend } from "../../threads/mainComposer.ts";
 
 export interface ComposerHandle {
   readonly focusAtEnd: () => void;
-  /** v1 composerReplyTarget (wp7): GOAT 2 has no reply-to-response, so no handle ever exists to take one. */
+  /** Inserts a formatted quote for an assistant response or citation into the composer; returns false when unavailable. */
   readonly replyToResponse: (response: unknown) => boolean;
   /** v1 ChatComposerHandle.insertTextAtEnd (the Files tree's "Add to chat"); false when the composer cannot take it. */
   readonly insertTextAtEnd: (text: string, options?: { readonly ensureLeadingBoundary?: boolean }) => boolean;
@@ -13,8 +15,112 @@ export interface ComposerHandle {
 
 export type ComposerHandleRef = { readonly current: ComposerHandle | null };
 
-export const ComposerHandleContext = createContext<{ readonly current: ComposerHandle | null } | null>(null);
+export const ComposerHandleContext = createContext<ComposerHandleRef | null>(null);
 
-export function useComposerHandleContext() {
+export function useComposerHandleContext(): ComposerHandleRef | null {
   return use(ComposerHandleContext);
+}
+
+/** Formats selected or referenced assistant prose as a calm Markdown blockquote for the composer. */
+export function formatQuotedMarkdownBlock(rawText: string): string {
+  const normalized = rawText.replace(/\r\n?/g, "\n").trim();
+  if (normalized.length === 0) return "";
+  const quoted = normalized
+    .split("\n")
+    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+    .join("\n");
+  return `${quoted}\n\n`;
+}
+
+/** Extracts plain quote text from a v1 ResponseContextRecord, AssistantCitation, or string payload. */
+export function extractQuotedReplyText(response: unknown): string | null {
+  if (typeof response === "string") {
+    const trimmed = response.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof response !== "object" || response === null) return null;
+  const record = response as {
+    readonly text?: unknown;
+    readonly citation?: { readonly text?: unknown } | null;
+  };
+  if (typeof record.citation?.text === "string" && record.citation.text.trim().length > 0) {
+    return record.citation.text.trim();
+  }
+  if (typeof record.text === "string" && record.text.trim().length > 0) {
+    return record.text.trim();
+  }
+  return null;
+}
+
+function queryActiveComposerTextarea(): HTMLTextAreaElement | null {
+  if (typeof document === "undefined") return null;
+  return (
+    document.querySelector<HTMLTextAreaElement>('[data-chat-column] textarea[aria-label="Message"]') ??
+    document.querySelector<HTMLTextAreaElement>("textarea.goat2-input")
+  );
+}
+
+function focusActiveComposerTextarea(): void {
+  const input = queryActiveComposerTextarea();
+  if (!input) return;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+function readActiveComposerDraft(): string {
+  return queryActiveComposerTextarea()?.value ?? "";
+}
+
+/** Formats a quoted Markdown block so it always starts at column 0 of a new line when appended to a non-empty draft. */
+export function formatQuotedReplyInsert(rawText: string, existingDraft = ""): string {
+  const block = formatQuotedMarkdownBlock(rawText);
+  if (!block) return "";
+  if (existingDraft.trim().length === 0) return block;
+  if (existingDraft.endsWith("\n\n")) return block;
+  if (existingDraft.endsWith("\n")) return `\n${block}`;
+  return `\n\n${block}`;
+}
+
+export function createMainComposerHandle(
+  composer: MainComposerSend,
+  options?: { readonly readDraft?: () => string },
+): ComposerHandle {
+  const readDraft = options?.readDraft ?? readActiveComposerDraft;
+  return {
+    focusAtEnd: focusActiveComposerTextarea,
+    insertTextAtEnd: (text) => {
+      if (!text) return false;
+      composer.insert(text);
+      return true;
+    },
+    replyToResponse: (response) => {
+      const quotedText = extractQuotedReplyText(response);
+      if (!quotedText) return false;
+      const formatted = formatQuotedReplyInsert(quotedText, readDraft());
+      if (!formatted) return false;
+      composer.insert(formatted);
+      return true;
+    },
+  };
+}
+
+/**
+ * Tracks the live ComposerHandleRef for a thread's published main composer (null when no composer is active).
+ * Emits a new ref object when availability changes so memoized ComposerHandleContext consumers re-render.
+ */
+export function useThreadComposerHandleRef(threadId: string | null): ComposerHandleRef {
+  const mainComposer = useMainComposer(threadId);
+  const handle = useMemo(
+    () => (mainComposer ? createMainComposerHandle(mainComposer) : null),
+    [mainComposer],
+  );
+  return useMemo<ComposerHandleRef>(() => ({ current: handle }), [handle]);
+}
+
+export function ThreadComposerHandleProvider(props: {
+  readonly threadId: string | null;
+  readonly children: ReactNode;
+}) {
+  const handleRef = useThreadComposerHandleRef(props.threadId);
+  return createElement(ComposerHandleContext.Provider, { value: handleRef }, props.children);
 }

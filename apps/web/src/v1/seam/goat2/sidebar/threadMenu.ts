@@ -13,19 +13,11 @@ import { buildThreadActionMenuItems, type ThreadActionMenuId } from "../../../co
 export const LATER_UPDATE = "Comes with a later update";
 
 /** v1 menu items with no GOAT 2 host command yet: mark unread (read state is the screens' own, no host frame),
- * project settings (P5-P). */
+ * project settings (P5-P). Custom… snooze is live: v1's CustomSnoozeDialog (P5-U). */
 const LATER: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread", "project-settings"]);
 
-/** v1's "Custom…" snooze opens a date dialog (requestCustomSnooze) GOAT 2 does not have yet. */
-const LATER_CHILDREN: ReadonlySet<ThreadActionMenuId> = new Set(["snooze:custom"]);
-
 function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
-  return items.map((item) => {
-    const later = LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item;
-    return later.children
-      ? { ...later, children: later.children.map((child) => (LATER_CHILDREN.has(child.id) ? { ...child, disabled: true, detail: LATER_UPDATE } : child)) }
-      : later;
-  });
+  return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
 }
 
 /** A snoozed card (v1 effectiveSnoozed's stored half: the snooze has not run out). */
@@ -98,6 +90,8 @@ export interface ThreadMenuActions {
   readonly settle: () => void;
   readonly unsettle: () => void;
   readonly snooze: (snoozedUntil: string) => void;
+  /** v1 "Custom…" (Sidebar.tsx:2524-2534): v1's custom snooze dialog (requestCustomSnooze), then snooze when chosen. */
+  readonly customSnooze: () => void;
   readonly unsnooze: () => void;
   readonly setAutoSettle: (enabled: boolean) => void;
   readonly rename: () => void;
@@ -117,6 +111,7 @@ export function runThreadMenuPick(
   actions: ThreadMenuActions,
 ): void {
   if (picked.startsWith("snooze:")) {
+    if (picked === "snooze:custom") return actions.customSnooze();
     const preset = pickSnoozePreset({ shown: snoozePresets, id: picked.slice("snooze:".length), now });
     if (preset) actions.snooze(preset.snoozedUntil);
     return;

@@ -22,8 +22,9 @@
 //! [goat2_contracts::tool_output::compact_tool_output], as the Codex driver keeps it
 //! (goat2-engine-codex src/items.rs output_meta, lane B 13b @2041212dd3f). An agent that reports a
 //! summary in place of the MCP result (Antigravity agy 1.3/1.4, v1
-//! AntigravityAdapterV2.test.ts:527-660) has no metadata here: v1 recovers that page from the
-//! host's record of the render (McpProviderSessions.takeHtmlRender), which GOAT 2 does not have yet.
+//! AntigravityAdapterV2.test.ts:527-660) has no metadata here: the host gives that row the page it
+//! recorded for the run (goat2-host html_render/recover.rs, v1 McpProviderSessions.takeHtmlRender),
+//! matched on the title and height [goat_call_target] keeps for an html.render row.
 
 use std::sync::LazyLock;
 
@@ -157,8 +158,21 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
 /// with verb). Every spelling present must name the same string target and the argument spellings
 /// (args, arguments, input) must agree, else the server refused the call and nothing is kept. One
 /// line of at most [TARGET_MAX_CHARS] characters; the call's args are never kept.
+///
+/// html.render adds the two keys the host matches a recorded page on (goat2-host
+/// html_render/recover.rs, P3-R): {path: "html.render", title, height}, for a goat_call to
+/// html.render and for GOAT's own html_render tool (Antigravity's "Running html_render", whose
+/// arguments are the call's). See [html_render_keys].
 pub fn goat_call_target(call: &McpCall) -> Value {
-    if call.server != SERVER_NAME || call.tool != "goat_call" {
+    if call.server != SERVER_NAME {
+        return Value::Null;
+    }
+    if HTML_RENDER_TOOLS.contains(&call.tool.as_str()) {
+        let mut target = json!({ "path": HTML_RENDER_PATH });
+        html_render_keys(&mut target, &call.arguments);
+        return target;
+    }
+    if call.tool != "goat_call" {
         return Value::Null;
     }
     let Some(arguments) = call.arguments.as_object() else {
@@ -187,7 +201,41 @@ pub fn goat_call_target(call: &McpCall) -> Value {
     if !agree || path.chars().count() > TARGET_MAX_CHARS || path.contains(['\n', '\r']) {
         return Value::Null;
     }
-    json!({ "path": path })
+    let mut target = json!({ "path": path });
+    if path == HTML_RENDER_PATH
+        && let Some(args) = args.first()
+    {
+        html_render_keys(&mut target, args);
+    }
+    target
+}
+
+/// GOAT's html.render path, as goat_call names it and the host matches it.
+const HTML_RENDER_PATH: &str = "html.render";
+/// GOAT's html.render tool under the names [mcp_call] finds for it (v1 GOAT_MCP_TOOL_NAMES).
+const HTML_RENDER_TOOLS: [&str; 2] = ["html_render", "goat_html_render"];
+
+/// html.render's two match keys from its arguments into the target: `title`, the agent's own
+/// string cut to its first non-blank line and to at most [TARGET_MAX_CHARS] characters (html.render
+/// refuses a longer title, so a kept page's title is never cut; the host's page_title then trims it
+/// as html.render did when it kept the page), and `height`, the number as sent (the host clamps
+/// it). A key that is missing or not a string / number is left out, so the host matches nothing
+/// for that row.
+fn html_render_keys(target: &mut Value, arguments: &Value) {
+    let Some(arguments) = arguments.as_object() else {
+        return;
+    };
+    if let Some(Value::String(title)) = arguments.get("title") {
+        let line = title
+            .split(['\n', '\r'])
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        let line: String = line.chars().take(TARGET_MAX_CHARS).collect();
+        target["title"] = Value::String(line);
+    }
+    if let Some(height @ Value::Number(_)) = arguments.get("height") {
+        target["height"] = height.clone();
+    }
 }
 
 /// v1 acpMcpToolCallOutput (toolProjection.ts:7-21): a {result, error} envelope as the output v1

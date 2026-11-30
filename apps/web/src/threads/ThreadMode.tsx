@@ -8,7 +8,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useAddProjectRequests, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1AgentsDetailsSection, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -31,7 +31,6 @@ import { AgentTimelineSection } from "../agents/AgentTimelineSection.tsx";
 import { AgentRunningChip } from "../agents/AgentRunningChip.tsx";
 import { createAgentRowsFilter } from "../agents/rowsFilter.ts";
 import { AgentsSurface } from "../agents/AgentsSurface.tsx";
-import { UsageRing } from "../agents/UsageRing.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
@@ -270,6 +269,23 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   }, []);
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
+  // Add project (gap G4, lane P5-U): v1's sidebar and hero ask through the command palette bus; the seam picks a folder,
+  // sends open_project_folder and opens the project's latest open thread or a new thread in it.
+  const addProjectCards = useRef(snap.cards);
+  addProjectCards.current = snap.cards;
+  const addProjectUnavailable = useRef(hostProjects.unavailable);
+  addProjectUnavailable.current = hostProjects.unavailable;
+  useAddProjectRequests({
+    openProjectFolder: async (workspaceRoot) => {
+      const r = await client.command({ type: "open_project_folder", workspaceRoot });
+      const opened = r.ok ? r.value?.projectOpened : undefined;
+      return opened ?? { error: r.error?.message ?? "The host did not take this." };
+    },
+    cards: () => addProjectCards.current,
+    openThread: (threadId) => setUi({ threadId }),
+    openNewThread: () => setUi({ threadId: null }),
+    projectsUnavailable: () => addProjectUnavailable.current,
+  });
   // v1's project lists (the new thread's project picker) read the host's projects.
   usePublishHostProjects(hostProjects.projects, hostProjects.unavailable);
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
@@ -813,7 +829,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} /></>}
-          picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<UsageRing usage={usage} /></>}
+          picker={<><ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}</>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />

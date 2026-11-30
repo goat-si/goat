@@ -3244,6 +3244,38 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "The workspace's git status for the Files tree's colours (lane P3-F, PRD part3/files.md \"git\nstatus colours\"; GOAT 1's tree dimmed only ignored files). `cwd` as `workspace_read_file`.\nAnswer: `command_result` with `workspaceGitStatus`: the changed paths under `cwd` (git's\n`status --porcelain=v2`, read without taking git's index lock), no entries when `cwd` is not in\na git work tree (not in a repository, inside `.git`, or a bare repository). A read: the\n`clientRequestId` is reserved with these arguments, but each identical frame asks git afresh,\nnever replayed. Refused with the listing's root reasons, or `git_status_failed` when git cannot\nanswer within its bounds.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_git_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ.",
       "properties": {
         "cwd": {
@@ -3340,9 +3372,14 @@
     },
     {
       "additionalProperties": false,
-      "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
+      "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nWhen parent is set, the fork is created as that thread's child with the same admission as\nthread.start children. This can also refuse with thread_not_found, child_budget or\nnot_allowed (including the worker/depth limit). Reusing clientRequestId with a different,\nadded or removed parent yields idempotency_conflict. Absent parent creates a top-level fork.\nA missing source also yields thread_not_found, including for a top-level fork.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
       "properties": {
         "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "parent": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"

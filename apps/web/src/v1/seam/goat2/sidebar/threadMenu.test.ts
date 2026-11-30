@@ -51,16 +51,16 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
 
   it("shows actions without a host command disabled with the later-update note, never hidden", () => {
     const { items } = threadMenuItems(card(), NOW);
-    for (const id of ["mark-unread", "project-settings", "snooze:custom"]) {
+    for (const id of ["mark-unread", "project-settings"]) {
       const item = byId(items, id);
       expect(item, id).toBeDefined();
       expect(item?.disabled, id).toBe(true);
       expect(item?.detail, id).toBe(LATER_UPDATE);
     }
-    // The snooze presets are v1's, in v1's order, and live; Custom… comes last.
+    // The snooze presets are v1's, in v1's order, and live; Custom… (v1's dialog, P5-U) comes last and is live too.
     const children = byId(items, "snooze")?.children ?? [];
     expect(children.map((item) => item.id)).toEqual([...resolveSnoozePresets(NOW).map((p) => "snooze:" + p.id), "snooze:custom"]);
-    for (const preset of children.slice(0, -1)) live(items, preset.id);
+    for (const preset of children) live(items, preset.id);
   });
 
   it("a search result cannot rename (v1 canRename: !fromSearch); the list row can", () => {
@@ -113,7 +113,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const calls: unknown[][] = [];
     const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
     const actions: ThreadMenuActions = {
-      pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"),
+      pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
       unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
       archive: rec("archive"), delete: rec("delete"), copy: rec("copy"),
     };
@@ -122,10 +122,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       runThreadMenuPick(id, card(), presets, NOW, actions);
     }
     runThreadMenuPick("snooze:" + presets[0]!.id, card(), presets, NOW, actions);
+    runThreadMenuPick("snooze:custom", card(), presets, NOW, actions);
     expect(calls).toEqual([
       ["pin"], ["unpin"], ["settle"], ["unsettle"], ["unsnooze"], ["setAutoSettle", true], ["setAutoSettle", false], ["rename"], ["regenerateTitle"], ["archive"],
       ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"], ["delete"],
-      ["snooze", presets[0]!.snoozedUntil],
+      ["snooze", presets[0]!.snoozedUntil], ["customSnooze"],
     ]);
   });
 

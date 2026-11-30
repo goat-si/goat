@@ -535,11 +535,41 @@
     }
   },
   {
+    "path": "queued_run.start",
+    "name": "goat_queued_run_start",
+    "summary": "Send a selected queued user message now.",
+    "description": "Start a selected queued user message while stopped. Stale selections are refused. Acceptance is not execution. Retry with the same clientRequestId within 24 hours.",
+    "guide": "Pass the queued input ID as queuedRunId. The target must be a direct child on this machine, and the input must still be queued while the thread is stopped. Refusals include restart_required, thread_running, not_queued, resend_held, not_allowed, not_available, thread_not_found, not_your_child, and no_active_run. Retry an identical request with the same key: only an identical retained key and arguments are deduplicated, for 24 hours after the first outcome; after that the key is free again. Use thread.read to inspect the thread after an uncertain response; never infer non-execution from a missing receipt, which may have expired.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+        "queuedRunId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" }
+      },
+      "required": ["threadId", "queuedRunId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [{ "title": "Start a selected queued user run", "args": { "threadId": "<threadId>", "queuedRunId": "<queuedRunId>", "clientRequestId": "start-1" } }],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "annotations": { "title": "Start a selected queued user run", "idempotentHint": false, "openWorldHint": true },
+    "parameters": {
+      "threadId": "The direct child thread whose queue contains the input.",
+      "queuedRunId": "The queued input ID.",
+      "clientRequestId": "Required key for idempotent retries."
+    }
+  },
+  {
     "path": "thread.interrupt",
     "name": "goat_thread_interrupt",
     "summary": "Interrupt a GOAT thread",
     "description": "Interrupt a GOAT thread’s running turn on this machine. runId is required: read the child's active run with goat_thread_read first. stopCascade:true is not available yet. Retry with the same clientRequestId.",
-    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread.",
+    "guide": "runId names the run to interrupt, so a retry never interrupts a later run. An identical retained key and arguments replay the first outcome for 24 hours after it; after that the key is free again. A run that has already ended, or a thread with no active turn, returns without another interruption side effect. stopCascade:true is not available yet. The target must be a direct child of the calling thread.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",

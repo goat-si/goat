@@ -41,6 +41,7 @@ import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
 import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf } from "./host/followUpMode.ts";
+import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -127,6 +128,12 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     if (settingsPath !== null) setV1Location({ pathname: settingsPath, search: settingsSearch ?? {} });
   }, [settingsPath, settingsSearch]);
   const rows = useMemo(() => botRows(hostState), [hostState]);
+  useDesktopBridges({
+    cards: hostState.cards,
+    rows,
+    activeThreadId: ui.mode === "threads" ? ui.threadId : null,
+    setUi,
+  });
   const main = rows.find((r) => r.role === "main") ?? null;
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
   /** The bot whose settings page is open (?botId=, else the main bot). */

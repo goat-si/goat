@@ -1,0 +1,1 @@
+{"root": "host_frame", "input": {"type": "command_result", "reqId": "r", "ok": true, "value": {"workspaceGitStatus": {"entries": [{"path": "a.txt", "status": "conflicted"}], "truncated": true}}}, "output": {"type": "command_result", "reqId": "r", "ok": true, "value": {"workspaceGitStatus": {"entries": [{"path": "a.txt", "status": "conflicted"}], "truncated": true}}}}

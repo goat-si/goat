@@ -226,6 +226,25 @@ async fn the_first_caught_up_waits_for_a_slow_machine_but_local_cards_do_not() {
     assert_eq!(frames[1]["cursor"]["remotes"][0]["cardSeq"], 1);
 }
 
+/// A caught_up dropped on an overflowing queue must not become the client's cursor: the slow machine's card queued
+/// before it is dropped too, and a recovery from that cursor would skip it (the card would never reach the client).
+/// The subscription is marked behind before the machine syncs, so both its card and the caught_up are dropped; the
+/// recovery answer must send them (lane C flake report on the test above, reproduced 4/200 under load).
+#[tokio::test]
+async fn a_caught_up_dropped_on_the_queue_does_not_skip_the_cards_before_it() {
+    let (_dir, host, url) = setup_wait(NEVER).await;
+    let hub = hub(&host);
+    let mut slow = hub.attach(machine("slow")).unwrap();
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
+    assert_eq!(short(&[read(&mut ws).await]), ["+local/t@1"]);
+    assert_eq!(host.overflow.trigger(), 1);
+    sync(&mut slow, &[("x", 1)], 1);
+    let frames = until_caught_up(&mut ws).await;
+    assert_eq!(short(&frames), ["+local/t@1", "+slow/x@1", "cards_caught_up"]);
+    assert_eq!(frames[2]["cursor"]["remotes"][0]["cardSeq"], 1);
+}
+
 /// Condition 2: a machine that never syncs holds the first cards_caught_up for the host's wait and no longer (in
 /// production FIRST_REMOTE_CAUGHT_UP_WAIT, 2 s); one that goes unreachable stops the wait at once.
 #[tokio::test]
@@ -423,7 +442,6 @@ async fn a_machine_that_leaves_and_rejoins_before_the_first_caught_up_gets_no_st
 /// up in place from its cursor, with no reset.
 #[tokio::test]
 async fn the_debug_overflow_trigger_makes_a_subscription_catch_up_in_place() {
-    debug_overflow::enable();
     let (_dir, host, url) = setup().await;
     let hub = hub(&host);
     let mut a = hub.attach(machine("a")).unwrap();
@@ -431,7 +449,7 @@ async fn the_debug_overflow_trigger_makes_a_subscription_catch_up_in_place() {
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
     until_caught_up(&mut ws).await;
-    assert!(debug_overflow::trigger() >= 1);
+    assert_eq!(host.overflow.trigger(), 1, "this host's own subscription only");
     change(&mut a, "x", 2);
     assert_eq!(short(&until_caught_up(&mut ws).await), ["+a/x@2", "cards_caught_up"]);
 }

@@ -171,3 +171,10 @@ Newest at the bottom.
   the tiers that model offers (Codex: Standard | Fast | Ultrafast; others: Standard | Fast; no row when it offers none).
   The separate effort popover/button goes away; the chip shows "<model> · <effort>" (+ speed icon when not Standard) and every
   part of it opens this same panel. Sign-in panel on a red-dot provider stays as before.
+- **Paper is optional; never put every screen into Paper** (Jun 2026-11-30, strengthens the same-day "UI without a Paper board
+  is built now"): no screen waits for a Paper board, and lanes and the owner must NOT draw boards for every screen. Without a
+  board, build from Paper's design sense (tokens, colours, spacing, window frame) + `docs/DESIGN.md` + GOAT 1's real UI code.
+  Boards are drawn or updated only when Jun asks for a design or a new visual direction must be agreed before code.
+- **Composer shows only the context ring** (Jun 2026-11-30): the provider quota ring ("Weekly · N% left · resets …") is removed
+  from the thread composer; only the context-window ring stays (threads and bot chat). Provider quota stays on the Usage
+  surfaces (Settings › Providers / usage page), not next to the model chip.

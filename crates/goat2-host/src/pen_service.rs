@@ -54,17 +54,28 @@ pub fn pen_node(data_dir: &Path) -> PenNode {
     )
 }
 
+/// What a run needs to link the other members' cards (R-D S16).
+#[derive(Clone)]
+pub struct MeshParts {
+    pub links: Arc<crate::remote_links::RemoteLinks>,
+    pub bindings: Arc<crate::pen_links::Bindings>,
+    pub alerts: Arc<crate::pen_links::IdentityAlerts>,
+    /// Where the current run's member links live (forget_machine reads it).
+    pub current: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+}
+
 /// Runs the service until the returned task is aborted (host shutdown).
 pub fn spawn(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
+    mesh: MeshParts,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let node = pen_node(&data_dir);
         loop {
             if node.check_channel().is_ok() && !node.left_mesh() {
-                match session(&host, &node, options).await {
+                match session(&host, &node, options, &mesh).await {
                     Ok(()) => tracing::info!("pen service goat2 ended; starting it again later"),
                     Err(reason) => tracing::debug!(%reason, "pen service goat2 not running"),
                 }
@@ -75,7 +86,12 @@ pub fn spawn(
 }
 
 /// One run: from the first snapshot until the watch, the registration or the node's identity changes.
-async fn session(host: &Arc<dyn WsHost>, node: &PenNode, options: WsOptions) -> Result<(), String> {
+async fn session(
+    host: &Arc<dyn WsHost>,
+    node: &PenNode,
+    options: WsOptions,
+    mesh: &MeshParts,
+) -> Result<(), String> {
     let mut snapshots = watch_snapshots(node).await.map_err(|e| e.to_string())?;
     let first = snapshots
         .snapshots
@@ -110,6 +126,22 @@ async fn session(host: &Arc<dyn WsHost>, node: &PenNode, options: WsOptions) -> 
         peer_router(host.clone(), access.clone(), options),
     ));
     let _server = AbortOnDrop(server);
+    // the other members' cards: one link per member through Pen (no Pen binary: this run serves but does not dial)
+    let pen_links = crate::pen_links::pen_binary(node.channel).map(|binary| {
+        crate::pen_links::PenLinks::new(
+            node.clone(),
+            binary,
+            first.self_id.clone(),
+            mesh.links.clone(),
+            mesh.bindings.clone(),
+            mesh.alerts.clone(),
+        )
+    });
+    if let Some(links) = &pen_links {
+        links.sync(&first.members);
+    }
+    *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
+    let _current = ClearOnDrop(mesh.current.clone());
     loop {
         tokio::select! {
             delivery = listener.deliveries.recv() => {
@@ -126,6 +158,9 @@ async fn session(host: &Arc<dyn WsHost>, node: &PenNode, options: WsOptions) -> 
                     return Ok(());
                 }
                 access.set_members(member_ids(&snapshot));
+                if let Some(links) = &pen_links {
+                    links.sync(&snapshot.members);
+                }
             }
             event = registration.events.recv() => match event {
                 Some(RegistrationEvent::Line(_)) => {}
@@ -137,6 +172,14 @@ async fn session(host: &Arc<dyn WsHost>, node: &PenNode, options: WsOptions) -> 
 
 fn member_ids(snapshot: &goat2_mesh::pen::Snapshot) -> BTreeSet<String> {
     snapshot.members.iter().map(|m| m.node_id.clone()).collect()
+}
+
+struct ClearOnDrop(Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>);
+
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
 }
 
 struct CloseOnDrop(Arc<PeerAccess>);

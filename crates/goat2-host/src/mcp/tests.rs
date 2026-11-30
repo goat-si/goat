@@ -30,18 +30,6 @@ struct Fake {
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
 }
 
-/// `queued_run.start` as P5-M's catalog entry will declare it (keyed), for these tests only.
-pub(super) fn unlisted(name: &str) -> Option<&'static Value> {
-    static ENTRY: OnceLock<Value> = OnceLock::new();
-    (name == "queued_run.start").then(|| {
-        ENTRY.get_or_init(|| {
-            json!({"path":"queued_run.start","name":"goat_queued_run_start","idempotency":"key",
-                "inputSchema":{"type":"object","properties":{"threadId":{"type":"string"},
-                "queuedRunId":{"type":"string"},"clientRequestId":{"type":"string"}},
-                "required":["threadId","queuedRunId"],"additionalProperties":false}})
-        })
-    })
-}
 #[async_trait]
 impl McpHost for Fake {
     async fn authorize_thread_fork(
@@ -111,6 +99,26 @@ impl McpHost for Fake {
     }
     async fn project_create(&self, _: &api::Caller, _: api::ProjectCreateArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("project.create");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_project_update(
+        &self,
+        caller: &api::Caller,
+        _: &api::ProjectUpdateArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if caller.kind == ThreadKind::Bot {
+            Ok(())
+        } else {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Only bots can update projects",
+                false,
+            ))
+        }
+    }
+    async fn project_update(&self, _: &api::Caller, _: api::ProjectUpdateArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.update");
         SurfaceResult::ok(json!({}))
     }
     async fn workspace_search(
@@ -498,7 +506,25 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("bot.notes_change");
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_queued_run_start(
+        &self,
+        caller: &api::Caller,
+        _: &api::QueuedRunStartArgs,
+    ) -> Result<(), api::SurfaceError> {
+        self.authorize_thread_interrupt(
+            caller,
+            &api::ThreadInterruptArgs {
+                thread_id: "child".into(),
+                run_id: "run".into(),
+                reason: None,
+                stop_cascade: false,
+                client_request_id: "key".into(),
+            },
+        )
+        .await
+    }
     async fn queued_run_start(&self, _: &api::Caller, a: api::QueuedRunStartArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("queued_run.start");
         let n = self.starts.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::ok(
             json!({"accepted":true,"threadId":a.thread_id,"queuedRunId":a.queued_run_id,"runId":format!("run-{n}")}),
@@ -948,12 +974,16 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
                 }
                 "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
+                "project.update" => serde_json::from_value::<api::ProjectUpdateArgs>(a).map(|_| ()),
                 "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(a).map(|_| ()),
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
                 "thread.stop" => serde_json::from_value::<api::ThreadStopArgs>(a).map(|_| ()),
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
+                }
+                "queued_run.start" => {
+                    serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
                 "thread.report_result" => {
                     serde_json::from_value::<api::ReportResultArgs>(a).map(|_| ())
@@ -1117,11 +1147,18 @@ fn registry_schema_fields_match_structs() {
                     json!({"instanceId":"codex", "model":"example"});
                 fields::<api::ProjectCreateArgs>(&full);
             }
+            "project.update" => {
+                let mut full = e.clone();
+                let args = full["examples"][0]["args"].as_object_mut().unwrap();
+                args.extend(json!({"workspaceRoot":"/tmp/example", "defaultModelSelection":null, "autoPull":true, "projectIcon":null, "faviconPath":null, "defaultThreadEnvMode":null, "scripts":[], "pinned":true, "archived":true}).as_object().unwrap().clone());
+                fields::<api::ProjectUpdateArgs>(&full);
+            }
             "thread.read" => fields::<api::ThreadReadArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
             "thread.stop" => fields::<api::ThreadStopArgs>(e),
             "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
+            "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
@@ -1225,6 +1262,10 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(result["value"], json!({}));
                     assert_eq!(&recorded[before..], &["thread.list"]);
                 }
+                "queued_run.start" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
                 "thread.start" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(
@@ -1246,6 +1287,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.list"
                 | "project.read"
                 | "project.create"
+                | "project.update"
                 | "thread.send"
                 | "thread.read"
                 | "thread.list"
@@ -1972,6 +2014,91 @@ async fn project_create_checks_authority_before_keys_and_replays() {
 }
 
 #[tokio::test]
+async fn project_update_checks_authority_before_keys_and_replays() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"projectId":"p","title":"one"}),
+        json!({"projectId":"p","title":"one","clientRequestId":""}),
+        json!({"projectId":"p","title":"one","clientRequestId":"x","host":null}),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.update", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let input = json!({"projectId":"p","title":"one","clientRequestId":"x"});
+    let denied = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(denied["error"]["reason"], "not_allowed");
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.update","args":input})
+        )
+        .await
+    );
+    host.parent_is_worker.store(true, Ordering::SeqCst);
+    let changed_role = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(changed_role["error"]["reason"], "not_allowed");
+    host.parent_is_worker.store(false, Ordering::SeqCst);
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.update","args":input})
+        )
+        .await
+    );
+    let denied_again = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.update","args":input}),
+    )
+    .await;
+    assert_eq!(denied, denied_again);
+    let conflict = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.update","args":{"projectId":"p","title":"different","clientRequestId":"x"}}),
+    )
+    .await;
+    assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.update"]);
+}
+
+#[tokio::test]
 async fn workspace_write_validates_and_authorizes_before_replay() {
     let (url, host) = serve().await;
     for args in [
@@ -2032,7 +2159,7 @@ async fn workspace_write_validates_and_authorizes_before_replay() {
 async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    // thread.fork stays unregistered until P5-K's fork can make the caller's own child under
+    // thread.fork remains unregistered pending P5-M, even though forks can now be children under
     // child admission (lane E P1: a parentless agent fork escapes the child budget and depth).
     let fork = call(
         &url,
@@ -2152,4 +2279,38 @@ async fn queued_run_start_retries_replay_the_first_outcome() {
             "replayed, not run again"
         );
     }
+}
+
+#[tokio::test]
+async fn queued_start_requires_key_and_authorizes_before_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"queued_run.start", "args":args}),
+        )
+    };
+    for key in [None, Some(""), Some("   ")] {
+        let mut args = json!({"threadId":"child", "queuedRunId":"input"});
+        if let Some(key) = key {
+            args["clientRequestId"] = json!(key);
+        }
+        assert_eq!(invoke(args).await["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.starts.load(Ordering::SeqCst), 0);
+    let args = json!({"threadId":"child", "queuedRunId":"input", "clientRequestId":"used"});
+    assert_eq!(invoke(args.clone()).await["status"], "ok");
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke(args.clone()).await;
+    let mut fresh = args.clone();
+    fresh["clientRequestId"] = json!("unused");
+    assert_eq!(denied, invoke(fresh).await);
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.starts.load(Ordering::SeqCst), 1);
+    host.deny_organize.store(false, Ordering::SeqCst);
+    assert_eq!(invoke(args).await["status"], "ok");
+    assert_eq!(host.starts.load(Ordering::SeqCst), 1);
 }

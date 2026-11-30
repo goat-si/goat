@@ -4,6 +4,10 @@ import type { HTMLAttributes } from "react";
 import "../index.css";
 import "./v1-entry.css";
 import { V1I18n } from "./goat2/i18n.tsx";
+import { installV1ContextMenuPortal } from "./contextMenuPortal.ts";
+
+// v1's DOM context menu draws inside the v1 CSS scope (contextMenuPortal.ts).
+installV1ContextMenuPortal();
 
 export function V1Boundary(props: HTMLAttributes<HTMLDivElement>) {
   const { children, ...rest } = props;

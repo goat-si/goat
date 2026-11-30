@@ -193,7 +193,7 @@ async fn the_mesh_debug_routes_report_links_and_remove_one() {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = debug_router(links.clone(), "ui".into());
+    let router = debug_router(links.clone(), "ui".into(), Default::default());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::new();
     let denied = http.get(format!("{base}/debug/mesh")).send().await.unwrap();
@@ -316,6 +316,45 @@ async fn unknown_peer_frames_are_skipped_and_a_second_hello_ends_the_link() {
     assert!(matches!(conn.next().await, Some(SourceFrame::Changed(c)) if c.card_seq == 3));
     server
         .send(Message::Text(hello_frame(1, 1, "device-a").into()))
+        .await
+        .unwrap();
+    assert_eq!(conn.next().await, None);
+}
+
+/// Lane E P2 on 57cd487b04: one deadline for the hello wait, so a peer that only pings is refused.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_only_pings_never_sends_a_hello_and_is_refused() {
+    let (mut client, mut server) = ws_pair().await;
+    let pinger = tokio::spawn(async move {
+        loop {
+            if server.send(Message::Ping(Vec::new().into())).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+    assert_eq!(
+        read_hello(&mut client, &HelloCheck::default())
+            .await
+            .unwrap_err(),
+        HelloError::Missing
+    );
+    pinger.abort();
+}
+
+/// Lane E P2 on 57cd487b04: a frame of a type the link reads that fails to decode ends the link (the reconnect
+/// catches up); an unknown type is skipped.
+#[tokio::test]
+async fn a_malformed_card_frame_ends_the_link() {
+    let (client, mut server) = ws_pair().await;
+    let mut conn = start_cards(client, None).await.unwrap();
+    let _sub = server.next().await;
+    server
+        .send(Message::Text(
+            serde_json::json!({"type":"card_changed","subId":"mesh-cards","card":{"id":7}})
+                .to_string()
+                .into(),
+        ))
         .await
         .unwrap();
     assert_eq!(conn.next().await, None);

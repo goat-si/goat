@@ -976,23 +976,31 @@ pub async fn start_with_engine(
     // in a later slice.
     let test_remotes = crate::remote_links::test_remotes_from_env()?;
     let mesh_test = crate::remote_links::test_switch();
-    if !test_remotes.is_empty() || mesh_test {
-        let links = crate::remote_links::RemoteLinks::new();
-        for (machine, source) in test_remotes {
-            links
-                .add(machine, source, goat2_mesh::connect::DialRank::Direct)
-                .map_err(|e| format!("{}: {e}", crate::remote_links::TEST_REMOTES_ENV))?;
-        }
-        let _ = host.inner.remote_links.set(links);
+    // Remote card links: the hub every includeRemote subscription reads (empty until a machine links).
+    let links = crate::remote_links::RemoteLinks::new();
+    for (machine, source) in test_remotes {
+        links
+            .add(machine, source, goat2_mesh::connect::DialRank::Direct)
+            .map_err(|e| format!("{}: {e}", crate::remote_links::TEST_REMOTES_ENV))?;
     }
+    let _ = host.inner.remote_links.set(links.clone());
     if mesh_test {
-        crate::ws::debug_overflow::enable();
+        let _ = host
+            .inner
+            .overflow_trigger
+            .set(Arc::new(crate::ws::OverflowTrigger::default()));
     }
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(
         Arc::new(host.clone()),
         data_dir.clone(),
         crate::ws::WsOptions::default(),
+        crate::pen_service::MeshParts {
+            links,
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data_dir)),
+            alerts: host.inner.identity_alerts.clone(),
+            current: host.inner.pen_links.clone(),
+        },
     ));
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
@@ -1029,6 +1037,11 @@ pub async fn start_with_engine(
         Some(links) if mesh_test => app.merge(crate::remote_links::debug_router(
             links.clone(),
             crate::api::WsHost::ui_token(&host),
+            host.inner
+                .overflow_trigger
+                .get()
+                .cloned()
+                .unwrap_or_default(),
         )),
         _ => app,
     };

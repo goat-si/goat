@@ -2,13 +2,12 @@
 // (components/chat/DraftHeroHeadline.tsx, lifted verbatim; DraftHeroHeadline.tsx:360-415 draws "What should we build in
 // <project>?" with the project picker, "What should we work on?" without a project, and "or start without a project"),
 // for GOAT 2's one new-thread draft (newThreadDraft.ts). Thread mode reads the chosen project's folder for start_thread.
-// v1's "Add project" opens its command palette (commandPaletteBus); GOAT 2 mounts no palette and has no client
-// add-project command yet (lane P5-P), so the hero answers that request with the reason, in v1's muted text.
+// v1's "Add project" opens its command palette (commandPaletteBus); thread mode answers that request with GOAT 2's
+// Add project (seam goat2/addProject.ts, lane P5-U, gap G4).
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import type { ModelSelection } from "@goat/contracts";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import { onOpenCommandPalette } from "../../commandPaletteBus";
 import { DraftHeroHeadline } from "../../components/chat/DraftHeroHeadline";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
@@ -18,13 +17,6 @@ import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadCwd, newThreadDefaultModel, newThre
 export function NewThreadHero() {
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
-  const [notice, setNotice] = useState<string | null>(null);
-  // A notice answers one Add project request; choosing another target clears it.
-  useEffect(() => { setNotice(null); }, [draft.projectId]);
-  useEffect(() => onOpenCommandPalette((detail) => {
-    if (detail.open !== "add-project") return;
-    setNotice(draft.projectsUnavailable !== null ? `Projects are not available yet: ${draft.projectsUnavailable}` : "Adding a project from the app is not available yet.");
-  }), [draft.projectsUnavailable]);
   return (
     <V1Boundary data-new-thread-hero="">
       <DraftHeroHeadline
@@ -32,7 +24,6 @@ export function NewThreadHero() {
         activeProjectRef={scopeProjectRef(project.environmentId, project.id)}
         activeProjectTitle={project.title}
       />
-      {notice !== null ? <p role="status" data-new-thread-notice="" className="mt-2 text-center text-muted-foreground text-xs">{notice}</p> : null}
     </V1Boundary>
   );
 }

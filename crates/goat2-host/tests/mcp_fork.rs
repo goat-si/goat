@@ -173,6 +173,17 @@ async fn fork_scope_replay_and_caller_key_namespace() {
     assert_eq!(first["threadId"], second["threadId"]);
     assert_eq!(t.host.store().cards().len(), before + 1);
     assert!(first["threadId"].as_str().is_some());
+    let fork_id = ThreadId::new(first["threadId"].as_str().unwrap());
+    assert_eq!(
+        t.host
+            .store()
+            .card(&fork_id)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        t.source
+    );
     let stranger = caller_for("stranger");
     let mut args = fork_args("shared");
     args.thread_id = Some(t.source.clone());

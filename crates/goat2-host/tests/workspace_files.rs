@@ -335,3 +335,70 @@ fn asset_ranges_follow_http() {
         RangeAsk::Bytes(0, MAX_WORKSPACE_FILE - 1)
     );
 }
+
+/// Lane P3-F git colours: \`workspace_git_status\` through the real host reserves its key like the
+/// other workspace reads: an identical repeat asks git again, the same key with another \`cwd\` is a
+/// conflict.
+#[tokio::test]
+async fn a_git_status_key_is_reserved_and_rerun() {
+    use futures_util::{SinkExt, StreamExt};
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path()).unwrap();
+    std::fs::write(cwd.join("a.txt"), "a").unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&cwd)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let cwd = cwd.to_str().unwrap().to_owned();
+    let host = Arc::new(host(data.path()).await);
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    let mut ask = async |req: &str, cwd: &str| -> serde_json::Value {
+        let frame = serde_json::json!({"type":"workspace_git_status","reqId":req,
+            "clientRequestId":"kg","cwd":cwd});
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == req {
+                    return value;
+                }
+            }
+        }
+    };
+    let first = ask("g1", &cwd).await;
+    assert_eq!(
+        first["value"]["workspaceGitStatus"]["entries"],
+        serde_json::json!([{"path": "a.txt", "status": "untracked"}]),
+        "{first}"
+    );
+    std::fs::write(std::path::Path::new(&cwd).join("b.txt"), "b").unwrap();
+    let again = ask("g2", &cwd).await;
+    assert_eq!(
+        again["value"]["workspaceGitStatus"]["entries"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "{again}"
+    );
+    let other = ask("g3", "/elsewhere").await;
+    assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
+    host.shutdown().await;
+}

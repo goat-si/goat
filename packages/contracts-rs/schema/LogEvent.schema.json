@@ -1826,7 +1826,7 @@
       ]
     },
     "ParentRef": {
-      "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).",
+      "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).\nFor forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief.",
       "properties": {
         "byItemId": {
           "$ref": "#/$defs/ItemId",
@@ -2861,7 +2861,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
         },
         "pinOrderKey": {
           "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",
@@ -3187,7 +3188,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
         },
         "projectId": {
           "anyOf": [

@@ -593,8 +593,19 @@ async fn a_row_that_lost_its_result_gets_the_page_published_in_its_run() {
         .as_str()
         .unwrap_or_else(|| panic!("not published: {out}"))
         .to_string();
+    // Antigravity's own GOAT tool row (goat.html_render), input as the ACP driver logs it (P2-B).
+    let direct = f
+        .render(
+            &me,
+            json!({"html": "<p>direct</p>", "title": "Direct chart", "height": 300}),
+        )
+        .await;
+    let direct_id = direct["value"]["htmlRender"]["attachmentId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not published: {direct}"))
+        .to_string();
     let turn = f.fake.active_turn(&thread).expect("a running turn");
-    let row = |item: &str, title: &str| {
+    let row = |item: &str, tool: &str, input: Value| {
         let item = goat2_contracts::TurnItem {
             id: item.into(),
             thread_id: thread.clone(),
@@ -610,8 +621,8 @@ async fn a_row_that_lost_its_result_gets_the_page_published_in_its_run() {
             completed_at: None,
             updated_at: "2026-01-01T00:00:00Z".into(),
             body: goat2_contracts::TurnItemBody::DynamicTool {
-                tool_name: Some("goat_call".into()),
-                input: json!({"path": "html.render", "title": title, "height": 240}),
+                tool_name: Some(tool.into()),
+                input,
                 output: Some(json!("Summary of published")),
                 output_omitted: None,
                 tool_summary: None,
@@ -624,8 +635,55 @@ async fn a_row_that_lost_its_result_gets_the_page_published_in_its_run() {
             locator: None,
         }
     };
-    assert!(f.fake.emit(&thread, row("tool-other", "Other title")));
-    assert!(f.fake.emit(&thread, row("tool-page", "Weekly chart")));
+    let page_input =
+        |title: &str, height: u32| json!({"path": "html.render", "title": title, "height": height});
+    assert!(f.fake.emit(
+        &thread,
+        row("tool-other", "goat_call", page_input("Other title", 240))
+    ));
+    assert!(f.fake.emit(
+        &thread,
+        row("tool-page", "goat_call", page_input("Weekly chart", 240))
+    ));
+    // Antigravity's own GOAT tool answered with a summary: the row the ACP driver builds for it
+    // (goat2-engine-acp items::tool_body, P2-B) is goat.html_render with {path, title, height}.
+    let driver_row = |raw_input: Value| {
+        let mut state = goat2_engine_acp::items::ToolState {
+            tool_call_id: "agy".into(),
+            ..Default::default()
+        };
+        state.merge(
+            &json!({"title": "Running html_render", "kind": "other", "status": "completed",
+            "rawInput": raw_input, "rawOutput": "Summary of published"}),
+        );
+        match goat2_engine_acp::items::tool_body(&state) {
+            goat2_contracts::TurnItemBody::DynamicTool {
+                tool_name,
+                input,
+                output_meta,
+                ..
+            } => {
+                assert!(output_meta.is_none(), "a summary has no metadata");
+                (tool_name.expect("an MCP row"), input)
+            }
+            other => panic!("not an MCP row: {other:?}"),
+        }
+    };
+    // No height sent: no page, and the record stays for the next row.
+    let (tool, input) =
+        driver_row(json!({"html": "<p>direct</p>", "title": "Direct chart", "height": "300"}));
+    assert_eq!(
+        input,
+        json!({"path": "html.render", "title": "Direct chart"})
+    );
+    assert!(
+        f.fake
+            .emit(&thread, row("tool-direct-no-height", &tool, input))
+    );
+    let (tool, input) =
+        driver_row(json!({"html": "<p>direct</p>", "title": "  Direct chart\n", "height": 300}));
+    assert_eq!(tool, "goat.html_render");
+    assert!(f.fake.emit(&thread, row("tool-direct", &tool, input)));
     let start = Instant::now();
     let meta = |item: &str| {
         f.host
@@ -640,7 +698,7 @@ async fn a_row_that_lost_its_result_gets_the_page_published_in_its_run() {
                 _ => None,
             })
     };
-    while meta("tool-page").is_none() {
+    while meta("tool-direct").is_none() {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "row never logged"
@@ -655,4 +713,13 @@ async fn a_row_that_lost_its_result_gets_the_page_published_in_its_run() {
     assert_eq!(page["outputMeta"]["htmlRender"]["title"], "Weekly chart");
     let other = meta("tool-other").expect("logged first");
     assert!(other.get("outputMeta").is_none(), "{other}");
+    let no_height = meta("tool-direct-no-height").expect("logged before tool-direct");
+    assert!(no_height.get("outputMeta").is_none(), "{no_height}");
+    let direct = meta("tool-direct").unwrap();
+    assert_eq!(
+        direct["outputMeta"]["htmlRender"]["attachmentId"], direct_id,
+        "{direct}"
+    );
+    assert_eq!(direct["outputMeta"]["htmlRender"]["title"], "Direct chart");
+    assert_eq!(direct["outputMeta"]["htmlRender"]["height"], 300);
 }

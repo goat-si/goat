@@ -79,6 +79,19 @@ fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
     }
 }
 
+fn authorize_project_updater(caller: &Caller) -> Result<(), Box<SurfaceError>> {
+    if caller.kind == ThreadKind::Bot {
+        Ok(())
+    } else {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Only bots can update projects",
+            false,
+        )))
+    }
+}
+
 fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     json!({
         "childThreadId": o.child_thread_id,
@@ -1113,6 +1126,86 @@ impl McpHost for Host {
         }
     }
 
+    async fn authorize_project_update(
+        &self,
+        caller: &Caller,
+        _: &crate::api::ProjectUpdateArgs,
+    ) -> Result<(), SurfaceError> {
+        authorize_project_updater(caller).map_err(|error| *error)
+    }
+
+    async fn project_update(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProjectUpdateArgs,
+    ) -> SurfaceResult {
+        use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+        use sha2::{Digest, Sha256};
+        if let Err(error) = authorize_project_updater(caller) {
+            return (*error).into();
+        }
+        let projects = match &self.inner.projects {
+            Ok(projects) => projects.clone(),
+            Err(reason) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                );
+            }
+        };
+        let digest = Sha256::digest(
+            serde_json::to_vec(&(
+                caller.thread_id.as_str(),
+                "project.update",
+                &args.client_request_id,
+            ))
+            .expect("serializable key"),
+        );
+        let key = format!(
+            "mcp-{}",
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let mut frame = serde_json::to_value(&args.input).expect("serializable input");
+        let fields = frame.as_object_mut().expect("project input object");
+        fields.insert("type".into(), json!("update_project"));
+        fields.insert("clientRequestId".into(), json!(key));
+        let decoded = match ProjectFrame::decode(&frame).expect("update frame") {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                return SurfaceError {
+                    code: error.code,
+                    reason: error.reason,
+                    message: error.message,
+                    retryable: error.retryable,
+                    details: error.details,
+                }
+                .into();
+            }
+        };
+        let threads = StoreThreads(self.inner.store.clone());
+        match tokio::task::spawn_blocking(move || decoded.run(&projects, &threads)).await {
+            Ok(Ok(FrameAnswer::Project(result))) => SurfaceResult::ok(result),
+            Ok(Err(error)) => SurfaceError {
+                code: error.code,
+                reason: if error.reason == "project_not_found" {
+                    "not_found".into()
+                } else {
+                    error.reason
+                },
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+            .into(),
+            Ok(Ok(_)) => internal("unexpected project frame answer"),
+            Err(error) => internal(error),
+        }
+    }
+
     async fn project_read(
         &self,
         _: &Caller,
@@ -1878,6 +1971,7 @@ impl McpHost for Host {
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
             thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
+            parent: Some(caller.thread_id.clone()),
             run_id: args.run_id,
             title: args.title,
             worktree: args.worktree,
@@ -2317,6 +2411,19 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         crate::bot::mcp::notes_change(self, caller, args).await
+    }
+
+    async fn authorize_queued_run_start(
+        &self,
+        caller: &Caller,
+        args: &QueuedRunStartArgs,
+    ) -> Result<(), SurfaceError> {
+        self.own_child(caller, &args.thread_id)
+            .map(|_| ())
+            .map_err(|result| match *result {
+                SurfaceResult::Error { error } => error,
+                _ => unreachable!("ownership checks only return errors"),
+            })
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {

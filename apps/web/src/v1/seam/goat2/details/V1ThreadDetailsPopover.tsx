@@ -21,6 +21,7 @@ import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useProject, useProjects } from "../../../state/entities";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useDesktopAvailableEditors } from "../../state/shell";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
@@ -28,7 +29,6 @@ import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 
 const noop = () => {};
-const NO_EDITORS: readonly never[] = [];
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
 
 /**
@@ -52,6 +52,7 @@ export function projectOfFolder(cwd: string, projects: ReadonlyArray<Environment
 function Details({ card, threadId, agents }: { card: ThreadCard; threadId: string; agents?: ReactNode }) {
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
+  const { editors: availableEditors } = useDesktopAvailableEditors();
   const projects = useProjects();
   const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
@@ -69,7 +70,7 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
       {project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div aria-label="Loading workspace" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
       <OpenInPicker keybindings={DEFAULT_RESOLVED_KEYBINDINGS} environmentId={GOAT2_ENVIRONMENT_ID}
-        availableEditors={NO_EDITORS} openInCwd={card.engine.cwd} enableShortcut={false} displayMode="panel" />
+        availableEditors={availableEditors} openInCwd={card.engine.cwd} enableShortcut={availableEditors.length > 0} displayMode="panel" />
       {project && offersGit && (client ? (
         <AppAtomRegistryProvider>
           <ThreadProjectScriptsControl threadId={threadId} cwd={card.engine.cwd} displayMode="panel" />

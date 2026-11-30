@@ -42,26 +42,14 @@ fn registry() -> &'static Vec<Value> {
     })
 }
 fn entry(name: &str) -> Option<&'static Value> {
-    registry()
-        .iter()
-        .find(|e| {
-            e["path"] == name
-                || e["name"] == name
-                || e["aliases"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v == name))
-        })
-        .or_else(|| unlisted(name))
+    registry().iter().find(|e| {
+        e["path"] == name
+            || e["name"] == name
+            || e["aliases"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == name))
+    })
 }
-/// Paths served before their catalog entry exists: none in a build (`queued_run.start` waits
-/// for P5-M's entry, which must carry `idempotency: "key"`); tests add that entry to prove the
-/// keyed path.
-#[cfg(not(test))]
-fn unlisted(_: &str) -> Option<&'static Value> {
-    None
-}
-#[cfg(test)]
-use tests::unlisted;
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
@@ -454,8 +442,7 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
-        // Not reachable until thread.fork is registered again: P5-K's fork must first be able to
-        // make the caller's own child under child admission (lane E P1). Kept with its tests.
+        // Registration of thread.fork remains pending P5-M. Kept with its tests.
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await
@@ -505,6 +492,10 @@ async fn dispatch(
         }
         "project.create" => {
             host.project_create(caller, decode!(args, e, api::ProjectCreateArgs))
+                .await
+        }
+        "project.update" => {
+            host.project_update(caller, decode!(args, e, api::ProjectUpdateArgs))
                 .await
         }
         "thread.read" => {
@@ -733,7 +724,9 @@ impl Service {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
             // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
-            "project.list" | "project.read" | "project.create" if args.get("host").is_some() => {
+            "project.list" | "project.read" | "project.create" | "project.update"
+                if args.get("host").is_some() =>
+            {
                 return invalid(
                     e,
                     "host is not supported: projects are read on this machine".into(),
@@ -749,6 +742,9 @@ impl Service {
             }
             "project.create" => {
                 serde_json::from_value::<api::ProjectCreateArgs>(args.clone()).map(|_| ())
+            }
+            "project.update" => {
+                serde_json::from_value::<api::ProjectUpdateArgs>(args.clone()).map(|_| ())
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
@@ -876,7 +872,7 @@ impl Service {
                 return invalid(e, "clientRequestId is required".into());
             }
         }
-        if (path == "thread.organize" || path == "project.create")
+        if (path == "thread.organize" || path == "project.create" || path == "project.update")
             && args
                 .get("clientRequestId")
                 .and_then(Value::as_str)
@@ -972,6 +968,27 @@ impl Service {
                 return error.into();
             }
         }
+        if path == "queued_run.start" {
+            let decoded: api::QueuedRunStartArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            let valid_id = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 256;
+            if !valid_id(decoded.thread_id.as_str())
+                || !valid_id(decoded.queued_run_id.as_str())
+                || decoded
+                    .client_request_id
+                    .as_deref()
+                    .is_none_or(|id| !valid_id(id))
+            {
+                return invalid(e, "invalid queued start arguments".into());
+            }
+            if let Err(error) = self
+                .host
+                .authorize_queued_run_start(&caller, &decoded)
+                .await
+            {
+                return error.into();
+            }
+        }
         if path == "thread.interrupt" {
             let decoded: api::ThreadInterruptArgs =
                 serde_json::from_value(args.clone()).expect("decoded");
@@ -1011,6 +1028,12 @@ impl Service {
         if path == "project.create" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_project_create(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "project.update" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_project_update(&caller, &decoded).await {
                 return error.into();
             }
         }

@@ -1,6 +1,8 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/composerReply.tsx @916b5cc. No reply-to-response in GOAT 2 (v1 offers it only when the environment advertises replyToResponse). replyHolderIsHeld is v1's.
+// Seam (lane F, wp7 / Wave 3-3): replaces v1 apps/web/src/components/chat/composerReply.tsx @916b5cc.
+// Enables Reply-to-Response when an environment is active and a live ComposerHandle is mounted in ComposerHandleContext.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { useComposerHandleContext } from "../../composerHandleContext";
 
 export function replyHolderIsHeld(
   threadId: ThreadId,
@@ -10,6 +12,7 @@ export function replyHolderIsHeld(
   return holderThreadId === threadId || (holderShell !== null && holderShell.deletedAt == null);
 }
 
-export function useReplyToResponseAvailable(_environmentId: EnvironmentId | null): boolean {
-  return false;
+export function useReplyToResponseAvailable(environmentId: EnvironmentId | null): boolean {
+  const composerRef = useComposerHandleContext();
+  return environmentId !== null && Boolean(composerRef?.current);
 }

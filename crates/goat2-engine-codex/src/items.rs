@@ -174,38 +174,50 @@ fn tool_call(
 /// agreeing, which needs the surface registry, so here they must be equal as written. Kept only as
 /// a one-line string of at most [SUMMARY_MAX_CHARS] characters; the client resolves it as v1's
 /// goatCallTarget does to label the row and find an html-render page. The call's args are never
-/// kept (the expanded view reads them back from Codex through read_item).
+/// kept (the expanded view reads them back from Codex through read_item). Nested `surface.call`
+/// and `goat_call` dispatchers are folded at each level before their arguments are discarded;
+/// an unresolved dispatcher keeps no target, so screen classification remains fail-closed.
 fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
     if server != crate::protocol::client::GOAT_MCP_SERVER || tool != "goat_call" {
         return Value::Null;
     }
-    let Some(arguments) = arguments.as_object() else {
-        return Value::Null;
-    };
-    let mut spellings: Vec<&Value> = ["path", "name", "tool"]
-        .into_iter()
-        .filter_map(|key| arguments.get(key))
-        .collect();
-    let joined = match (arguments.get("resource"), arguments.get("verb")) {
-        (Some(Value::String(resource)), Some(Value::String(verb))) => {
-            Some(Value::from(format!("{resource}.{verb}")))
+    let mut arguments = arguments;
+    loop {
+        let Some(object) = arguments.as_object() else {
+            return Value::Null;
+        };
+        let mut spellings: Vec<&Value> = ["path", "name", "tool"]
+            .into_iter()
+            .filter_map(|key| object.get(key))
+            .collect();
+        let joined = match (object.get("resource"), object.get("verb")) {
+            (Some(Value::String(resource)), Some(Value::String(verb))) => {
+                Some(Value::from(format!("{resource}.{verb}")))
+            }
+            _ => None,
+        };
+        spellings.extend(joined.as_ref());
+        let args: Vec<&Value> = ["args", "arguments", "input"]
+            .into_iter()
+            .filter_map(|key| object.get(key))
+            .collect();
+        let Some(Value::String(path)) = spellings.first().copied() else {
+            return Value::Null;
+        };
+        let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
+            && args.windows(2).all(|pair| pair[0] == pair[1]);
+        if !agree || path.chars().count() > SUMMARY_MAX_CHARS || path.contains(['\n', '\r']) {
+            return Value::Null;
         }
-        _ => None,
-    };
-    spellings.extend(joined.as_ref());
-    let args: Vec<&Value> = ["args", "arguments", "input"]
-        .into_iter()
-        .filter_map(|key| arguments.get(key))
-        .collect();
-    let Some(Value::String(path)) = spellings.first().copied() else {
-        return Value::Null;
-    };
-    let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
-        && args.windows(2).all(|pair| pair[0] == pair[1]);
-    if !agree || path.chars().count() > SUMMARY_MAX_CHARS || path.contains(['\n', '\r']) {
-        return Value::Null;
+        if matches!(path.as_str(), "surface.call" | "goat_call") {
+            let Some(nested) = args.first() else {
+                return Value::Null;
+            };
+            arguments = nested;
+        } else {
+            return json!({ "path": path });
+        }
     }
-    json!({ "path": path })
 }
 
 /// The compact metadata of the output v1 stored for a finished MCP or dynamic tool call

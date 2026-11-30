@@ -23,10 +23,16 @@ export type MeshCache = { machines: Array<MeshCacheEntry>,
  * comes later with the signed membership of R-H / Part 10; the peer
  * access check and this table are the two places it plugs in.
  *
- * Recovery: a binding is dropped when its Pen node leaves the mesh membership (the same moment the machine's
- * cards go), so a reinstalled machine that rejoins binds afresh. A machine that keeps its device id under a new Pen
- * node key (refused: its device id is held) is moved by trust_machine after the person confirms the holder row;
- * one that keeps its node key but gets a new device id (refused: the node named another one before) needs
- * forget_machine on its old device row first. Until the person acts, the refusal persists.
+ * A binding is identity memory, not access: it stays when its Pen node leaves the mesh membership (the machine's
+ * link, cards and alert go at once), so a snapshot that briefly lacks a member, or a member removed and added
+ * again, never reopens first use for its device id. A binding the host cannot write to this file is not made
+ * (the hello is refused without an alert and tried again later), and a file that does not parse is moved aside,
+ * never overwritten, so a restart never turns a binding back into first use.
+ *
+ * Recovery: a machine that keeps its device id under a new Pen node key (refused: its device id is held) is moved
+ * by trust_machine after the person confirms the holder row; if the old node has left the mesh the alert has no
+ * holder, and forget_machine on that device's own row frees it (after the 5-minute hold, during which only the
+ * old node may bind it). One that keeps its node key but gets a new device id (refused: the node named another
+ * one before) needs forget_machine on its old device row first. Until the person acts, the refusal persists.
  */
 bindings?: Array<MeshBinding>, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });

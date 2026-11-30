@@ -10,9 +10,9 @@
 // Pinned, Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
 // (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
 // drag or multi-select yet; the row's context menu is v1's buildThreadActionMenuItems (threadMenu.ts: pin, settle,
-// snooze, rename, auto-settle, copy, archive live; delete, regenerate title, mark unread, project settings and custom
-// snooze shown disabled until their host commands land); launch summary dots in GOAT 2 colours (sidebar.css). Rename
-// (double click or the menu) sends rename_thread.
+// snooze with v1's Custom… dialog (P5-U), rename, auto-settle, copy, archive, delete, regenerate title live; mark unread
+// and project settings shown disabled until their host commands land); launch summary dots in GOAT 2 colours
+// (sidebar.css). Rename (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
@@ -67,6 +67,7 @@ import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.t
 import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
+import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
 
@@ -434,6 +435,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         settle: () => props.onSettle(id),
         unsettle: () => props.onUnsettle(id),
         snooze: (snoozedUntil) => props.onSnooze(id, snoozedUntil),
+        // v1 Sidebar.tsx:2524-2534: Custom… asks v1's dialog, then snoozes to the chosen time (Cancel does nothing).
+        customSnooze: () => void requestCustomSnooze().then((choice) => { if (choice) props.onSnooze(id, choice.snoozedUntil); }),
         unsnooze: () => props.onUnsnooze(id),
         setAutoSettle: (enabled) => props.onSetAutoSettle(id, enabled),
         rename: () => setRenaming({ key, title: card.title }),
@@ -760,6 +763,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       </SortableContext>
       )}
     </DndContext>
+    {/* v1 mounts the custom snooze dialog once (CustomSnoozeDialogHost); the row menu's Custom… asks it. */}
+    <CustomSnoozeDialogHost />
     </InThreadSidebar>
   );
 });
