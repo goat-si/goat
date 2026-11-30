@@ -13,10 +13,17 @@
 // events are projected (projectCdpResult / projectCdpEvent) and events reach only the leasing port. A lease ends with
 // lease_lost on debugger detach (DevTools, a crash), a replaced guest, a closed tab, the person taking over, end() or
 // dispose().
-// Not yet (refused method_not_allowed until their slices): observe / logs (I3), capture / fillSecret / requestHandoff
-// (I4).
+// I3a: observe(ref) reads DOMSnapshot / AX tree / frame tree / cookies through internal debugger calls, builds the
+// draft (ObservationDraftBuilder.ts), remembers the sensitive values and cookies in the thread's delivery session,
+// finalizes with lowered-only limits and admits the result (DeliverySession.ts). Agent tabs live in memory only, so
+// strict mode (tabs restored after a restart) never applies to them.
+// Not yet (refused method_not_allowed until their slices): logs (I3b), capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
+import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
+import { createDeliverySessions } from "./DeliverySession.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots, type ObservationLimits } from "./Observation.ts";
+import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -54,8 +61,18 @@ export interface AutomationCdpSession {
   devtoolsOpen(): boolean;
 }
 
+/** What observe() reads from a tab (internal debugger calls; see ObservationDraftBuilder.ts). */
+export interface ObserveSources {
+  readonly snapshot: DomSnapshot;
+  readonly ax: ReadonlyArray<AxNode>;
+  readonly frameTree: FrameTreeNode;
+  readonly title: string;
+  readonly cookies: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+}
+
 /** The Manager surface the port needs (runtime tab ids). */
 export interface AutomationTabSource {
+  observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   /** The tab's debugger session, "devtools_open" while DevTools holds it, or null without a live guest. */
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
@@ -111,6 +128,8 @@ export function createAutomationPorts(deps: {
   const now = deps.now ?? Date.now;
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
   const ledger = createReceiptLedger(epoch);
+  /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
@@ -387,8 +406,38 @@ export function createAutomationPorts(deps: {
         };
         return lease;
       },
-      async observe() {
-        return notYet("observe()");
+      async observe(ref, options) {
+        const checked = live(ref);
+        if ("kind" in checked) return checked;
+        const sources = await deps.tabs.observeSources(ref.tabId);
+        if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (sources === "unavailable") return refusal("unavailable", "The page could not be read (too large, or the debugger failed); try again.");
+        if (sources === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+        const recheck = live(ref);
+        if ("kind" in recheck) return recheck;
+        const { draft, sensitiveValues } = buildObservationDraft({
+          ref,
+          surfaceGeneration: recheck.tab.surfaceGeneration,
+          title: sources.title,
+          snapshot: sources.snapshot,
+          ax: sources.ax,
+          frameTree: sources.frameTree,
+          isSensitiveField,
+        });
+        if (!sessions.remember(threadKey, sensitiveValues, sources.cookies))
+          return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
+        const masking = sessions.masking(threadKey);
+        if ("kind" in masking) return masking;
+        // Caller limits may only lower the defaults.
+        const limits = { ...DEFAULT_OBSERVATION_LIMITS };
+        for (const key of Object.keys(limits) as Array<keyof ObservationLimits>) {
+          const asked = options?.limits?.[key];
+          if (typeof asked === "number" && Number.isFinite(asked) && asked >= 0) limits[key] = Math.min(limits[key], Math.floor(asked));
+        }
+        const observation = finalizeObservation(draft, masking, limits);
+        const delivery = sessions.admit(threadKey, observationSlots(observation));
+        if ("kind" in delivery) return delivery;
+        return { ...observation, delivery };
       },
       async logs() {
         return notYet("logs()");

@@ -7,6 +7,7 @@
 import { createControlSessions } from "./ControlSession.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import { PreviewAutomationDevToolsOpenError } from "./ManagerErrors.ts";
 import type { DesktopPreviewAgentTabRequest, DesktopPreviewTabDefaults, PreviewForwardedShortcut } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
@@ -45,7 +46,24 @@ export const createPreviewManager = (
   // The automation port (P3-B; P3-S's host channel calls automation.portFor(threadKey)). Agent tabs open in the
   // renderer's Browser tab, which hears about them through subscribeAgentTabRequests (ipc.ts forwards them).
   const agentTabListeners = new Set<(request: DesktopPreviewAgentTabRequest) => void>();
-  const lifecycleEnabled = new WeakSet<Electron.Debugger>();
+  const lifecycleEnabled = new WeakSet<object>();
+  /** Pages with more DOM nodes than this are not snapshotted for observe() (main-process memory and time). */
+  const MAX_OBSERVE_NODES = 250_000;
+  /** The tab's live guest and its control session, or why there is none. */
+  const sessionFor = async (tabId: string) => {
+    const webContentsId = store.get().get(tabId)?.webContentsId;
+    if (webContentsId == null) return null;
+    const wc = port.fromId(webContentsId);
+    if (!wc || wc.isDestroyed()) return null;
+    if (wc.isDevToolsOpened()) return "devtools_open" as const;
+    try {
+      return { wc, session: await control.ensureControlSession(wc) };
+    } catch (error) {
+      if (wc.isDestroyed()) return null;
+      // Only DevTools is reported as DevTools; another debugger or a failed attach is "unavailable".
+      return error instanceof PreviewAutomationDevToolsOpenError || wc.isDevToolsOpened() ? ("devtools_open" as const) : ("unavailable" as const);
+    }
+  };
   const emitAgentTab = (request: DesktopPreviewAgentTabRequest): void => {
     for (const listener of [...agentTabListeners]) listener(request);
   };
@@ -56,26 +74,17 @@ export const createPreviewManager = (
       navigate: (tabId, url) => tabs.navigate(tabId, url),
       goBack: async (tabId) => void (await tabs.goBack(tabId)),
       goForward: async (tabId) => void (await tabs.goForward(tabId)),
-      // The lease rides the tab's shared ControlSession (one debugger per guest); DevTools holding it is a refusal.
+      // The lease and observe() ride the tab's shared ControlSession (one debugger per guest); DevTools is a refusal.
       cdp: async (tabId) => {
-        const webContentsId = store.get().get(tabId)?.webContentsId;
-        if (webContentsId == null) return null;
-        const wc = port.fromId(webContentsId);
-        if (!wc || wc.isDestroyed()) return null;
-        if (wc.isDevToolsOpened()) return "devtools_open";
-        let session: Awaited<ReturnType<typeof control.ensureControlSession>>;
-        try {
-          session = await control.ensureControlSession(wc);
-        } catch (error) {
-          if (wc.isDestroyed()) return null;
-          // Only DevTools is reported as DevTools; another debugger or a failed attach is "unavailable".
-          return error instanceof PreviewAutomationDevToolsOpenError || wc.isDevToolsOpened() ? "devtools_open" : "unavailable";
-        }
+        const found = await sessionFor(tabId);
+        if (found === null || typeof found === "string") return found;
+        const { wc, session } = found;
         const debuggerOf = session.debugger;
-        // Lifecycle events for leases, once per debugger session (content-free after projection; nothing else on the
-        // session reads them, so they stay on for its life). Failures leave them off.
-        if (!lifecycleEnabled.has(debuggerOf)) {
-          lifecycleEnabled.add(debuggerOf);
+        // Lifecycle events for leases, once per attached session (a reattach after DevTools or a recovery is a new
+        // BrowserControlSession on the same wc.debugger, so it is enabled again: review P2 on cd3434d). Content-free
+        // after projection; nothing else on the session reads them, so they stay on for its life.
+        if (!lifecycleEnabled.has(session)) {
+          lifecycleEnabled.add(session);
           void debuggerOf.sendCommand("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => undefined);
         }
         return {
@@ -92,6 +101,40 @@ export const createPreviewManager = (
             return () => debuggerOf.off("detach", onDetach);
           },
         };
+      },
+      // observe(): Chromium's own snapshots, no page script (ObservationDraftBuilder.ts); cookies for masking only.
+      observeSources: async (tabId) => {
+        const found = await sessionFor(tabId);
+        if (found === null || typeof found === "string") return found;
+        const { wc, session } = found;
+        const send = (method: string, params: Record<string, unknown> = {}) => session.debugger.sendCommand(method, params);
+        try {
+          // A page too large to snapshot is refused before any snapshot work (review P2 on 1058fc1).
+          await send("Performance.enable");
+          const metrics = (await send("Performance.getMetrics").finally(() => send("Performance.disable").catch(() => undefined))) as {
+            metrics?: Array<{ name: string; value: number }>;
+          };
+          const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
+          if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
+          const [snapshot, ax, frames, cookies] = await Promise.all([
+            send("DOMSnapshot.captureSnapshot", { computedStyles: [...SNAPSHOT_STYLES] }),
+            send("Accessibility.getFullAXTree"),
+            send("Page.getFrameTree"),
+            send("Network.getCookies", { urls: [wc.getURL()] }).catch(() => ({ cookies: [] })),
+          ]);
+          return {
+            snapshot,
+            ax: (ax as { nodes?: unknown[] }).nodes ?? [],
+            frameTree: (frames as { frameTree: unknown }).frameTree,
+            title: wc.getTitle(),
+            cookies: ((cookies as { cookies?: Array<{ name: string; value: string }> }).cookies ?? []).map(({ name, value }) => ({ name, value })),
+          } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
+        } catch {
+          return wc.isDestroyed() ? null : "unavailable";
+        } finally {
+          // getFullAXTree leaves full accessibility mode on for the page until disabled (review P2 on 1058fc1).
+          void send("Accessibility.disable").catch(() => undefined);
+        }
       },
     },
     renderer: {

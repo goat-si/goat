@@ -94,6 +94,7 @@ export type AutomationRefusalReason =
   | "no_history_entry"
   | "params_not_allowed"
   | "tab_limit"
+  | "unavailable"
   | "disconnected";
 
 export interface AutomationRefusal {

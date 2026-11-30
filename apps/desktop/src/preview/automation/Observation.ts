@@ -133,6 +133,8 @@ export interface ObservationDraft {
   readonly dialog?: ObservedDialog;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
+  /** Elements the producer did not emit (its own budget): counted as cap, and the observation is truncated. */
+  readonly omittedCap?: number;
 }
 
 export interface ObservationMasking {
@@ -218,6 +220,10 @@ export function finalizeObservation(
   const byReason: Partial<Record<OmitReason, number>> = {};
   const count = (reason: OmitReason) => (byReason[reason] = (byReason[reason] ?? 0) + 1);
   let truncated = false;
+  if (typeof draft.omittedCap === "number" && draft.omittedCap > 0) {
+    truncated = true;
+    byReason.cap = Math.floor(draft.omittedCap);
+  }
 
   // Collections are capped before anything is copied (review FAIL on 13dc2f5, P2-4).
   const cappedFrames = draft.frames.length - Math.min(draft.frames.length, limits.maxFrames);

@@ -37,6 +37,7 @@ function harness(openWaitMs = 1000) {
   let devtools = false;
   let sendResult: unknown = {};
   let sendFails = false;
+  let sources: unknown = null;
   let next = 0;
   const ports = createAutomationPorts({
     epoch: "0".repeat(32),
@@ -50,6 +51,7 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
+      observeSources: async (id) => (devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null),
       cdp: async (id) =>
         devtools
           ? "devtools_open"
@@ -100,6 +102,7 @@ function harness(openWaitMs = 1000) {
     setDevtools: (value: boolean) => (devtools = value),
     setSendResult: (value: unknown) => (sendResult = value),
     setSendFails: (value: boolean) => (sendFails = value),
+    setSources: (value: unknown) => (sources = value),
   };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -196,7 +199,8 @@ test("a replaced guest bumps the generation: old refs are stale", async () => {
 });
 
 test("an open created but not attached in time answers unknown, settles later, and never opens twice", async () => {
-  const h = harness(20);
+  // 200 ms: the renderer's tab must be created before the deadline even under load (review P3 on 1058fc1).
+  const h = harness(200);
   const port = h.ports.portFor(THREAD);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -404,4 +408,58 @@ test("I2 fix-forward: destroy ends every live lease", async () => {
   assert.equal(h.listenerCount(), 2);
   h.ports.destroy();
   assert.equal(h.listenerCount(), 0);
+});
+
+/** A one-document page: a password field holding a value and a text run that echoes it, plus a heading. */
+const echoPage = (secret: string) => ({
+  title: "Login",
+  cookies: [{ name: "sid", value: "s3ssionCookieValue42" }],
+  ax: [{ backendDOMNodeId: 3, role: { value: "heading" }, name: { value: "Sign in" } }],
+  frameTree: { frame: { id: "F0", url: "https://login.example/" } },
+  snapshot: {
+    strings: ["https://login.example/", "F0", "#document", "H1", "INPUT", "type", "password", "#text", "Sign in", `You typed ${secret}`, secret, "visible", "none", "Cookie s3ssionCookieValue42"],
+    documents: [
+      {
+        documentURL: 0,
+        frameId: 1,
+        nodes: {
+          parentIndex: [-1, 0, 1, 0, 0, 0],
+          nodeType: [9, 1, 3, 1, 3, 3],
+          nodeName: [2, 3, 7, 4, 7, 7],
+          backendNodeId: [1, 3, 4, 5, 6, 7],
+          attributes: [[], [], [], [5, 6], [], []],
+          inputValue: { index: [3], value: [10] },
+        },
+        layout: {
+          nodeIndex: [1, 2, 3, 4, 5],
+          styles: [[11, 12], [11, 12], [11, 12], [11, 12], [11, 12]],
+          bounds: [[0, 0, 10, 10], [0, 0, 10, 10], [0, 10, 10, 10], [0, 20, 10, 10], [0, 30, 10, 10]],
+          text: [-1, 8, -1, 9, 13],
+        },
+      },
+    ],
+  },
+});
+
+test("I3a observe: Chromium snapshots -> masked, delivered observation; field values and cookies never reach the agent", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  h.setSources(echoPage("Zq8Wn4Tr6"));
+  const observation = await port.observe(ref);
+  assert.ok(!("kind" in observation), JSON.stringify(observation));
+  assert.equal(observation.title, "Login");
+  assert.deepEqual(observation.delivery, { recipient: THREAD, seq: 1, historyReset: true });
+  assert.ok(observation.elements.some((each) => each.role === "heading" && each.name === "Sign in"));
+  assert.ok(observation.elements.some((each) => each.omitted === "sensitive" && each.field?.kind === "password"));
+  const json = JSON.stringify(observation);
+  assert.ok(!json.includes("Zq8Wn4Tr6") && !json.includes("s3ssionCookieValue42"), json);
+  // Limits only lower.
+  const capped = await port.observe(ref, { limits: { maxElements: 1, maxTextChars: 10_000_000 } });
+  assert.ok(!("kind" in capped) && capped.elements.length === 1 && capped.limits.maxTextChars === 100_000);
+  // Another thread's port is refused; DevTools refuses.
+  const other = h.ports.portFor(OTHER);
+  assert.equal(((await other.observe(ref)) as { reason?: string }).reason, "not_owner");
+  h.setDevtools(true);
+  assert.equal(((await port.observe(ref)) as { reason?: string }).reason, "devtools_open");
 });
