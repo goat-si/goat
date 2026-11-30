@@ -594,6 +594,195 @@ struct Segment {
     /// Taken at the first visible text (v1 `resolveItemOrdinal` at the first emission,
     /// adapter.ts:1115-1122, :1304), so a segment that continues across a tool stays above it.
     ordinal: Option<u32>,
+    /// The markdown state at the end of [Self::text] (owner decision G19).
+    scan: MarkdownScan,
+    /// Bytes appended since a tool found this segment (without a `messageId`) inside an
+    /// unfinished markdown construct and kept it open; None while it is not held.
+    held: Option<usize>,
+}
+
+/// Most text a held segment takes after the tool that would have closed it (owner decision G19).
+const HOLD_MAX_BYTES: usize = 2048;
+
+/// Owner decision G19, a deliberate step beyond v1: whether streamed markdown ends inside a
+/// construct that a tool call must not cut. Conservative by design: an unclosed `[` or `](`
+/// link, open inline code (a backtick run waiting for a run of the same length), an open code
+/// fence (a line starting with three or more backticks), or a URL token (`scheme://` with no
+/// whitespace after it). A blank line ends links and inline code, as markdown paragraphs do.
+#[derive(Debug, Clone, Default)]
+struct MarkdownScan {
+    in_fence: bool,
+    /// Length of the backtick run that opened inline code.
+    inline: Option<usize>,
+    /// Backticks seen in a row, not yet resolved.
+    run: usize,
+    run_at_line_start: bool,
+    brackets: usize,
+    /// The last character closed a `[...]` (a `(` next opens a link destination).
+    after_bracket: bool,
+    /// Inside a link destination, with its nested parenthesis depth.
+    dest: Option<usize>,
+    url: bool,
+    escaped: bool,
+    /// Some(n) while the current line holds only n spaces.
+    line_indent: Option<usize>,
+    line_blank: bool,
+    tail: [char; 3],
+    /// The last character closed a construct.
+    closed: bool,
+    last_ws: bool,
+}
+
+impl MarkdownScan {
+    fn new() -> Self {
+        Self {
+            line_indent: Some(0),
+            line_blank: true,
+            ..Self::default()
+        }
+    }
+
+    fn feed(&mut self, text: &str) {
+        for c in text.chars() {
+            self.push(c);
+        }
+    }
+
+    fn remember(&mut self, c: char) {
+        self.tail = [self.tail[1], self.tail[2], c];
+    }
+
+    /// Resolve a pending backtick run; true when it closed a fence or inline code.
+    fn resolve_run(&mut self) -> bool {
+        let n = std::mem::take(&mut self.run);
+        if n == 0 {
+            return false;
+        }
+        if self.run_at_line_start && n >= 3 && self.inline.is_none() {
+            self.in_fence = !self.in_fence;
+            if self.in_fence {
+                self.brackets = 0;
+                self.dest = None;
+                self.url = false;
+            }
+            return !self.in_fence;
+        }
+        if self.in_fence {
+            return false;
+        }
+        match self.inline {
+            Some(open) if open == n => {
+                self.inline = None;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.inline = Some(n);
+                false
+            }
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        let in_code = self.in_fence || self.inline.is_some();
+        // An escaped backtick outside code is literal.
+        if c == '`' && (in_code || !self.escaped) {
+            if self.run == 0 {
+                self.run_at_line_start = self.line_indent.is_some_and(|n| n <= 3);
+            }
+            self.run += 1;
+            self.line_indent = None;
+            self.line_blank = false;
+            self.closed = false;
+            self.last_ws = false;
+            self.after_bracket = false;
+            self.remember(c);
+            return;
+        }
+        self.resolve_run();
+        self.closed = false;
+        let ws = c.is_whitespace();
+        self.last_ws = ws;
+        if c == '\n' {
+            if self.line_blank && !self.in_fence {
+                self.brackets = 0;
+                self.inline = None;
+            }
+            self.dest = None;
+            self.url = false;
+            self.escaped = false;
+            self.after_bracket = false;
+            self.line_indent = Some(0);
+            self.line_blank = true;
+            self.remember(c);
+            return;
+        }
+        self.line_indent = match self.line_indent {
+            Some(n) if c == ' ' => Some(n + 1),
+            _ => None,
+        };
+        if !ws {
+            self.line_blank = false;
+        }
+        let after_bracket = std::mem::take(&mut self.after_bracket);
+        if self.in_fence || self.inline.is_some() {
+            self.escaped = false;
+        } else if std::mem::take(&mut self.escaped) {
+            // An escaped character is literal.
+        } else if c == '\\' {
+            self.escaped = true;
+        } else if ws {
+            self.url = false;
+        } else if let Some(depth) = self.dest {
+            match c {
+                '(' => self.dest = Some(depth + 1),
+                ')' if depth == 0 => {
+                    self.dest = None;
+                    self.closed = true;
+                }
+                ')' => self.dest = Some(depth - 1),
+                _ => {}
+            }
+        } else if !self.url {
+            match c {
+                '(' if after_bracket => self.dest = Some(0),
+                '[' => self.brackets += 1,
+                ']' if self.brackets > 0 => {
+                    self.brackets -= 1;
+                    self.after_bracket = true;
+                }
+                '/' if self.tail[1] == ':'
+                    && self.tail[2] == '/'
+                    && self.tail[0].is_ascii_alphanumeric() =>
+                {
+                    self.url = true;
+                }
+                _ => {}
+            }
+        }
+        self.remember(c);
+    }
+
+    /// The state with a trailing backtick run resolved.
+    fn settled(&self) -> Self {
+        let mut state = self.clone();
+        if state.run > 0 {
+            state.closed = state.resolve_run();
+        }
+        state
+    }
+
+    /// The text ends inside a link, inline code, a code fence or a URL token.
+    fn unfinished(&self) -> bool {
+        let s = self.settled();
+        s.in_fence || s.inline.is_some() || s.brackets > 0 || s.dest.is_some() || s.url
+    }
+
+    /// The text ends at whitespace or at the character that closed a construct.
+    fn at_boundary(&self) -> bool {
+        let s = self.settled();
+        s.last_ws || s.closed
+    }
 }
 
 /// The flavor hooks the projector calls.
@@ -876,33 +1065,43 @@ impl TurnProjector {
     }
 
     /// v1 emitTool (adapter.ts:2480-2483): a tool closes only a segment without a `messageId`.
+    /// Owner decision G19 (a deliberate v1 delta): such a segment that ends inside an unfinished
+    /// markdown construct ([MarkdownScan]) is held open instead, so the text after the tool can
+    /// finish it; it keeps its place above the tool row. A `tool_call_update` takes the same
+    /// rule as a `tool_call` (v1 runs emitTool for both): a held segment is still unfinished, so
+    /// an update of the tool it spans does not close it; a finished one closes as in v1.
     fn close_unnamed_segments(&mut self, out: &mut Vec<EngineEvent>) {
-        if self
-            .assistant
-            .as_ref()
-            .is_some_and(|s| s.message_id.is_none())
-        {
-            self.close_assistant(out);
-        }
-        if self
-            .reasoning
-            .as_ref()
-            .is_some_and(|s| s.message_id.is_none())
-        {
-            self.close_reasoning(out);
+        for reasoning in [true, false] {
+            let segment = if reasoning {
+                self.reasoning.as_mut()
+            } else {
+                self.assistant.as_mut()
+            };
+            let Some(segment) = segment.filter(|s| s.message_id.is_none()) else {
+                continue;
+            };
+            if segment.scan.unfinished() {
+                segment.held.get_or_insert(0);
+            } else if reasoning {
+                self.close_reasoning(out);
+            } else {
+                self.close_assistant(out);
+            }
         }
     }
 
     /// v1 appendText (adapter.ts:1509-1537) for the assistant or reasoning segment: another
     /// `messageId` closes the open one, an open segment without one takes the first later id.
-    /// Returns the segment's item id.
+    /// Returns the segment's item id, and whether a held segment (owner decision G19) is now
+    /// to close: its construct finished at a whitespace or construct boundary, or it took
+    /// [HOLD_MAX_BYTES] since the tool. Text deltas are appended whole.
     fn append_segment(
         &mut self,
         reasoning: bool,
         text: &str,
         message_id: Option<String>,
         out: &mut Vec<EngineEvent>,
-    ) -> ItemId {
+    ) -> (ItemId, bool) {
         let current = if reasoning {
             &self.reasoning
         } else {
@@ -931,6 +1130,8 @@ impl TurnProjector {
                 started_ms: now_ms(),
                 message_id: None,
                 ordinal: None,
+                scan: MarkdownScan::new(),
+                held: None,
             });
             if reasoning {
                 self.reasoning = segment;
@@ -957,11 +1158,20 @@ impl TurnProjector {
         if segment.message_id.is_none() {
             segment.message_id = message_id;
         }
+        if segment.message_id.is_some() {
+            // A named segment continues across tools as in v1; it is no longer held.
+            segment.held = None;
+        }
         if ordinal.is_some() {
             segment.ordinal = ordinal;
         }
         segment.text.push_str(text);
-        segment.item_id.clone()
+        segment.scan.feed(text);
+        let release = segment.held.as_mut().is_some_and(|held| {
+            *held += text.len();
+            *held >= HOLD_MAX_BYTES || (!segment.scan.unfinished() && segment.scan.at_boundary())
+        });
+        (segment.item_id.clone(), release)
     }
 
     pub fn tool(&self, tool_call_id: &str) -> Option<&ToolState> {
@@ -1095,19 +1305,24 @@ impl TurnProjector {
                     return;
                 };
                 self.close_reasoning(out);
-                let item_id = self.append_segment(false, &text, chunk_message_id(update), out);
+                let (item_id, release) =
+                    self.append_segment(false, &text, chunk_message_id(update), out);
                 out.push(EngineEvent::TextDelta {
                     turn_id: self.turn_id.clone(),
                     item_id,
                     text,
                 });
+                if release {
+                    self.close_assistant(out);
+                }
             }
             "agent_thought_chunk" | "agent_thought" => {
                 let Some(text) = content_text(update.get("content")) else {
                     return;
                 };
                 self.close_assistant(out);
-                let item_id = self.append_segment(true, &text, chunk_message_id(update), out);
+                let (item_id, release) =
+                    self.append_segment(true, &text, chunk_message_id(update), out);
                 // Reasoning streams as reasoning (live UI, side chat), never as assistant text.
                 out.push(EngineEvent::ContentDelta {
                     turn_id: self.turn_id.clone(),
@@ -1115,6 +1330,9 @@ impl TurnProjector {
                     stream_kind: ContentStreamKind::ReasoningText,
                     text,
                 });
+                if release {
+                    self.close_reasoning(out);
+                }
             }
             "tool_call" | "tool_call_update" => {
                 self.close_unnamed_segments(out);
@@ -1889,5 +2107,311 @@ mod tests {
             "{:?}",
             items[0].1
         );
+    }
+
+    // Owner decision G19 (deliberate v1 delta): a segment without a messageId that a tool cuts
+    // inside an unfinished markdown construct stays open until the construct closes.
+
+    /// Ordinal of every tool row started, in event order.
+    fn tool_ordinals(out: &[EngineEvent]) -> Vec<u32> {
+        out.iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemStarted { item, .. } => Some(item.ordinal),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn delta_item_ids(out: &[EngineEvent]) -> Vec<ItemId> {
+        out.iter()
+            .filter_map(|e| match e {
+                EngineEvent::TextDelta { item_id, .. } => Some(item_id.clone()),
+                EngineEvent::ContentDelta { item_id, .. } => Some(item_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_id_less_link_cut_by_a_tool_stays_whole_above_the_tool_row() {
+        // thr_efa572a4's shape (synthetic chunks; agy 1.5.20 sends no messageId).
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk(
+                "agent_message_chunk",
+                "Done (see [b0575585](conversation://b0575585-8fc2-439d-b246-7",
+                None,
+            ),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(
+            &chunk("agent_message_chunk", "6b93df9ee41)) more text", None),
+            &mut out,
+        );
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        // Deltas are appended whole, and this one ends mid-word (no boundary), so " more text"
+        // belongs to the held segment, which the turn end closes.
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec![
+                "Done (see [b0575585](conversation://b0575585-8fc2-439d-b246-76b93df9ee41)) more text"
+            ],
+            "{out:?}"
+        );
+        assert!(items[0].0 < tool_ordinal(&out), "{out:?}");
+        let ids = delta_item_ids(&out);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1], "one item id for every delta");
+        let completions = out
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id == ids[0]))
+            .count();
+        assert_eq!(completions, 1);
+    }
+
+    #[test]
+    fn a_held_segment_closes_when_its_construct_closes_and_later_text_goes_below_the_tool() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk(
+                "agent_message_chunk",
+                "Read [the thread](conversation://ab",
+                None,
+            ),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "cd) now. ", None), &mut out);
+        p.apply(&chunk("agent_message_chunk", "Next step.", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Read [the thread](conversation://abcd) now. ", "Next step."],
+            "{out:?}"
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn inline_code_cut_by_a_tool_stays_whole() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_message_chunk", "Run `cargo", None), &mut out);
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", " test`", None), &mut out);
+        p.apply(&chunk("agent_message_chunk", "Then done.", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        // The closing backtick is a construct boundary: the segment closes there.
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Run `cargo test`", "Then done."],
+            "{out:?}"
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn a_code_fence_cut_by_a_tool_stays_whole() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "Here:\n```rust\nfn main() {", None),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "}\n```\n", None), &mut out);
+        p.apply(&chunk("agent_message_chunk", "After.", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Here:\n```rust\nfn main() {}\n```\n", "After."],
+            "{out:?}"
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn id_less_thoughts_cut_inside_inline_code_stay_whole() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_thought_chunk", "Check `fo", None), &mut out);
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_thought_chunk", "o` first ", None), &mut out);
+        p.apply(&chunk("agent_thought_chunk", "Later.", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, true);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Check `foo` first ", "Later."],
+            "{out:?}"
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, EngineEvent::TextDelta { .. })),
+            "reasoning streamed as assistant text"
+        );
+    }
+
+    #[test]
+    fn plain_text_at_a_sentence_boundary_still_splits_at_the_tool() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "I will read [a] and a.rs now.", None),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(
+            &chunk("agent_message_chunk", "It is short.", None),
+            &mut out,
+        );
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["I will read [a] and a.rs now.", "It is short."]
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn a_held_segment_closes_at_the_2_kb_bound() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_message_chunk", "Open `code", None), &mut out);
+        tool_between(&mut p, &mut out);
+        let piece = "x".repeat(100);
+        for _ in 0..30 {
+            p.apply(&chunk("agent_message_chunk", &piece, None), &mut out);
+        }
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(items.len(), 2, "{out:?}");
+        // 21 deltas of 100 bytes reach 2048: the held segment closes after the 21st.
+        assert_eq!(items[0].1, format!("Open `code{}", "x".repeat(2100)));
+        assert_eq!(items[1].1, "x".repeat(900));
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn the_turn_end_closes_a_held_segment() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "Open https://example.com/a", None),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "/b", None), &mut out);
+        assert!(texts(&out, false).is_empty(), "still held: {out:?}");
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Open https://example.com/a/b"]
+        );
+        assert!(items[0].0 < tool_ordinal(&out), "{out:?}");
+    }
+
+    #[test]
+    fn a_held_segment_spans_a_second_tool_while_unfinished() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "See [docs](https://x", None),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", "/y", None), &mut out);
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "ls", "kind": "read", "status": "pending"}), &mut out);
+        p.apply(&chunk("agent_message_chunk", ") ok ", None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["See [docs](https://x/y) ok "]
+        );
+        let tools = tool_ordinals(&out);
+        assert_eq!(tools.len(), 2);
+        assert!(items[0].0 < tools[0] && tools[0] < tools[1], "{out:?}");
+    }
+
+    #[test]
+    fn a_named_segment_with_an_unfinished_construct_is_unchanged() {
+        // v1 rule: a messageId keeps one item across tools, closed or not.
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &chunk("agent_message_chunk", "Run `a", Some("m1")),
+            &mut out,
+        );
+        tool_between(&mut p, &mut out);
+        p.apply(
+            &chunk("agent_message_chunk", "` now. ", Some("m1")),
+            &mut out,
+        );
+        p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "ls", "kind": "read", "status": "pending"}), &mut out);
+        p.apply(&chunk("agent_message_chunk", "More.", Some("m1")), &mut out);
+        p.apply(
+            &chunk("agent_message_chunk", "Other.", Some("m2")),
+            &mut out,
+        );
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            vec!["Run `a` now. More.", "Other."]
+        );
+        let tools = tool_ordinals(&out);
+        assert!(items[0].0 < tools[0] && tools[1] < items[1].0, "{out:?}");
+    }
+
+    #[test]
+    fn markdown_scan_reports_unfinished_constructs() {
+        let unfinished = |text: &str| {
+            let mut scan = MarkdownScan::new();
+            scan.feed(text);
+            scan.unfinished()
+        };
+        for text in [
+            "see [lab",
+            "see [label](http://x",
+            "see [label](a(b)",
+            "run `x",
+            "run ``a ` b",
+            "```sh\nls",
+            "  ```",
+            "go to https://example.com/path",
+        ] {
+            assert!(unfinished(text), "{text:?}");
+        }
+        for text in [
+            "plain text.",
+            "see [label](http://x).",
+            "[1] and [2]",
+            "run `x` ok",
+            "``a ` b``",
+            "```sh\nls\n```\n",
+            "go to https://example.com now",
+            "a [b\n\nnew paragraph",
+            "escaped \\[ bracket",
+            "time 10:30 / 2",
+        ] {
+            assert!(!unfinished(text), "{text:?}");
+        }
     }
 }
