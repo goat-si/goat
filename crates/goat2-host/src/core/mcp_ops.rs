@@ -1967,14 +1967,26 @@ impl McpHost for Host {
         if let Err(error) = self.authorize_thread_fork(caller, &args).await {
             return error.into();
         }
+        let run_id = match args.source_point {
+            crate::api::MergeBackSourcePoint::LatestStable => None,
+            crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
+            crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "checkpoint fork is not available yet",
+                );
+            }
+        };
+        let worktree = fork_worktree_options(args.workspace);
         let command = crate::api::Command::ForkThread {
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
             thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
             parent: Some(caller.thread_id.clone()),
-            run_id: args.run_id,
+            run_id,
             title: args.title,
-            worktree: args.worktree,
+            worktree,
         };
         command_surface(super::commands::handle(self, command).await)
     }
@@ -3267,5 +3279,37 @@ mod handoff_tests {
             SurfaceResult::Error { error }
                 if error.code == ErrorCode::NotFound && error.reason == "not_found"
         ));
+    }
+}
+
+fn fork_worktree_options(
+    workspace: Option<crate::api::ForkWorkspace>,
+) -> Option<goat2_contracts::ForkWorktreeOptions> {
+    match workspace {
+        None | Some(crate::api::ForkWorkspace::Current) => None,
+        Some(crate::api::ForkWorkspace::Worktree {
+            include_uncommitted,
+        }) => Some(goat2_contracts::ForkWorktreeOptions {
+            include_uncommitted: include_uncommitted.unwrap_or(true),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod fork_workspace_tests {
+    use super::fork_worktree_options;
+    use crate::api::ForkWorkspace;
+
+    #[test]
+    fn maps_workspace_options() {
+        assert!(fork_worktree_options(None).is_none());
+        assert!(fork_worktree_options(Some(ForkWorkspace::Current)).is_none());
+        for (input, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let options = fork_worktree_options(Some(ForkWorkspace::Worktree {
+                include_uncommitted: input,
+            }))
+            .unwrap();
+            assert_eq!(options.include_uncommitted, expected);
+        }
     }
 }

@@ -152,9 +152,9 @@ fn caller(id: &ThreadId) -> Caller {
 fn fork_args(key: &str) -> ThreadForkArgs {
     ThreadForkArgs {
         thread_id: None,
-        run_id: None,
+        source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
         title: None,
-        worktree: None,
+        workspace: None,
         client_request_id: key.into(),
     }
 }
@@ -163,6 +163,31 @@ fn value(result: SurfaceResult) -> serde_json::Value {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("expected success: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn fork_accepts_latest_stable_and_explicit_run() {
+    let t = harness().await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-target".into(),
+    }));
+    let who = caller(&t.source);
+    let latest = value(t.host.thread_fork(&who, fork_args("latest")).await);
+    let mut explicit = fork_args("explicit");
+    explicit.source_point = goat2_host::api::MergeBackSourcePoint::Run {
+        run_id: "run".into(),
+    };
+    let run = value(t.host.thread_fork(&who, explicit).await);
+    assert_ne!(latest["threadId"], run["threadId"]);
+    let mut missing = fork_args("missing");
+    missing.source_point = goat2_host::api::MergeBackSourcePoint::Run {
+        run_id: "missing".into(),
+    };
+    assert!(matches!(
+        t.host.thread_fork(&who, missing).await,
+        SurfaceResult::Error { .. }
+    ));
 }
 
 #[tokio::test]

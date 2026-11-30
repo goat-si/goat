@@ -171,33 +171,106 @@
           "maxLength": 256,
           "pattern": "\\S"
         },
-        "runId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256,
-          "pattern": "\\S"
-        },
         "title": {
           "type": "string",
-          "maxLength": 200
-        },
-        "worktree": {
-          "type": "object",
-          "properties": {
-            "includeUncommitted": {
-              "type": "boolean"
-            }
-          },
-          "additionalProperties": false
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
         },
         "clientRequestId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
           "pattern": "\\S"
+        },
+        "sourcePoint": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "latest_stable"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "run"
+                },
+                "runId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "runId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "checkpoint"
+                },
+                "checkpointId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "type",
+                "checkpointId"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "current"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "worktree"
+                },
+                "includeUncommitted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "required": [
+        "sourcePoint",
         "clientRequestId"
       ],
       "additionalProperties": false
@@ -206,9 +279,13 @@
       {
         "args": {
           "threadId": "child",
-          "runId": "run",
+          "sourcePoint": {
+            "type": "run",
+            "runId": "run"
+          },
           "title": "Fork",
-          "worktree": {
+          "workspace": {
+            "type": "worktree",
             "includeUncommitted": true
           },
           "clientRequestId": "fork-1"
@@ -218,7 +295,7 @@
     "idempotency": "domain",
     "keyRequired": true,
     "reconcile": "thread.read",
-    "guide": "Omit threadId to fork this thread and runId to use its latest stable run. Set worktree to create a worktree; includeUncommitted defaults to true. Reuse clientRequestId for retries; the created thread retains the fork receipt while it exists. Acceptance does not mean a provider turn has completed.",
+    "guide": "Omit threadId to fork this thread. Choose latest_stable, a run, or a checkpoint as sourcePoint; checkpoint forks are not available yet. workspace {type:'worktree'} starts the fork on a new branch in a new GOAT-managed worktree at the source checkout's current HEAD and carries its uncommitted changes, except ignored files, unless includeUncommitted is false. Reuse clientRequestId for retries; the created thread retains the fork receipt while it exists. Acceptance does not mean a provider turn has completed.",
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": true

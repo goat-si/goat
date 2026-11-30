@@ -28,10 +28,23 @@ use crate::store::ThreadStore;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadForkArgs {
     pub thread_id: Option<ThreadId>,
-    pub run_id: Option<RunId>,
+    pub source_point: MergeBackSourcePoint,
     pub title: Option<String>,
-    pub worktree: Option<goat2_contracts::ForkWorktreeOptions>,
+    pub workspace: Option<ForkWorkspace>,
     pub client_request_id: String,
+}
+
+/// Workspace selection supported by the fork command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ForkWorkspace {
+    Current,
+    Worktree { include_uncommitted: Option<bool> },
 }
 
 /// Arguments for transferring a fork's completed run to its origin.

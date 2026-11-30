@@ -897,8 +897,13 @@ impl Service {
             .all(valid_id)
                 || args
                     .get("title")
-                    .is_some_and(|v| v.as_str().is_none_or(|title| title.chars().count() > 200))
-                || args.get("worktree").is_some_and(Value::is_null)
+                    // v1 TrimmedNonEmptyString (toolkits/thread/tools.ts:187): a blank title is refused.
+                    .is_some_and(|v| {
+                        v.as_str().is_none_or(|title| {
+                            title.trim().is_empty() || title.chars().count() > 200
+                        })
+                    })
+                || args.get("workspace").is_some_and(Value::is_null)
             {
                 return invalid(e, "invalid fork or merge arguments".into());
             }
@@ -918,6 +923,13 @@ impl Service {
         if path == "thread.fork" {
             let decoded: api::ThreadForkArgs =
                 serde_json::from_value(args.clone()).expect("decoded");
+            let source_id = match &decoded.source_point {
+                api::MergeBackSourcePoint::LatestStable => None,
+                api::MergeBackSourcePoint::Run { run_id } => Some(run_id.as_str()),
+                api::MergeBackSourcePoint::Checkpoint { checkpoint_id } => {
+                    Some(checkpoint_id.as_str())
+                }
+            };
             if decoded.client_request_id.trim().is_empty()
                 || decoded.client_request_id.encode_utf16().count() > 256
                 || decoded
@@ -926,6 +938,20 @@ impl Service {
                     .is_some_and(|t| t.chars().count() > 200)
             {
                 return invalid(e, "invalid fork arguments".into());
+            }
+            if source_id.is_some_and(|id| id.trim().is_empty() || id.encode_utf16().count() > 256) {
+                return invalid(e, "invalid fork arguments".into());
+            }
+            if matches!(
+                decoded.source_point,
+                api::MergeBackSourcePoint::Checkpoint { .. }
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "checkpoint fork is not available yet",
+                    false,
+                );
             }
             if let Err(error) = self.host.authorize_thread_fork(&caller, &decoded).await {
                 return error.into();
