@@ -234,4 +234,23 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         failure(host.workspace_list(&caller, listing_args).await)["reason"],
         "invalid_params"
     );
+    // A missing directory is not_found; a link out of the workspace or into .git is refused.
+    for (path, reason) in [
+        ("no-such-dir", "not_found"),
+        ("escape", "invalid_workspace_path"),
+        ("dangling", "invalid_workspace_path"),
+    ] {
+        let args = WorkspaceListArgs {
+            project_id: None,
+            thread_id: None,
+            path: Some(path.into()),
+            limit: None,
+            cursor: None,
+        };
+        assert_eq!(
+            failure(host.workspace_list(&caller, args).await)["reason"],
+            reason,
+            "{path}"
+        );
+    }
 }
