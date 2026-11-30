@@ -437,6 +437,55 @@ fn registry_examples_decode() {
     }
 }
 
+/// Local-only project reads refuse host and out-of-range pages before the host runs.
+#[tokio::test]
+async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
+    let (url, host) = serve().await;
+    for (path, args) in [
+        ("project.list", json!({"host": "mac-studio"})),
+        (
+            "project.read",
+            json!({"projectId": "p", "host": "mac-studio"}),
+        ),
+        ("project.list", json!({"limit": 0})),
+        ("project.list", json!({"limit": 101})),
+        ("project.list", json!({"bogus": 1})),
+        ("project.read", json!({})),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(
+            result["error"]["reason"], "invalid_params",
+            "{path} {args}: {result}"
+        );
+        assert_eq!(
+            host.routes.lock().unwrap().len(),
+            before,
+            "{path} {args} reached the host"
+        );
+    }
+    let result = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "project.list", "args": {"host": "mac-studio"}}),
+    )
+    .await;
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("host is not supported"),
+        "{result}"
+    );
+}
+
 #[test]
 fn surface_schemas_reject_wrong_types_and_unknown_fields() {
     for (path, cases) in [
