@@ -13,6 +13,7 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
+import { ItemIdOwners } from "./itemKeys.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
@@ -82,9 +83,21 @@ function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded 
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 
+/** The item under its timeline id (itemKeys.ts): a later run's reused id, its message id and its parent's, qualified. */
+function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: string): Encoded {
+  if (key === enc.id) return enc;
+  const e = { ...enc } as Record<string, unknown>;
+  e["id"] = key;
+  if (typeof e["messageId"] === "string") e["messageId"] = e["messageId"] === enc.id ? key : String(e["messageId"]) + key.slice(String(enc.id).length);
+  if (typeof e["parentItemId"] === "string") e["parentItemId"] = owners.key(e["parentItemId"], runId);
+  return e as unknown as Encoded;
+}
+
 /** The log lines' part of a projection: computed once per new line, reused by every streamed delta. */
 export interface ProjectedLines extends ProjectedThread {
   readonly nextOrdinal: number;
+  /** Which run owns each item id (itemKeys.ts), for the live items drawn after the lines. */
+  readonly itemOwners: ItemIdOwners;
 }
 
 /** A whole thread: its lines, then the items still streaming. */
@@ -116,6 +129,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
   let ordinal = 0;
+  const owners = new ItemIdOwners();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   const ask = (r: RequestOpened, at: string) => {
@@ -230,12 +244,12 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         }
         if (isKnownTurnItem(item) && item.type === "workspace_preparation") {
           replacePreparation();
-          const enc = fromTurnItem(item, line.runId);
+          const enc = keyed(fromTurnItem(item, line.runId), owners, line.runId, owners.claim(item.id, line.runId));
           latestPreparation = { enc, runId: enc.runId, canRetry: item.canRetry };
           place(enc);
           break;
         }
-        place(fromTurnItem(item));
+        place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
         break;
       }
       case "request.opened":
@@ -266,7 +280,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
   const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, nextOrdinal: ordinal };
+  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, nextOrdinal: ordinal, itemOwners: owners };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
@@ -278,21 +292,24 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const { threadId } = input;
   const { activeRunId, activeRunStartedAt } = projected;
   let ordinal = projected.nextOrdinal;
-  const order: Encoded[] = running.map((item) => ({ ...fromTurnItem(item), ordinal: ordinal++ }));
+  const owners = projected.itemOwners;
+  const order: Encoded[] = running.map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
   for (const [itemId, text] of entries) {
     const at = activeRunStartedAt ?? new Date(0).toISOString();
-    const head = base(threadId, itemId, activeRunId, at, "running", ordinal++);
+    // A live stream belongs to the live run (itemKeys.ts).
+    const key = owners.key(itemId, activeRunId);
+    const head = base(threadId, key, activeRunId, at, "running", ordinal++);
     switch (input.streamKinds?.[itemId] ?? "assistant_text") {
       case "assistant_text":
         // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
-        order.push({ ...head, type: "assistant_message", messageId: itemId, text, streaming: true });
+        order.push({ ...head, type: "assistant_message", messageId: key, text, streaming: true });
         break;
       case "reasoning_text":
       case "reasoning_summary_text":
         order.push({ ...head, type: "reasoning", text, streaming: true });
         break;
       case "plan_text":
-        order.push({ ...head, type: "proposed_plan", planId: `plan:${itemId}`, markdown: text, streaming: true });
+        order.push({ ...head, type: "proposed_plan", planId: `plan:${key}`, markdown: text, streaming: true });
         break;
       default:
         break; // command_output, file_change_output, unknown: see the header

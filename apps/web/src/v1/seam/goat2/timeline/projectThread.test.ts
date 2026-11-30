@@ -237,3 +237,58 @@ describe("outputMeta (a GOAT MCP call logged as the Codex driver logs it)", () =
     expect(entries.some((e) => (e as { kind: string }).kind === "html-render")).toBe(true);
   });
 });
+
+// Owner P1 2026-11-30, the shape of Jun's Antigravity thread thr_efa572a4...: ACP numbered items per engine process, so
+// after a relaunch on the same session later runs completed acp-turn-<session>-1:assistant:1 and friends again.
+describe("item ids an engine reused in later runs (owner P1 2026-11-30)", () => {
+  const S = "acp-turn-sess";
+  const turn = (seq: number, n: number) => [
+    accepted(seq, "i" + n, "ask " + n),
+    started(seq + 1, "r" + n, ["i" + n]),
+    command(seq + 2, "r" + n, S + "-1:tool:1", "ls " + n),
+    answer(seq + 3, "r" + n, S + "-1:assistant:1", "answer " + n),
+    finished(seq + 4, "r" + n),
+  ];
+  const lines = [...turn(1, 1), ...turn(10, 2), ...turn(20, 3)];
+
+  it("keeps each run's items in that run, under one id per (run, item); the first run keeps the plain id", () => {
+    const p = project(lines);
+    expect(p.undecodable).toEqual([]);
+    const items = p.visibleTurnItems.map((r) => ({ id: r.sourceItemId, run: r.item.runId, type: r.item.type }));
+    expect(items).toEqual([
+      { id: "input:i1", run: "r1", type: "user_message" },
+      { id: S + "-1:tool:1", run: "r1", type: "command_execution" },
+      { id: S + "-1:assistant:1", run: "r1", type: "assistant_message" },
+      { id: "input:i2", run: "r2", type: "user_message" },
+      { id: S + "-1:tool:1@run:r2", run: "r2", type: "command_execution" },
+      { id: S + "-1:assistant:1@run:r2", run: "r2", type: "assistant_message" },
+      { id: "input:i3", run: "r3", type: "user_message" },
+      { id: S + "-1:tool:1@run:r3", run: "r3", type: "command_execution" },
+      { id: S + "-1:assistant:1@run:r3", run: "r3", type: "assistant_message" },
+    ]);
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+  });
+
+  it("v1's timeline shows every run's answer after its own question, none overwritten", () => {
+    const p = project(lines);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] });
+    const texts = entries.flatMap((e) => (e.kind === "message" ? [(e as unknown as { message: { text: string } }).message.text] : []));
+    expect(texts).toEqual(["ask 1", "answer 1", "ask 2", "answer 2", "ask 3", "answer 3"]);
+    // v1 keys its rows (and its stable-row cache) by these ids: one row per run's item, so no turn reuses another's row.
+    const rows = deriveMessagesTimelineRows({ timelineEntries: entries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false });
+    const ids = rows.map((row) => (row as { id: string }).id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("a live run streaming a reused id draws it as its own run's row, after the earlier turns", () => {
+    const live = [...lines, accepted(30, "i4", "ask 4"), started(31, "r4", ["i4"])];
+    const p = project(live, { [S + "-1:assistant:1"]: "answer 4 so far" });
+    const last = p.visibleTurnItems.at(-1)!;
+    expect(last.sourceItemId).toBe(S + "-1:assistant:1@run:r4");
+    expect(last.item).toMatchObject({ type: "assistant_message", runId: "r4", text: "answer 4 so far", streaming: true });
+    // The finished item later keeps the same row id.
+    const done = project([...live, answer(32, "r4", S + "-1:assistant:1", "answer 4")]);
+    expect(done.visibleTurnItems.at(-1)!.sourceItemId).toBe(S + "-1:assistant:1@run:r4");
+    expect(done.visibleTurnItems.filter((r) => r.item.type === "assistant_message").map((r) => (r.item as { text: string }).text)).toEqual(["answer 1", "answer 2", "answer 3", "answer 4"]);
+  });
+});
