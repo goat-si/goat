@@ -1397,14 +1397,33 @@ impl ServerHandler for Service {
             }
             _ => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
-        let is_error = matches!(result, SurfaceResult::Error { .. });
-        let value = serde_json::to_value(result)
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-        let mut output = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
-        output.structured_content = Some(value);
-        output.is_error = Some(is_error);
-        Ok(output.into())
+        Ok(tool_result(result)?.into())
     }
+}
+
+/// The MCP tool result for a surface result: its JSON as text and structured content, plus
+/// one image block per screenshot a screen cell returned. Screenshots travel outside the JSON
+/// (never serialized) and are base64-encoded only here, at the edge.
+fn tool_result(mut result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
+    let is_error = matches!(result, SurfaceResult::Error { .. });
+    let images = match &mut result {
+        SurfaceResult::Ok { images, .. } => std::mem::take(images),
+        _ => Vec::new(),
+    };
+    let value =
+        serde_json::to_value(result).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    let mut content = vec![ContentBlock::text(value.to_string())];
+    for image in images {
+        use base64::Engine as _;
+        content.push(ContentBlock::image(
+            base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+            image.mime_type,
+        ));
+    }
+    let mut output = CallToolResult::success(content);
+    output.structured_content = Some(value);
+    output.is_error = Some(is_error);
+    Ok(output)
 }
 
 #[cfg(test)]

@@ -508,6 +508,7 @@ impl Host {
             );
         }
         let landed_calls = ticket.landed_calls();
+        let held_images = ticket.images();
         let cell_id = new_id("cell");
         let started = std::time::Instant::now();
         let started_at = crate::util::now_rfc3339();
@@ -653,10 +654,39 @@ impl Host {
                 "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false) || !possibly_landed.is_empty(),
                 "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
         }
+        // Screenshots reach the model only when the cell returned their imageRef (v1 attached
+        // reply.image to the result the same way); the rest are dropped here and never stored.
+        let images = {
+            let mut returned = std::collections::BTreeSet::new();
+            collect_strings(
+                frame.get("value").unwrap_or(&serde_json::Value::Null),
+                &mut returned,
+            );
+            std::mem::take(&mut *held_images.lock().unwrap())
+                .into_iter()
+                .filter(|image| returned.contains(image.image_ref.as_str()))
+                .collect()
+        };
         SurfaceResult::Ok {
             value,
             meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
+            images,
         }
+    }
+}
+
+/// Every string anywhere in a JSON value (keys excluded).
+fn collect_strings<'a>(
+    value: &'a serde_json::Value,
+    out: &mut std::collections::BTreeSet<&'a str>,
+) {
+    match value {
+        serde_json::Value::String(text) => {
+            out.insert(text);
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|item| collect_strings(item, out)),
+        _ => {}
     }
 }
 
@@ -1744,7 +1774,7 @@ impl McpHost for Host {
             drop(fenced);
             let waited = self.wait_child(caller, &existing.id, args.timeout_ms).await;
             return match waited {
-                SurfaceResult::Ok { value, meta } => SurfaceResult::Ok {
+                SurfaceResult::Ok { value, meta, .. } => SurfaceResult::Ok {
                     value: json!({
                         "started": started,
                         "deduplicated": true,
@@ -1752,6 +1782,7 @@ impl McpHost for Host {
                         "wait": value,
                     }),
                     meta,
+                    images: Vec::new(),
                 },
                 other => other,
             };
@@ -3143,6 +3174,66 @@ mod handoff_tests {
         value["value"].clone()
     }
 
+    /// Screenshots reach the live result only when the cell returns their imageRef, and never
+    /// appear in the serialized (logged or JSON) form of the result.
+    #[tokio::test]
+    async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
+        use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        let image = |r: &str| AppImage {
+            image_ref: r.into(),
+            mime_type: "image/png",
+            bytes: vec![0x89, b'P', b'N', b'G', 7, 7, 7],
+        };
+        app.reply_with_image(
+            AppMethod::ListApps,
+            serde_json::json!({"imageRef": "shot-1", "width": 2}),
+            image("shot-1"),
+            Effect::NotSent,
+        );
+        app.reply_with_image(
+            AppMethod::ListApps,
+            serde_json::json!({"imageRef": "shot-2", "width": 2}),
+            image("shot-2"),
+            Effect::NotSent,
+        );
+        let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
+        let run = |code: &'static str| {
+            let host = host.clone();
+            let caller = caller.clone();
+            async move {
+                host.screen_run(
+                    &caller,
+                    serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
+                    true,
+                )
+                .await
+            }
+        };
+        let returned = run("const r = await screen.list_apps(); r").await;
+        let SurfaceResult::Ok { value, images, .. } = &returned else {
+            panic!("{returned:?}")
+        };
+        assert_eq!(value["status"], "completed", "{value}");
+        assert_eq!(value["value"]["imageRef"], "shot-1");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0], image("shot-1"));
+        let serialized = serde_json::to_string(&returned).unwrap();
+        assert!(!serialized.contains("images"), "{serialized}");
+        assert!(!serialized.contains("PNG"), "image bytes never serialize");
+
+        let dropped = run("await screen.list_apps(); 'not returned'").await;
+        let SurfaceResult::Ok { value, images, .. } = &dropped else {
+            panic!("{dropped:?}")
+        };
+        assert_eq!(value["status"], "completed", "{value}");
+        assert!(
+            images.is_empty(),
+            "an image the cell did not return is dropped"
+        );
+    }
+
     #[tokio::test]
     async fn screen_host_binds_and_clicks_app() {
         use crate::screen::app_port::{AppBinding, AppMethod, Effect, fake::FakeApp};
@@ -3318,6 +3409,7 @@ mod handoff_tests {
                 Ok(AppReply {
                     value: serde_json::json!({}),
                     effect: crate::screen::app_port::Effect::Started,
+                    image: None,
                 })
             }
         }

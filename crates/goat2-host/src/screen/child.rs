@@ -314,8 +314,15 @@ impl ScreenChild {
 
     /// Start the wall budget only after the child has completed its handshake.
     pub async fn run(&mut self, request: CellRequest<'_>) -> Result<Value, ChildError> {
-        self.run_with_engine(request, "", None, Default::default(), Default::default())
-            .await
+        self.run_with_engine(
+            request,
+            "",
+            None,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .await
     }
 
     pub(super) async fn run_with_engine(
@@ -325,6 +332,7 @@ impl ScreenChild {
         engine: Option<std::sync::Arc<dyn super::app_port::AppEngine>>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
+        images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
     ) -> Result<Value, ChildError> {
         let CellRequest {
             run_id,
@@ -358,6 +366,7 @@ impl ScreenChild {
             super::app_port::AppLimits {
                 tree_bytes: read("treeBytes", defaults.tree_bytes),
                 return_bytes: read("returnBytes", defaults.return_bytes),
+                image_bytes: read("imageBytes", defaults.image_bytes),
             }
         };
         // Call ids must strictly increase within a cell. The possibly-landed set is keyed by
@@ -525,6 +534,34 @@ impl ScreenChild {
                                             if size > app_limits.return_bytes as usize {
                                                 let landed = reply.effect.may_have_landed();
                                                 json!({"error":{"code":"reply_too_large","message":"The app engine reply exceeded the cell's return limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
+                                            } else if let Some(image) = reply.image.take() {
+                                                // A screenshot travels beside the value (v1
+                                                // reply.image). It must name itself as the
+                                                // value's imageRef, be png/jpeg, be new in this
+                                                // cell and fit the cell's image budget; a refusal
+                                                // keeps the call's effect.
+                                                let landed = reply.effect.may_have_landed();
+                                                let mut held = images.lock().unwrap();
+                                                let total: usize =
+                                                    held.iter().map(|i| i.bytes.len()).sum();
+                                                let named = reply
+                                                    .value
+                                                    .get("imageRef")
+                                                    .and_then(Value::as_str)
+                                                    == Some(image.image_ref.as_str());
+                                                let repeated = held
+                                                    .iter()
+                                                    .any(|i| i.image_ref == image.image_ref);
+                                                if !image.well_formed() || !named || repeated {
+                                                    json!({"error":{"code":"invalid_image","message":"The app engine returned an image that does not match its reply.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
+                                                } else if total.saturating_add(image.bytes.len())
+                                                    > app_limits.image_bytes as usize
+                                                {
+                                                    json!({"error":{"code":"image_too_large","message":"The screenshot exceeded the cell's image limit.","effectStarted":landed,"safety":{"possibleCommit":landed}}})
+                                                } else {
+                                                    held.push(image);
+                                                    json!({"result":{"v":reply.value}})
+                                                }
                                             } else {
                                                 json!({"result":{"v":reply.value}})
                                             }
@@ -638,6 +675,7 @@ mod tests {
                 Some(app.clone()),
                 Default::default(),
                 landed.clone(),
+                Default::default(),
             )
             .await;
         let landed = landed.lock().unwrap().clone();
@@ -827,6 +865,7 @@ read reply
                 Some(app.clone()),
                 Default::default(),
                 Default::default(),
+                Default::default(),
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
@@ -942,6 +981,7 @@ read reply
                 Some(app.clone()),
                 Default::default(),
                 landed.clone(),
+                Default::default(),
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
@@ -952,7 +992,8 @@ read reply
                 call.ctx.limits,
                 AppLimits {
                     tree_bytes: 512,
-                    return_bytes: 64
+                    return_bytes: 64,
+                    image_bytes: goat2_contracts::screen_run::SCREEN_IMAGE_BYTES,
                 }
             );
         }
@@ -978,5 +1019,84 @@ read reply
         assert_eq!(replies[1]["error"]["effectStarted"], true);
         assert!(landed.lock().unwrap().contains(&2));
         assert!(!landed.lock().unwrap().contains(&1));
+    }
+
+    /// Screenshot rules at the host: the image must name itself as the value's imageRef, be
+    /// png or jpeg, be new in the cell and fit the cell's image budget; each refusal keeps the
+    /// call's effect and nothing refused is held.
+    #[tokio::test]
+    async fn screenshots_are_checked_against_their_reply_and_the_cell_image_budget() {
+        use super::super::app_port::{AppImage, AppMethod, Effect};
+        let record = "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n";
+        let calls: String = (1..=4)
+            .map(|id| call_line(id, "list_apps", "{}", None) + record)
+            .chain(std::iter::once(
+                call_line(5, "launch_app", "{\"name\":\"X\"}", None) + record,
+            ))
+            .collect();
+        let image = |r: &str, mime: &'static str, len: usize| AppImage {
+            image_ref: r.into(),
+            mime_type: mime,
+            bytes: vec![1; len],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        let list = |value: Value, img: AppImage| {
+            app.reply_with_image(AppMethod::ListApps, value, img, Effect::NotSent)
+        };
+        list(json!({"imageRef":"a"}), image("a", "image/png", 4));
+        list(json!({"imageRef":"x"}), image("b", "image/png", 1));
+        list(json!({"imageRef":"c"}), image("c", "image/gif", 1));
+        list(json!({"imageRef":"a"}), image("a", "image/jpeg", 1));
+        app.reply_with_image(
+            AppMethod::LaunchApp,
+            json!({"imageRef":"d"}),
+            image("d", "image/png", 8),
+            Effect::Started,
+        );
+        let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let path = protocol_child(dir.path(), &calls);
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let result = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({"imageBytes": 10}),
+                    wall_ms: 30_000,
+                },
+                "thread",
+                Some(app.clone()),
+                Default::default(),
+                landed.clone(),
+                held.clone(),
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        // The child has exited after its result line, so the replies file is complete.
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[0]["result"]["v"]["imageRef"], "a", "{}", replies[0]);
+        for (reply, code, started) in [
+            (&replies[1], "invalid_image", false),
+            (&replies[2], "invalid_image", false),
+            (&replies[3], "invalid_image", false),
+            (&replies[4], "image_too_large", true),
+        ] {
+            assert_eq!(reply["error"]["code"], code, "{reply}");
+            assert_eq!(reply["error"]["effectStarted"], started, "{reply}");
+        }
+        let held = held.lock().unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].image_ref, "a");
+        assert!(landed.lock().unwrap().contains(&5));
     }
 }

@@ -68,6 +68,11 @@ pub enum SurfaceResult {
         value: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         meta: Option<Value>,
+        /// Screenshots for the live tool result (screen_run). Never serialized, so they never
+        /// reach a log, a stored line or a JSON reply; only the MCP edge turns them into image
+        /// content.
+        #[serde(skip)]
+        images: Vec<crate::screen::app_port::AppImage>,
     },
     Error {
         error: SurfaceError,
@@ -85,6 +90,7 @@ impl SurfaceResult {
         Self::Ok {
             value: serde_json::to_value(value).unwrap_or(Value::Null),
             meta: None,
+            images: Vec::new(),
         }
     }
 

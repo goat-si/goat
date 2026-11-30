@@ -2358,3 +2358,33 @@ async fn queued_start_requires_key_and_authorizes_before_replay() {
     assert_eq!(invoke(args).await["status"], "ok");
     assert_eq!(host.starts.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn screen_images_become_base64_image_blocks_outside_the_json() {
+    use crate::screen::app_port::AppImage;
+    let result = SurfaceResult::Ok {
+        value: json!({"status": "completed", "value": {"imageRef": "shot-1"}}),
+        meta: None,
+        images: vec![AppImage {
+            image_ref: "shot-1".into(),
+            mime_type: "image/jpeg",
+            bytes: b"JPEGBYTES".to_vec(),
+        }],
+    };
+    let output = tool_result(result).unwrap();
+    let content = serde_json::to_value(&output.content).unwrap();
+    assert_eq!(content.as_array().unwrap().len(), 2, "{content}");
+    assert_eq!(content[0]["type"], "text");
+    assert!(
+        !content[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("SlBFR0JZVEVT")
+    );
+    assert_eq!(content[1]["type"], "image", "{content}");
+    assert_eq!(content[1]["data"], "SlBFR0JZVEVT");
+    assert_eq!(content[1]["mimeType"], "image/jpeg");
+    let structured = output.structured_content.unwrap().to_string();
+    assert!(!structured.contains("SlBFR0JZVEVT") && !structured.contains("JPEGBYTES"));
+    assert_eq!(output.is_error, Some(false));
+}

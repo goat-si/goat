@@ -158,6 +158,9 @@ pub struct AppBinding {
 pub struct AppLimits {
     pub tree_bytes: u32,
     pub return_bytes: u32,
+    /// The cell's image budget: one image larger than this, or images whose running total
+    /// in the cell would exceed it, are refused image_too_large (the reply's effect kept).
+    pub image_bytes: u32,
 }
 
 impl Default for AppLimits {
@@ -165,6 +168,7 @@ impl Default for AppLimits {
         AppLimits {
             tree_bytes: goat2_contracts::screen_run::SCREEN_TREE_BYTES,
             return_bytes: goat2_contracts::screen_run::SCREEN_RETURN_BYTES,
+            image_bytes: goat2_contracts::screen_run::SCREEN_IMAGE_BYTES,
         }
     }
 }
@@ -195,6 +199,52 @@ pub struct AppCallCtx {
 pub struct AppReply {
     pub value: Value,
     pub effect: Effect,
+    /// A screenshot taken by this call, outside value and return_bytes (v1 reply.image).
+    pub image: Option<AppImage>,
+}
+
+/// The image types a reply may carry (the same values as ScreenCellImageMime).
+pub const APP_IMAGE_MIME_TYPES: [&str; 2] = ["image/png", "image/jpeg"];
+
+/// Longest image_ref accepted.
+pub const APP_IMAGE_REF_MAX: usize = 128;
+
+/// A screenshot returned beside a reply value, as v1 returns reply.image beside the metadata.
+///
+/// Engine obligations (owner ruling; the host cannot check pixels):
+/// - the frame has passed capture-time redaction under P3-V's rules: secure-input fields
+///   masked and capture-excluded windows left out;
+/// - no image at all while secure input or a secure field is focused, or while the screen
+///   pause is private: answer a typed refusal (NotSent) or a value without imageRef instead.
+///
+/// Host rules: image_ref is 1-128 visible ASCII characters and equals value.imageRef;
+/// mime_type is one of [APP_IMAGE_MIME_TYPES]; the bytes count against the cell's image
+/// budget ([AppLimits::image_bytes]); the image reaches the model only in the live tool result
+/// and only when the cell returns its imageRef; it is never written to a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppImage {
+    pub image_ref: String,
+    pub mime_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for AppImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppImage")
+            .field("image_ref", &self.image_ref)
+            .field("mime_type", &self.mime_type)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
+}
+
+impl AppImage {
+    /// Whether the ref and type follow the host rules above (size is checked separately).
+    pub fn well_formed(&self) -> bool {
+        (1..=APP_IMAGE_REF_MAX).contains(&self.image_ref.len())
+            && self.image_ref.bytes().all(|b| b.is_ascii_graphic())
+            && APP_IMAGE_MIME_TYPES.contains(&self.mime_type)
+    }
 }
 
 /// A refusal or failure from the app engine.
@@ -344,7 +394,31 @@ pub mod fake {
         }
 
         pub fn reply(&self, method: AppMethod, value: Value, effect: Effect) {
-            self.push(method, Ok(AppReply { value, effect }));
+            self.push(
+                method,
+                Ok(AppReply {
+                    value,
+                    effect,
+                    image: None,
+                }),
+            );
+        }
+
+        pub fn reply_with_image(
+            &self,
+            method: AppMethod,
+            value: Value,
+            image: AppImage,
+            effect: Effect,
+        ) {
+            self.push(
+                method,
+                Ok(AppReply {
+                    value,
+                    effect,
+                    image: Some(image),
+                }),
+            );
         }
 
         pub fn fail(&self, method: AppMethod, code: &'static str, effect: Effect) {
@@ -403,6 +477,7 @@ pub mod fake {
                 None if bumped.is_some() => Ok(AppReply {
                     value: serde_json::json!({ "targetRef": bumped }),
                     effect: Effect::NotSent,
+                    image: None,
                 }),
                 None => Ok(AppReply {
                     value: Value::Object(Default::default()),
@@ -411,6 +486,7 @@ pub mod fake {
                     } else {
                         Effect::NotSent
                     },
+                    image: None,
                 }),
             }
         }

@@ -456,6 +456,7 @@ impl OperationRegistry {
             SurfaceResult::Ok {
                 value: json!({"accepted":true}),
                 meta: Some(json!({"operation":operation})),
+                images: Vec::new(),
             },
             Some(rx),
         )

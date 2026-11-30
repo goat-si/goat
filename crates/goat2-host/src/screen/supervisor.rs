@@ -608,6 +608,7 @@ impl Default for Thread {
 pub struct Ticket {
     thread_id: String,
     landed: Arc<Mutex<std::collections::BTreeSet<u64>>>,
+    images: Arc<Mutex<Vec<super::app_port::AppImage>>>,
     thread: Arc<Thread>,
     cancel: watch::Receiver<u64>,
     owns_child: bool,
@@ -619,6 +620,12 @@ pub struct Ticket {
 impl Ticket {
     pub fn landed_calls(&self) -> Arc<Mutex<std::collections::BTreeSet<u64>>> {
         self.landed.clone()
+    }
+
+    /// Screenshots the cell's app calls returned, in call order; the caller attaches the ones
+    /// whose imageRef the cell returned and drops the rest.
+    pub fn images(&self) -> Arc<Mutex<Vec<super::app_port::AppImage>>> {
+        self.images.clone()
     }
 }
 
@@ -702,6 +709,7 @@ impl Supervisor {
         Ok(Ticket {
             thread_id: thread_id.to_owned(),
             landed: Arc::default(),
+            images: Arc::default(),
             thread,
             cancel,
             owns_child: false,
@@ -831,7 +839,7 @@ impl Supervisor {
         let reset = request.reset;
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), ticket.thread.bindings.clone(), ticket.landed.clone()) => result,
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone()) => result,
         };
         let frame = result?;
         let expired = matches!(frame["status"].as_str(), Some("deadline" | "stopped"));
