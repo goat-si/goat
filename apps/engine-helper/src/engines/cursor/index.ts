@@ -13,6 +13,7 @@ import { cursorBackendIdentity } from "./backend.ts";
 import { FileCursorCredentialStore, readValidStoredCursorCredentials } from "./credentialStore.ts";
 import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
 import { CursorAuthController, defaultPendingStore } from "./auth.ts";
+import { CURSOR_USAGE_TIMEOUT_MS, readCursorUsageLimits } from "./usageLimits.ts";
 import type { ServerProviderAuth, ServerProviderModel } from "@goat2/contracts-rs";
 import { errorItem } from "../../items.ts";
 import { createDeadlineSignal, parseJsonReply, withTempDir } from "../../textGeneration.ts";
@@ -508,12 +509,13 @@ export const cursorEngine: EngineModule = {
   async probe(params, host) {
     if (preparing || sessionOpen) throw new HelperError("unavailable", "Cursor helper is busy or already has a session.");
     preparing = true;
+    const startedAt = Date.now();
     try {
       const scope = setupEnvironment(params);
       guardDiagnostics(host);
       const checkedAt = host.now();
       let library: Sdk;
-      try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded." }; }
+      try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded.", usageClear: true }; }
       const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
       if (!resolved) {
         return {
@@ -524,10 +526,26 @@ export const cursorEngine: EngineModule = {
           models: [],
           checkedAt,
           message: "Sign in with Cursor or add CURSOR_API_KEY in provider settings.",
+          usageClear: true,
         };
       }
       try {
         const { user, models: discovered } = await fetchCursorCatalog(resolved.apiKey);
+        const remainingUsageMs = Math.min(
+          CURSOR_USAGE_TIMEOUT_MS,
+          Math.max(0, startedAt + 25_000 - Date.now()),
+        );
+        const usageOutcome =
+          remainingUsageMs > 0
+            ? await readCursorUsageLimits({
+                providerInstanceId: params.instanceId ?? "cursor",
+                checkedAt,
+                resolved,
+                allowServerLogins: scope.serverLogins,
+                environment: process.env,
+                timeoutMs: remainingUsageMs,
+              })
+            : undefined;
         return {
           installed: true,
           version: "1.2.0",
@@ -536,6 +554,11 @@ export const cursorEngine: EngineModule = {
           models: discovered,
           checkedAt,
           ...(discovered.length === 0 ? { message: "Cursor SDK model discovery returned no built-in models." } : {}),
+          ...(usageOutcome === undefined
+            ? {}
+            : usageOutcome.kind === "snapshot"
+              ? { usage: usageOutcome.usage }
+              : { usageClear: true }),
         };
       } catch (error) {
         if (error instanceof CursorCatalogError) {
@@ -553,6 +576,7 @@ export const cursorEngine: EngineModule = {
               models: [],
               checkedAt,
               message,
+              usageClear: true,
             };
           }
           if (error.planRequired) {
@@ -567,6 +591,7 @@ export const cursorEngine: EngineModule = {
               models: [],
               checkedAt,
               message,
+              usageClear: true,
             };
           }
         }
@@ -579,6 +604,7 @@ export const cursorEngine: EngineModule = {
           models: [],
           checkedAt,
           message: unauthenticated ? "Cursor SDK authentication failed." : "Cursor SDK catalog request failed.",
+          ...(unauthenticated ? { usageClear: true } : {}),
         };
       }
     } finally { preparing = false; }

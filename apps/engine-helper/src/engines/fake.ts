@@ -18,6 +18,7 @@
 // session.set_config is supported unless launch.env GOAT2_FAKE_NO_SET_CONFIG=1; after it, echoes
 // end with " [model: <model>, mode: <runtimeMode>]".
 // "inspect-mode" answers "mode: <runtimeMode>" with the runtime mode initialize received.
+import type { ProviderUsageSnapshot } from "@goat2/contracts-rs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import type { EngineHost, EngineModule, EngineSession } from "../engine.ts";
 import { assistantMessage, item, reasoning } from "../items.ts";
@@ -194,6 +195,28 @@ class FakeSession implements EngineSession {
         reply = "echo: session-ask";
         host.emit({ type: "text_delta", turnId: turn.turnId, itemId: messageId, text: reply });
         break;
+      case "provider-usage":
+      case "provider-usage-empty-id":
+        host.emit({
+          type: "provider_usage",
+          usage: {
+            providerInstanceId: text.trim() === "provider-usage-empty-id" ? "" : "muse-custom",
+            checkedAt: host.now(),
+            windows: [
+              {
+                id: "session",
+                kind: "session",
+                label: "Session",
+                usedPercent: 42,
+                resetsAt: "2026-12-01T00:00:00.000Z",
+                windowDurationMins: 300,
+              },
+            ],
+          },
+        });
+        reply = `echo: ${text.trim()}`;
+        host.emit({ type: "text_delta", turnId: turn.turnId, itemId: messageId, text: reply });
+        break;
       case "think": {
         const reasoningId = `${turn.turnId}:reasoning`;
         for (const part of ["weighing ", "options"]) {
@@ -283,12 +306,25 @@ class FakeSession implements EngineSession {
 
 export const fakeEngine: EngineModule = {
   async probe(params, host) {
-    // GOAT2_FAKE_PROBE_FILE names a JSON file {status?, capabilities?} read at each probe, so one
+    // GOAT2_FAKE_PROBE_FILE names a JSON file {status?, capabilities?, usage?, usageClear?} read at each probe, so one
     // factory can see different answers; GOAT2_FAKE_PROBE_CAPABILITIES is a fixed capabilities JSON.
     const file = process.env["GOAT2_FAKE_PROBE_FILE"];
-    const scripted = file === undefined ? {} : (JSON.parse(await readFile(file, "utf8")) as { status?: string; capabilities?: unknown });
+    const scripted = file === undefined
+      ? {}
+      : (JSON.parse(await readFile(file, "utf8")) as {
+          status?: string;
+          capabilities?: unknown;
+          usage?: ProviderUsageSnapshot | null;
+          usageClear?: boolean;
+        });
     const fixed = process.env["GOAT2_FAKE_PROBE_CAPABILITIES"];
     const capabilities = scripted.capabilities ?? (fixed === undefined ? undefined : JSON.parse(fixed));
+    const envUsage = params.launch?.env?.["GOAT2_FAKE_PROBE_USAGE"] ?? process.env["GOAT2_FAKE_PROBE_USAGE"];
+    const usage = scripted.usage !== undefined ? scripted.usage : envUsage === undefined ? undefined : (JSON.parse(envUsage) as ProviderUsageSnapshot);
+    const usageClear =
+      scripted.usageClear === true ||
+      params.launch?.env?.["GOAT2_FAKE_PROBE_USAGE_CLEAR"] === "1" ||
+      process.env["GOAT2_FAKE_PROBE_USAGE_CLEAR"] === "1";
     return {
       installed: true,
       // An instance probe (EngineFactory::probe_instance) passes its launch settings.
@@ -298,6 +334,8 @@ export const fakeEngine: EngineModule = {
       models: [{ slug: "fake-model", name: "Fake", isCustom: false, capabilities: null }],
       checkedAt: host.now(),
       ...(capabilities === undefined ? {} : { capabilities }),
+      ...(usage === undefined ? {} : { usage }),
+      ...(usageClear ? { usageClear: true } : {}),
     };
   },
   async start(params: InitializeParams, host: EngineHost): Promise<EngineSession> {

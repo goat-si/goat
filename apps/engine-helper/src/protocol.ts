@@ -8,6 +8,7 @@ import type {
   ProviderAuthState,
   ProviderCapabilities,
   ProviderProbeResult,
+  ProviderUsageSnapshot,
   RequestOutcome,
   RuntimeMode,
   ThreadTokenUsageSnapshot,
@@ -133,9 +134,14 @@ export interface AuthMethodsResult {
 
 /**
  * goat2-contracts `ProviderProbeResult` (v1 ServerProvider subset), plus optional capabilities
- * the engine selected (e.g. OpenCode's generation); the factory reports them until the next probe.
+ * the engine selected (e.g. OpenCode's generation) and optional usage-limits update
+ * (`usage` -> Snapshot, `usageClear: true` -> Clear, both absent -> Unchanged).
  */
-export type ProbeResult = ProviderProbeResult & { readonly capabilities?: ProviderCapabilities | null };
+export type ProbeResult = ProviderProbeResult & {
+  readonly capabilities?: ProviderCapabilities | null;
+  readonly usage?: ProviderUsageSnapshot | null;
+  readonly usageClear?: boolean;
+};
 
 export interface EngineInput {
   readonly inputId: string;
@@ -224,6 +230,7 @@ export type EngineEvent =
     }
   | { readonly type: "auth_state"; readonly state: ProviderAuthState }
   | { readonly type: "token_usage"; readonly turnId: string | null; readonly usage: ThreadTokenUsageSnapshot }
+  | { readonly type: "provider_usage"; readonly usage: ProviderUsageSnapshot }
   | {
       readonly type: "subagent_update";
       readonly turnId: string | null;

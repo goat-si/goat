@@ -112,6 +112,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} />
+      <UsageSection e={e} now={now} />
       <ModelsSection e={e} />
       <Section title="Runs on">
         <Row label="This Mac">
@@ -387,6 +388,90 @@ function Credentials({ fields, values, onChange }: {
         </Row>
       ))}
     </div>
+  );
+}
+
+function validIsoTime(value: string | undefined): string | null {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
+}
+
+function formatResetCountdown(deltaMs: number): string {
+  if (deltaMs < 60_000) return "Resets momentarily";
+  const totalMins = Math.round(deltaMs / 60_000);
+  if (totalMins < 60) return `Resets in ${totalMins}m`;
+  const totalHours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (totalHours < 24) return mins > 0 ? `Resets in ${totalHours}h ${mins}m` : `Resets in ${totalHours}h`;
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  return hours > 0 ? `Resets in ${days}d ${hours}h` : `Resets in ${days}d`;
+}
+
+function formatUsageResetNote(resetMs: number | null, now: number, stale: boolean): string | null {
+  if (resetMs === null) return stale ? "Stale" : null;
+  const resetText = resetMs <= now ? "Resetting" : formatResetCountdown(resetMs - now);
+  return stale ? `Stale · ${resetText}` : resetText;
+}
+
+export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }) {
+  const usage = e.usage;
+  if (!usage) return null;
+  const checkedAt = validIsoTime(usage.checkedAt);
+
+  if (usage.status === "unavailable") {
+    return (
+      <Section title="Usage">
+        <Row label="Limits">
+          <span style={text(13, MUTED)}>Usage limits unavailable</span>
+        </Row>
+        {checkedAt ? <div style={text(12, FAINT)}>As of {clockTime(checkedAt)}</div> : null}
+      </Section>
+    );
+  }
+
+  if (!Array.isArray(usage.windows) || usage.windows.length === 0) return null;
+  const isStale = usage.status === "stale";
+
+  return (
+    <Section title="Usage">
+      {usage.windows.map((w) => {
+        const clampedUsed = Number.isFinite(w.usedPercent) ? Math.max(0, Math.min(100, w.usedPercent)) : 0;
+        const leftPercent = Math.max(0, Math.min(100, Math.round(100 - clampedUsed)));
+        const resetsAt = validIsoTime(w.resetsAt);
+        const resetMs = resetsAt !== null ? Date.parse(resetsAt) : null;
+        const resetPassed = resetMs !== null && resetMs <= now;
+        const dimmed = isStale || resetPassed;
+        const resetNote = formatUsageResetNote(resetMs, now, isStale);
+        return (
+          <Row key={w.id} label={w.label}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ alignItems: "baseline", display: "flex", gap: 8, justifyContent: "space-between" }}>
+                <span style={text(13, dimmed ? MUTED : INK, 500)}>{leftPercent}% left</span>
+                {resetNote ? <span style={text(12, FAINT)}>{resetNote}</span> : null}
+              </div>
+              <div
+                role="progressbar"
+                aria-label={`${w.label} remaining`}
+                aria-valuenow={leftPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                style={{ backgroundColor: "#EDEDED", borderRadius: 99, height: 4, width: "100%" }}
+              >
+                <div
+                  style={{
+                    backgroundColor: dimmed ? "#B4B4B4" : leftPercent < 20 ? "#D83A3A" : INK,
+                    borderRadius: 99,
+                    height: 4,
+                    width: `${leftPercent}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </Row>
+        );
+      })}
+      {checkedAt ? <div style={text(12, FAINT)}>As of {clockTime(checkedAt)}</div> : null}
+    </Section>
   );
 }
 

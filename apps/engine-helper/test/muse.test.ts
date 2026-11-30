@@ -312,3 +312,85 @@ for (const [name, message, kind, pattern, auth] of [
     await session.shutdown();
   });
 }
+
+test("Muse emits provider_usage on account-wide usage/changed without sessionId and ignores after close", async () => {
+  const h = setup();
+  const session = await museEngine.start({ ...init, instanceId: "muse-main" }, h.host);
+  const observedAtMs = Date.parse("2026-11-30T10:00:00.000Z");
+  const windowResetMs = Date.parse("2026-11-30T15:00:00.000Z");
+  const weeklyResetMs = Date.parse("2026-12-07T00:00:00.000Z");
+
+  // Account-wide notification carries NO sessionId; over-100% verbatim values are clamped to 100
+  // and fractional windowDurationMins rounds to a safe integer for Rust wire deserialization.
+  fixture.sendNotification("usage/changed", {
+    observedAtMs,
+    tier: "pro",
+    window: { usedPercent: 118.5, windowDurationMins: 299.6, resetsAtMs: windowResetMs },
+    weekly: { usedPercent: 24.5, resetsAtMs: weeklyResetMs },
+  });
+
+  // Malformed payloads (NaN, negative percent, duration < 1 after rounding, unsafe int) are ignored silently.
+  fixture.sendNotification("usage/changed", {
+    observedAtMs: Number.NaN,
+    tier: "pro",
+    window: { usedPercent: 10, windowDurationMins: 300, resetsAtMs: windowResetMs },
+    weekly: { usedPercent: 20, resetsAtMs: weeklyResetMs },
+  });
+  fixture.sendNotification("usage/changed", {
+    observedAtMs,
+    tier: "pro",
+    window: { usedPercent: -1, windowDurationMins: 300, resetsAtMs: windowResetMs },
+    weekly: { usedPercent: 20, resetsAtMs: weeklyResetMs },
+  });
+  fixture.sendNotification("usage/changed", {
+    observedAtMs,
+    tier: "pro",
+    window: { usedPercent: 10, windowDurationMins: 0.4, resetsAtMs: windowResetMs },
+    weekly: { usedPercent: 20, resetsAtMs: weeklyResetMs },
+  });
+  fixture.sendNotification("usage/changed", {
+    observedAtMs,
+    tier: "pro",
+    window: { usedPercent: 10, windowDurationMins: Number.MAX_SAFE_INTEGER + 100, resetsAtMs: windowResetMs },
+    weekly: { usedPercent: 20, resetsAtMs: weeklyResetMs },
+  });
+
+  const emitted = h.events.filter((e) => e.type === "provider_usage");
+  assert.deepEqual(emitted, [
+    {
+      type: "provider_usage",
+      usage: {
+        providerInstanceId: "muse-main",
+        checkedAt: "2026-11-30T10:00:00.000Z",
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "Session",
+            usedPercent: 100,
+            resetsAt: "2026-11-30T15:00:00.000Z",
+            windowDurationMins: 300,
+          },
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 24.5,
+            resetsAt: "2026-12-07T00:00:00.000Z",
+            windowDurationMins: 10_080,
+          },
+        ],
+      },
+    },
+  ]);
+
+  // After shutdown, usage/changed is ignored cleanly.
+  await session.shutdown();
+  fixture.sendNotification("usage/changed", {
+    observedAtMs: observedAtMs + 60_000,
+    tier: "pro",
+    window: { usedPercent: 50, windowDurationMins: 300, resetsAtMs: windowResetMs },
+    weekly: { usedPercent: 50, resetsAtMs: weeklyResetMs },
+  });
+  assert.equal(h.events.filter((e) => e.type === "provider_usage").length, 1);
+});

@@ -33,6 +33,8 @@ export interface OpenCode2Runtime {
   readonly failure: Promise<Error | undefined>;
   /** Only after the preceding stream fails; resolves after the replacement is accepted. */
   reconnect(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<AsyncIterable<OpenCode2Event>>;
+  /** Authenticated GET against the owned server with `redirect: "manual"` (e.g. usage limits). */
+  readonly fetchServer?: (pathAndQuery: string, options?: { signal?: AbortSignal }) => Promise<Response>;
   close(): Promise<void>;
 }
 
@@ -173,7 +175,17 @@ export async function startOpenCode2Runtime(options: {
         return response;
       } finally { if (isEvent) eventRequestInFlight = false; }
     };
-    const client = (fake?.makeClient ?? OpenCode.make)({ baseUrl: server.url, headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`, "utf8").toString("base64")}` }, fetch: wrappedFetch });
+    const authHeader = `Basic ${Buffer.from(`opencode:${password}`, "utf8").toString("base64")}`;
+    const client = (fake?.makeClient ?? OpenCode.make)({ baseUrl: server.url, headers: { Authorization: authHeader }, fetch: wrappedFetch });
+    const fetchServer = (pathAndQuery: string, init?: { signal?: AbortSignal }) => {
+      const targetUrl = new URL(pathAndQuery, server!.url);
+      return wrappedFetch(targetUrl, {
+        method: "GET",
+        headers: { Authorization: authHeader },
+        redirect: "manual",
+        ...(init?.signal ? { signal: init.signal } : {}),
+      });
+    };
     const info = await Promise.race([client.server.info({ signal: controller.signal }), aborted]);
     const identified = typeof info?.version === "string" ? classifyOpenCodeCliVersion(info.version) : undefined;
     if (!identified || identified.generation !== "v2" || identified.version !== info.version) throw new Error("OpenCode 2 server version could not be verified");
@@ -271,7 +283,7 @@ export async function startOpenCode2Runtime(options: {
     };
     const events = await openStream();
     options.signal?.removeEventListener("abort", abortExternal);
-    return { client, version: info.version, redactionSecrets: [password], events, failure: failure.promise, reconnect: openStream, close };
+    return { client, version: info.version, redactionSecrets: [password], events, failure: failure.promise, reconnect: openStream, fetchServer, close };
   } catch {
     await close().catch(() => {});
     throw processFailure ?? new Error("OpenCode 2 runtime could not start or verify its event subscription");

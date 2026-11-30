@@ -1005,3 +1005,188 @@ async fn external_mcp_servers_reach_helper_and_skip_builtin_goat() {
     );
     handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn probe_instance_full_maps_snapshot_clear_and_unchanged() {
+    use goat2_contracts::{ProviderUsageStatus, UsageWindowKind};
+    use goat2_engine_api::{LaunchSpec, ProbeOptions, ProbeUsageUpdate, ProviderTarget};
+
+    let factory = HelperFactory::fake(EngineDriver::Cursor, launch());
+    let base_target = |env: Vec<(&str, &str)>| ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor-work"),
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env: env
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }),
+        home: None,
+        shared_home: None,
+    };
+
+    // Default: Unchanged
+    let unchanged = factory
+        .probe_instance_full(&base_target(vec![]), &ProbeOptions::default())
+        .await
+        .expect("probe unchanged");
+    assert_eq!(unchanged.usage, ProbeUsageUpdate::Unchanged);
+
+    // Snapshot with empty providerInstanceId gets populated from target.instance_id
+    let snapshot_json = serde_json::json!({
+        "providerInstanceId": "",
+        "checkedAt": "2026-11-30T00:00:00.000Z",
+        "windows": [
+            {
+                "id": "totalPercentUsed",
+                "kind": "monthly",
+                "label": "Overall",
+                "usedPercent": 35.5,
+                "resetsAt": "2026-12-31T00:00:00.000Z",
+                "windowDurationMins": 43200
+            }
+        ]
+    })
+    .to_string();
+    let snapped = factory
+        .probe_instance_full(
+            &base_target(vec![("GOAT2_FAKE_PROBE_USAGE", &snapshot_json)]),
+            &ProbeOptions::default(),
+        )
+        .await
+        .expect("probe snapshot");
+    match snapped.usage {
+        ProbeUsageUpdate::Snapshot(snap) => {
+            assert_eq!(snap.provider_instance_id.as_str(), "cursor-work");
+            assert_eq!(snap.checked_at, "2026-11-30T00:00:00.000Z");
+            assert_eq!(snap.status, None);
+            assert_eq!(snap.windows.len(), 1);
+            assert_eq!(snap.windows[0].id, "totalPercentUsed");
+            assert_eq!(snap.windows[0].kind, UsageWindowKind::Monthly);
+            assert_eq!(snap.windows[0].label, "Overall");
+            assert_eq!(snap.windows[0].used_percent, 35.5);
+        }
+        other => panic!("expected Snapshot, got {other:?}"),
+    }
+
+    // Snapshot with status=unavailable preserves status
+    let unavailable_json = serde_json::json!({
+        "providerInstanceId": "cursor-work",
+        "checkedAt": "2026-11-30T00:01:00.000Z",
+        "windows": [],
+        "status": "unavailable"
+    })
+    .to_string();
+    let unavailable = factory
+        .probe_instance_full(
+            &base_target(vec![("GOAT2_FAKE_PROBE_USAGE", &unavailable_json)]),
+            &ProbeOptions::default(),
+        )
+        .await
+        .expect("probe unavailable");
+    match unavailable.usage {
+        ProbeUsageUpdate::Snapshot(snap) => {
+            assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+            assert!(snap.windows.is_empty());
+        }
+        other => panic!("expected Snapshot(Unavailable), got {other:?}"),
+    }
+
+    // usageClear: true -> Clear
+    let cleared = factory
+        .probe_instance_full(
+            &base_target(vec![("GOAT2_FAKE_PROBE_USAGE_CLEAR", "1")]),
+            &ProbeOptions::default(),
+        )
+        .await
+        .expect("probe clear");
+    assert_eq!(cleared.usage, ProbeUsageUpdate::Clear);
+
+    // Malformed usage degrades gracefully without failing the probe
+    let malformed = factory
+        .probe_instance_full(
+            &base_target(vec![("GOAT2_FAKE_PROBE_USAGE", r#"{"bad":true}"#)]),
+            &ProbeOptions::default(),
+        )
+        .await
+        .expect("probe succeeds despite malformed usage");
+    assert_eq!(
+        malformed.probe.status,
+        goat2_contracts::ServerProviderState::Ready
+    );
+    assert_eq!(malformed.usage, ProbeUsageUpdate::Unchanged);
+
+    // Malformed usage with usageClear: true degrades to Clear without failing the probe
+    let malformed_clear = factory
+        .probe_instance_full(
+            &base_target(vec![
+                ("GOAT2_FAKE_PROBE_USAGE", r#"{"bad":true}"#),
+                ("GOAT2_FAKE_PROBE_USAGE_CLEAR", "1"),
+            ]),
+            &ProbeOptions::default(),
+        )
+        .await
+        .expect("probe succeeds despite malformed usage with clear");
+    assert_eq!(
+        malformed_clear.probe.status,
+        goat2_contracts::ServerProviderState::Ready
+    );
+    assert_eq!(malformed_clear.usage, ProbeUsageUpdate::Clear);
+}
+
+#[tokio::test]
+async fn streamed_provider_usage_reaches_host_and_populates_empty_instance_id() {
+    use goat2_contracts::UsageWindowKind;
+
+    let mut session_spec = spec("thread-provider-usage");
+    session_spec.instance = Some(goat2_engine_api::ProviderTarget {
+        instance_id: ProviderInstanceId::from("muse-2"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    });
+    let mut handle = HelperFactory::fake(EngineDriver::Muse, launch())
+        .start(session_spec)
+        .await
+        .expect("fake engine starts");
+
+    // Non-empty providerInstanceId is preserved.
+    accepted(
+        handle
+            .session
+            .start_turn(input("provider-usage"), &settings())
+            .await,
+    );
+    let events = until_finished(&mut handle).await;
+    let first = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::ProviderUsage { usage } => Some(usage.clone()),
+            _ => None,
+        })
+        .expect("provider_usage event");
+    assert_eq!(first.provider_instance_id.as_str(), "muse-custom");
+    assert_eq!(first.windows.len(), 1);
+    assert_eq!(first.windows[0].kind, UsageWindowKind::Session);
+    assert_eq!(first.windows[0].used_percent, 42.0);
+
+    // Empty providerInstanceId is filled with the session's target instance_id.
+    accepted(
+        handle
+            .session
+            .start_turn(input("provider-usage-empty-id"), &settings())
+            .await,
+    );
+    let events = until_finished(&mut handle).await;
+    let second = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::ProviderUsage { usage } => Some(usage.clone()),
+            _ => None,
+        })
+        .expect("provider_usage event with empty id");
+    assert_eq!(second.provider_instance_id.as_str(), "muse-2");
+
+    handle.session.shutdown().await;
+}

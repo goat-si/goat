@@ -7,12 +7,20 @@ import { capabilitiesForOpenCode2 } from "./capabilities.ts";
 import { modelVariantCapabilities } from "./modelRef.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
 import { classifyOpenCodeCliVersion, type ProbedOpenCode } from "./select.ts";
+import {
+  OPENCODE_USAGE_TIMEOUT_MS,
+  readOpenCodeGoUsageLimits,
+  type OpenCodeUsageOutcome,
+  type ReadOpenCodeGoUsageOptions,
+} from "../opencode/usageLimits.ts";
+import { OPENCODE2_USAGE_TIMEOUT_MS, readOpenCode2ServerUsageLimits } from "./usageLimits.ts";
 
 const exec = promisify(execFile);
-type ProbeRuntime = Pick<OpenCode2Runtime, "client" | "version" | "close">;
+type ProbeRuntime = Pick<OpenCode2Runtime, "client" | "version" | "close" | "fetchServer">;
 export interface OpenCode2ProbeDependencies {
   select?: (params: ProbeParams) => Promise<ProbedOpenCode>;
   startRuntime?: (options: { cwd: string; launch: ProbeParams["launch"] }) => Promise<ProbeRuntime>;
+  readGoUsage?: (options: ReadOpenCodeGoUsageOptions) => Promise<OpenCodeUsageOutcome>;
   now?: () => number;
   sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   startedAt?: number;
@@ -170,9 +178,61 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
       const { models, names } = settled;
       const inventory = projectModels(models, names);
       const ready = inventory.length > 0;
-      return { installed, version, status: ready ? "ready" : "warning", auth: { status: ready ? "authenticated" : "unknown" }, models: inventory, checkedAt: host.now(), capabilities: capabilitiesForOpenCode2(version), message: ready ? `OpenCode ${version} lists ${inventory.length} model${inventory.length === 1 ? "" : "s"}.` : "OpenCode 2 is running, but it did not list any models yet." };
+      const checkedAt = host.now();
+      const providerInstanceId = params.instanceId ?? "opencode";
+      let usageOutcome: OpenCodeUsageOutcome | undefined;
+      const usageRemaining = Math.max(0, budgetDeadline - now());
+      if (runtime.fetchServer && usageRemaining > 0) {
+        const serverUsage = await readOpenCode2ServerUsageLimits({
+          fetchServer: runtime.fetchServer,
+          directory: cwd,
+          providerInstanceId,
+          checkedAt,
+          timeoutMs: Math.min(OPENCODE2_USAGE_TIMEOUT_MS, usageRemaining),
+        });
+        if (serverUsage !== undefined) {
+          usageOutcome = serverUsage;
+        } else {
+          // Only 404/405/text/html falls back to legacy Go credentials.
+          const fake2 = (
+            params.launch?.env?.GOAT2_ENGINE_HELPER_SDK_OPENCODE2 ??
+            process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE2
+          )?.trim();
+          const fallbackRemaining = Math.max(0, budgetDeadline - now());
+          if (fallbackRemaining > 0 && (dependencies.readGoUsage || !fake2)) {
+            usageOutcome = await (dependencies.readGoUsage ?? readOpenCodeGoUsageLimits)({
+              providerInstanceId,
+              checkedAt,
+              environment: { ...process.env, ...params.launch?.env },
+              timeoutMs: Math.min(OPENCODE_USAGE_TIMEOUT_MS, fallbackRemaining),
+            });
+          }
+        }
+      } else if (dependencies.readGoUsage && usageRemaining > 0) {
+        usageOutcome = await dependencies.readGoUsage({
+          providerInstanceId,
+          checkedAt,
+          environment: { ...process.env, ...params.launch?.env },
+          timeoutMs: Math.min(OPENCODE_USAGE_TIMEOUT_MS, usageRemaining),
+        });
+      }
+      return {
+        installed,
+        version,
+        status: ready ? "ready" : "warning",
+        auth: { status: ready ? "authenticated" : "unknown" },
+        models: inventory,
+        checkedAt,
+        capabilities: capabilitiesForOpenCode2(version),
+        message: ready ? `OpenCode ${version} lists ${inventory.length} model${inventory.length === 1 ? "" : "s"}.` : "OpenCode 2 is running, but it did not list any models yet.",
+        ...(usageOutcome === undefined
+          ? {}
+          : usageOutcome.kind === "snapshot"
+            ? { usage: usageOutcome.usage }
+            : { usageClear: true }),
+      };
     } finally { await bounded(3_000, startup.signal, () => runtime.close()); }
   } catch {
-    return { installed, version, cli: installed ? "present" : "missing", status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode could not be probed" };
+    return { installed, version, cli: installed ? "present" : "missing", status: "error", auth: { status: "unknown" }, models: [], checkedAt: host.now(), message: "OpenCode could not be probed", ...(installed ? {} : { usageClear: true }) };
   }
 }

@@ -4,7 +4,7 @@ import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
-import type { ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
+import type { ProviderUsageSnapshot, ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
 import { createMuseHost, museEnvironment } from "./sdk.ts";
 import { buildMuseInputParts, buildMuseTextParts } from "./attachments.ts";
 import { projectMuseItem } from "./presentation.ts";
@@ -26,6 +26,75 @@ async function deadline<T>(operation: Promise<T>, ms: number): Promise<T> {
   } finally { if (timer) clearTimeout(timer); }
 }
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+const LATEST_DATE_MS = 8.64e15;
+const isDateMillis = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 && value <= LATEST_DATE_MS;
+const clampPercent = (value: number): number =>
+  Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+
+/**
+ * Parse account-wide Muse `usage/changed` payload into a `ProviderUsageSnapshot`.
+ * Ported from GOAT v1 `packages/provider-muse/src/server/usageLimits.ts:9-33` and
+ * `protocol.ts:165-184` (@916b5ccc1b2).
+ */
+export function parseMuseSubscriptionUsage(
+  payload: unknown,
+  providerInstanceId: string,
+): ProviderUsageSnapshot | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const record = payload as Record<string, unknown>;
+  const { observedAtMs, tier, window, weekly } = record;
+  if (!isDateMillis(observedAtMs) || typeof tier !== "string") return undefined;
+  if (typeof window !== "object" || window === null || Array.isArray(window)) return undefined;
+  if (typeof weekly !== "object" || weekly === null || Array.isArray(weekly)) return undefined;
+  const win = window as Record<string, unknown>;
+  const wk = weekly as Record<string, unknown>;
+  const windowDurationMins =
+    typeof win.windowDurationMins === "number" && Number.isFinite(win.windowDurationMins)
+      ? Math.round(win.windowDurationMins)
+      : NaN;
+  if (
+    typeof win.usedPercent !== "number" ||
+    !Number.isFinite(win.usedPercent) ||
+    win.usedPercent < 0 ||
+    !Number.isSafeInteger(windowDurationMins) ||
+    windowDurationMins < 1 ||
+    !isDateMillis(win.resetsAtMs)
+  ) {
+    return undefined;
+  }
+  if (
+    typeof wk.usedPercent !== "number" ||
+    !Number.isFinite(wk.usedPercent) ||
+    wk.usedPercent < 0 ||
+    !isDateMillis(wk.resetsAtMs)
+  ) {
+    return undefined;
+  }
+  return {
+    providerInstanceId,
+    checkedAt: new Date(observedAtMs).toISOString(),
+    windows: [
+      {
+        id: "session",
+        kind: "session",
+        label: "Session",
+        usedPercent: clampPercent(win.usedPercent),
+        resetsAt: new Date(win.resetsAtMs).toISOString(),
+        windowDurationMins,
+      },
+      {
+        id: "weekly",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: clampPercent(wk.usedPercent),
+        resetsAt: new Date(wk.resetsAtMs).toISOString(),
+        windowDurationMins: 7 * 24 * 60,
+      },
+    ],
+  };
+}
 
 // Adapted from adapter.ts:250-299, 1255-1460 and museInbox.ts:11-48 at 916b5ccc1b2.
 class MuseSession implements EngineSession {
@@ -107,6 +176,11 @@ class MuseSession implements EngineSession {
     };
     const keep = (event: any, cleaned: any): any => {
       envelope(event, cleaned);
+      if (event.type === "provider_usage") {
+        // Every field in provider_usage is fixed vocabulary, ISO timestamp, finite number, or GOAT's own instanceId.
+        cleaned.usage = event.usage;
+        return cleaned;
+      }
       if (event.type === "request_closed" || event.type === "continuation_requested" || event.type === "continuation_withdrawn") cleaned.key = event.key;
       // The continuation offer's text is GOAT's fixed sentence.
       if (event.type === "continuation_requested") cleaned.text = event.text;
@@ -197,7 +271,15 @@ class MuseSession implements EngineSession {
     if (value) this.host.emit({ type: "item_completed", turnId: turn.id, item: value, locator: { turnId: turn.id, itemId: native.itemId } });
   }
   private notify(method: string, p: Native) {
-    if (this.closed || p.sessionId !== this.engineRef) return;
+    if (this.closed) return;
+    // usage/changed is account-wide and carries no sessionId (v1 adapter.ts:1257-1264).
+    if (method === "usage/changed") {
+      const instanceId = this.params.instanceId?.trim() || this.params.modelSelection.instanceId;
+      const usage = parseMuseSubscriptionUsage(p, instanceId);
+      if (usage) this.host.emit({ type: "provider_usage", usage });
+      return;
+    }
+    if (p.sessionId !== this.engineRef) return;
     if (method === "view/gap") return this.fail("Muse delivery gap requires session recovery");
     if (method === "session/closed") return this.fail("Muse session closed");
     const turn = this.active;

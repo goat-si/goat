@@ -12,13 +12,13 @@ use async_trait::async_trait;
 use goat2_contracts::{
     ChatAttachment, CredentialOwner, EngineDriver, EngineItemLocator, EngineRef, InputId, ItemId,
     ProviderAuthMethod, ProviderAuthPhase, ProviderAuthState, ProviderCapabilities,
-    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, ServerProviderState,
-    ThreadId, TurnItem,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, ProviderUsageSnapshot, RequestKind,
+    ServerProviderState, ThreadId, TurnItem,
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, SteerStatus, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget, RequestAnswer, SessionSpec,
+    SteerResult, SteerStatus, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -337,8 +337,14 @@ impl EngineFactory for HelperFactory {
         };
         let (events_tx, events) = mpsc::unbounded_channel();
         let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let instance_id = spec
+            .instance
+            .as_ref()
+            .map(|target| target.instance_id.clone())
+            .unwrap_or_else(|| spec.engine.provider_instance_id.clone());
         let translator = Translator {
             thread_id: spec.thread_id.clone(),
+            instance_id,
             engine_ref: engine_ref.clone(),
             ordinal: AtomicU32::new(0),
             logs: Arc::clone(&logs),
@@ -382,8 +388,9 @@ impl EngineFactory for HelperFactory {
     /// model checks) and exits. A `capabilities` field next to the probe result replaces the
     /// static capabilities until the next successful probe says otherwise.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
-        self.probe_with(Some(self.driver.driver_kind()), None, None)
+        self.probe_full_with(Some(self.driver.driver_kind()), None, None)
             .await
+            .map(|outcome| outcome.probe)
     }
 
     /// Probe one provider instance with its launch settings (binary, args, env) and private home,
@@ -393,7 +400,23 @@ impl EngineFactory for HelperFactory {
         &self,
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
-        self.probe_with(
+        self.probe_full_with(
+            Some(target.instance_id.as_str()),
+            target.home.as_deref(),
+            target.launch.as_ref(),
+        )
+        .await
+        .map(|outcome| outcome.probe)
+    }
+
+    /// Probe one provider instance and return both the probe result and any optional usage-limits
+    /// update (`usage` -> `Snapshot`, `usageClear: true` -> `Clear`, else `Unchanged`).
+    async fn probe_instance_full(
+        &self,
+        target: &ProviderTarget,
+        _options: &ProbeOptions,
+    ) -> Result<ProbeOutcome, EngineError> {
+        self.probe_full_with(
             Some(target.instance_id.as_str()),
             target.home.as_deref(),
             target.launch.as_ref(),
@@ -596,12 +619,12 @@ impl Drop for HelperFactory {
 }
 
 impl HelperFactory {
-    async fn probe_with(
+    async fn probe_full_with(
         &self,
         instance_id: Option<&str>,
         home: Option<&Path>,
         launch: Option<&LaunchSpec>,
-    ) -> Result<ProviderProbeResult, EngineError> {
+    ) -> Result<ProbeOutcome, EngineError> {
         let (mut process, client, _inbound) = self.spawn(None)?;
         let credential_path = self
             .credential_path(instance_id, home)
@@ -620,10 +643,17 @@ impl HelperFactory {
         process.shutdown().await;
         match answer {
             Ok(mut value) => {
-                let reported = value
-                    .as_object_mut()
-                    .and_then(|map| map.remove("capabilities"))
-                    .filter(|capabilities| !capabilities.is_null());
+                let (reported, raw_usage, usage_clear) = match value.as_object_mut() {
+                    Some(map) => (
+                        map.remove("capabilities")
+                            .filter(|capabilities| !capabilities.is_null()),
+                        map.remove("usage").filter(|usage| !usage.is_null()),
+                        map.remove("usageClear")
+                            .and_then(|clear| clear.as_bool())
+                            .unwrap_or(false),
+                    ),
+                    None => (None, None, false),
+                };
                 let result: ProviderProbeResult =
                     serde_json::from_value(value).map_err(|error| {
                         EngineError::Transport(format!("invalid probe result: {error}"))
@@ -636,6 +666,27 @@ impl HelperFactory {
                     ),
                     None => None,
                 };
+                let usage = match raw_usage {
+                    Some(raw) => match serde_json::from_value::<ProviderUsageSnapshot>(raw) {
+                        Ok(mut snap) => {
+                            if snap.provider_instance_id.as_str().is_empty() {
+                                snap.provider_instance_id = ProviderInstanceId::from(
+                                    instance_id.unwrap_or(self.driver.driver_kind()),
+                                );
+                            }
+                            ProbeUsageUpdate::Snapshot(snap)
+                        }
+                        Err(_) => {
+                            if usage_clear {
+                                ProbeUsageUpdate::Clear
+                            } else {
+                                ProbeUsageUpdate::Unchanged
+                            }
+                        }
+                    },
+                    None if usage_clear => ProbeUsageUpdate::Clear,
+                    None => ProbeUsageUpdate::Unchanged,
+                };
                 // Only a successful probe (ready or warning) changes what the factory reports; an
                 // error or disabled answer keeps the last successful one (v1 OpenCode driver.ts).
                 let succeeded = matches!(
@@ -645,7 +696,10 @@ impl HelperFactory {
                 if succeeded && let Ok(mut probed) = self.probed_capabilities.lock() {
                     *probed = reported;
                 }
-                Ok(result)
+                Ok(ProbeOutcome {
+                    probe: result,
+                    usage,
+                })
             }
             Err(CallError::Remote(RemoteError { code, message }))
                 if code.as_deref() == Some("unavailable") =>
@@ -1408,6 +1462,7 @@ impl EngineSession for HelperSession {
 /// side knows.
 struct Translator {
     thread_id: goat2_contracts::ThreadId,
+    instance_id: ProviderInstanceId,
     engine_ref: String,
     ordinal: AtomicU32,
     logs: Arc<Mutex<VecDeque<String>>>,
@@ -1611,6 +1666,15 @@ impl Translator {
                 usage: serde_json::from_value(event.get("usage").cloned().unwrap_or(Value::Null))
                     .map_err(|error| format!("bad token usage: {error}"))?,
             },
+            "provider_usage" => {
+                let mut usage: ProviderUsageSnapshot =
+                    serde_json::from_value(event.get("usage").cloned().unwrap_or(Value::Null))
+                        .map_err(|error| format!("bad provider usage: {error}"))?;
+                if usage.provider_instance_id.as_str().is_empty() {
+                    usage.provider_instance_id = self.instance_id.clone();
+                }
+                EngineEvent::ProviderUsage { usage }
+            }
             "subagent_update" => EngineEvent::SubagentUpdate {
                 turn_id: optional_text("turnId"),
                 subagent_id: text("subagentId")?,

@@ -608,3 +608,294 @@ test("cursorMcpServers injects stdio/http external servers, preserves built-in g
     "Bearer cursor-http-67890",
   ]);
 });
+
+test("readCursorUsageLimits exchanges API keys with redirect:manual and maps monthly windows", async () => {
+  const { readCursorUsageLimits } = await import("../src/engines/cursor/usageLimits.ts");
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const startMs = Date.parse("2026-11-01T00:00:00.000Z");
+  const endMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.endsWith("/auth/exchange_user_api_key")) {
+      return new Response(JSON.stringify({ accessToken: "exchanged-tok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/aiserver.v1.DashboardService/GetCurrentPeriodUsage")) {
+      return new Response(
+        JSON.stringify({
+          billingCycleStart: String(startMs),
+          billingCycleEnd: String(endMs),
+          planUsage: {
+            totalPercentUsed: 112.4,
+            autoPercentUsed: 30,
+            apiPercentUsed: -5,
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    throw new Error(`unexpected url: ${url}`);
+  };
+
+  const outcome = await readCursorUsageLimits({
+    providerInstanceId: "cursor-work",
+    checkedAt: "2026-11-30T12:00:00.000Z",
+    resolved: { apiKey: "user-api-key", source: "api-key" },
+    allowServerLogins: true,
+    environment: {},
+    fetchFn,
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.url, "https://api2.cursor.sh/auth/exchange_user_api_key");
+  assert.equal(calls[0]!.init?.redirect, "manual");
+  assert.equal((calls[0]!.init?.headers as Record<string, string>).Authorization, "Bearer user-api-key");
+
+  assert.equal(calls[1]!.url, "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage");
+  assert.equal(calls[1]!.init?.redirect, "manual");
+  const headers = calls[1]!.init?.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer exchanged-tok");
+  assert.equal(headers["connect-protocol-version"], "1");
+  assert.equal(headers["x-cursor-client-type"], "cli");
+
+  assert.deepEqual(outcome, {
+    kind: "snapshot",
+    usage: {
+      providerInstanceId: "cursor-work",
+      checkedAt: "2026-11-30T12:00:00.000Z",
+      windows: [
+        {
+          id: "totalPercentUsed",
+          kind: "monthly",
+          label: "Overall",
+          usedPercent: 100,
+          resetsAt: "2026-12-01T00:00:00.000Z",
+          windowDurationMins: 43_200,
+        },
+        {
+          id: "autoPercentUsed",
+          kind: "monthly",
+          label: "Cursor Models",
+          usedPercent: 30,
+          resetsAt: "2026-12-01T00:00:00.000Z",
+          windowDurationMins: 43_200,
+        },
+        {
+          id: "apiPercentUsed",
+          kind: "monthly",
+          label: "Other Models",
+          usedPercent: 0,
+          resetsAt: "2026-12-01T00:00:00.000Z",
+          windowDurationMins: 43_200,
+        },
+      ],
+    },
+  });
+});
+
+test("readCursorUsageLimits handles 401/3xx errors as unavailable and supports CURSOR_AUTH_TOKEN + auth.json", async () => {
+  const { readCursorUsageLimits } = await import("../src/engines/cursor/usageLimits.ts");
+
+  // 401 -> unavailable snapshot (so host preserves prior good usage)
+  const unauth = await readCursorUsageLimits({
+    providerInstanceId: "cursor",
+    checkedAt: "2026-11-30T12:00:00.000Z",
+    resolved: { apiKey: "k", source: "keychain" },
+    allowServerLogins: true,
+    platform: "darwin",
+    environment: { CURSOR_AUTH_TOKEN: "direct-tok" },
+    fetchFn: async () => new Response("nope", { status: 401 }),
+  });
+  assert.deepEqual(unauth, {
+    kind: "snapshot",
+    usage: {
+      providerInstanceId: "cursor",
+      checkedAt: "2026-11-30T12:00:00.000Z",
+      windows: [],
+      status: "unavailable",
+    },
+  });
+
+  // 302 redirect (manual) -> unavailable snapshot, never followed
+  const redirected = await readCursorUsageLimits({
+    providerInstanceId: "cursor",
+    checkedAt: "2026-11-30T12:00:00.000Z",
+    resolved: { apiKey: "k", source: "keychain" },
+    allowServerLogins: true,
+    platform: "darwin",
+    environment: { CURSOR_AUTH_TOKEN: "direct-tok" },
+    fetchFn: async () => new Response(null, { status: 302, headers: { location: "https://evil.example" } }),
+  });
+  assert.deepEqual(redirected, {
+    kind: "snapshot",
+    usage: {
+      providerInstanceId: "cursor",
+      checkedAt: "2026-11-30T12:00:00.000Z",
+      windows: [],
+      status: "unavailable",
+    },
+  });
+
+  // auth.json fallback on file credential store
+  let seenAuth = "";
+  const fromFile = await readCursorUsageLimits({
+    providerInstanceId: "cursor",
+    checkedAt: "2026-11-30T12:00:00.000Z",
+    resolved: undefined,
+    allowServerLogins: true,
+    platform: "darwin",
+    homeDir: "/fake-home",
+    environment: { AGENT_CLI_CREDENTIAL_STORE: "file" },
+    readFileFn: async (p) => {
+      assert.equal(p, "/fake-home/.cursor/auth.json");
+      return JSON.stringify({ accessToken: "file-tok" });
+    },
+    fetchFn: async (_input, init) => {
+      seenAuth = (init?.headers as Record<string, string>).Authorization ?? "";
+      return new Response(JSON.stringify({ planUsage: { totalPercentUsed: 42 } }), { status: 200 });
+    },
+  });
+  assert.equal(seenAuth, "Bearer file-tok");
+  assert.equal(fromFile.kind, "snapshot");
+  if (fromFile.kind === "snapshot") {
+    assert.equal(fromFile.usage.windows.length, 1);
+    assert.equal(fromFile.usage.windows[0]?.usedPercent, 42);
+  }
+});
+
+test("Cursor probe returns live usage snapshot on authenticated probe and usageClear when unauthenticated", async () => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/me") {
+      res.end(JSON.stringify({ userEmail: "dev@example.com" }));
+    } else if (req.url === "/v1/models") {
+      res.end(JSON.stringify({ items: [{ id: "auto", displayName: "Auto" }] }));
+    } else if (req.url === "/auth/exchange_user_api_key") {
+      res.end(JSON.stringify({ accessToken: "tok-from-exchange" }));
+    } else if (req.url === "/aiserver.v1.DashboardService/GetCurrentPeriodUsage") {
+      assert.equal(req.headers.authorization, "Bearer tok-from-exchange");
+      res.end(
+        JSON.stringify({
+          billingCycleStart: Date.parse("2026-11-01T00:00:00.000Z"),
+          billingCycleEnd: Date.parse("2026-12-01T00:00:00.000Z"),
+          planUsage: { totalPercentUsed: 55, autoPercentUsed: 20, apiPercentUsed: 80 },
+        }),
+      );
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  const hAuth = helper({ CURSOR_API_KEY: "secret-key-xyz" });
+  try {
+    const p = (
+      await hAuth.request("probe", {
+        protocol: 1,
+        engine: "cursor",
+        cwd: null,
+        instanceId: "cursor-team",
+        launch: { env: { CURSOR_BACKEND_URL: base, CURSOR_API_ENDPOINT: base, CURSOR_API_KEY: "secret-key-xyz" } },
+      })
+    ).result;
+    assert.equal(p.status, "ready");
+    assert.equal(p.usage.providerInstanceId, "cursor-team");
+    assert.deepEqual(
+      p.usage.windows.map((w: { id: string; label: string; usedPercent: number }) => [w.id, w.label, w.usedPercent]),
+      [
+        ["totalPercentUsed", "Overall", 55],
+        ["autoPercentUsed", "Cursor Models", 20],
+        ["apiPercentUsed", "Other Models", 80],
+      ],
+    );
+    assert.ok(!JSON.stringify(hAuth.lines).includes("secret-key-xyz"));
+    assert.ok(!JSON.stringify(hAuth.lines).includes("tok-from-exchange"));
+  } finally {
+    hAuth.child.kill();
+  }
+
+  const hUnauth = helper({ CURSOR_API_KEY: "" });
+  try {
+    const p = (
+      await hUnauth.request("probe", {
+        protocol: 1,
+        engine: "cursor",
+        cwd: null,
+        launch: { env: { CURSOR_BACKEND_URL: base, CURSOR_API_ENDPOINT: base, CURSOR_API_KEY: "" } },
+      })
+    ).result;
+    assert.equal(p.auth.status, "unauthenticated");
+    assert.equal(p.usageClear, true);
+    assert.equal(p.usage, undefined);
+  } finally {
+    hUnauth.child.kill();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("readCursorUsageLimits never sends api-key or browser credentials to a mismatched CURSOR_API_ENDPOINT", async () => {
+  const { readCursorUsageLimits } = await import("../src/engines/cursor/usageLimits.ts");
+
+  for (const source of ["api-key", "browser"] as const) {
+    let fetchCalls = 0;
+    let fileReads = 0;
+    const mismatched = await readCursorUsageLimits({
+      providerInstanceId: "cursor",
+      checkedAt: "2026-11-30T12:00:00.000Z",
+      resolved: { apiKey: "prod-secret-key", source },
+      allowServerLogins: true,
+      environment: {
+        // Production backend (unset -> https://api2.cursor.sh) vs custom usage endpoint -> mismatch!
+        CURSOR_API_ENDPOINT: "https://evil.example",
+      },
+      readFileFn: async () => {
+        fileReads++;
+        return JSON.stringify({ accessToken: "should-never-read" });
+      },
+      fetchFn: async () => {
+        fetchCalls++;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    assert.deepEqual(mismatched, { kind: "clear" });
+    assert.equal(fetchCalls, 0, `${source} must make zero HTTP calls on mismatched endpoint`);
+    assert.equal(fileReads, 0, `${source} must not fall through to auth.json on mismatched endpoint`);
+  }
+
+  // Matching custom CURSOR_BACKEND_URL === CURSOR_API_ENDPOINT continues exchanging cleanly.
+  const urls: string[] = [];
+  const matched = await readCursorUsageLimits({
+    providerInstanceId: "cursor",
+    checkedAt: "2026-11-30T12:00:00.000Z",
+    resolved: { apiKey: "custom-key", source: "browser" },
+    allowServerLogins: false,
+    environment: {
+      CURSOR_BACKEND_URL: "http://127.0.0.1:43210/",
+      CURSOR_API_ENDPOINT: "http://127.0.0.1:43210",
+    },
+    fetchFn: async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith("/auth/exchange_user_api_key")) {
+        return new Response(JSON.stringify({ accessToken: "custom-tok" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ planUsage: { totalPercentUsed: 18 } }), { status: 200 });
+    },
+  });
+  assert.deepEqual(urls, [
+    "http://127.0.0.1:43210/auth/exchange_user_api_key",
+    "http://127.0.0.1:43210/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+  ]);
+  assert.equal(matched.kind, "snapshot");
+  if (matched.kind === "snapshot") {
+    assert.equal(matched.usage.windows[0]?.usedPercent, 18);
+  }
+});
