@@ -528,6 +528,8 @@ pub struct Running {
     pub instance: String,
     server: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
+    keep_awake_stop: tokio::sync::watch::Sender<bool>,
+    keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
     /// Detach / stop requests from the app (`/lifecycle`).
@@ -537,6 +539,8 @@ pub struct Running {
 impl Running {
     /// Stop engines and the server.
     pub async fn shutdown(self) {
+        self.keep_awake_stop.send_replace(true);
+        let _ = self.keep_awake.await;
         self.host.shutdown().await;
         self.server.abort();
         self.ticker.abort();
@@ -837,10 +841,27 @@ pub async fn start(cfg: HostConfig) -> Result<Running, StartError> {
     start_with_engine(cfg, None).await
 }
 
+/// Production passes false until the contract field lands; then enabled follows
+/// HostSettings.keep_awake_while_agents_work, default true as in v1 settings.ts:1217.
+pub async fn start_with_keep_awake(
+    cfg: HostConfig,
+    keep_awake_enabled: bool,
+) -> Result<Running, StartError> {
+    start_inner(cfg, None, keep_awake_enabled).await
+}
+
 /// Like [start] with an explicit engine factory (tests).
 pub async fn start_with_engine(
     cfg: HostConfig,
     engine: Option<Arc<dyn EngineFactory>>,
+) -> Result<Running, StartError> {
+    start_inner(cfg, engine, false).await
+}
+
+async fn start_inner(
+    cfg: HostConfig,
+    engine: Option<Arc<dyn EngineFactory>>,
+    keep_awake_enabled: bool,
 ) -> Result<Running, StartError> {
     // Before the store opens: it keeps a file open per thread it appends to.
     static RAISED: std::sync::Once = std::sync::Once::new();
@@ -1088,6 +1109,29 @@ pub async fn start_with_engine(
             tracing::error!(%err, "server stopped");
         }
     });
+    let mut runs = host.watch_active_runs();
+    let (activity_tx, activity_rx) = tokio::sync::watch::channel(*runs.borrow() > 0);
+    let (enabled_tx, enabled_rx) = tokio::sync::watch::channel(keep_awake_enabled);
+    let (keep_awake_stop, stop_rx) = tokio::sync::watch::channel(false);
+    let keep_awake = tokio::spawn(async move {
+        let bridge = tokio::spawn(async move {
+            while runs.changed().await.is_ok() {
+                activity_tx.send_if_modified(|old| {
+                    let new = *runs.borrow_and_update() > 0;
+                    if *old == new {
+                        false
+                    } else {
+                        *old = new;
+                        true
+                    }
+                });
+            }
+        });
+        crate::keep_awake::run(enabled_rx, activity_rx, stop_rx).await;
+        drop(enabled_tx);
+        bridge.abort();
+        let _ = bridge.await;
+    });
     Ok(Running {
         host,
         ready: Ready {
@@ -1101,6 +1145,8 @@ pub async fn start_with_engine(
         instance,
         server,
         ticker,
+        keep_awake_stop,
+        keep_awake,
         port_guard,
         snapshots,
         lifecycle,

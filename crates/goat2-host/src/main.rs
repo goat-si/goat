@@ -136,7 +136,8 @@ fn main() {
     runtime.block_on(async move {
         let mut waiting = false;
         let running = loop {
-            match goat2_host::server::start(cfg.clone()).await {
+            // Keep disabled until the setting and its person-facing switch land.
+            match goat2_host::server::start_with_keep_awake(cfg.clone(), false).await {
                 Ok(running) => break running,
                 Err(err @ StartError::AlreadyRunning { .. }) if wait => {
                     // A service waits for the app-owned host to leave (no restart loop).

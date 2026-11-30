@@ -62,6 +62,8 @@ pub struct Scheduler {
     starts: Arc<Semaphore>,
     /// Bumped whenever running, waiting or the level changes (for the host status feed).
     changes: tokio::sync::watch::Sender<u64>,
+    /// Admitted runs, including those parked on child waits.
+    active: tokio::sync::watch::Sender<usize>,
 }
 
 /// What admission looks like now: lane C's HostAdmission.
@@ -77,6 +79,19 @@ pub struct Admission {
 /// Holds one run slot until dropped. [RunPermit::slot] gives the handle used to park it.
 pub struct RunPermit {
     slot: Arc<RunSlot>,
+    counted: bool,
+}
+
+/// One live workspace preparation contributes to keep-awake until its task exits.
+pub struct PreparationActivity(tokio::sync::watch::Sender<usize>);
+
+impl Drop for PreparationActivity {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| {
+            debug_assert!(*n > 0 || std::thread::panicking());
+            *n = n.saturating_sub(1);
+        });
+    }
 }
 
 /// A run's slot. Parking is owned by the slot: several waits of one run park it once, the run
@@ -109,6 +124,9 @@ struct SlotState {
 
 impl RunPermit {
     fn new(sched: &Arc<Scheduler>, starting: bool) -> Self {
+        if starting {
+            sched.active.send_modify(|n| *n += 1);
+        }
         Self {
             slot: Arc::new(RunSlot {
                 sched: sched.clone(),
@@ -121,6 +139,7 @@ impl RunPermit {
                 }),
                 reacquired: tokio::sync::Notify::new(),
             }),
+            counted: starting,
         }
     }
 
@@ -134,7 +153,14 @@ impl RunPermit {
     }
 
     /// Hand this permit's count over (the caller now accounts for it) without releasing.
-    fn disown(self) {
+    fn disown(mut self) {
+        if self.counted {
+            self.slot.sched.active.send_modify(|n| {
+                debug_assert!(*n > 0 || std::thread::panicking());
+                *n = n.saturating_sub(1);
+            });
+            self.counted = false;
+        }
         let mut st = self.slot.st.lock().expect("slot");
         st.holding = false;
         st.starting = false;
@@ -311,6 +337,12 @@ impl Drop for Parked {
 impl Drop for RunPermit {
     fn drop(&mut self) {
         self.slot.finish();
+        if self.counted {
+            self.slot.sched.active.send_modify(|n| {
+                debug_assert!(*n > 0 || std::thread::panicking());
+                *n = n.saturating_sub(1);
+            });
+        }
     }
 }
 
@@ -341,6 +373,7 @@ impl Scheduler {
             }),
             starts: Arc::new(Semaphore::new(max_starts)),
             changes: tokio::sync::watch::channel(0).0,
+            active: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -489,6 +522,15 @@ impl Scheduler {
         self.changes.subscribe()
     }
 
+    pub fn watch_active(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.active.subscribe()
+    }
+
+    pub fn preparation_activity(&self) -> PreparationActivity {
+        self.active.send_modify(|n| *n += 1);
+        PreparationActivity(self.active.clone())
+    }
+
     fn changed(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -580,6 +622,22 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn active_run_watch_counts_parked_runs_until_the_permit_ends() {
+        let sched = Scheduler::new(Some(1), 1);
+        let active = sched.watch_active();
+        assert_eq!(*active.borrow(), 0);
+        let permit = sched.acquire(Priority::Human).await.unwrap();
+        assert_eq!(*active.borrow(), 1);
+        let parked = permit.slot().park();
+        assert_eq!(sched.running(), 0);
+        assert_eq!(*active.borrow(), 1);
+        drop(permit);
+        assert_eq!(*active.borrow(), 0);
+        parked.resume().await;
+        assert_eq!(*active.borrow(), 0);
+    }
 
     #[tokio::test]
     async fn grants_up_to_max_then_queues_by_priority() {

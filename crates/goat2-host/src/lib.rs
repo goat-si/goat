@@ -17,6 +17,7 @@ pub mod engine;
 pub mod files;
 pub mod forge;
 pub mod html_render;
+pub mod keep_awake;
 pub mod lifecycle;
 pub mod logging;
 pub mod mcp;

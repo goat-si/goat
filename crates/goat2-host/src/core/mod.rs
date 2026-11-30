@@ -2495,6 +2495,11 @@ impl Host {
         self.inner.sched.watch()
     }
 
+    /// Admitted runs include parked runs: they remain running in v1's activity projection.
+    pub fn watch_active_runs(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.inner.sched.watch_active()
+    }
+
     /// PRD providers P9 (`restart_provider_sessions`): stop every live engine session of
     /// `instance_id` whose thread is idle (no run, no start in flight) and whose program changed
     /// since it started ([crate::engine::EngineSession::program_status] Stale), under the idle

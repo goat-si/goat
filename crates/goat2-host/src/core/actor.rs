@@ -2463,9 +2463,11 @@ impl Actor {
             return;
         }
         self.preparing = true;
+        let activity = self.host.inner.sched.preparation_activity();
         let tx = self.tx.clone();
         let id = self.id.clone();
         let task = tokio::spawn(async move {
+            let _activity = activity;
             let result = match request {
                 Ok(request) => {
                     let created_tx = tx.clone();
