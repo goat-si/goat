@@ -131,6 +131,9 @@ pub trait ManagerRunner {
     fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
         crate::server::service_host(dir, timeout)
     }
+    fn ensure_host_absent(&self, dir: &Path) -> Result<(), String> {
+        crate::server::ensure_host_absent(dir)
+    }
     fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
         crate::server::request_stop_expecting(dir, pid, timeout)
     }
@@ -700,7 +703,7 @@ impl Context<'_> {
         let timeout = self.remaining()?.min(Duration::from_secs(2));
         self.report_with(self.runner.host_status(self.dir, timeout))
     }
-    fn require_idle(&self) -> Result<(), String> {
+    fn require_idle(&self, allow_activating: bool) -> Result<(), String> {
         let output = self.run(
             "systemctl",
             &[
@@ -723,7 +726,8 @@ impl Context<'_> {
         let host = self
             .runner
             .host_status(self.dir, self.remaining()?.min(Duration::from_secs(2)));
-        if !matches!(state, Some("inactive" | "failed" | "activating"))
+        if !(matches!(state, Some("inactive" | "failed"))
+            || (allow_activating && state == Some("activating")))
             || pid != Some(0)
             || host["running"] != false
         {
@@ -836,7 +840,7 @@ pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, 
     .map_err(|e| (1, e))
 }
 
-/// Update a running systemd service whose old and new executables belong to this prefix.
+/// Update an installed systemd service whose old and new executables belong to this prefix.
 pub fn update(
     dir: &Path,
     prefix: &Path,
@@ -936,27 +940,37 @@ fn update_with(
         .as_u64()
         .and_then(|p| u32::try_from(p).ok())
         .filter(|p| *p != 0)
-        .filter(|_| report["running"] == true)
-        .ok_or("running host does not match the loaded service; refusing update")?;
-    ctx.verify_fragment()?;
-    ctx.verify_loaded_values(&old.body)?;
-    ctx.unchanged(&old.body)?;
-    let again = ctx.report()?;
-    if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
-        return Err("service changed before update; refusing stop".into());
+        .filter(|_| report["running"] == true);
+    if let Some(pid) = pid {
+        ctx.verify_fragment()?;
+        ctx.verify_loaded_values(&old.body)?;
+        ctx.unchanged(&old.body)?;
+        let again = ctx.report()?;
+        if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
+            return Err("service changed before update; refusing stop".into());
+        }
+        let stopped = runner.stop_host(dir, pid, ctx.remaining()?)?;
+        if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
+            return Err("service stop did not confirm the expected pid exited".into());
+        }
+        ctx.verify_fragment()?;
+        ctx.verify_loaded_values(&old.body)?;
+        ctx.unchanged(&old.body)?;
+        ctx.require_idle(true)?;
+        runner.ensure_host_absent(dir)?;
+        // Cancel systemd's automatic restart only after confirming no process is in the job.
+        ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
+    } else {
+        // A failed health check is not evidence that the data directory has no live host.
+        // Never stop the manager job on this path: it may have started in the meantime.
+        ctx.require_idle(false)?;
+        runner.ensure_host_absent(dir)?;
+        ctx.verify_fragment()?;
+        ctx.verify_loaded_values(&old.body)?;
     }
-    let stopped = runner.stop_host(dir, pid, ctx.remaining()?)?;
-    if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
-        return Err("service stop did not confirm the expected pid exited".into());
-    }
-    ctx.verify_fragment()?;
-    ctx.verify_loaded_values(&old.body)?;
     ctx.unchanged(&old.body)?;
-    ctx.require_idle()?;
-    // Cancel systemd's automatic restart only after confirming no process is in the job.
-    ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
-    ctx.unchanged(&old.body)?;
-    ctx.require_idle()?;
+    ctx.require_idle(false)?;
+    runner.ensure_host_absent(dir)?;
     let tmp = unit_dir.join(format!(
         ".{}.goat2-conflict-{}",
         ctx.unit,
@@ -984,12 +998,15 @@ fn update_with(
     drop(file);
     replace_unit(&ctx, &tmp, Some(&old))?;
     ctx.run("systemctl", &["--user", "daemon-reload"])?;
-    ctx.require_idle()?;
+    ctx.require_idle(false)?;
+    runner.ensure_host_absent(dir)?;
     ctx.mutate("start")?;
     let until = Instant::now() + runner.verification_timeout();
     loop {
         let report = ctx.report()?;
-        if report["running"] == true && report["mainPid"].as_u64() != Some(pid.into()) {
+        if report["running"] == true
+            && pid.is_none_or(|old_pid| report["mainPid"].as_u64() != Some(old_pid.into()))
+        {
             if report["server"]["version"].as_str() != Some(version) {
                 return Err(format!(
                     "updated service reports unexpected version: {report}"
@@ -1696,6 +1713,9 @@ mod tests {
         version: &'static str,
         replacement_pid: u32,
         stop_calls: Mutex<Vec<u32>>,
+        absence_error: Mutex<Option<String>>,
+        host_override: Mutex<Option<Value>>,
+        manager_pid_override: Mutex<Option<u32>>,
     }
     impl ManagerRunner for UpdateFake {
         fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
@@ -1704,7 +1724,11 @@ mod tests {
             }
             let result = self.base.run(program, args, timeout)?;
             if args.contains(&"ActiveState") && !args.contains(&"--value") {
-                let pid = *self.pid.lock().unwrap();
+                let pid = self
+                    .manager_pid_override
+                    .lock()
+                    .unwrap()
+                    .unwrap_or(*self.pid.lock().unwrap());
                 return Ok(Output {
                     stdout: format!(
                         "ActiveState={}\nMainPID={pid}\n",
@@ -1718,8 +1742,18 @@ mod tests {
             self.base.before_boundary(operation, unit);
         }
         fn host_status(&self, dir: &Path, _: Duration) -> Value {
+            if let Some(host) = self.host_override.lock().unwrap().clone() {
+                return host;
+            }
             let pid = *self.pid.lock().unwrap();
             json!({"running":pid != 0,"owner":self.owner,"pid":pid,"dataDir":dir,"version":self.version})
+        }
+        fn ensure_host_absent(&self, _: &Path) -> Result<(), String> {
+            match self.absence_error.lock().unwrap().clone() {
+                Some(error) => Err(error),
+                None if *self.pid.lock().unwrap() == 0 => Ok(()),
+                None => Err("host is live".into()),
+            }
         }
         fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
             self.stop_calls.lock().unwrap().push(pid);
@@ -1760,6 +1794,9 @@ mod tests {
                 version,
                 replacement_pid,
                 stop_calls: Mutex::new(Vec::new()),
+                absence_error: Mutex::new(None),
+                host_override: Mutex::new(None),
+                manager_pid_override: Mutex::new(None),
             },
             prefix,
             new,
@@ -1777,6 +1814,71 @@ mod tests {
             std::fs::read_to_string(ctx(&r.base, f.path(), &dir).unit_path)
                 .unwrap()
                 .contains(exe.to_str().unwrap())
+        );
+    }
+    #[test]
+    fn update_starts_an_installed_stopped_service() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        *r.pid.lock().unwrap() = 0;
+        let report = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
+        assert_eq!(report["mainPid"], 42);
+        assert_eq!(report["server"]["version"], "new");
+        assert!(r.stop_calls.lock().unwrap().is_empty());
+        let calls = r.base.calls.lock().unwrap();
+        assert!(calls.iter().all(|call| !call.contains("--user stop")));
+        assert!(calls.iter().any(|call| call.contains("--user start")));
+        assert!(
+            std::fs::read_to_string(ctx(&r.base, f.path(), &dir).unit_path)
+                .unwrap()
+                .contains(exe.to_str().unwrap())
+        );
+    }
+    #[test]
+    fn update_stopped_refuses_unknown_live_host_or_manager_pid() {
+        for case in ["unknown", "manager"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+            *r.pid.lock().unwrap() = 0;
+            if case == "unknown" {
+                *r.host_override.lock().unwrap() =
+                    Some(json!({"running": false, "owner": "unknown"}));
+                *r.absence_error.lock().unwrap() = Some("host cannot be proven absent".into());
+            } else {
+                *r.manager_pid_override.lock().unwrap() = Some(99);
+            }
+            let path = ctx(&r.base, f.path(), &dir).unit_path;
+            let old = std::fs::read(&path).unwrap();
+            assert!(
+                update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err(),
+                "{case}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), old);
+            assert!(r.stop_calls.lock().unwrap().is_empty());
+            assert!(
+                r.base
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|call| !call.contains("--user stop")
+                        && !call.contains("daemon-reload")
+                        && !call.contains("--user start"))
+            );
+        }
+    }
+    #[test]
+    fn update_stopped_checks_new_host_version() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+        *r.pid.lock().unwrap() = 0;
+        assert!(
+            update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test")
+                .unwrap_err()
+                .contains("unexpected version")
         );
     }
     #[test]

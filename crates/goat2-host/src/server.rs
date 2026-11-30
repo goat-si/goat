@@ -1452,6 +1452,36 @@ pub(crate) fn service_busy_threads(data_dir: &Path) -> Result<u64, String> {
     }
 }
 
+/// Refuse to start a service over a host record whose process may still be alive.
+pub(crate) fn ensure_host_absent(data_dir: &Path) -> Result<(), String> {
+    let lock_path = data_dir.join("store.lock");
+    if std::fs::symlink_metadata(&lock_path)
+        .is_ok_and(|m| !m.is_file() || m.file_type().is_symlink())
+    {
+        return Err("store lock is not a regular file".into());
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path)
+        .map_err(|e| format!("cannot inspect store lock: {e}"))?;
+    lock.try_lock()
+        .map_err(|_| "store lock is held or cannot be inspected")?;
+    let path = data_dir.join("host.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() => {}
+        _ => return Err("host record cannot be safely inspected".into()),
+    }
+    let record = read_host_json(&path).ok_or("host record cannot be read")?;
+    if process_gone(record.pid) == Some(true) {
+        Ok(())
+    } else {
+        Err("host record names a process that may still be running".into())
+    }
+}
+
 /// Stop only the service identified by the scheduler, using the authenticated stop path.
 pub(crate) fn request_stop_expecting(
     data_dir: &Path,
@@ -2865,6 +2895,29 @@ mod port_tests {
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn service_update_absence_refuses_unreadable_and_live_host_records() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ensure_host_absent(dir.path()).is_ok());
+        let path = dir.path().join("host.json");
+        std::fs::write(&path, b"{").unwrap();
+        assert!(ensure_host_absent(dir.path()).is_err());
+        let record = HostJson {
+            pid: std::process::id(),
+            ..Default::default()
+        };
+        std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(ensure_host_absent(dir.path()).is_err());
+        std::fs::remove_file(dir.path().join("host.json")).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("store.lock"))
+            .unwrap();
+        held.try_lock().unwrap();
+        assert!(ensure_host_absent(dir.path()).is_err());
+        held.unlock().unwrap();
+    }
 
     #[test]
     fn process_gone_tells_a_live_process_from_an_exited_one() {

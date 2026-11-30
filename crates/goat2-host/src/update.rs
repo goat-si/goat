@@ -648,7 +648,12 @@ pub fn run(options: &Options) -> Result<String, String> {
         .join(".local/bin");
     #[cfg(not(unix))]
     let bin = options.prefix.join("bin");
-    switch_launchers(&options.prefix, &bin, &target)?;
+    switch_launchers(&options.prefix, &bin, &target).map_err(|e| {
+        format!(
+            "Version installed at {}; launcher switch did not finish: {e}",
+            target.display()
+        )
+    })?;
     let installed = format!(
         "Installed {version} at {}; launchers updated.",
         target.display()
@@ -663,12 +668,18 @@ pub fn run(options: &Options) -> Result<String, String> {
     let old = status["server"]["version"]
         .as_str()
         .unwrap_or("its previous version");
+    let running = status["running"] == true;
+    let state = if running {
+        format!("service still runs {old}")
+    } else {
+        "service is not running".to_owned()
+    };
     let pending = format!(
-        "{installed} Pending: service still runs {old}; run 'goat2-host update --yes' with the same archive or 'goat2-host service install' with the new binary."
+        "{installed} Pending: {state}; run 'goat2-host update --yes' with the same archive or 'goat2-host service install' with the new binary."
     );
-    if status["running"] != true {
+    if !running && status["server"]["running"] == true {
         return Ok(format!(
-            "{installed} Service is not running; re-register it with 'goat2-host service install' when ready."
+            "{pending} Another host is running for this data directory."
         ));
     }
     use std::io::IsTerminal;
@@ -681,8 +692,12 @@ pub fn run(options: &Options) -> Result<String, String> {
         options.yes,
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         || {
-            let count = crate::server::service_busy_threads(&options.data_dir)
-                .map_err(|e| format!("{pending} Could not check activity: {e}"))?;
+            let count = if running {
+                crate::server::service_busy_threads(&options.data_dir)
+                    .map_err(|e| format!("{pending} Could not check activity: {e}"))?
+            } else {
+                0
+            };
             print!(
                 "{count} runs would be interrupted, along with terminals and clients. Restart now? [y/N] "
             );
@@ -779,6 +794,23 @@ mod tests {
         archive(&file, true);
         let sum = digest(&file).unwrap();
         assert!(stage_archive(&dir.path().join("versions"), &file, Some(&sum)).is_err());
+        assert!(!dir.path().join("escape").exists());
+    }
+
+    #[test]
+    fn update_zip_rejects_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("release.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("goat2-host", options).unwrap();
+        zip.write_all(b"#!/bin/sh\necho '{\"version\":\"1\"}'\n")
+            .unwrap();
+        zip.start_file("../escape", options).unwrap();
+        zip.write_all(b"bad").unwrap();
+        zip.finish().unwrap();
+        let hash = digest(&archive).unwrap();
+        assert!(stage_archive(&dir.path().join("versions"), &archive, Some(&hash)).is_err());
         assert!(!dir.path().join("escape").exists());
     }
 

@@ -13,6 +13,9 @@ use std::{
 };
 
 trait Manager: Runner {
+    fn ensure_host_absent(&self, dir: &Path) -> Result<(), String> {
+        crate::server::ensure_host_absent(dir)
+    }
     fn host_status(&self, dir: &Path, timeout: Duration) -> Value {
         crate::server::service_host(dir, timeout)
     }
@@ -144,6 +147,17 @@ impl Context<'_> {
         }
         if self.pid()?.is_some() {
             return Err("task has a running instance; refusing change".into());
+        }
+        Ok(())
+    }
+    fn ensure_stopped(&self) -> Result<(), String> {
+        self.ensure_idle()?;
+        let csv = self.run(
+            "schtasks.exe",
+            &["/Query", "/TN", &self.name, "/FO", "CSV", "/V"],
+        )?;
+        if task::parse_state(&csv, &self.name)?.0 || self.pid()?.is_some() {
+            return Err("task is running or changed; refusing update".into());
         }
         Ok(())
     }
@@ -454,29 +468,42 @@ fn update_with(
     ctx.spec.exe = old_exe;
     task::verify_xml_owned(&old_xml, &ctx.spec, account, sid)?;
     let report = ctx.report()?;
-    if report["running"] != true {
-        return Err("running host does not match the scheduled service; refusing update".into());
-    }
-    let pid = report["mainPid"]
-        .as_u64()
-        .and_then(|p| u32::try_from(p).ok())
-        .ok_or("invalid task pid")?;
-    if ctx.xml()?.as_deref() != Some(&old_xml) || ctx.pid()? != Some(pid) {
-        return Err("service changed before update; refusing stop".into());
-    }
-    ctx.stop_expected(Some(pid))?;
+    let pid = if report["running"] == true {
+        let pid = report["mainPid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|p| *p != 0)
+            .ok_or("invalid task pid")?;
+        if ctx.xml()?.as_deref() != Some(&old_xml) || ctx.pid()? != Some(pid) {
+            return Err("service changed before update; refusing stop".into());
+        }
+        ctx.stop_expected(Some(pid))?;
+        Some(pid)
+    } else {
+        if report["server"]["running"] != false {
+            return Err(
+                "running host does not match the scheduled service; refusing update".into(),
+            );
+        }
+        ctx.ensure_stopped()?;
+        runner.ensure_host_absent(dir)?;
+        None
+    };
     if ctx.xml()?.as_deref() != Some(&old_xml) {
         return Err("service changed after stop; refusing replacement".into());
     }
-    ctx.ensure_idle()?;
+    ctx.ensure_stopped()?;
     if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"] != false {
         return Err("a host is running after service stop; refusing replacement".into());
     }
+    runner.ensure_host_absent(dir)?;
     let xml = super::render_task(&new_spec, account)?;
     let temp = TempXml::create(dir, &super::task_xml_utf16(&xml))?;
-    if ctx.xml()?.as_deref() != Some(&old_xml) || ctx.pid()?.is_some() {
+    if ctx.xml()?.as_deref() != Some(&old_xml) {
         return Err("service changed before replacement".into());
     }
+    ctx.ensure_stopped()?;
+    runner.ensure_host_absent(dir)?;
     ctx.run(
         "schtasks.exe",
         &[
@@ -490,13 +517,14 @@ fn update_with(
     )?;
     ctx.spec = new_spec;
     let result = (|| {
-        ctx.ensure_idle()?;
+        ctx.ensure_stopped()?;
         if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"] != false
         {
             return Err("a host appeared before service start; refusing start".into());
         }
+        runner.ensure_host_absent(dir)?;
         ctx.start()?;
-        let report = ctx.verify_running(Some(pid))?;
+        let report = ctx.verify_running(pid)?;
         if report["server"]["version"].as_str() != Some(version) {
             return Err(format!(
                 "updated service reports unexpected version: {report}"
@@ -507,14 +535,16 @@ fn update_with(
     if let Err(ref error) = result {
         // Never overwrite a changed task or stop an unverified process during recovery.
         let rollback = (|| -> Result<(), String> {
-            ctx.ensure_idle()?;
+            ctx.ensure_stopped()?;
             if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"]
                 != false
             {
                 return Err("a host is running; refusing rollback".into());
             }
+            runner.ensure_host_absent(dir)?;
             let old_temp = TempXml::create(dir, &super::task_xml_utf16(&old_xml))?;
-            ctx.ensure_idle()?;
+            ctx.ensure_stopped()?;
+            runner.ensure_host_absent(dir)?;
             ctx.run(
                 "schtasks.exe",
                 &[
@@ -555,6 +585,8 @@ mod tests {
         fail_run: bool,
         refuse_stop: bool,
         keep_pid: bool,
+        scheduler_running: bool,
+        absence_results: VecDeque<Result<(), String>>,
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
@@ -587,7 +619,7 @@ mod tests {
                 "/Query" => format!(
                     "\"TaskName\",\"Status\",\"Scheduled Task State\"\r\n\"{}\",\"{}\",\"Enabled\"\r\n",
                     args[2],
-                    if state.pid.is_some() {
+                    if state.pid.is_some() || state.scheduler_running {
                         "Running"
                     } else {
                         "Ready"
@@ -635,6 +667,17 @@ mod tests {
         }
     }
     impl Manager for Fake {
+        fn ensure_host_absent(&self, _: &Path) -> Result<(), String> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("probe-host".into());
+            if let Some(result) = state.absence_results.pop_front() {
+                return result;
+            }
+            if state.host_pid != 0 {
+                return Err("host may be running".into());
+            }
+            Ok(())
+        }
         fn host_status(&self, dir: &Path, _: Duration) -> Value {
             let state = self.0.borrow();
             json!({"running":state.host_pid != 0,"owner":"service","pid":state.host_pid,"dataDir":dir,"version":state.version})
@@ -894,6 +937,124 @@ mod tests {
         let run = state.calls.iter().position(|v| v == "/Run").unwrap();
         assert!(stop < create && create < run);
         assert!(!state.calls.iter().any(|v| v == "/End"));
+    }
+
+    #[test]
+    fn update_stopped_task_probes_and_starts_without_stopping_any_host() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+        }
+        let report = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap();
+        assert_eq!(report["mainPid"], 43);
+        assert_eq!(report["server"]["version"], "new");
+        let state = fake.0.borrow();
+        let create = state.calls.iter().position(|v| v == "/Create").unwrap();
+        let run = state.calls.iter().position(|v| v == "/Run").unwrap();
+        assert!(state.calls[..create].iter().any(|v| v == "probe-host"));
+        assert!(
+            state.calls[create + 1..run]
+                .iter()
+                .any(|v| v == "probe-host")
+        );
+        assert!(
+            !state
+                .calls
+                .iter()
+                .any(|v| v == "graceful-stop" || v == "/End")
+        );
+    }
+
+    #[test]
+    fn update_stopped_task_refuses_ambiguous_or_foreign_state() {
+        for scenario in 0..4 {
+            let tmp = temp();
+            let fake = Fake::default();
+            let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+            {
+                let mut state = fake.0.borrow_mut();
+                state.pid = None;
+                state.host_pid = 0;
+                match scenario {
+                    0 => state.host_pid = 99,
+                    1 => state.scheduler_running = true,
+                    2 => state
+                        .absence_results
+                        .push_back(Err("store lock held or host record unreadable".into())),
+                    _ => state.pid_responses.extend([None, Some(99)]),
+                }
+            }
+            assert!(
+                update_with(
+                    &fake,
+                    tmp.path(),
+                    &prefix,
+                    &new,
+                    "new",
+                    "S-1-5-21-123",
+                    "S-1-5-21-123"
+                )
+                .is_err()
+            );
+            let state = fake.0.borrow();
+            assert!(
+                !state
+                    .calls
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "graceful-stop" | "/Create" | "/Run" | "/End"))
+            );
+        }
+    }
+
+    #[test]
+    fn update_stopped_task_refuses_start_and_rollback_if_host_appears() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+            state.absence_results.extend([
+                Ok(()),
+                Ok(()),
+                Ok(()),
+                Err("store lock held".into()),
+                Err("store lock held".into()),
+            ]);
+        }
+        let err = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap_err();
+        assert!(err.contains("rollback refused"), "{err}");
+        let state = fake.0.borrow();
+        assert_eq!(state.calls.iter().filter(|v| *v == "/Create").count(), 1);
+        assert!(
+            !state
+                .calls
+                .iter()
+                .any(|v| matches!(v.as_str(), "graceful-stop" | "/Run" | "/End"))
+        );
     }
 
     #[test]

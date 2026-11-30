@@ -714,20 +714,29 @@ mod manager {
         if old_exe != old.spec.exe {
             return Err("installed executable path is not canonical; refusing update".into());
         }
-        let job = ctx
-            .loaded(Some(&old))?
-            .ok_or("service is not loaded; refusing update")?;
-        let pid = job
-            .pid
-            .filter(|_| job.state == "running")
-            .ok_or("service is not running; refusing update")?;
+        let job = ctx.loaded(Some(&old))?;
+        let pid = match &job {
+            Some(job) if job.state == "running" && job.pid.is_some() => job.pid,
+            Some(job) if job.state == "not running" && job.pid.is_none() => None,
+            None => None,
+            _ => return Err("ambiguous launchd service state; refusing update".into()),
+        };
         let host = runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)));
-        if host["running"] != true
-            || host["owner"] != "service"
-            || host["pid"].as_u64() != Some(u64::from(pid))
-            || host["dataDir"].as_str() != dir.to_str()
-        {
-            return Err("running host does not match the loaded service; refusing update".into());
+        if let Some(pid) = pid {
+            if host["running"] != true
+                || host["owner"] != "service"
+                || host["pid"].as_u64() != Some(u64::from(pid))
+                || host["dataDir"].as_str() != dir.to_str()
+            {
+                return Err(
+                    "running host does not match the loaded service; refusing update".into(),
+                );
+            }
+        } else {
+            if host["running"] != false {
+                return Err("host status is not idle; refusing update".into());
+            }
+            runner.ensure_host_absent(dir)?;
         }
         let spec = Spec {
             exe: new_exe,
@@ -736,28 +745,34 @@ mod manager {
             path_env: old.spec.path_env.clone(),
         };
         let body = service::render_plist(&spec)?;
-        if !ctx.unchanged(&old) || ctx.loaded(Some(&old))?.as_ref().and_then(|j| j.pid) != Some(pid)
-        {
+        if !ctx.unchanged(&old) || ctx.loaded(Some(&old))? != job {
             return Err("service changed before update; refusing stop".into());
         }
         ctx.safe_host_record()?;
-        ctx.run_with_timeout(
-            "launchctl",
-            &["bootout", "--wait", &ctx.target()],
-            Duration::from_secs(120),
-        )?;
+        if pid.is_none() {
+            runner.ensure_host_absent(dir)?;
+        }
+        if job.is_some() {
+            ctx.run_with_timeout(
+                "launchctl",
+                &["bootout", "--wait", &ctx.target()],
+                Duration::from_secs(120),
+            )?;
+        }
         if !ctx.unchanged(&old) || ctx.loaded(Some(&old))?.is_some() {
             return Err("service changed after stop; refusing replacement".into());
         }
         let after_stop = runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)));
-        if after_stop["running"] == true {
+        if after_stop["running"] != false {
             return Err("a host is running after service stop; refusing replacement".into());
         }
+        runner.ensure_host_absent(dir)?;
         let tmp = ctx.temp(body.as_bytes())?;
         ctx.replace(&tmp, Some(&old))?;
+        runner.ensure_host_absent(dir)?;
         ctx.bootstrap()?;
         ctx.mutate("kickstart")?;
-        let report = ctx.verify_running(Some(u64::from(pid)))?;
+        let report = ctx.verify_running(pid.map(u64::from))?;
         if report["server"]["version"].as_str() != Some(version) {
             return Err(format!(
                 "updated service reports unexpected version: {report}"
@@ -871,6 +886,7 @@ mod manager {
             calls: RefCell<Vec<String>>,
             host: RefCell<Value>,
             bootstrap_job: String,
+            bootstrap_host: Option<Value>,
             bootout_delay: Duration,
             contest: bool,
         }
@@ -904,6 +920,9 @@ mod manager {
                     }),
                     Some("bootstrap") => {
                         *self.job.borrow_mut() = Some(self.bootstrap_job.clone());
+                        if let Some(host) = &self.bootstrap_host {
+                            *self.host.borrow_mut() = host.clone();
+                        }
                         Ok(Output {
                             stdout: String::new(),
                         })
@@ -972,6 +991,7 @@ mod manager {
                     json!({"running":true,"owner":"service","pid":42,"dataDir":spec.data_dir}),
                 ),
                 bootstrap_job: job,
+                bootstrap_host: None,
                 bootout_delay: Duration::ZERO,
                 contest: false,
             }
@@ -990,6 +1010,121 @@ mod manager {
             spec: &Spec,
         ) -> Result<Value, String> {
             execute(fake, cmd, dir, agents, &spec.exe, &spec.path_env, 501)
+        }
+        fn stopped_update_fixture() -> (
+            tempfile::TempDir,
+            PathBuf,
+            PathBuf,
+            PathBuf,
+            PathBuf,
+            Spec,
+            Fake,
+        ) {
+            let (tmp, dir, agents, mut spec) = setup();
+            let prefix = tmp.path().join("prefix");
+            let old = prefix.join("versions/old/goat2-host");
+            let new = prefix.join("versions/new/goat2-host");
+            std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+            std::fs::write(&old, b"old").unwrap();
+            std::fs::write(&new, b"new").unwrap();
+            spec.exe = std::fs::canonicalize(old).unwrap();
+            owned(&agents, &spec);
+            let mut runner = fake(&spec);
+            let stopped = runner
+                .job
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .replace("state = running", "state = not running")
+                .replace("\tpid = 42\n", "");
+            *runner.job.borrow_mut() = Some(stopped);
+            *runner.host.borrow_mut() = json!({"running": false});
+            let mut updated = spec.clone();
+            updated.exe = std::fs::canonicalize(&new).unwrap();
+            runner.bootstrap_job = fake(&updated).bootstrap_job;
+            runner.bootstrap_host = Some(
+                json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"new"}),
+            );
+            (tmp, dir, agents, prefix, new, spec, runner)
+        }
+
+        #[test]
+        fn update_stopped_owned_job_and_unloaded_install() {
+            for loaded in [true, false] {
+                let (_tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+                if !loaded {
+                    *runner.job.borrow_mut() = None;
+                }
+                let report =
+                    update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap();
+                assert_eq!(report["server"]["version"], "new");
+                assert_eq!(report["mainPid"], 42);
+                let calls = runner.calls.borrow();
+                assert_eq!(
+                    calls
+                        .iter()
+                        .filter(|s| s.starts_with("launchctl bootout "))
+                        .count(),
+                    usize::from(loaded)
+                );
+                let bootstrap = calls
+                    .iter()
+                    .position(|s| s.starts_with("launchctl bootstrap "))
+                    .unwrap();
+                let kickstart = calls
+                    .iter()
+                    .position(|s| s.starts_with("launchctl kickstart gui/"))
+                    .unwrap();
+                assert!(bootstrap < kickstart);
+                assert!(
+                    std::fs::read_to_string(plist(&agents, &spec))
+                        .unwrap()
+                        .contains(new.to_str().unwrap())
+                );
+            }
+        }
+
+        #[test]
+        fn update_stopped_refuses_unknown_host_and_ambiguous_job() {
+            for case in 0..4 {
+                let (_tmp, dir, agents, prefix, new, spec, runner) = stopped_update_fixture();
+                match case {
+                    0 => *runner.host.borrow_mut() = json!({"running": true, "owner": "app"}),
+                    1 => *runner.host.borrow_mut() = json!({}),
+                    2 => std::fs::write(dir.join("host.json"), b"invalid").unwrap(),
+                    _ => {
+                        let job = runner
+                            .job
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .replace("state = not running", "state = not running\n\tpid = 99");
+                        *runner.job.borrow_mut() = Some(job);
+                    }
+                }
+                assert!(update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).is_err());
+                assert!(
+                    !runner
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|s| s.starts_with("launchctl bootout ")
+                            || s.starts_with("launchctl bootstrap "))
+                );
+                assert_eq!(
+                    std::fs::read(plist(&agents, &spec)).unwrap(),
+                    service::render_plist(&spec).unwrap().as_bytes()
+                );
+            }
+        }
+
+        #[test]
+        fn update_stopped_rejects_wrong_started_version() {
+            let (_tmp, dir, agents, prefix, new, _spec, mut runner) = stopped_update_fixture();
+            runner.bootstrap_host.as_mut().unwrap()["version"] = json!("wrong");
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("unexpected version"));
         }
         #[test]
         fn update_refuses_another_host_before_stopping_service() {
