@@ -489,6 +489,7 @@ fn named_domain_store_requires_its_own_key_and_reconcile_read() {
 #[test]
 fn new_workspace_write_requires_a_key_and_a_registered_read() {
     let mut entries = registry().clone();
+    entries.retain(|e| e["path"] != "workspace.write");
     let mut write = entries
         .iter()
         .find(|e| e["path"] == "thread.start")

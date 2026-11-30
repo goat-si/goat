@@ -434,6 +434,10 @@ async fn dispatch(
             host.workspace_search(caller, decode!(args, e, api::WorkspaceSearchArgs))
                 .await
         }
+        "workspace.write" => {
+            host.workspace_write(caller, decode!(args, e, api::WorkspaceWriteArgs))
+                .await
+        }
         "workspace.read" => {
             host.workspace_read(caller, decode!(args, e, api::WorkspaceReadArgs))
                 .await
@@ -640,6 +644,9 @@ impl Service {
             "workspace.search" => {
                 serde_json::from_value::<api::WorkspaceSearchArgs>(args.clone()).map(|_| ())
             }
+            "workspace.write" => {
+                serde_json::from_value::<api::WorkspaceWriteArgs>(args.clone()).map(|_| ())
+            }
             "workspace.read" => {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
@@ -711,6 +718,18 @@ impl Service {
                 return invalid(e, "Invalid workspace search".into());
             }
         }
+        if path == "workspace.write" {
+            let a: api::WorkspaceWriteArgs = serde_json::from_value(args.clone()).expect("decoded");
+            if !a.valid()
+                || a.client_request_id.is_empty()
+                || a.contents.len() > 32768
+                || a.path.len() > 4096
+                || a.path.trim().is_empty()
+                || !workspace_path::valid_agent_relative_path(&a.path, false)
+            {
+                return invalid(e, "Invalid workspace write".into());
+            }
+        }
         if path == "workspace.read" {
             let a: api::WorkspaceReadArgs = serde_json::from_value(args.clone()).expect("decoded");
             if a.path.len() > 4096
@@ -776,6 +795,12 @@ impl Service {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        if path == "workspace.write" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
+                return error.into();
+            }
+        }
         if path == "thread.organize" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_thread_organize(&caller, &decoded).await {
