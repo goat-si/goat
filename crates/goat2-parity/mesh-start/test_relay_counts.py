@@ -19,6 +19,8 @@ class RelayCountsTest(unittest.TestCase):
         self.assertEqual(r['dialWindowBoundsPerMember']['1']['messagesUpperBound'], 2)
         self.assertIn('not round trips', r['dialWindowBoundsPerMember']['1']['label'])
         self.assertIsNone(r['perSessionRequestAnswerPairs'])
+        r = relay_counts(relay, remote, {1: 'n1'}, 'self', 1008, 1001)
+        self.assertEqual(r['dialWindowBoundsPerMember']['1']['messagesUpperBound'], 3)
 
     def test_probe_and_live_link(self):
         remote = [{'kind': 'stream_open', 'at': 1, 'streamId': 1},

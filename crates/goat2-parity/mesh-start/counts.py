@@ -81,6 +81,8 @@ def relay_counts(relay, remote, members, observed, cutoff_wall, host_start_wall=
                                   'label': 'all member-node messages from host start to caught-up; upper bound, not round trips'}
     return {'relayMessages': len(msgs), 'relayMessagesPerMember': per_member,
             'meshSessionsOpenedByObserved': len(mesh), 'serviceStreamsOpenedByObserved': len(services),
+            'sessionRefusalsUnattributed': sum(e['ev'] == 'session_refused' for e in relay),
+            'socketOpens': sum(e['ev'] == 'socket_open' for e in relay),
             'serviceStreamsClosedByObserved': len(closed), 'serviceCloseResults': result,
             'dialWindowBoundsPerMember': bounds, 'perSessionRequestAnswerPairs': None,
             'note': 'Per-session pairs not measured: message events omit socket/session ID and frame type.'}

@@ -146,6 +146,8 @@ def run_real(work, out, peers, binaries, pen_only=False, enforce_zero=False):
                 cutoff = sample['cutoffWallMs']
                 sample['remote'] = count(remote_events, cutoff)
                 sample['relay'] = relay_counts(relay_events, remote_events, members, observed, cutoff, start_wall)
+                sample['remote'].pop('dialStarts')
+                sample['remote'].pop('startsWithoutOpen')
             result['gatesThrough60s'] = gates(result['samples']['plus60s']['remote'])
             result['memberExchanges'] = {}
             for index in members:
