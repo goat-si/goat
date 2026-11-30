@@ -54,12 +54,12 @@ pub(crate) fn pi_launch(
         return Err(unsupported());
     }
     let config = target.launch.as_ref();
-    let args =
-        crate::pi::resolve_launch_args(config.map(|l| l.args.as_slice()).unwrap_or(&[]), "Pi")
-            .map_err(EngineError::StartFailed)?;
     if engine.runtime_mode != RuntimeMode::FullAccess {
         return Err(EngineError::NotAllowed(PI_NEEDS_FULL_ACCESS.into()));
     }
+    let args =
+        crate::pi::resolve_launch_args(config.map(|l| l.args.as_slice()).unwrap_or(&[]), "Pi")
+            .map_err(EngineError::StartFailed)?;
     let program = config
         .and_then(|l| l.binary.clone())
         .unwrap_or_else(|| default_binary.to_path_buf());
@@ -275,9 +275,19 @@ mod tests {
             pi.terminal_resume(
                 &target("/opt/pi", &["--mode", "json"], &[]),
                 &reference(EngineDriver::Pi, PI_SESSION),
-                &engine(RuntimeMode::Auto)
+                &engine(RuntimeMode::FullAccess)
             ),
             Err(EngineError::StartFailed(_))
+        ));
+        // The mode is checked first, so a thread that is not on full access hears the reason
+        // it can fix, not the instance's launch-argument problem.
+        assert!(matches!(
+            pi.terminal_resume(
+                &target("/opt/pi", &["--mode", "json"], &[]),
+                &reference(EngineDriver::Pi, PI_SESSION),
+                &engine(RuntimeMode::Auto)
+            ),
+            Err(EngineError::NotAllowed(_))
         ));
     }
 
