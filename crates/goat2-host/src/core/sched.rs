@@ -1,9 +1,15 @@
 //! Run admission with a priority queue, and the cap on concurrent process starts (2).
 //!
-//! New runs are admitted while the host is not under critical pressure (owner decision
+//! New runs are admitted freely while the host is not under critical pressure (owner decision
 //! 2026-11-29, PRD decisions.md: no fixed run cap, dynamic admission from v1's host pressure,
-//! never kill running work). A fixed cap applies only when one is set (GOAT2_MAX_RUNS, tests).
-//! A run taking its slot back after a child wait is running work: it skips the pressure check.
+//! never kill running work). Under critical pressure one new run at a time is admitted (G15, v1
+//! parity: EffectOutbox.ts:215-219 @916b5ccc1b2 drops its start lane to one slot while critical).
+//! As in v1, only new runs count against that slot: work already running when the host turned
+//! critical keeps running and does not hold it, and a run gives it back when it ends or parks on
+//! a child wait. A waiting person's run takes the slot first; a child's or background run takes it
+//! only when no person's run waits. A fixed cap applies only when one is set (GOAT2_MAX_RUNS,
+//! tests). A run taking its slot back after a child wait is running work: it skips the pressure
+//! check and never holds the critical slot.
 //!
 //! Waiting order (PRD runtime.md "줄과 상한"): human input first, child results next, background
 //! last; a waiter moves up one class after 15 s and two after 30 s, so nothing starves.
@@ -37,8 +43,10 @@ struct Waiter {
 struct State {
     running: usize,
     waiters: Vec<Waiter>,
-    /// The host's pressure level; new runs wait while it is critical.
+    /// The host's pressure level; while it is critical one new run at a time is admitted.
     level: Level,
+    /// New runs admitted while critical that still hold their slot (0 or 1).
+    critical_slot: usize,
 }
 
 pub struct Scheduler {
@@ -84,6 +92,8 @@ impl std::fmt::Debug for RunSlot {
 struct SlotState {
     /// This slot is counted in `running`.
     holding: bool,
+    /// This slot is also the critical slot (counted in `critical_slot`).
+    critical: bool,
     /// Waits currently parking this slot.
     parks: usize,
     finished: bool,
@@ -92,12 +102,13 @@ struct SlotState {
 }
 
 impl RunPermit {
-    fn new(sched: &Arc<Scheduler>) -> Self {
+    fn new(sched: &Arc<Scheduler>, critical: bool) -> Self {
         Self {
             slot: Arc::new(RunSlot {
                 sched: sched.clone(),
                 st: Mutex::new(SlotState {
                     holding: true,
+                    critical,
                     parks: 0,
                     finished: false,
                     reacquiring: false,
@@ -115,40 +126,48 @@ impl RunPermit {
     fn disown(self) {
         let mut st = self.slot.st.lock().expect("slot");
         st.holding = false;
+        st.critical = false;
         st.finished = true;
     }
 }
 
 impl RunSlot {
     fn finish(&self) {
-        let release = {
+        let (release, critical) = {
             let mut st = self.st.lock().expect("slot");
             st.finished = true;
-            std::mem::take(&mut st.holding)
+            (
+                std::mem::take(&mut st.holding),
+                std::mem::take(&mut st.critical),
+            )
         };
         if release {
-            self.sched.release();
+            self.sched.release(critical);
         }
     }
 
     /// A run blocked on a child (`thread.wait`, `thread.start {mode: wait}`) lends its slot while
     /// it waits. Without this, four parents waiting on children hold every slot and the children
-    /// never start.
+    /// never start. The critical slot goes with it: the child may need it, and the run taking
+    /// its slot back is running work that does not count against it.
     pub fn park(self: &Arc<Self>) -> Parked {
-        let release = {
+        let (release, critical) = {
             let mut st = self.st.lock().expect("slot");
             if st.finished {
-                false
+                (false, false)
             } else {
                 st.parks += 1;
                 // Any wait that starts while the run holds its slot lends it: the run is
                 // blocked on a child again, also when an earlier wait is still parked and a
                 // resumed one already took the slot back.
-                std::mem::take(&mut st.holding)
+                (
+                    std::mem::take(&mut st.holding),
+                    std::mem::take(&mut st.critical),
+                )
             }
         };
         if release {
-            self.sched.release();
+            self.sched.release(critical);
         }
         Parked {
             slot: Some(self.clone()),
@@ -288,6 +307,7 @@ impl Scheduler {
                 running: 0,
                 waiters: Vec::new(),
                 level: Level::Ok,
+                critical_slot: 0,
             }),
             starts: Arc::new(Semaphore::new(max_starts)),
             changes: tokio::sync::watch::channel(0).0,
@@ -314,9 +334,21 @@ impl Scheduler {
         self.enqueue(Priority::Child, true, None)
     }
 
-    fn admissible(&self, state: &State, resume: bool) -> bool {
-        self.max_runs.is_none_or(|max| state.running < max)
-            && (resume || state.level != Level::Critical)
+    /// May a waiter of this kind get a slot now? Under critical pressure a new run needs the
+    /// critical slot free, and a child's or background run also needs no person's run waiting.
+    fn admissible(&self, state: &State, resume: bool, priority: Priority) -> bool {
+        if self.max_runs.is_some_and(|max| state.running >= max) {
+            return false;
+        }
+        if resume || state.level != Level::Critical {
+            return true;
+        }
+        state.critical_slot == 0
+            && (priority == Priority::Human
+                || !state
+                    .waiters
+                    .iter()
+                    .any(|w| !w.resume && w.priority == Priority::Human && !w.tx.is_closed()))
     }
 
     fn enqueue(
@@ -326,21 +358,11 @@ impl Scheduler {
         thread: Option<ThreadId>,
     ) -> oneshot::Receiver<RunPermit> {
         let (tx, rx) = oneshot::channel();
-        let mut state = self.state.lock().expect("sched");
-        // A waiter whose receiver is gone (a stopped thread) never holds up a live one.
-        state.waiters.retain(|w| !w.tx.is_closed());
-        // Granted at once only when nobody admissible is waiting ahead of it.
-        let ahead = state
-            .waiters
-            .iter()
-            .any(|w| self.admissible(&state, w.resume));
-        if self.admissible(&state, resume) && !ahead {
-            state.running += 1;
-            drop(state);
-            self.changed();
-            // A receiver dropped before the send gets the permit back here; its drop releases.
-            let _ = tx.send(RunPermit::new(self));
-        } else {
+        {
+            let mut state = self.state.lock().expect("sched");
+            // Queued, then granted at once when it is the best admissible waiter (admit also
+            // drops waiters whose receiver is gone, so a stopped thread never holds up a live
+            // one). The grant is sent before this returns: `try_recv` sees it.
             state.waiters.push(Waiter {
                 priority,
                 since: Instant::now(),
@@ -348,9 +370,9 @@ impl Scheduler {
                 resume,
                 thread,
             });
-            drop(state);
-            self.changed();
+            self.admit(&mut state);
         }
+        self.changed();
         rx
     }
 
@@ -419,15 +441,16 @@ impl Scheduler {
         }
     }
 
-    /// Would a new run get its slot right now (a fixed cap with room, the host not critical,
-    /// nobody admissible waiting ahead)? A snapshot: the answer can change a moment later.
-    pub fn admits_new_run(&self) -> bool {
+    /// Would a new run of this priority get its slot right now (a fixed cap with room, the
+    /// critical slot free while the host is critical, nobody admissible waiting ahead)? A
+    /// snapshot: the answer can change a moment later.
+    pub fn admits_new_run(&self, priority: Priority) -> bool {
         let state = self.state.lock().expect("sched");
-        self.admissible(&state, false)
+        self.admissible(&state, false, priority)
             && !state
                 .waiters
                 .iter()
-                .any(|w| !w.tx.is_closed() && self.admissible(&state, w.resume))
+                .any(|w| !w.tx.is_closed() && self.admissible(&state, w.resume, w.priority))
     }
 
     /// Wakes when admission changes.
@@ -459,15 +482,19 @@ impl Scheduler {
                 return;
             }
         }
-        // Nothing to admit: whether a waiter is admissible depends only on running and the
-        // level, which a withdrawal does not change.
+        // Nothing to admit: a waiter's admission depends on running, the level and the critical
+        // slot, which a withdrawal does not change. (A person's run waits only while the cap or
+        // the critical slot holds every new run, so its leaving frees nothing for a child.)
         self.changed();
     }
 
-    fn release(self: &Arc<Self>) {
+    fn release(self: &Arc<Self>, critical: bool) {
         {
             let mut state = self.state.lock().expect("sched");
             state.running = state.running.saturating_sub(1);
+            if critical {
+                state.critical_slot = state.critical_slot.saturating_sub(1);
+            }
             self.admit(&mut state);
         }
         self.changed();
@@ -482,18 +509,26 @@ impl Scheduler {
                 .waiters
                 .iter()
                 .enumerate()
-                .filter(|(_, w)| self.admissible(state, w.resume))
+                .filter(|(_, w)| self.admissible(state, w.resume, w.priority))
                 .min_by_key(|(_, w)| (effective(w, now), w.since))
                 .map(|(i, _)| i)
             else {
                 return;
             };
             let waiter = state.waiters.remove(best);
+            // A new run admitted while critical holds the critical slot until it ends or parks.
+            let critical = !waiter.resume && state.level == Level::Critical;
             state.running += 1;
-            if let Err(permit) = waiter.tx.send(RunPermit::new(self)) {
+            if critical {
+                state.critical_slot += 1;
+            }
+            if let Err(permit) = waiter.tx.send(RunPermit::new(self, critical)) {
                 // The waiter went away: undo without re-entering release.
                 permit.disown();
                 state.running -= 1;
+                if critical {
+                    state.critical_slot -= 1;
+                }
             }
         }
     }
@@ -525,6 +560,11 @@ mod tests {
     async fn a_withdrawn_request_leaves_the_queue_and_wakes_the_feed_at_once() {
         let sched = Scheduler::new(None, 1);
         sched.set_level(Level::Critical);
+        // G15: the one critical slot is taken, so the next new run waits.
+        let _slot = sched
+            .acquire(Priority::Human)
+            .try_recv()
+            .expect("one new run while critical");
         let t = ThreadId::from("t");
         let _held = sched.acquire_for(Priority::Human, t.clone());
         assert_eq!(sched.admission().held_by_pressure, vec![t.clone()]);
@@ -546,28 +586,50 @@ mod tests {
     #[tokio::test]
     async fn admits_new_run_follows_the_cap_the_level_and_waiters() {
         let sched = Scheduler::new(Some(1), 1);
-        assert!(sched.admits_new_run());
+        assert!(sched.admits_new_run(Priority::Human));
         let first = sched.acquire(Priority::Human).await.unwrap();
-        assert!(!sched.admits_new_run(), "the fixed cap is full");
+        assert!(
+            !sched.admits_new_run(Priority::Human),
+            "the fixed cap is full"
+        );
         drop(first);
-        assert!(sched.admits_new_run());
+        assert!(sched.admits_new_run(Priority::Human));
         sched.set_level(Level::Critical);
-        assert!(!sched.admits_new_run(), "critical pressure");
+        // G15: critical pressure keeps one slot for a new run.
+        assert!(
+            sched.admits_new_run(Priority::Human),
+            "the critical slot is free"
+        );
+        let held = sched
+            .acquire(Priority::Human)
+            .try_recv()
+            .expect("one new run while critical");
+        assert!(
+            !sched.admits_new_run(Priority::Human),
+            "the critical slot is taken"
+        );
+        drop(held);
+        assert!(sched.admits_new_run(Priority::Background));
         sched.set_level(Level::Elevated);
-        assert!(sched.admits_new_run());
+        assert!(sched.admits_new_run(Priority::Human));
     }
 
     #[tokio::test]
-    async fn critical_pressure_holds_new_runs_but_not_a_run_taking_its_slot_back() {
+    async fn critical_pressure_admits_one_new_run_and_never_holds_a_run_taking_its_slot_back() {
         let sched = Scheduler::new(None, 1);
         let permit = sched.acquire(Priority::Human).await.unwrap();
         let parked = permit.slot().park();
         assert_eq!(sched.running(), 0);
         sched.set_level(Level::Critical);
+        // G15: the first new run takes the critical slot; the second waits for it.
+        let first = sched
+            .acquire_for(Priority::Human, ThreadId::from("s"))
+            .try_recv()
+            .expect("one new run while critical");
         let mut new_run = sched.acquire_for(Priority::Human, ThreadId::from("t"));
         assert!(
             new_run.try_recv().is_err(),
-            "a new run waits while critical"
+            "a second new run waits while critical"
         );
         assert_eq!(
             sched.admission().held_by_pressure,
@@ -577,12 +639,122 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), parked.resume())
             .await
             .expect("the resumption is not held by pressure");
-        assert_eq!(sched.running(), 1);
+        assert_eq!(sched.running(), 2);
+        assert!(
+            new_run.try_recv().is_err(),
+            "a resumption is not the critical slot"
+        );
         sched.set_level(Level::Elevated);
         let _second = new_run.try_recv().expect("elevated admits");
-        assert_eq!(sched.running(), 2);
+        assert_eq!(sched.running(), 3);
         assert!(sched.admission().held_by_pressure.is_empty());
+        drop(first);
         drop(permit);
+    }
+
+    #[tokio::test]
+    async fn critical_pressure_admits_one_new_run_at_a_time() {
+        let sched = Scheduler::new(None, 1);
+        sched.set_level(Level::Critical);
+        let first = sched
+            .acquire_for(Priority::Human, ThreadId::from("a"))
+            .try_recv()
+            .expect("nothing running: one new run is admitted");
+        let mut second = sched.acquire_for(Priority::Human, ThreadId::from("b"));
+        let mut third = sched.acquire_for(Priority::Human, ThreadId::from("c"));
+        assert!(second.try_recv().is_err() && third.try_recv().is_err());
+        assert_eq!(
+            sched.admission().held_by_pressure,
+            vec![ThreadId::from("b"), ThreadId::from("c")],
+            "the waiting threads are named"
+        );
+        // The slot holder ends: the next waiter takes the slot, the one after still waits.
+        drop(first);
+        let second = second.try_recv().expect("admitted when the first ends");
+        assert!(third.try_recv().is_err());
+        assert_eq!(sched.running(), 1);
+        // Pressure drops: everything waiting is admitted.
+        sched.set_level(Level::Ok);
+        let _third = third.try_recv().expect("admitted when pressure drops");
+        assert_eq!(sched.running(), 2);
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn runs_already_running_do_not_hold_the_critical_slot() {
+        // v1 counted only starts against its critical start lane, never turns already running.
+        let sched = Scheduler::new(None, 1);
+        let _a = sched.acquire(Priority::Background).await.unwrap();
+        let _b = sched.acquire(Priority::Child).await.unwrap();
+        sched.set_level(Level::Critical);
+        let _person = sched
+            .acquire_for(Priority::Human, ThreadId::from("p"))
+            .try_recv()
+            .expect("a person's run starts beside work already running");
+        assert_eq!(sched.running(), 3);
+        let mut next = sched.acquire_for(Priority::Human, ThreadId::from("q"));
+        assert!(next.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_child_or_background_run_never_takes_the_critical_slot_ahead_of_a_waiting_person() {
+        let sched = Scheduler::new(None, 1);
+        sched.set_level(Level::Critical);
+        let holder = sched
+            .acquire(Priority::Human)
+            .try_recv()
+            .expect("one new run while critical");
+        let mut background = sched.acquire_for(Priority::Background, ThreadId::from("bg"));
+        let mut child = sched.acquire_for(Priority::Child, ThreadId::from("child"));
+        // A child that has waited long enough to age past a person's class.
+        let (aged_tx, mut aged) = oneshot::channel();
+        sched.state.lock().unwrap().waiters.push(Waiter {
+            priority: Priority::Child,
+            since: Instant::now() - Duration::from_secs(31),
+            tx: aged_tx,
+            resume: false,
+            thread: Some(ThreadId::from("aged")),
+        });
+        let mut person = sched.acquire_for(Priority::Human, ThreadId::from("person"));
+        drop(holder);
+        let person_run = person.try_recv().expect("the waiting person goes first");
+        assert!(aged.try_recv().is_err() && child.try_recv().is_err());
+        assert!(background.try_recv().is_err());
+        // With no person waiting, a child may take the slot (v1: any start took its lane).
+        drop(person_run);
+        let aged_run = aged.try_recv().expect("the oldest child next");
+        assert!(child.try_recv().is_err() && background.try_recv().is_err());
+        drop(aged_run);
+        let _child = child.try_recv().expect("then the child");
+        assert!(background.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn parking_lends_the_critical_slot_to_the_child() {
+        let sched = Scheduler::new(None, 1);
+        sched.set_level(Level::Critical);
+        let parent = sched
+            .acquire(Priority::Human)
+            .try_recv()
+            .expect("one new run while critical");
+        let parked = parent.slot().park();
+        let child = tokio::time::timeout(Duration::from_secs(1), sched.acquire(Priority::Child))
+            .await
+            .expect("the parked parent lends the critical slot")
+            .unwrap();
+        // The parent takes its slot back as running work, beside the child's critical slot.
+        tokio::time::timeout(Duration::from_secs(1), parked.resume())
+            .await
+            .expect("not held by pressure");
+        assert_eq!(sched.running(), 2);
+        let mut next = sched.acquire(Priority::Human);
+        assert!(
+            next.try_recv().is_err(),
+            "the child holds the critical slot"
+        );
+        drop(child);
+        let _next = next.try_recv().expect("free again when the child ends");
+        drop(parent);
     }
 
     #[tokio::test]

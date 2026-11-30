@@ -951,11 +951,12 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
   expect(await pinnedRows()).toEqual(["goat2-local:t-copy2", "goat2-local:t-copy"]);
 });
 
-test("thread composer is v1's footer: one model control, one effort control, attachments Planned, runtime mode changes the thread", async ({ page }) => {
+test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
-  // Gap G5: exactly one effort control (GOAT 2's ModelChip, v1 ComposerTraitsPicker values); the Paper placeholder is gone.
-  await expect(composer.getByRole("button", { name: / reasoning:/ })).toHaveCount(1);
+  // Gap G5 + picker v2 (Jun 2026-11-30): one model control that also carries the effort; no separate effort control.
+  await expect(composer.getByRole("button", { name: / model: / })).toHaveCount(1);
+  await expect(composer.getByRole("button", { name: / reasoning:/ })).toHaveCount(0);
   await expect(composer.locator('[data-planned="runtime-picker-change"]')).toHaveCount(0);
   await expect(composer.locator('[data-planned="attachments"] button[aria-label="Attach files"]')).toHaveCount(1);
   // v1 ComposerFooterModeControls: the open thread shows its own mode; a change goes to the host for its next turn.
@@ -1057,18 +1058,16 @@ test("a narrow composer keeps the model name on one line and truncates it (gap G
   const label = composer.getByRole("button", { name: / model: / }).locator("span").last();
   const oneLine = async () => (await label.boundingBox())!.height;
   const wide = await oneLine();
-  const effortWidth = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!.width;
   // The right panel (Browser) squeezes the composer like this: the footer gets narrower than its controls.
   await page.addStyleTag({ content: "[data-chat-composer-form] { max-width: 250px !important; }" });
   await expect.poll(async () => (await composer.locator("[data-chat-composer-form]").boundingBox())!.width).toBeLessThanOrEqual(250);
   expect(await oneLine()).toBe(wide);
   expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis")).toBe(true);
-  // The chip and the effort control stay inside the footer, and the effort label keeps its width.
+  // The chip stays inside the footer on one line.
   const footer = (await composer.locator("[data-chat-composer-footer]").boundingBox())!;
-  const effort = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!;
-  expect(effort.x + effort.width).toBeLessThanOrEqual(footer.x + footer.width);
-  expect(effort.height).toBeLessThanOrEqual(30);
-  expect(effort.width).toBe(effortWidth);
+  const chip = (await composer.getByRole("button", { name: / model: / }).boundingBox())!;
+  expect(chip.x + chip.width).toBeLessThanOrEqual(footer.x + footer.width);
+  expect(chip.height).toBeLessThanOrEqual(30);
 });
 
 test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
@@ -1233,6 +1232,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   // The person's own pick survives the host re-sending the same projects (a reconnect sends them again).
   await page.getByRole("button", { name: "New thread model: gpt-6-luna" }).click();
   await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await page.keyboard.press("Escape"); // the panel stays open after a pick (picker v2)
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
   // Re-send the same projects with only the chosen project's title changed, so the re-send is observable on screen.
   await page.evaluate(() => {
@@ -1264,7 +1264,7 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   expect((await received(page, "start_thread"))[2]!.cwd).toBeUndefined();
 });
 
-test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy, refs and scripts say the host cannot yet (owner brief 2026-11-29)", async ({ page }) => {
+test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy and the host makes the worktree (P5-W), refs and scripts answer from the host (owner brief 2026-11-29)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
@@ -1303,7 +1303,15 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
   // v1: New worktree starts from the remote by default (newWorktreesStartFromOrigin, useComposerSelection.ts:251-263).
   expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/api-server", workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
-  await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toBeVisible();
+  // The host makes the worktree (P5-W): no refusal, and the new thread's card runs in a managed worktree.
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { world: { threads: Record<string, { card: { title: string; workspace?: { mode: string; managed: boolean } | null } }> } } }).__goat2Fake;
+    return Object.values(fake.world.threads).find((t) => t.card.title === "in a worktree")?.card.workspace ?? null;
+  })).toMatchObject({ mode: "worktree", managed: true });
+  // The started thread is open now; the next steps use a new draft.
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await expect(card).toBeVisible();
   // Add project script: v1's editor; saving answers with the projects module's reason.
   await card.getByRole("button", { name: "Add project script" }).click();
   const dialog = page.getByRole("dialog", { name: "Add Action" });
@@ -1392,6 +1400,37 @@ test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no W
   expect(await received(page, "send_input")).toHaveLength(sentBefore);
 });
 
+test("a failed workspace preparation shows no Working row and no Stop while its input waits, and the message stays (P5-W S7)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const tl = page.locator("[data-timeline=t-billing]");
+  // The scene's running turn ends first: the thread is idle.
+  await fakeAppend(page, "t-billing", { type: "run.finished", runId: "run-b2", outcome: "completed" });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
+  // The host admits the message to start the next run; the workspace is being prepared first.
+  await fakeAppend(page, "t-billing", { type: "input.accepted", inputId: "in-prep", from: { kind: "user" }, mode: "followup", text: "make it in a worktree", clientRequestId: "c-prep", startsRun: true });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(1);
+  // Preparation fails: no run exists and the card folds to queued (the input waits for Retry).
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const prev = fake.world.threads["t-billing"]!.card;
+    const card = { ...prev, status: "queued", cardSeq: (prev.cardSeq as number) + 1,
+      workspace: { mode: "worktree", root: "/Users/you/api-server", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "failed" } };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(0);
+  await expect(page.getByLabel("Stop")).toHaveCount(0);
+  await expect(tl).toContainText("make it in a worktree");
+  // Retry: the host prepares again (preparing), and the waiting input is the starting run's again.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const prev = fake.world.threads["t-billing"]!.card;
+    const card = { ...prev, status: "queued", cardSeq: (prev.cardSeq as number) + 2,
+      workspace: { mode: "worktree", root: "/Users/you/api-server", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "preparing" } };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(tl.locator('[data-timeline-row-kind="working"]')).toHaveCount(1);
+});
+
 test("a fenced bot thread takes nothing from bot home: the draft stays with the notice (lane C C5-3)", async ({ page }) => {
   await open(page, "2R-1");
   await page.evaluate(() => {
@@ -1462,11 +1501,12 @@ test("New worktree follows the host's newWorktreesStartFromOrigin setting (lane 
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: false } });
-  // A host that omits the field (older than C5-11) means v1's default, on, even after an earlier false. The demo host
-  // refuses worktree starts, so the draft is still in New worktree: pick Local, then New worktree again.
+  // A host that omits the field (older than C5-11) means v1's default, on, even after an earlier false. The started
+  // thread is open now: in a new draft pick Local, then New worktree again.
   await settings(false);
   await settings(undefined);
-  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "New worktree" }).first().click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: /Local|New worktree/ }).first().click();
   await page.getByRole("menuitemradio", { name: "Local" }).click();
   await expect(toolbar).toContainText("Local");
   await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
@@ -1527,6 +1567,28 @@ test("an answer's single newlines render as line breaks, in the thread view and 
   await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
     item: item("t-reviewer", "run-r9", "it-bot-lines", T0, { type: "assistant_message", messageId: "m-bot-lines", text: "one\ntwo\nthree", streaming: false }) });
   await expect(page.locator("[data-bot-markdown] p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
+});
+
+test("an answer's single tildes stay literal, ~~double~~ still strikes, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's GFM default)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const tl = page.locator("[data-timeline=t-billing]");
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-tilde", T0, { type: "assistant_message", messageId: "m-tilde", text: "1만~2만 줄, 3~4일", streaming: false }) });
+  const ranges = tl.locator("p", { hasText: "1만~2만 줄, 3~4일" }).last();
+  await expect(ranges).toBeVisible();
+  await expect(ranges.locator("del")).toHaveCount(0);
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-strike", T0, { type: "assistant_message", messageId: "m-strike", text: "keep ~~gone~~ here, and 5~6 stays", streaming: false }) });
+  const strike = tl.locator("p", { hasText: "5~6 stays" }).last();
+  await expect(strike.locator("del")).toHaveText("gone");
+  await expect(strike.locator("del")).toHaveCount(1);
+
+  await open(page, "2R-1");
+  await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
+    item: item("t-reviewer", "run-r9", "it-bot-tilde", T0, { type: "assistant_message", messageId: "m-bot-tilde", text: "~12월이면 ~12일", streaming: false }) });
+  const bot = page.locator("[data-bot-markdown] p", { hasText: "~12월이면 ~12일" }).last();
+  await expect(bot).toBeVisible();
+  await expect(bot.locator("del")).toHaveCount(0);
 });
 
 test("the rail's account avatar replaces the settings gear: its menu opens each live Settings section and shows the build (owner 2026-11-30)", async ({ page }) => {
@@ -1701,4 +1763,37 @@ test("a delete answered late leaves whatever thread the person opened meanwhile"
   await other.click();
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
   await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-mem");
+});
+
+test("a remote machine's cards_reset keeps its open thread opening, never the new-thread hero, until the card is back (R-D review P1)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const hero = page.locator("[data-new-thread-hero]");
+  const threadId = await page.locator("[data-timeline]").first().getAttribute("data-timeline");
+  expect(threadId).not.toBeNull();
+  // The open thread lives on machine m2 (a remote card, R-D).
+  await page.evaluate((id) => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads[id!]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 5000 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  }, threadId);
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  // m2's projection starts over: its cards go, the local ones stay, and its fresh cards come later.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string }; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: "m2-b", machine: { nodeId: "m2", name: "Studio" } });
+  });
+  await expect(page.locator("[data-thread-opening]")).toHaveText("Updating");
+  await page.waitForTimeout(400);
+  await expect(hero).toHaveCount(0);
+  await page.evaluate((id) => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads[id!]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 1 };
+    for (const subId of fake.cardSubs) {
+      fake.emit({ type: "card_changed", subId, card });
+      fake.emit({ type: "cards_caught_up", subId, cursor: { epoch: fake.world.epoch, cardSeq: 100, remotes: [{ nodeId: "m2", epoch: "m2-b", cardSeq: 1 }] } });
+    }
+  }, threadId);
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  await expect(hero).toHaveCount(0);
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", threadId!);
 });

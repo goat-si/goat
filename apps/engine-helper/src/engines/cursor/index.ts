@@ -1,15 +1,19 @@
 import { readFile } from "node:fs/promises";
 import type { InteractionUpdate, Run, SDKAgent, CursorAgentPlatform, SDKImage } from "@cursor/sdk";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
-import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
+import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
 import { containRejections } from "../../rejections.ts";
-import { loadSdk } from "../../sdkLoader.ts";
+import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { classifyCursorRejection } from "./rejections.ts";
 import { cursorMcpServers, cursorSdkModelSelection, makeCursorAgentOptions } from "./options.ts";
 import { CursorProjection } from "./projection.ts";
 import { cursorFailure } from "./errors.ts";
-import { fetchCursorCatalog } from "./catalog.ts";
-import type { ServerProviderModel } from "@goat2/contracts-rs";
+import { CursorCatalogError, fetchCursorCatalog } from "./catalog.ts";
+import { cursorBackendIdentity } from "./backend.ts";
+import { FileCursorCredentialStore, readValidStoredCursorCredentials } from "./credentialStore.ts";
+import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
+import { CursorAuthController, defaultPendingStore } from "./auth.ts";
+import type { ServerProviderAuth, ServerProviderModel } from "@goat2/contracts-rs";
 import { errorItem } from "../../items.ts";
 
 // Redact credentials from every event and diagnostic emitted by this adapter.
@@ -57,16 +61,16 @@ function safeHost(host: EngineHost, secrets: ReadonlyArray<string>): EngineHost 
   };
 }
 
-type Sdk = typeof import("@cursor/sdk");
+type Sdk = typeof import("@cursor/sdk") & {
+  readonly readKeychainAccessToken?: () => Promise<string | null>;
+};
 const CHECKPOINT_USAGE_TIMEOUT_MS = 2_000;
 let contained = false;
 let diagnosticsGuarded = false;
 let loadedBackend: string | undefined;
-function backendIdentity(value: string | undefined) {
-  const normalized = value?.trim() || "https://api2.cursor.sh";
-  try { const url = new URL(normalized); return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`; }
-  catch { return normalized.replace(/\/+$/, ""); }
-}
+const authController = new CursorAuthController();
+const liveKeychain: CursorKeychain = createCursorKeychain();
+
 function guardDiagnostics(host: EngineHost) {
   if (diagnosticsGuarded) return;
   diagnosticsGuarded = true;
@@ -83,7 +87,7 @@ function guardDiagnostics(host: EngineHost) {
   });
 }
 async function sdk(): Promise<Sdk> {
-  const backend = backendIdentity(process.env.CURSOR_BACKEND_URL);
+  const backend = cursorBackendIdentity(process.env.CURSOR_BACKEND_URL);
   if (loadedBackend !== undefined && loadedBackend !== backend) throw new HelperError("unavailable", "Cursor SDK was already loaded for another backend; use a new helper process.");
   loadedBackend ??= backend;
   if (!contained) { containRejections(classifyCursorRejection); contained = true; }
@@ -95,8 +99,13 @@ const credentialNames = ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_BACKEND_
 const hostEnvironment = { ...process.env };
 const previouslyOverridden = new Set<string>();
 
-// v1 credentialScope.ts:8-38: never send an inherited key to an instance-specific backend.
-function setupEnvironment(params: Pick<InitializeParams, "launch">) {
+interface EnvironmentScope {
+  readonly serverLogins: boolean;
+  readonly usesApiKey: boolean;
+}
+
+// v1 credentialScope.ts:8-38: never send an inherited key or server login to an instance-specific backend.
+function setupEnvironment(params: { readonly launch: LaunchSpec | null }): EnvironmentScope {
   const env = params.launch?.env ?? {};
   for (const name of new Set([...credentialNames, ...previouslyOverridden])) {
     const value = hostEnvironment[name];
@@ -105,14 +114,111 @@ function setupEnvironment(params: Pick<InitializeParams, "launch">) {
   previouslyOverridden.clear();
   for (const name of Object.keys(env)) previouslyOverridden.add(name);
   const own = (name: string) => Object.hasOwn(env, name);
-  const backendChanged = own("CURSOR_BACKEND_URL") && backendIdentity(env.CURSOR_BACKEND_URL) !== backendIdentity(process.env.CURSOR_BACKEND_URL);
-  const endpointChanged = own("CURSOR_API_ENDPOINT") && backendIdentity(env.CURSOR_API_ENDPOINT) !== backendIdentity(process.env.CURSOR_API_ENDPOINT);
+  const backendChanged = own("CURSOR_BACKEND_URL") && cursorBackendIdentity(env.CURSOR_BACKEND_URL) !== cursorBackendIdentity(process.env.CURSOR_BACKEND_URL);
+  const endpointChanged = own("CURSOR_API_ENDPOINT") && cursorBackendIdentity(env.CURSOR_API_ENDPOINT) !== cursorBackendIdentity(process.env.CURSOR_API_ENDPOINT);
   if (backendChanged && !own("CURSOR_API_KEY")) delete process.env.CURSOR_API_KEY;
   if ((backendChanged || endpointChanged) && !own("CURSOR_AUTH_TOKEN")) delete process.env.CURSOR_AUTH_TOKEN;
   Object.assign(process.env, env);
   if (params.launch?.binary || params.launch?.args?.length) {
     throw new HelperError("start_failed", "Cursor SDK does not support a CLI binary or argument override.");
   }
+  return {
+    serverLogins: !backendChanged && !endpointChanged,
+    usesApiKey: Boolean(process.env.CURSOR_API_KEY?.trim()),
+  };
+}
+
+type ResolvedCursorKey = {
+  readonly apiKey: string;
+  readonly source: "api-key" | "browser" | "keychain";
+  readonly canLogout: boolean;
+  readonly email?: string;
+};
+
+/**
+ * Resolve the Cursor credential in GOAT v1 priority order:
+ * 1. `CURSOR_API_KEY` environment variable (instance/host scoped)
+ * 2. Stored OAuth credential for this instance and backend (unexpired)
+ * 3. macOS Keychain fallback (`cursor-access-token` / `cursor-user`) when server logins are allowed
+ */
+async function resolveCursorKey(
+  credentialPath: string | null | undefined,
+  scope: EnvironmentScope,
+  library: Sdk,
+  host: EngineHost,
+): Promise<ResolvedCursorKey | undefined> {
+  const envKey = process.env.CURSOR_API_KEY?.trim();
+  if (envKey) {
+    return { apiKey: envKey, source: "api-key", canLogout: false };
+  }
+
+  if (credentialPath?.trim()) {
+    const store = new FileCursorCredentialStore(credentialPath);
+    const stored = await readValidStoredCursorCredentials(store, process.env.CURSOR_BACKEND_URL);
+    if (stored) {
+      return {
+        apiKey: stored.apiKey,
+        source: "browser",
+        canLogout: true,
+        ...(stored.email ? { email: stored.email } : {}),
+      };
+    }
+  }
+
+  if (scope.serverLogins) {
+    try {
+      let token: string | null = null;
+      if (fakeSdkPath("cursor") !== undefined) {
+        token = library.readKeychainAccessToken ? await library.readKeychainAccessToken() : null;
+      } else {
+        token = await liveKeychain.accessToken();
+      }
+      const trimmed = token?.trim();
+      if (trimmed) {
+        return { apiKey: trimmed, source: "keychain", canLogout: false };
+      }
+    } catch {
+      host.log("debug", "Cursor Keychain lookup unavailable");
+    }
+  }
+
+  return undefined;
+}
+
+function buildProbeAuth(
+  resolved: ResolvedCursorKey,
+  user: Partial<import("@cursor/sdk").SDKUser> | undefined,
+): ServerProviderAuth {
+  const rawEmail = (typeof user?.userEmail === "string" ? user.userEmail.trim() : "") || resolved.email?.trim() || "";
+  const email = rawEmail && !rawEmail.includes(resolved.apiKey) ? rawEmail : undefined;
+  const rawKeyName = typeof user?.apiKeyName === "string" ? user.apiKeyName.trim() : "";
+  const keyName = rawKeyName && !rawKeyName.includes(resolved.apiKey) ? rawKeyName : "";
+
+  if (resolved.source === "browser") {
+    return {
+      status: "authenticated",
+      type: "browser",
+      label: "Cursor account",
+      ...(email ? { email } : {}),
+      canLogout: true,
+    };
+  }
+  if (resolved.source === "keychain") {
+    return {
+      status: "authenticated",
+      type: "keychain",
+      label: "Cursor account",
+      ...(email ? { email } : {}),
+      canLogout: false,
+    };
+  }
+  return {
+    status: "authenticated",
+    type: "api-key",
+    label: keyName ? `Cursor API key (${keyName})` : "Cursor API key",
+    ...(email ? { email } : {}),
+    canLogout: false,
+  };
 }
 
 const sessionClosed = new Error("Cursor session is closed");
@@ -356,10 +462,11 @@ export const cursorEngine: EngineModule = {
     if (preparing || sessionOpen) throw new HelperError("unavailable", "Cursor helper is busy or already has a session.");
     preparing = true;
     try {
-      setupEnvironment(params);
+      const scope = setupEnvironment(params);
       guardDiagnostics(host);
       const library = await sdk();
-      const key = process.env.CURSOR_API_KEY?.trim() || undefined;
+      const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
+      const key = resolved?.apiKey;
       const options = makeCursorAgentOptions(params, key);
       // v1 CursorAgentSdk.ts:436-459: prime sandbox support before Full access.
       if (options.local?.sandboxOptions?.enabled === false) {
@@ -385,20 +492,118 @@ export const cursorEngine: EngineModule = {
     if (preparing || sessionOpen) throw new HelperError("unavailable", "Cursor helper is busy or already has a session.");
     preparing = true;
     try {
+      const scope = setupEnvironment(params);
+      guardDiagnostics(host);
+      const checkedAt = host.now();
+      let library: Sdk;
+      try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded." }; }
+      const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
+      if (!resolved) {
+        return {
+          installed: true,
+          version: "1.2.0",
+          status: "error",
+          auth: { status: "unauthenticated", canLogout: false },
+          models: [],
+          checkedAt,
+          message: "Sign in with Cursor or add CURSOR_API_KEY in provider settings.",
+        };
+      }
+      try {
+        const { user, models: discovered } = await fetchCursorCatalog(resolved.apiKey);
+        return {
+          installed: true,
+          version: "1.2.0",
+          status: discovered.length ? "ready" : "warning",
+          auth: buildProbeAuth(resolved, user),
+          models: discovered,
+          checkedAt,
+          ...(discovered.length === 0 ? { message: "Cursor SDK model discovery returned no built-in models." } : {}),
+        };
+      } catch (error) {
+        if (error instanceof CursorCatalogError) {
+          if (error.authenticationFailure) {
+            const message = resolved.source === "browser"
+              ? "Cursor sign-in expired or was rejected. Sign in again in provider settings."
+              : resolved.source === "keychain"
+                ? "Cursor Keychain credentials were rejected. Sign in with Cursor or add CURSOR_API_KEY in provider settings."
+                : "Cursor SDK authentication failed. Check CURSOR_API_KEY.";
+            return {
+              installed: true,
+              version: "1.2.0",
+              status: "error",
+              auth: { status: "unauthenticated", canLogout: resolved.canLogout },
+              models: [],
+              checkedAt,
+              message,
+            };
+          }
+          if (error.planRequired) {
+            const message = resolved.source === "browser"
+              ? "Cursor needs a paid plan to run in GOAT. Upgrade this account or sign in with a different one."
+              : "Cursor needs a paid plan to run in GOAT. Upgrade the account that owns CURSOR_API_KEY or use a key from a paid account.";
+            return {
+              installed: true,
+              version: "1.2.0",
+              status: "error",
+              auth: { status: "unknown", canLogout: resolved.canLogout },
+              models: [],
+              checkedAt,
+              message,
+            };
+          }
+        }
+        const unauthenticated = cursorFailure(error).auth;
+        return {
+          installed: true,
+          version: "1.2.0",
+          status: "error",
+          auth: { status: unauthenticated ? "unauthenticated" : "unknown", canLogout: resolved.canLogout },
+          models: [],
+          checkedAt,
+          message: unauthenticated ? "Cursor SDK authentication failed." : "Cursor SDK catalog request failed.",
+        };
+      }
+    } finally { preparing = false; }
+  },
+  async authMethods(_params, _host) {
+    return authController.methods();
+  },
+  async authStart(params, host) {
     setupEnvironment(params);
     guardDiagnostics(host);
-    const checkedAt = host.now();
-    try { await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded." }; }
-    const key = process.env.CURSOR_API_KEY?.trim();
-    if (!key) return { installed: true, version: "1.2.0", status: "warning", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor sign-in state could not be determined without an API key." };
+    let library: Sdk;
     try {
-      const { user, models: discovered } = await fetchCursorCatalog(key);
-      const keyName = "apiKeyName" in user && typeof user.apiKeyName === "string" ? user.apiKeyName : "";
-      return { installed: true, version: "1.2.0", status: discovered.length ? "ready" : "warning", auth: { status: "authenticated", type: "api-key", label: keyName && !keyName.includes(key) ? `Cursor API key (${keyName})` : "Cursor API key" }, models: discovered, checkedAt };
+      library = await sdk();
     } catch (error) {
-      const unauthenticated = cursorFailure(error).auth;
-      return { installed: true, version: "1.2.0", status: "error", auth: { status: unauthenticated ? "unauthenticated" : "unknown" }, models: [], checkedAt, message: unauthenticated ? "Cursor SDK authentication failed." : "Cursor SDK catalog request failed." };
+      if (error instanceof HelperError) throw error;
+      throw new HelperError("start_failed", "Could not load the Cursor SDK. Try signing in again.");
     }
-    } finally { preparing = false; }
+    const login = library.Cursor?.auth?.login;
+    if (typeof login !== "function") {
+      throw new HelperError("unavailable", "Cursor SDK does not support browser sign-in.");
+    }
+    const secrets = [
+      ...Object.entries(process.env)
+        .filter(([name]) => /CURSOR.*(token|secret|password|api.?key)/i.test(name))
+        .map(([, value]) => value ?? ""),
+      ...Object.entries(params.launch?.env ?? {})
+        .filter(([name]) => /token|secret|password|api.?key/i.test(name))
+        .map(([, value]) => value),
+    ];
+    return authController.start(params, safeHost(host, secrets), {
+      login: (options) => login(options),
+      makePendingStore: () => defaultPendingStore(library.InMemoryCredentialStore),
+      currentBackendUrl: () => process.env.CURSOR_BACKEND_URL,
+      usesApiKey: () => Boolean(process.env.CURSOR_API_KEY?.trim()),
+    });
+  },
+  async authCancel(params, _host) {
+    return authController.cancel(params);
+  },
+  async authLogout(params, host) {
+    const scope = setupEnvironment(params);
+    guardDiagnostics(host);
+    return authController.logout(params, { usesApiKey: () => scope.usesApiKey });
   },
 };

@@ -7,6 +7,8 @@
 
 pub mod actor;
 pub mod commands;
+pub(crate) mod fork;
+pub mod inbox_feed;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant};
 /// How long the host waits for all engine sessions together at shutdown before it kills the
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
 pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+const MERGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 /// An engine start admitted before shutdown (see `Inner::starting`).
 struct StartInFlight {
@@ -100,6 +103,8 @@ pub struct HostOptions {
     /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
     /// still busy in its current message by then counts as not stopped and skips the ask.
     pub restart_stale_deadline: Duration,
+    /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
+    pub bot_guards: crate::bot::guards::GuardOptions,
 }
 
 impl HostOptions {
@@ -138,6 +143,7 @@ impl HostOptions {
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
             restart_stale_deadline: Duration::from_secs(5),
+            bot_guards: crate::bot::guards::GuardOptions::default(),
         }
     }
 }
@@ -165,7 +171,8 @@ pub struct Runtime {
     /// The active run's scheduler slot, parked while the run waits on a child.
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.
-    pub fenced: bool,
+    /// In memory only (a restart clears it); served on the thread's card as `fenced`.
+    pub fenced: Option<goat2_contracts::ThreadFence>,
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
@@ -267,9 +274,79 @@ struct LiveThread {
 struct StreamingText {
     item_id: ItemId,
     kind: ContentStreamKind,
+    /// The stream from `base` on: all of it, except a `command_output` item keeps its last
+    /// [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16] units (v1 CommandOutputHub.ts).
     text: String,
+    /// UTF-16 units of the whole stream so far: the next append's offset.
+    units: u64,
+    /// UTF-16 units dropped before `text`.
+    base: u64,
+    /// When it was last written, for the live command limit (least recently written loses its
+    /// tail).
+    written: u64,
     after_seq: u64,
     at: String,
+}
+
+/// Orders streaming writes host-wide ([StreamingText::written]).
+static STREAM_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl StreamingText {
+    /// Append `text` and keep a `command_output` item to its tail; returns the offset it went at.
+    fn push(&mut self, text: &str) -> u64 {
+        let offset = self.units;
+        self.text.push_str(text);
+        self.units += utf16_len(text);
+        self.written = STREAM_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.kind == ContentStreamKind::CommandOutput {
+            let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+            if self.units - self.base > max + crate::util::command_tail_slack() {
+                self.base +=
+                    crate::util::keep_utf16_tail(&mut self.text, self.units - self.base, max);
+            }
+        }
+        offset
+    }
+
+    /// What a snapshot sends: at most the limit's tail, with its base.
+    fn sendable(&self) -> (u64, &str) {
+        if self.kind != ContentStreamKind::CommandOutput {
+            return (self.base, &self.text);
+        }
+        let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let (cut, dropped) = crate::util::utf16_tail(&self.text, self.units - self.base, max);
+        (self.base + dropped, &self.text[cut..])
+    }
+
+    fn holds_command_tail(&self) -> bool {
+        self.kind == ContentStreamKind::CommandOutput && !self.text.is_empty()
+    }
+}
+
+/// At most [goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX] streaming `command_output` items
+/// keep a tail host-wide: past it the least recently written one drops its text (its length and
+/// base stay, so later appends keep their offsets and a snapshot starts at its end).
+fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
+    loop {
+        let tails = live
+            .values()
+            .flat_map(|t| t.streaming.iter())
+            .filter(|s| s.holds_command_tail())
+            .count();
+        if tails <= goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX {
+            return;
+        }
+        let Some(oldest) = live
+            .values_mut()
+            .flat_map(|t| t.streaming.iter_mut())
+            .filter(|s| s.holds_command_tail())
+            .min_by_key(|s| s.written)
+        else {
+            return;
+        };
+        oldest.text.clear();
+        oldest.base = oldest.units;
+    }
 }
 
 pub(crate) struct Inner {
@@ -291,12 +368,23 @@ pub(crate) struct Inner {
     fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
+    /// Remote machines' card links (R-D); unset = this host holds no remote cards.
+    pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub runtime: Mutex<HashMap<ThreadId, Runtime>>,
+    /// The workspace strategy each thread was started with (P5-W), for its preparation task.
+    /// Memory only: a card left `preparing` without an entry was interrupted by a host stop.
+    pub workspace_strategies: Mutex<HashMap<ThreadId, goat2_contracts::WorkspaceStrategy>>,
+    /// What a start adds to its strategy that the contract does not carry (a fork's pinned
+    /// snapshot of uncommitted changes). Memory only, like [Self::workspace_strategies].
+    pub workspace_extras: Mutex<HashMap<ThreadId, crate::worktree::prepare::PrepareExtras>>,
+    /// Running workspace preparation tasks (P5-W); shutdown aborts and awaits them, so no git
+    /// or setup process outlives the host. An aborted preparation is settled at the next start.
+    pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
     pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
@@ -321,6 +409,8 @@ pub(crate) struct Inner {
     starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
     pub bot: crate::bot::BotState,
+    /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).
+    pub inbox_feed: inbox_feed::InboxFeed,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
@@ -354,6 +444,11 @@ pub(crate) struct Inner {
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Merge commands must finish their blocking receipt operations before shutdown returns.
+    merge_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    shutdown_lock: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    merge_shutdown: tokio::sync::Notify,
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
@@ -361,6 +456,31 @@ pub(crate) struct Inner {
     /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
     /// MCP router and the host's commands.
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
+}
+
+impl Inner {
+    /// [Host::with_fence]: the stored card with the thread's in-memory fence overlaid.
+    pub(crate) fn with_fence(
+        &self,
+        mut card: goat2_contracts::ThreadCard,
+    ) -> goat2_contracts::ThreadCard {
+        card.fenced = self
+            .runtime
+            .lock()
+            .expect("runtime")
+            .get(&card.id)
+            .and_then(|rt| rt.fenced.clone());
+        card
+    }
+
+    /// Every stored card with its fence overlaid.
+    fn cards_with_fence(&self) -> Vec<goat2_contracts::ThreadCard> {
+        self.store
+            .cards()
+            .into_iter()
+            .map(|card| self.with_fence(card))
+            .collect()
+    }
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -474,6 +594,7 @@ impl Host {
                 .0,
                 fleet_reading: Mutex::new(None),
                 fleet_work: Mutex::new(None),
+                remote_links: OnceLock::new(),
                 machine: OnceLock::new(),
                 opts,
                 store,
@@ -482,6 +603,9 @@ impl Host {
                 cards_tx,
                 live: Mutex::new(HashMap::new()),
                 actors: Mutex::new(HashMap::new()),
+                workspace_strategies: Mutex::new(HashMap::new()),
+                workspace_extras: Mutex::new(HashMap::new()),
+                preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
                 approval_values: Arc::new(
@@ -498,6 +622,7 @@ impl Host {
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::default(),
+                inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
@@ -515,6 +640,10 @@ impl Host {
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
+                merge_tasks: Mutex::new(Vec::new()),
+                shutdown_lock: tokio::sync::Mutex::new(()),
+                #[cfg(test)]
+                merge_shutdown: tokio::sync::Notify::new(),
                 publish_order: Mutex::new(HashMap::new()),
                 keys: Mutex::new(None),
             }),
@@ -618,6 +747,12 @@ impl Host {
         &self.inner.opts
     }
 
+    /// How many times the inbox feed computed the inbox (tests count recomputes with it).
+    #[doc(hidden)]
+    pub fn inbox_recomputes(&self) -> u64 {
+        self.inner.inbox_feed.recomputes()
+    }
+
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
@@ -628,6 +763,7 @@ impl Host {
         self.spawn_cursor_flusher();
         crate::bot::registry::load_bots(self)?;
         crate::bot::start(self);
+        inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
@@ -718,8 +854,17 @@ impl Host {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Engine starts admitted and not settled yet: launching, or waiting for a start slot.
+    pub fn admitted_starts(&self) -> usize {
+        self.inner.starting.lock().expect("starting").len()
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
+        let _shutdown = self.inner.shutdown_lock.lock().await;
+        if let Some(links) = self.inner.remote_links.get() {
+            links.stop_all();
+        }
         let sessions: Vec<_> = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
             self.inner
@@ -727,52 +872,105 @@ impl Host {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             sessions.drain().collect()
         };
-        // All engines at once, within one budget; a group whose shutdown did not finish in time is
-        // killed (only those: a group that ended cleanly is never signalled again).
-        let mut set = tokio::task::JoinSet::new();
-        let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
-        for (_, (_, session)) in sessions {
-            let group = session.process_group_id();
-            let task = set.spawn(async move { session.shutdown().await });
-            pending.insert(task.id(), group);
-        }
-        let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
-        while !pending.is_empty() {
-            match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
-                Ok(Some(Ok((id, ())))) => {
-                    pending.remove(&id);
-                }
-                Ok(Some(Err(err))) => {
-                    pending.remove(&err.id());
-                }
-                Ok(None) | Err(_) => break,
-            }
-        }
-        set.abort_all();
-        // Starts admitted before the fence end within the same budget: each one shuts its engine
-        // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
-        loop {
-            let settled = self.inner.starts_settled.notified();
-            tokio::pin!(settled);
-            settled.as_mut().enable();
-            if self.inner.starting.lock().expect("starting").is_empty() {
-                break;
-            }
-            if tokio::time::timeout_at(deadline, settled).await.is_err() {
-                break;
-            }
-        }
-        let stuck: Vec<StartInFlight> = self
+        #[cfg(test)]
+        self.inner.merge_shutdown.notify_waiters();
+        // Workspace preparations stop with the host: their git and setup children are killed
+        // with the task (cancel-safe runs), and the card stays `preparing` for the next start.
+        let preparations: Vec<_> = self
             .inner
-            .starting
+            .preparations
             .lock()
-            .expect("starting")
+            .expect("preparations")
             .drain()
-            .map(|(_, start)| start)
+            .map(|(_, task)| task)
             .collect();
+        for task in &preparations {
+            task.abort();
+        }
+        for task in preparations {
+            let _ = tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, task).await;
+        }
+        let mut merges: Vec<_> = self
+            .inner
+            .merge_tasks
+            .lock()
+            .expect("merge tasks")
+            .drain(..)
+            .collect();
+        let merge_shutdown = async {
+            let mut aborted_merges = Vec::new();
+            if tokio::time::timeout(
+                MERGE_SHUTDOWN_WAIT,
+                futures_util::future::join_all(merges.iter_mut()),
+            )
+            .await
+            .is_err()
+            {
+                let remaining: Vec<_> = merges
+                    .into_iter()
+                    .filter(|merge| !merge.is_finished())
+                    .collect();
+                tracing::warn!(
+                    count = remaining.len(),
+                    "aborting merge tasks during shutdown"
+                );
+                for merge in &remaining {
+                    merge.abort();
+                    aborted_merges.push(merge.abort_handle());
+                }
+            }
+            aborted_merges
+        };
+        let engine_shutdown = async {
+            // All engines at once, within one budget; a group whose shutdown did not finish in time is
+            // killed (only those: a group that ended cleanly is never signalled again).
+            let mut set = tokio::task::JoinSet::new();
+            let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
+            for (_, (_, session)) in sessions {
+                let group = session.process_group_id();
+                let task = set.spawn(async move { session.shutdown().await });
+                pending.insert(task.id(), group);
+            }
+            let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+            while !pending.is_empty() {
+                match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                    Ok(Some(Ok((id, ())))) => {
+                        pending.remove(&id);
+                    }
+                    Ok(Some(Err(err))) => {
+                        pending.remove(&err.id());
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            set.abort_all();
+            // Starts admitted before the fence end within the same budget: each one shuts its engine
+            // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+            loop {
+                let settled = self.inner.starts_settled.notified();
+                tokio::pin!(settled);
+                settled.as_mut().enable();
+                if self.inner.starting.lock().expect("starting").is_empty() {
+                    break;
+                }
+                if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                    break;
+                }
+            }
+            let stuck: Vec<StartInFlight> = self
+                .inner
+                .starting
+                .lock()
+                .expect("starting")
+                .drain()
+                .map(|(_, start)| start)
+                .collect();
+            (pending, stuck)
+        };
+        let (aborted_merges, (pending, stuck)) = tokio::join!(merge_shutdown, engine_shutdown);
         let mut groups: Vec<i32> = pending.into_values().flatten().collect();
         // Aborted starts are waited on below too: a start task holds a Host clone.
-        let mut aborted: Vec<tokio::task::AbortHandle> = Vec::new();
+        let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
         for start in stuck {
             if let Some(task) = start.task {
                 task.abort();
@@ -808,6 +1006,15 @@ impl Host {
         let deadline = Instant::now() + Duration::from_secs(2);
         while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        // The inbox feed's recompute in flight runs in spawn_blocking (abort cannot stop it) and
+        // holds a Host clone while it reads the store; its task has ended above, so no new one
+        // starts. Wait for it within the same budget.
+        if let Some(job) = self.inner.inbox_feed.take_job() {
+            while !job.is_finished() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            aborted.push(job);
         }
         let unfinished = aborted.iter().filter(|task| !task.is_finished()).count();
         if unfinished > 0 {
@@ -1142,6 +1349,8 @@ impl Host {
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
+        crate::bot::attention::noted(self, id, &appended.lines);
+        crate::bot::alerts::noted(self, id, &appended.lines);
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
             for line in &appended.lines {
                 match &line.event {
@@ -1153,6 +1362,13 @@ impl Host {
                 }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
             }
+        }
+        if appended
+            .lines
+            .iter()
+            .any(|line| inbox_feed::touches_inbox(&line.event))
+        {
+            self.inner.inbox_feed.poke();
         }
         let _ = self
             .inner
@@ -1201,37 +1417,47 @@ impl Host {
         });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|s| &s.item_id == item_id)
-        {
-            Some(StreamingText {
-                kind: first_kind,
-                text: buf,
-                ..
-            }) => {
-                if *first_kind != kind {
-                    tracing::debug!(
-                        ?item_id,
-                        ?first_kind,
-                        ?kind,
-                        "stream kind changed; retaining first kind"
-                    );
+        let (offset, stream_kind, new_tail) =
+            match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
+                Some(stream) => {
+                    if stream.kind != kind {
+                        tracing::debug!(
+                            ?item_id,
+                            first_kind = ?stream.kind,
+                            ?kind,
+                            "stream kind changed; retaining first kind"
+                        );
+                    }
+                    let had_tail = stream.holds_command_tail();
+                    let offset = stream.push(text);
+                    (
+                        offset,
+                        stream.kind,
+                        !had_tail && stream.holds_command_tail(),
+                    )
                 }
-                let offset = utf16_len(buf);
-                buf.push_str(text);
-                (offset, *first_kind)
-            }
-            None => {
-                let (after_seq, at) = start.unwrap_or_default();
-                entry.streaming.push(StreamingText {
-                    item_id: item_id.clone(),
-                    kind,
-                    text: text.to_owned(),
-                    after_seq,
-                    at,
-                });
-                (0, kind)
-            }
-        };
+                None => {
+                    let (after_seq, at) = start.unwrap_or_default();
+                    let mut stream = StreamingText {
+                        item_id: item_id.clone(),
+                        kind,
+                        text: String::new(),
+                        units: 0,
+                        base: 0,
+                        written: 0,
+                        after_seq,
+                        at,
+                    };
+                    let offset = stream.push(text);
+                    let new_tail = stream.holds_command_tail();
+                    entry.streaming.push(stream);
+                    (offset, kind, new_tail)
+                }
+            };
+        if new_tail {
+            bound_command_tails(&mut live);
+        }
+        let entry = live.get_mut(id).expect("inserted above");
         let _ = entry.tx.send(ThreadLive::Text {
             item_id: item_id.clone(),
             offset,
@@ -1251,6 +1477,16 @@ impl Host {
             usage: Box::new(usage),
             updated_at: crate::util::now_rfc3339(),
         });
+    }
+
+    /// An item of the thread is streaming text now.
+    pub(crate) fn is_streaming(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|l| !l.streaming.is_empty())
     }
 
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
@@ -1288,10 +1524,14 @@ impl Host {
         let snapshot = entry
             .streaming
             .iter()
-            .map(|s| StreamingItem {
-                stream_kind: s.kind,
-                item_id: s.item_id.clone(),
-                text: s.text.clone(),
+            .map(|s| {
+                let (base, text) = s.sendable();
+                StreamingItem {
+                    stream_kind: s.kind,
+                    item_id: s.item_id.clone(),
+                    base,
+                    text: text.to_owned(),
+                }
             })
             .collect();
         (entry.tx.subscribe(), snapshot)
@@ -1304,6 +1544,24 @@ impl Host {
 
     pub(crate) fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
+    }
+
+    /// The stored card (which never holds wire-only fields) with the thread's in-memory fence
+    /// overlaid. `WsHost::serve_card` adds the UI state (unread) on top for cards subscriptions.
+    pub(crate) fn with_fence(
+        &self,
+        card: goat2_contracts::ThreadCard,
+    ) -> goat2_contracts::ThreadCard {
+        self.inner.with_fence(card)
+    }
+
+    /// Threads fenced since this host started.
+    pub(crate) fn fenced_threads(&self) -> Vec<ThreadId> {
+        let rt = self.inner.runtime.lock().expect("runtime");
+        rt.iter()
+            .filter(|(_, rt)| rt.fenced.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// A starting run on an engine that reports TurnStarted: the session is live for this
@@ -1668,7 +1926,7 @@ impl Host {
                 // Subscribe before reading the index: no change falls between the two.
                 let rx = inner.cards_tx.subscribe();
                 let mut counter = goat2_fleet::work::WorkCounter::default();
-                counter.reset(inner.store.cards().iter());
+                counter.reset(inner.cards_with_fence().iter());
                 *inner.fleet_work.lock().expect("fleet work") = Some(counter);
                 inner.sched.touch();
                 rx
@@ -1676,20 +1934,32 @@ impl Host {
             loop {
                 let msg = rx.recv().await;
                 let Some(inner) = weak.upgrade() else { return };
+                // Cards are counted as clients see them, so a fenced thread (C5-3) counts as
+                // stopped. The fence is read before the counter's lock, never under it.
+                let served = match &msg {
+                    Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
+                        Some(inner.with_fence((**card).clone()))
+                    }
+                    _ => None,
+                };
+                let reread = matches!(msg, Err(broadcast::error::RecvError::Lagged(_)))
+                    .then(|| inner.cards_with_fence());
                 let changed = {
                     let mut guard = inner.fleet_work.lock().expect("fleet work");
                     let Some(counter) = guard.as_mut() else {
                         return;
                     };
                     match msg {
-                        Ok(CardUpdate::Changed(card)) => counter.update(&card),
+                        Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
+                            served.as_ref().is_some_and(|card| counter.update(card))
+                        }
                         Ok(CardUpdate::Removed {
                             thread_id,
                             card_seq,
                         }) => counter.remove(thread_id.as_str(), card_seq),
                         Ok(_) => false,
                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                            counter.reset(inner.store.cards().iter());
+                            counter.reset(reread.iter().flatten());
                             true
                         }
                         Err(broadcast::error::RecvError::Closed) => return,
@@ -1826,11 +2096,11 @@ impl Host {
         self.inner.sched.admission()
     }
 
-    /// Would a new run of any thread get its slot right now? Lane SQ's startsRun asks this
-    /// before marking an input as starting the next run (pressure or a full fixed cap make it
-    /// wait instead).
+    /// Would a person's new run get its slot right now? Lane SQ's startsRun asks this before
+    /// marking an input as starting the next run (the critical slot taken under pressure, or a
+    /// full fixed cap, make it wait instead).
     pub fn admits_new_run(&self) -> bool {
-        self.inner.sched.admits_new_run()
+        self.inner.sched.admits_new_run(sched::Priority::Human)
     }
 
     /// Wakes when admission changes or a pressure reading arrives.
@@ -1958,6 +2228,89 @@ fn new_live() -> LiveThread {
         running_items: HashMap::new(),
     }
 }
+
+#[cfg(test)]
+mod command_tail_tests {
+    use super::*;
+    use goat2_contracts::limits::{COMMAND_OUTPUT_LIVE_MAX, COMMAND_OUTPUT_TAIL_UTF16};
+
+    fn stream(item: &str, kind: ContentStreamKind) -> StreamingText {
+        StreamingText {
+            item_id: ItemId::from(item),
+            kind,
+            text: String::new(),
+            units: 0,
+            base: 0,
+            written: 0,
+            after_seq: 0,
+            at: String::new(),
+        }
+    }
+
+    /// A command's output keeps its last 64 Ki units with offsets into the whole stream; other
+    /// kinds keep everything.
+    #[test]
+    fn command_output_keeps_its_tail_with_whole_stream_offsets() {
+        let tail = COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let mut out = stream("cmd", ContentStreamKind::CommandOutput);
+        let chunk = "x".repeat(10_000);
+        let mut offsets = Vec::new();
+        for _ in 0..10 {
+            offsets.push(out.push(&chunk));
+        }
+        assert_eq!(offsets, (0..10).map(|i| i * 10_000).collect::<Vec<u64>>());
+        assert_eq!(out.units, 100_000);
+        // Stored: cut back to the tail only past the slack, so not on every append.
+        let held = utf16_len(&out.text);
+        assert!(
+            held >= tail && held <= tail + crate::util::command_tail_slack(),
+            "{held}"
+        );
+        assert_eq!(out.base + held, out.units);
+        // Sent: exactly the tail, at its base.
+        let (base, sent) = out.sendable();
+        assert_eq!((base, utf16_len(sent)), (100_000 - tail, tail));
+        let mut text = stream("msg", ContentStreamKind::AssistantText);
+        for _ in 0..10 {
+            text.push(&chunk);
+        }
+        assert_eq!((text.base, utf16_len(&text.text)), (0, 100_000));
+    }
+
+    /// Past the live limit the least recently written command loses its text, keeps its length,
+    /// and a later append still lands at the right offset.
+    #[test]
+    fn past_the_live_limit_the_least_recently_written_tail_goes() {
+        let mut live: HashMap<ThreadId, LiveThread> = HashMap::new();
+        for i in 0..=COMMAND_OUTPUT_LIVE_MAX {
+            let mut thread = new_live();
+            let mut s = stream(&format!("cmd-{i}"), ContentStreamKind::CommandOutput);
+            s.push("output");
+            thread.streaming.push(s);
+            live.insert(ThreadId::from(format!("t{i}").as_str()), thread);
+            bound_command_tails(&mut live);
+        }
+        let kept: Vec<&StreamingText> = live.values().flat_map(|t| t.streaming.iter()).collect();
+        assert_eq!(
+            kept.iter().filter(|s| s.holds_command_tail()).count(),
+            COMMAND_OUTPUT_LIVE_MAX
+        );
+        let first = live
+            .get_mut(&ThreadId::from("t0"))
+            .unwrap()
+            .streaming
+            .first_mut()
+            .unwrap();
+        assert_eq!((first.text.as_str(), first.base, first.units), ("", 6, 6));
+        assert_eq!(
+            first.push("more"),
+            6,
+            "offsets continue after the tail went"
+        );
+        assert_eq!((first.text.as_str(), first.base), ("more", 6));
+    }
+}
+
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;

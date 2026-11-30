@@ -40,6 +40,43 @@ pub struct CardsAfter {
 
 /// The store operations the host uses.
 pub trait ThreadStore: Send + Sync + 'static {
+    /// These checks do not prove the previous admission owner has terminated.
+    fn recovery_boundary(&self, _id: &ThreadId) -> StoreResult<ThreadCursor> {
+        Err(StoreError::InvalidCursor(
+            "checked recovery unavailable".into(),
+        ))
+    }
+    fn recovery_scan(
+        &self,
+        _id: &ThreadId,
+        _lower: &ThreadCursor,
+    ) -> StoreResult<(ThreadCursor, Vec<Vec<u8>>)> {
+        Err(StoreError::InvalidCursor(
+            "checked recovery unavailable".into(),
+        ))
+    }
+    fn append_recovery_checked(
+        &self,
+        _id: &ThreadId,
+        _boundary: &ThreadCursor,
+        _events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        Err(StoreError::InvalidCursor(
+            "checked recovery unavailable".into(),
+        ))
+    }
+    /// Decide and append on a verified incarnation under the store's slot lock.
+    /// Implementations without this atomic operation must refuse it.
+    fn append_recovery_decided(
+        &self,
+        _id: &ThreadId,
+        _boundary: &ThreadCursor,
+        _build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        Err(StoreError::InvalidCursor(
+            "checked recovery unavailable".into(),
+        ))
+    }
     /// Card index generation, new on every start.
     fn index_epoch(&self) -> Epoch;
     /// Create the folder and write the header plus `thread.created` (seq 1).
@@ -123,6 +160,19 @@ pub trait ThreadStore: Send + Sync + 'static {
         Ok((lines, more, first))
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
+    /// Read no more than the supplied limit and verify the blob's recorded length.
+    /// Implementations without bounded reads fail closed.
+    fn read_blob_bounded(
+        &self,
+        _id: &ThreadId,
+        _blob: &BlobRef,
+        _max_bytes: usize,
+    ) -> StoreResult<Vec<u8>> {
+        Err(goat2_thread_store::StoreError::InvalidEvent(
+            "bounded blob reads are unsupported by this store".into(),
+        ))
+    }
+
     /// Store bytes as a new blob of this thread (the asset service's thread files).
     fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
         let _ = (id, name_hint, bytes);
@@ -232,6 +282,45 @@ impl LaneAStore {
 }
 
 impl ThreadStore for LaneAStore {
+    fn append_recovery_decided(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.store
+            .append_recovery_decided(id, boundary, build)
+            .map(|out| {
+                out.map(|result| Appended {
+                    lines: result.lines,
+                    card: result.card,
+                    fold: result.fold,
+                })
+            })
+    }
+    fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<ThreadCursor> {
+        self.store.recovery_boundary(id)
+    }
+    fn recovery_scan(
+        &self,
+        id: &ThreadId,
+        lower: &ThreadCursor,
+    ) -> StoreResult<(ThreadCursor, Vec<Vec<u8>>)> {
+        self.store.recovery_scan(id, lower)
+    }
+    fn append_recovery_checked(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        let result = self.store.append_recovery_checked(id, boundary, events)?;
+        Ok(Appended {
+            lines: result.lines,
+            card: result.card,
+            fold: result.fold,
+        })
+    }
     fn index_epoch(&self) -> Epoch {
         self.store.index_epoch()
     }
@@ -387,6 +476,15 @@ impl ThreadStore for LaneAStore {
         self.store.read_blob(id, blob)
     }
 
+    fn read_blob_bounded(
+        &self,
+        id: &ThreadId,
+        blob: &BlobRef,
+        max_bytes: usize,
+    ) -> StoreResult<Vec<u8>> {
+        self.store.read_blob_bounded(id, blob, max_bytes)
+    }
+
     fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
         self.store.put_blob(id, name_hint, bytes)
     }
@@ -449,6 +547,11 @@ mod tests {
                     project_id: None,
                     bot_id: None,
                     side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
                     parent: None,
                     engine: EngineConfig {
                         provider_instance_id: "codex".into(),
@@ -475,6 +578,9 @@ mod tests {
                                 vec![LogEvent::InputAccepted(InputAccepted {
                                     input_id: format!("in_{w}_{i}").into(),
                                     from: InputSource::User,
+                                    kind: None,
+                                    source: None,
+                                    request_hash: None,
                                     mode: InputMode::Followup,
                                     text: "x".into(),
                                     attachments: vec![],

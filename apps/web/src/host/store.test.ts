@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
+import { apply, botRows, COMMAND_OUTPUT_TAIL_UTF16, deriveThread, emptyState, emptyThread, isToolOutputFrame, keepTail, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -27,6 +27,19 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("replaces native snapshots, falls back to checkpoints and clears on reset", () => {
+    const agent = { driver: "codex" as const, subagentId: "s", runId: "r", status: "running" as const, firstSeq: 1, lastSeq: 2, firstAt: "2026-11-30T00:00:00Z", lastAt: "2026-11-30T00:00:00Z" };
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [], nativeAgents: [agent], nativeAgentsFrom: 1, nativeAgentsTruncated: 0 };
+    const caught = { type: "thread_caught_up" as const, subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 2 } };
+    let s = run(withSub(), ev(line(2, "t", { type: "checkpoint", card: card("t", 1), fold })), caught);
+    expect(s.threads.t!.nativeAgents).toEqual([agent]);
+    s = run(s, { ...caught, nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 3 });
+    expect(s.threads.t).toMatchObject({ nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 3 });
+    s = run(s, ev(line(3, "t", { type: "checkpoint", card: card("t", 1), fold })));
+    expect(s.threads.t!.nativeAgents).toEqual([agent]);
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.nativeAgents).toBeUndefined();
+  });
   it("renders a future item as a generic work step", () => {
     const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
     const s = run(withSub(),
@@ -116,9 +129,17 @@ describe("text_append", () => {
     expect(a.state.threads.t!.streaming.x).toBe("hi 👋");
     const b = apply(a.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: "hi 👋".length, text: "!" });
     expect(b.state.threads.t!.streaming.x).toBe("hi 👋!");
+    // Different text where it overlaps what is held (here the second half of the emoji): the copies diverged, resync.
     const c = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 4, text: "?" });
     expect(c.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "x" }]);
     expect(c.state.threads.t!.streaming.x).toBe("hi 👋!");
+    // The same text again (a resent piece): nothing new, no resync.
+    const same = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 1, text: "i 👋!" });
+    expect(same.outgoing).toEqual([]);
+    expect(same.state).toBe(b.state);
+    // A gap past the end asks for a resync.
+    const d = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 9, text: "?" });
+    expect(d.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "x" }]);
   });
   it("fixes the stream kind at the first delta, keeps it on resync, clears it when the item completes", () => {
     let s = run(withSub(), { type: "text_append", subId: "s1", threadId: "t", itemId: "r", offset: 0, text: "think", streamKind: "reasoning_text" });
@@ -160,7 +181,8 @@ describe("tool output (P3-R: batched 100ms, never in the thread view)", () => {
     const bad = apply(s, out("c", 7, "x", "file_change_output"));
     expect(bad.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
     expect(bad.state).toBe(s);
-    expect(run(s, out("c", 0, "whole", "file_change_output")).toolOutput.t!.c).toEqual({ kind: "file_change_output", text: "whole" });
+    // A replacement of output already held counts (rev), so readers build their view again.
+    expect(run(s, out("c", 0, "whole", "file_change_output")).toolOutput.t!.c).toEqual({ kind: "file_change_output", text: "whole", rev: 1 });
   });
   it("drops an item's output when it completes and a thread's output when it resets; ignores stale subscriptions", () => {
     let s = run(withSub(), out("c", 0, "one", "command_output"), out("d", 0, "two", "command_output"));
@@ -239,7 +261,7 @@ describe("running tool items (P3-R, HostFrame item_started)", () => {
     expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
     s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: "running" }) });
     expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
-    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle" }) });
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle", appliedSeq: 1 }) });
     expect(s.threads.t!.running).toEqual({});
   });
 });
@@ -285,5 +307,343 @@ describe("fenced threads (lane C C5-3)", () => {
     expect(d.openRequests).toEqual([]);
     expect(d.entries.some((e) => e.kind === "bot" && e.streaming)).toBe(false);
     expect(d.entries.filter((e) => e.kind === "work").every((e) => e.kind === "work" && e.finishedAt !== null)).toBe(true);
+  });
+});
+
+describe("bounded command output tail (E2 goat2_host_fixes_cmdtail: text_append replace, base)", () => {
+  const out = (itemId: string, offset: number, text: string, extra: Record<string, unknown> = {}): HostFrame =>
+    ({ type: "text_append", subId: "s1", threadId: "t", itemId, offset, text, streamKind: "command_output", ...extra }) as HostFrame;
+  it("a replace at base > 0 keeps {base, text} and asks for no resync (it used to loop on resync_item)", () => {
+    const r = apply(withSub(), out("c", 70000, "tail of the output", { replace: true }));
+    expect(r.outgoing).toEqual([]);
+    expect(r.state.toolOutput.t!.c).toEqual({ kind: "command_output", text: "tail of the output", base: 70000 });
+    // The next append continues at base + length.
+    const next = apply(r.state, out("c", 70000 + "tail of the output".length, "!"));
+    expect(next.outgoing).toEqual([]);
+    expect(next.state.toolOutput.t!.c).toEqual({ kind: "command_output", text: "tail of the output!", base: 70000 });
+  });
+  it("appends at the end, adds only what is new on an overlap, ignores a repeat and resyncs on a gap", () => {
+    const s = run(withSub(), out("c", 10, "abcdef", { replace: true }));
+    expect(run(s, out("c", 14, "efgh")).toolOutput.t!.c).toEqual({ kind: "command_output", text: "abcdefgh", base: 10 });
+    expect(apply(s, out("c", 12, "cd")).state).toBe(s);
+    // An overlap with other text than held: resync.
+    expect(apply(s, out("c", 12, "XYZW")).outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
+    // A piece wholly before the kept start (base 10) was seen and let go: nothing to do (tail review round 2 P2).
+    const before = apply(s, out("c", 2, "zzzz"));
+    expect(before.outgoing).toEqual([]);
+    expect(before.state).toBe(s);
+    const gap = apply(s, out("c", 20, "x"));
+    expect(gap.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
+    expect(gap.state).toBe(s);
+  });
+  it("keeps the last COMMAND_OUTPUT_TAIL_UTF16 units, advancing base, never splitting a surrogate pair", () => {
+    const big = "x".repeat(COMMAND_OUTPUT_TAIL_UTF16 - 1) + "😀" + "y".repeat(10);
+    const s = run(withSub(), out("c", 0, big));
+    const kept = s.toolOutput.t!.c!;
+    expect(kept.base! + kept.text.length).toBe(big.length);
+    expect(kept.text.length).toBeLessThanOrEqual(COMMAND_OUTPUT_TAIL_UTF16);
+    // The cut never starts with the low half of a pair.
+    const first = kept.text.charCodeAt(0);
+    expect(first >= 0xdc00 && first <= 0xdfff).toBe(false);
+    expect(keepTail({ base: 0, text: "a😀b" }, 2)).toEqual({ base: 3, text: "b" });
+    // File change output is held whole.
+    const files = run(withSub(), out("f", 0, "z".repeat(COMMAND_OUTPUT_TAIL_UTF16 + 5), { streamKind: "file_change_output" }));
+    expect(files.toolOutput.t!.f!.base).toBeUndefined();
+  });
+  it("streamed answer text: a replace sets it, an overlap adds only what is new", () => {
+    const answer = (offset: number, text: string, extra: Record<string, unknown> = {}): HostFrame =>
+      ({ type: "text_append", subId: "s1", threadId: "t", itemId: "m", offset, text, ...extra }) as HostFrame;
+    let s = run(withSub(), answer(0, "Hello"));
+    s = run(s, answer(3, "lo, world"));
+    expect(s.threads.t!.streaming.m).toBe("Hello, world");
+    s = run(s, answer(0, "Hello, there", { replace: true }));
+    expect(s.threads.t!.streaming.m).toBe("Hello, there");
+  });
+});
+
+describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
+  const accepted = (seq: number, id: string, text: string, mode: "followup" | "steer" = "followup", startsRun?: true) =>
+    line(seq, "2026-11-30T01:00:00Z", {
+      type: "input.accepted",
+      inputId: id,
+      from: { kind: "user" },
+      mode,
+      text,
+      clientRequestId: "c-" + id,
+      ...(startsRun ? { startsRun } : {}),
+    });
+
+  it("clears stale streaming, streamKinds, running, and toolOutput on run.finished", () => {
+    let s = run(
+      withSub(),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "a1", offset: 0, text: "partial answer", streamKind: "assistant_text" },
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "r1", offset: 0, text: "thinking...", streamKind: "reasoning_text" },
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "c1", offset: 0, text: "stdout", streamKind: "command_output" },
+    );
+    expect(s.threads.t!.streaming).toEqual({ a1: "partial answer", r1: "thinking..." });
+    expect(s.toolOutput.t!.c1).toBeDefined();
+
+    s = run(s, ev(line(1, "2026-11-30T01:00:01Z", { type: "run.finished", runId: "run1", outcome: "interrupted" })));
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.threads.t!.streamKinds).toEqual({});
+    expect(s.threads.t!.running).toEqual({});
+    expect(s.toolOutput.t).toBeUndefined();
+  });
+
+  it("clears stale streaming, streamKinds, and toolOutput when card_changed transitions to idle, queued, or failed (but keeps on needs_you)", () => {
+    for (const endedStatus of ["idle", "queued", "failed"] as const) {
+      let s = run(
+        withSub(),
+        { type: "text_append", subId: "s1", threadId: "t", itemId: "a1", offset: 0, text: "partial", streamKind: "assistant_text" },
+        { type: "text_append", subId: "s1", threadId: "t", itemId: "c1", offset: 0, text: "cmd out", streamKind: "command_output" },
+      );
+      s = run(s, { type: "card_changed", subId: "c1", card: card("t", 2, { status: "needs_you" }) });
+      expect(s.threads.t!.streaming.a1).toBe("partial");
+      expect(s.toolOutput.t!.c1?.text).toBe("cmd out");
+
+      s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: endedStatus }) });
+      expect(s.threads.t!.streaming).toEqual({});
+      expect(s.threads.t!.streamKinds).toEqual({});
+      expect(s.toolOutput.t).toBeUndefined();
+    }
+  });
+
+  it("guards duplicate/replayed offset-0 chunks against truncating a longer stream unless replace is true", () => {
+    const answer = (offset: number, text: string, extra: Record<string, unknown> = {}): HostFrame =>
+      ({ type: "text_append", subId: "s1", threadId: "t", itemId: "m", offset, text, ...extra }) as HostFrame;
+    let s = run(withSub(), answer(0, "Hello"), answer(5, ", world!"));
+    expect(s.threads.t!.streaming.m).toBe("Hello, world!");
+
+    // Replayed shorter prefix at offset 0 (without replace: true) must NOT truncate.
+    const replayShort = apply(s, answer(0, "Hello"));
+    expect(replayShort.outgoing).toEqual([]);
+    expect(replayShort.state).toBe(s);
+    expect(replayShort.state.threads.t!.streaming.m).toBe("Hello, world!");
+
+    // Exact duplicate at offset 0 is a no-op.
+    const replaySame = apply(s, answer(0, "Hello, world!"));
+    expect(replaySame.state).toBe(s);
+
+    // Explicit replace: true still replaces even if shorter.
+    const replaced = apply(s, answer(0, "Hello", { replace: true }));
+    expect(replaced.state.threads.t!.streaming.m).toBe("Hello");
+
+    // Replayed offset-0 on toolOutput does not truncate or bump rev.
+    const cmd = (offset: number, text: string): HostFrame =>
+      ({ type: "text_append", subId: "s1", threadId: "t", itemId: "c", offset, text, streamKind: "command_output" });
+    const tState = run(withSub(), cmd(0, "line1\n"), cmd(6, "line2\n"));
+    const dupTool = apply(tState, cmd(0, "line1\n"));
+    expect(dupTool.state).toBe(tState);
+    expect(dupTool.state.toolOutput.t!.c).toEqual({ kind: "command_output", text: "line1\nline2\n" });
+
+    // Late offset-0 chunk for an already-completed item is ignored.
+    const done = run(
+      withSub(),
+      ev(line(1, "2026-11-30T01:00:00Z", {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: item("t", "r1", "done-1", "2026-11-30T01:00:00Z", { type: "assistant_message", messageId: "done-1", text: "Final", streaming: false }),
+      })),
+    );
+    const late = apply(done, { type: "text_append", subId: "s1", threadId: "t", itemId: "done-1", offset: 0, text: "stale" });
+    expect(late.state).toBe(done);
+    expect(late.state.threads.t!.streaming["done-1"]).toBeUndefined();
+  });
+
+  it("reconciles refused, cancelled, and declined steer inputs in deriveThread", () => {
+    // Refused input leaves both queue and starting.
+    let s = run(
+      withSub(),
+      ev(line(1, "2026-11-30T01:00:00Z", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(accepted(2, "q1", "refused msg", "followup", true)),
+      ev(accepted(3, "q2", "kept msg")),
+      ev(line(4, "2026-11-30T01:00:01Z", { type: "input.delivered", inputId: "q1", runId: "r1", as: "turn", outcome: "refused" })),
+    );
+    expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
+    expect(deriveThread(s.threads.t).starting).toEqual([]);
+
+    // input.steering removes from queue while in flight; declined restores to front; cancelled accepted steer returns to end as followup.
+    s = run(
+      s,
+      ev(accepted(5, "q3", "steer msg", "steer")),
+      ev(line(6, "2026-11-30T01:00:02Z", { type: "input.steering", inputId: "q3", runId: "r1" })),
+    );
+    expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
+
+    // Steer declined while pending -> back at FRONT of queue with original mode.
+    s = run(s, ev(line(7, "2026-11-30T01:00:03Z", { type: "input.delivered", inputId: "q3", runId: "r1", as: "steer", outcome: "declined" })));
+    expect(deriveThread(s.threads.t).queued.map((q) => [q.inputId, q.mode])).toEqual([["q3", "steer"], ["q2", "followup"]]);
+
+    // Steer accepted, then cancelled by engine (declined) -> moves to END of queue as followup.
+    s = run(
+      s,
+      ev(line(8, "2026-11-30T01:00:04Z", { type: "input.steering", inputId: "q3", runId: "r1" })),
+      ev(line(9, "2026-11-30T01:00:05Z", { type: "input.delivered", inputId: "q3", runId: "r1", as: "steer", outcome: "accepted" })),
+    );
+    expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
+    s = run(s, ev(line(10, "2026-11-30T01:00:06Z", { type: "input.delivered", inputId: "q3", runId: "r1", as: "steer", outcome: "declined" })));
+    expect(deriveThread(s.threads.t).queued.map((q) => [q.inputId, q.mode])).toEqual([["q2", "followup"], ["q3", "followup"]]);
+  });
+
+  it("reconciles held inputs on unknown delivery and request.resolved resend vs dropped", () => {
+    // Unknown steer delivery holds input behind resend:<runId>; Resend puts it back at front of queue.
+    let s = run(
+      withSub(),
+      ev(line(1, "2026-11-30T01:00:00Z", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(accepted(2, "q1", "first")),
+      ev(accepted(3, "q2", "second")),
+      ev(line(4, "2026-11-30T01:00:01Z", { type: "input.steering", inputId: "q1", runId: "r1" })),
+      ev(line(5, "2026-11-30T01:00:02Z", { type: "input.delivered", inputId: "q1", runId: "r1", as: "steer", outcome: "unknown" })),
+      ev(line(6, "2026-11-30T01:00:03Z", { type: "request.opened", requestId: "resend:r1", runId: "r1", itemId: null, kind: "resend", summary: "Resend?" })),
+    );
+    expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
+
+    const resent = run(s, ev(line(7, "2026-11-30T01:00:04Z", { type: "request.resolved", requestId: "resend:r1", outcome: "resend" })));
+    expect(deriveThread(resent.threads.t).queued.map((q) => q.inputId)).toEqual(["q1", "q2"]);
+
+    const dropped = run(s, ev(line(7, "2026-11-30T01:00:04Z", { type: "request.resolved", requestId: "resend:r1", outcome: "dropped" })));
+    expect(deriveThread(dropped.threads.t).queued.map((q) => q.inputId)).toEqual(["q2"]);
+
+    // Checkpoint carrying heldInputs restores them on request.resolved resend.
+    const fold = {
+      activeRunId: null,
+      activeRunInputIds: [],
+      activeRunReachedEngine: false,
+      heldInputs: [{ requestId: "resend:r0", runId: "r0", inputs: [{ inputId: "h1", text: "held msg", mode: "followup" as const, source: { kind: "user" as const } }] }],
+      runningChildIds: [],
+      lastRunOutcome: "unknown" as const,
+      counters: { inputs: 2, runs: 1, items: 0 },
+      queuedInputs: [{ inputId: "q9", text: "queued msg", mode: "followup" as const, source: { kind: "user" as const } }],
+      openRequests: [{ requestId: "resend:r0", runId: "r0", itemId: null, kind: "resend" as const, summary: "Resend?" }],
+    };
+    const afterCp = run(
+      withSub(),
+      ev(line(10, "2026-11-30T01:00:10Z", { type: "checkpoint", card: card("t", 1), fold })),
+      ev(line(11, "2026-11-30T01:00:11Z", { type: "request.resolved", requestId: "resend:r0", outcome: "resend" })),
+    );
+    expect(deriveThread(afterCp.threads.t).queued.map((q) => q.inputId)).toEqual(["h1", "q9"]);
+  });
+
+  it("matches fold.rs on resend request.opened, unknown restart settlement, non-unknown unreached run.finished, mismatched run.finished, and non-steer input.delivered", () => {
+    // 1) request.opened {kind: "resend"} before run.finished {outcome: "failed"} does NOT mark activeRunReachedEngine,
+    //    so activeRunInputs are held under resend:<runId> and restored on request.resolved {outcome: "resend"}.
+    let s = run(
+      withSub(),
+      ev(accepted(1, "i1", "start msg")),
+      ev(line(2, "2026-11-30T01:00:01Z", { type: "run.started", runId: "r1", inputIds: ["i1"], generation: 1, engineRef: null })),
+      ev(line(3, "2026-11-30T01:00:02Z", { type: "request.opened", requestId: "resend:r1", runId: "r1", itemId: null, kind: "resend", summary: "Start failed" })),
+      ev(line(4, "2026-11-30T01:00:03Z", { type: "run.finished", runId: "r1", outcome: "failed" })),
+    );
+    expect(deriveThread(s.threads.t).queued).toEqual([]);
+    expect(deriveThread(s.threads.t).openRequests.map((r) => r.requestId)).toEqual(["resend:r1"]);
+    s = run(s, ev(line(5, "2026-11-30T01:00:04Z", { type: "request.resolved", requestId: "resend:r1", outcome: "resend" })));
+    expect(deriveThread(s.threads.t).queued.map((q) => q.inputId)).toEqual(["i1"]);
+
+    // 2) Restart settlement: run.finished {outcome: "unknown"} with no prior request.opened synthesizes resend:<runId>
+    //    and holds both activeRunInputs and pendingSteers (fold.rs ensure_resend).
+    const restart = run(
+      withSub(),
+      ev(accepted(1, "i1", "run msg")),
+      ev(line(2, "2026-11-30T01:00:01Z", { type: "run.started", runId: "r2", inputIds: ["i1"], generation: 1, engineRef: null })),
+      ev(accepted(3, "s1", "steer msg", "steer")),
+      ev(line(4, "2026-11-30T01:00:02Z", { type: "input.steering", inputId: "s1", runId: "r2" })),
+      ev(line(5, "2026-11-30T01:00:03Z", { type: "run.finished", runId: "r2", outcome: "unknown" })),
+    );
+    const dRestart = deriveThread(restart.threads.t);
+    expect(dRestart.openRequests.map((r) => [r.requestId, r.kind])).toEqual([["resend:r2", "resend"]]);
+    expect(dRestart.queued).toEqual([]);
+    const afterRestartResend = run(
+      restart,
+      ev(line(6, "2026-11-30T01:00:04Z", { type: "request.resolved", requestId: "resend:r2", outcome: "resend" })),
+    );
+    expect(deriveThread(afterRestartResend.threads.t).queued.map((q) => q.inputId)).toEqual(["i1", "s1"]);
+
+    // 3) Non-unknown run.finished before reaching engine with NO open resend request keeps activeRunInputs queued.
+    const interruptedBeforeEngine = run(
+      withSub(),
+      ev(accepted(1, "i1", "unreached msg")),
+      ev(line(2, "2026-11-30T01:00:01Z", { type: "run.started", runId: "r3", inputIds: ["i1"], generation: 1, engineRef: null })),
+      ev(line(3, "2026-11-30T01:00:02Z", { type: "run.finished", runId: "r3", outcome: "interrupted" })),
+    );
+    expect(deriveThread(interruptedBeforeEngine.threads.t).queued.map((q) => q.inputId)).toEqual(["i1"]);
+
+    // 4) Mismatched run.finished does not drain active run's pendingSteers, and non-steer input.delivered leaves pendingSteers intact.
+    let s4 = run(
+      withSub(),
+      ev(line(1, "2026-11-30T01:00:00Z", { type: "run.started", runId: "r4", inputIds: [], generation: 1, engineRef: null })),
+      ev(accepted(2, "st1", "pending steer", "steer")),
+      ev(line(3, "2026-11-30T01:00:01Z", { type: "input.steering", inputId: "st1", runId: "r4" })),
+      // Mismatched run.finished for an old run must not drain r4's pendingSteers.
+      ev(line(4, "2026-11-30T01:00:02Z", { type: "run.finished", runId: "r-old", outcome: "completed" })),
+      // Non-steer input.delivered (as: "turn") must not delete st1 from pendingSteers.
+      ev(line(5, "2026-11-30T01:00:03Z", { type: "input.delivered", inputId: "st1", runId: "r4", as: "turn", outcome: "refused" })),
+    );
+    expect(deriveThread(s4.threads.t).openRequests).toEqual([]);
+    // When r4 itself finishes, st1 is still in pendingSteers and moves into resend:r4.
+    s4 = run(s4, ev(line(6, "2026-11-30T01:00:04Z", { type: "run.finished", runId: "r4", outcome: "completed" })));
+    expect(deriveThread(s4.threads.t).openRequests.map((r) => r.requestId)).toEqual(["resend:r4"]);
+    s4 = run(s4, ev(line(7, "2026-11-30T01:00:05Z", { type: "request.resolved", requestId: "resend:r4", outcome: "resend" })));
+    expect(deriveThread(s4.threads.t).queued.map((q) => q.inputId)).toEqual(["st1"]);
+  });
+});
+
+describe("botRows", () => {
+  it("a bot whose workspace preparation failed is not working while its input waits (P5-W, cc-02 P3)", () => {
+    const queued = card("tb", 1, { kind: "bot", botId: "b1", status: "queued" });
+    const state = (c: ThreadCard): HostState => ({ ...emptyState(), cards: { [c.id]: c } });
+    expect(botRows(state(queued))[0]!.state).toBe("working");
+    const failed = { ...queued, workspace: { mode: "worktree", root: "/r", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "failed" } } as ThreadCard;
+    expect(botRows(state(failed))[0]!.state).toBe("idle");
+  });
+});
+
+describe("G12 web rules (lane E's review of 8a5139c)", () => {
+  const runStarted = (seq: number, runId: string) => ev(line(seq, "t", { type: "run.started", runId, inputIds: [], generation: seq, engineRef: null }));
+  const append = (itemId: string, offset: number, text: string, extra: Partial<HostFrame> = {}): HostFrame => ({ type: "text_append", subId: "s1", threadId: "t", itemId, offset, text, ...extra } as HostFrame);
+  const completed = (seq: number, runId: string, itemId: string, body: Parameters<typeof item>[4]) =>
+    ev(line(seq, "t", { type: "item.completed", runId, engineLocator: null, item: item("t", runId, itemId, "t", body) }));
+  it("P1-1: once an item has item.completed, no stream frame for it makes a live entry (replace at any offset, snapshot, append), with no resync", () => {
+    let s = run(withSub(), runStarted(1, "r1"), append("c", 0, "building", { streamKind: "command_output" }));
+    s = run(s, completed(2, "r1", "c", { type: "command_execution", input: "make", exitCode: 0 }));
+    expect(s.toolOutput).toEqual({});
+    for (const f of [append("c", 70000, "tail", { streamKind: "command_output", replace: true }), append("c", 0, "building", { streamKind: "command_output" }), append("c", 8, "!")]) {
+      const r = apply(s, f);
+      expect(r.state).toBe(s);
+      expect(r.outgoing).toEqual([]);
+    }
+    // Answer text too: a replace snapshot or an append after the item's item.completed.
+    s = run(s, append("a", 0, "1 2 3"), completed(3, "r1", "a", { type: "assistant_message", messageId: "m", text: "1 2 3", streaming: false }));
+    expect(s.threads.t!.streaming).toEqual({});
+    for (const f of [append("a", 0, "1 2 3 4", { replace: true }), append("a", 5, " 4")]) {
+      const r = apply(s, f);
+      expect(r.state).toBe(s);
+      expect(r.outgoing).toEqual([]);
+    }
+  });
+  it("P1-2: an ended card older than the newest run start leaves that run's live text and rows; one that has applied it clears them", () => {
+    let s = run({ ...withSub(), cardsSubId: "c1" }, runStarted(1, "r1"), ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "completed" })), runStarted(3, "r2"),
+      append("b", 0, "run 2 text"), { type: "item_started", subId: "s1", threadId: "t", item: item("t", "r2", "x", "t", { type: "command_execution", input: "ls", exitCode: null }) } as HostFrame);
+    // Run 1's idle card arrives late (cards and lines travel apart): it has applied up to seq 2 only.
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 7, { status: "idle", appliedSeq: 2 }) });
+    expect(s.threads.t!.streaming).toEqual({ b: "run 2 text" });
+    expect(Object.keys(s.threads.t!.running)).toEqual(["x"]);
+    // The card that has applied run 2's start ends it.
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 8, { status: "idle", appliedSeq: 3 }) });
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.threads.t!.running).toEqual({});
+  });
+  it("P2: a late run.finished ends only its own run's running rows and leaves the newer run's text and tool output", () => {
+    const startedItem = (runId: string, id: string): HostFrame => ({ type: "item_started", subId: "s1", threadId: "t", item: item("t", runId, id, "t", { type: "command_execution", input: "ls", exitCode: null }) } as HostFrame);
+    let s = run(withSub(), runStarted(1, "r1"), startedItem("r1", "old"), runStarted(3, "r2"), startedItem("r2", "new"),
+      append("b", 0, "run 2 text"), append("o", 0, "out", { streamKind: "command_output" }));
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["new"]);
+    expect(s.threads.t!.streaming).toEqual({ b: "run 2 text" });
+    expect(s.toolOutput.t?.["o"]).toMatchObject({ text: "out" });
+    s = run(s, ev(line(4, "t", { type: "run.finished", runId: "r2", outcome: "completed" })));
+    expect(s.threads.t!.running).toEqual({});
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.toolOutput).toEqual({});
   });
 });

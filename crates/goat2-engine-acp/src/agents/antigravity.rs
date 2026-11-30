@@ -212,7 +212,12 @@ struct SessionRepairs {
 #[derive(Debug, Default)]
 pub struct AntigravitySessions(Mutex<HashMap<String, SessionRepairs>>);
 
-#[derive(Debug, Default)]
+/// Resolves per-instance Antigravity auth settings dynamically from the host (so changing
+/// `authMethod`, `apiKey`, `gcpProject`, or `gcpLocation` takes effect without restarting).
+pub type AntigravityAuthResolver =
+    std::sync::Arc<dyn Fn(&str) -> Option<AntigravityAuthConfig> + Send + Sync>;
+
+#[derive(Default)]
 pub struct Antigravity {
     pub auth: AntigravityAuthConfig,
     /// None starts `agy_acp_server` from PATH with no profile (the host normally resolves one).
@@ -225,6 +230,22 @@ pub struct Antigravity {
     /// What sessions showed about each profile's account, for the probe (shared with the
     /// flavors `with_home` builds).
     pub accounts: AntigravityAccounts,
+    /// Optional per-instance auth config resolver provided by the host.
+    pub auth_resolver: Option<AntigravityAuthResolver>,
+}
+
+impl std::fmt::Debug for Antigravity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Antigravity")
+            .field("auth", &self.auth)
+            .field("launch", &self.launch)
+            .field("default_model", &self.default_model)
+            .field("attachments_dir", &self.attachments_dir)
+            .field("sessions", &self.sessions)
+            .field("accounts", &self.accounts)
+            .field("auth_resolver", &self.auth_resolver.is_some())
+            .finish()
+    }
 }
 
 impl Antigravity {
@@ -422,6 +443,61 @@ impl AcpFlavor for Antigravity {
             attachments_dir: self.attachments_dir.clone(),
             sessions: AntigravitySessions::default(),
             accounts: self.accounts.clone(),
+            auth_resolver: self.auth_resolver.clone(),
+        })))
+    }
+    fn with_target(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<Option<std::sync::Arc<dyn AcpFlavor>>, EngineError> {
+        let resolved_auth = self
+            .auth_resolver
+            .as_ref()
+            .and_then(|resolve| resolve(target.instance_id.as_str()));
+        let auth = resolved_auth.clone().unwrap_or_else(|| self.auth.clone());
+        let Some(launch) = &self.launch else {
+            if resolved_auth.is_none() || auth == self.auth {
+                return Ok(None);
+            }
+            return Ok(Some(std::sync::Arc::new(Antigravity {
+                auth,
+                launch: None,
+                default_model: self.default_model.clone(),
+                attachments_dir: self.attachments_dir.clone(),
+                sessions: AntigravitySessions::default(),
+                accounts: self.accounts.clone(),
+                auth_resolver: self.auth_resolver.clone(),
+            })));
+        };
+        let (profile, runtime_temp_directory) = match target.home.as_deref() {
+            Some(home) => (
+                AntigravityProfile::new(home, launch.profile.browser_command.clone()),
+                None,
+            ),
+            None => (
+                launch.profile.clone(),
+                launch.runtime_temp_directory.clone(),
+            ),
+        };
+        if target.home.is_none() && resolved_auth.is_none() {
+            return Ok(None);
+        }
+        profile
+            .prepare(&auth)
+            .map_err(|message| EngineError::Unavailable(message.to_owned()))?;
+        self.accounts.sync_auth_config(&profile.gemini_home, &auth);
+        Ok(Some(std::sync::Arc::new(Antigravity {
+            auth,
+            launch: Some(AntigravityLaunch {
+                profile,
+                runtime_temp_directory,
+                ..launch.clone()
+            }),
+            default_model: self.default_model.clone(),
+            attachments_dir: self.attachments_dir.clone(),
+            sessions: AntigravitySessions::default(),
+            accounts: self.accounts.clone(),
+            auth_resolver: self.auth_resolver.clone(),
         })))
     }
     fn session_started(&self, setup: &SessionSetup, resumed: bool, agent_version: Option<&str>) {
@@ -440,6 +516,9 @@ impl AcpFlavor for Antigravity {
     }
     fn antigravity_accounts(&self) -> Option<AntigravityAccounts> {
         Some(self.accounts.clone())
+    }
+    fn antigravity_auth_config(&self) -> Option<AntigravityAuthConfig> {
+        Some(self.auth.clone())
     }
     fn account_profile(&self) -> PathBuf {
         self.profile_key()

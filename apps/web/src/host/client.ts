@@ -1,6 +1,6 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import { goat2PerfHook } from "./perfHook.ts";
-import { apply, botRows, presentFenced, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
+import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -15,6 +15,17 @@ export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly
  * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
  */
 export type FleetFeed = { readonly snapshot: FleetSnapshot | null; readonly unavailable: string | null };
+/**
+ * The providers subscription (watchProviderState). generation changes with each new wire subscription, a disconnect and
+ * the last watcher leaving; providers is the last list received (kept as history across a disconnect); refusal is the
+ * current subscription's refusal, cleared by a current list.
+ */
+export type ProviderFeedState = {
+  readonly generation: number;
+  readonly status: "idle" | "connecting" | "live" | "disconnected" | "refused";
+  readonly providers: ServerProviderEntry[] | null;
+  readonly refusal: string | null;
+};
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
 export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
 
@@ -115,6 +126,7 @@ export class HostClient {
   private pending = new Map<string, (r: CommandResult) => void>();
   /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame or an error naming it. */
   private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void }>();
+  private agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: ReturnType<typeof setTimeout> }>();
   private subCounter = 0;
   private terminalWatches = new Set<TerminalWatch>();
   private terminalSubs = new Map<string, TerminalWatch>();
@@ -126,6 +138,11 @@ export class HostClient {
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
   private lastProviders: ServerProviderEntry[] | null = null;
+  /** The providers feed as one snapshot per transition (watchProviderState); its watchers share the one wire subscription. */
+  private providerFeed: ProviderFeedState = { generation: 0, status: "idle", providers: null, refusal: null };
+  private providerFeedWatchers = new Set<(state: ProviderFeedState) => void>();
+  /** Snapshots published while watchers are being called (a watcher caused a transition): delivered in order after. */
+  private providerFeedQueue: ProviderFeedState[] | null = null;
   private projectWatchers = new Set<(feed: ProjectsFeed) => void>();
   private projectsSubId: string | null = null;
   private lastProjects: ProjectsFeed | null = null;
@@ -179,21 +196,38 @@ export class HostClient {
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
-  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string> } | null = null;
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string>; clearEnded: Map<string, ThreadCard> } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
   // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
   // client (getSnapshot, the cache) since it was published; while nobody has seen it, later cards are written into it in
   // place, so a publish costs the changed cards, not all of them. Whoever read a map keeps an unchanged one.
   private cardsShared = true;
+  private clearThreadTransientNow(id: string, ended: ThreadCard) {
+    const next = clearEndedThreadTransient(this.snapshot.state, id, ended);
+    if (next !== this.snapshot.state) this.setState(next);
+  }
   private writeCard(id: string, card: ThreadCard | null) {
+    const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[id];
     const d = (this.cardDraft ??= {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
+      clearEnded: new Map(),
     });
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
+    if (card && isEndedCardStatus(card.status)) {
+      if (!prev || !isEndedCardStatus(prev.status)) d.clearEnded.set(id, card);
+    } else {
+      const ended = d.clearEnded.get(id);
+      if (ended !== undefined) {
+        d.clearEnded.delete(id);
+        // The thread ended and then immediately became active again inside the same card batch:
+        // clear the ended run's stale transient state now before any new run frames arrive.
+        this.clearThreadTransientNow(id, ended);
+      }
+    }
     // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
     // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
     for (const w of this.cardWatchers) {
@@ -220,7 +254,11 @@ export class HostClient {
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;
     try {
-      this.setState({ ...s, cards: d.cards });
+      let next: HostState = { ...s, cards: d.cards };
+      for (const [id, ended] of d.clearEnded) {
+        next = clearEndedThreadTransient(next, id, ended);
+      }
+      this.setState(next);
     } finally {
       this.cardChangeIds = undefined;
     }
@@ -296,6 +334,7 @@ export class HostClient {
       const cards = a.cards !== b.cards;
       const other =
         a.bots !== b.bots || a.cardsCaughtUp !== b.cardsCaughtUp || a.cardsSubId !== b.cardsSubId || a.cardsResets !== b.cardsResets ||
+        a.machinesReplaying !== b.machinesReplaying ||
         before.connection !== this.snapshot.connection || before.fromCache !== this.snapshot.fromCache;
       if ((cards || other) && !(cards && !other && this.cardChangeIds !== undefined)) {
         for (const w of this.cardWatchers) {
@@ -356,17 +395,24 @@ export class HostClient {
       this.setState(state);
       const after = this.snapshot.fromCache ? null : state.cardCursor;
       this.fullSync = after === null ? { subId: cardsSubId, cards: new Set(), bots: new Set() } : null;
-      this.send({ type: "subscribe_cards", subId: cardsSubId, after });
+      // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
+      // (store.ts). A host without remote cards ignores it and serves local cards.
+      this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true });
       for (const t of Object.values(threads)) {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
-      if (this.providerWatchers.size > 0) this.subscribeProviders();
+      if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
     } else if (s === "closed") {
+      // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
+      if (this.providerSubscribers() > 0) {
+        this.providersSubId = null;
+        this.publishProviderFeed({ generation: this.providerFeed.generation + 1, status: "disconnected", refusal: null });
+      }
       this.terminalSubs.clear();
       this.workspaceSubs.clear();
       for (const watch of this.workspaceWatches) watch.subId = null;
@@ -378,10 +424,22 @@ export class HostClient {
       this.pending.clear();
       for (const { reject } of this.vcsPending.values()) reject(new Error("Lost the connection to the host before it answered."));
       this.vcsPending.clear();
+      for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
+      this.agentPages.clear();
     }
   }
 
   private onFrame(frame: HostFrame) {
+    if ((frame.type === "page" || frame.type === "error") && frame.reqId !== undefined) {
+      const waiter = this.agentPages.get(frame.reqId);
+      if (waiter) {
+        this.agentPages.delete(frame.reqId);
+        clearTimeout(waiter.timer);
+        if (frame.type === "page") waiter.resolve?.(frame);
+        else waiter.reject?.(new Error(frame.message || frame.code));
+        return;
+      }
+    }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
       if (frame.type === "card_removed") { this.writeCard(frame.threadId, null); return; }
@@ -395,8 +453,15 @@ export class HostClient {
       return;
     }
     // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
-    // never read the cards, and publishing for them would undo the hidden cadence while a thread streams (review P1 on
-    // c35b7fb). Readers still see the latest cards: getSnapshot publishes the draft first.
+    // never read unrelated cards, and publishing for them would undo the hidden cadence while a thread streams (review P1
+    // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
+    // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
+    // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
+    const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
+    if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "text_append")) {
+      this.cardDraft!.clearEnded.delete(frame.threadId);
+      this.clearThreadTransientNow(frame.threadId, pendingEnd);
+    }
     if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
     this.applyFrame(frame);
   }
@@ -445,7 +510,9 @@ export class HostClient {
     // A host without the providers module refuses the subscription (error {subId, code: not_available}): tell the
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
-      for (const cb of this.providerRefusalWatchers) cb(frame.message || frame.code);
+      const message = frame.message || frame.code;
+      this.publishProviderFeed({ status: "refused", refusal: message });
+      for (const cb of [...this.providerRefusalWatchers]) cb(message);
       return;
     }
     // A host that does not serve settings yet refuses the feed (error {subId, code: not_available}): watchers get null and
@@ -464,7 +531,8 @@ export class HostClient {
     if (frame.type === "providers") {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
       this.lastProviders = frame.providers;
-      for (const cb of this.providerWatchers) cb(frame.providers);
+      this.publishProviderFeed({ status: "live", providers: frame.providers, refusal: null });
+      for (const cb of [...this.providerWatchers]) cb(frame.providers);
       return;
     }
     // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
@@ -496,7 +564,8 @@ export class HostClient {
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
       goat2PerfHook()?.("cards_reset");
-      if (this.snapshot.fromCache) this.set({ fromCache: false });
+      // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
+      if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
     }
     if (this.applyFullSync(frame)) return;
     const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
@@ -530,6 +599,12 @@ export class HostClient {
         full.bots.add(frame.bot.botId);
         return false;
       case "cards_reset":
+        // A machine-scoped reset forgets only that machine's cards (its fresh ones follow); a full one forgets all.
+        if (frame.machine) {
+          const nodeId = frame.machine.nodeId;
+          for (const id of [...full.cards]) if (s.cards[id]?.machine?.nodeId === nodeId) full.cards.delete(id);
+          return false;
+        }
         full.cards.clear();
         full.bots.clear();
         return false;
@@ -642,6 +717,26 @@ export class HostClient {
       }
       this.setState({ ...state, threads });
     };
+  }
+
+  /** A detached history page, isolated from transcript scroll-back. */
+  readAgentHistoryPage(threadId: string, before: number, limit = 256) {
+    if (this.snapshot.connection !== "open") throw new Error("Not connected to the host.");
+    if (!Number.isInteger(before) || before < 1 || !Number.isInteger(limit) || limit < 1 || limit > 256) throw new Error("Invalid history page bounds.");
+    const reqId = newId();
+    let waiter!: { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: ReturnType<typeof setTimeout> };
+    const promise = new Promise<FrameOf<HostFrame, "page">>((resolve, reject) => {
+      waiter = { resolve, reject };
+      this.agentPages.set(reqId, waiter);
+    });
+    try { this.send({ type: "read_page", reqId, threadId, before, limit }); }
+    catch (error) { this.agentPages.delete(reqId); throw error; }
+    return { promise, cancel: () => {
+      if (!waiter.reject || this.agentPages.get(reqId) !== waiter) return;
+      waiter.reject(new Error("Agent history request cancelled."));
+      waiter.resolve = null; waiter.reject = null;
+      waiter.timer = setTimeout(() => this.agentPages.delete(reqId), this.commandTimeoutMs);
+    } };
   }
 
   /** Scroll-back: one page of older lines. */
@@ -822,17 +917,48 @@ export class HostClient {
 
   watchProviders(cb: (providers: ServerProviderEntry[]) => void): () => void {
     this.providerWatchers.add(cb);
-    if (this.providerWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeProviders();
+    if (this.providerSubscribers() === 1) this.startProviders();
     else if (this.lastProviders) cb(this.lastProviders);
-    return () => {
-      this.providerWatchers.delete(cb);
-      if (this.providerWatchers.size > 0) return;
-      if (this.providersSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.providersSubId });
-      this.providersSubId = null;
-    };
+    return () => { if (this.providerWatchers.delete(cb)) this.releaseProviders(); };
+  }
+
+  /**
+   * The providers feed as one immutable snapshot per transition, given at once to a new watcher. `live` means the
+   * current subscription has sent a list: the transport is live, which says nothing about how fresh a provider's own
+   * readings (usage) are. Shares the one wire subscription with watchProviders.
+   */
+  watchProviderState(cb: (state: ProviderFeedState) => void): () => void {
+    this.providerFeedWatchers.add(cb);
+    // The first subscriber's start publishes its first state; any later watcher is given the current one.
+    if (this.providerSubscribers() === 1) this.startProviders();
+    else cb(this.providerFeed);
+    return () => { if (this.providerFeedWatchers.delete(cb)) this.releaseProviders(); };
+  }
+
+  private providerSubscribers() { return this.providerWatchers.size + this.providerFeedWatchers.size; }
+  private startProviders() {
+    if (this.snapshot.connection === "open") this.subscribeProviders();
+    else this.publishProviderFeed({ status: "disconnected", refusal: null });
+  }
+  private releaseProviders() {
+    if (this.providerSubscribers() > 0) return;
+    if (this.providersSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.providersSubId });
+    this.providersSubId = null;
+    this.providerFeed = { generation: this.providerFeed.generation + 1, status: "idle", providers: this.providerFeed.providers, refusal: null };
+  }
+  private publishProviderFeed(patch: Partial<ProviderFeedState>) {
+    this.providerFeed = Object.freeze({ ...this.providerFeed, ...patch });
+    if (this.providerFeedQueue) { this.providerFeedQueue.push(this.providerFeed); return; }
+    const queue = this.providerFeedQueue = [this.providerFeed];
+    try {
+      for (let state = queue.shift(); state; state = queue.shift()) {
+        for (const cb of [...this.providerFeedWatchers]) if (this.providerFeedWatchers.has(cb)) cb(state);
+      }
+    } finally { this.providerFeedQueue = null; }
   }
   private subscribeProviders() {
     this.providersSubId = `providers-${++this.subCounter}`;
+    this.publishProviderFeed({ generation: this.providerFeed.generation + 1, status: "connecting", refusal: null });
     this.send({ type: "subscribe_providers", subId: this.providersSubId });
   }
 

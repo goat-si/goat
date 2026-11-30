@@ -15,7 +15,7 @@ async fn next_json(
     ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
 ) -> Value {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
             .expect("frame in time")
             .expect("open")
@@ -110,7 +110,7 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
             }).to_string())).await.unwrap();
         }
         let mut ids = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             assert!(
                 tokio::time::Instant::now() < deadline,

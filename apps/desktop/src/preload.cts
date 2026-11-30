@@ -12,7 +12,13 @@
 // 916b5ccc1b2) plus GOAT 2's recording.onPrivate (shared contract with the web half, 2026-11-29). Only a page main
 // trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
 // other sender as well (preview/ipc.ts).
-const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron") as typeof import("electron");
+import type { DesktopThreadDeepLink } from "./app/deepLinks.ts";
+import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
+import type {
+  AvailableEditorsSnapshot,
+  OpenInEditorInput,
+} from "./shell/externalLauncher.ts";
 import type {
   DesktopPreviewBridge,
   DesktopPreviewOpenLinkEvent,
@@ -157,6 +163,43 @@ const preview: DesktopPreviewBridge = Object.freeze({
   }),
 } satisfies DesktopPreviewBridge);
 
+const trustedDesktopApi = Object.freeze({
+  preview,
+  getAvailableEditors: (): Promise<AvailableEditorsSnapshot> =>
+    ipcRenderer.invoke("goat2:get-available-editors"),
+  openInEditor: (input: OpenInEditorInput): Promise<void> =>
+    ipcRenderer.invoke("goat2:open-in-editor", input),
+  revealInFinder: (path: string): Promise<void> =>
+    ipcRenderer.invoke("goat2:reveal-in-finder", { path }),
+  pickFolder: (options?: { readonly initialPath?: string }): Promise<string | null> =>
+    ipcRenderer.invoke("goat2:pick-folder", options),
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  startFileDrag: (path: string): Promise<boolean> =>
+    ipcRenderer.invoke("goat2:start-file-drag", { path }),
+  setPowerSaveBlock: (key: string, mode: PowerSaveBlockMode | null): Promise<void> =>
+    ipcRenderer.invoke("goat2:set-power-save-block", { key, mode }),
+  onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const { kind, threadId, url } = payload as Record<string, unknown>;
+      if (kind !== "thread" || typeof threadId !== "string" || typeof url !== "string") return;
+      listener({ kind, threadId, url });
+    };
+    ipcRenderer.on("goat2:deep-link", wrappedListener);
+    ipcRenderer.send("goat2:deep-link-ready");
+    return () => ipcRenderer.removeListener("goat2:deep-link", wrappedListener);
+  },
+  onOpenFile: (listener: (filePath: string) => void): (() => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, filePath: unknown) => {
+      if (typeof filePath !== "string") return;
+      listener(filePath);
+    };
+    ipcRenderer.on("goat2:open-file", wrappedListener);
+    ipcRenderer.send("goat2:open-file-ready");
+    return () => ipcRenderer.removeListener("goat2:open-file", wrappedListener);
+  },
+});
+
 contextBridge.exposeInMainWorld(
   "goat2Desktop",
   Object.freeze({
@@ -164,6 +207,6 @@ contextBridge.exposeInMainWorld(
     revealWindow: (): Promise<void> => ipcRenderer.invoke("goat2:reveal-window"),
     setNotificationBadge: (badge: { count: number; image: string | null }): Promise<void> =>
       ipcRenderer.invoke("goat2:set-notification-badge", { count: badge.count, image: badge.image }),
-    ...(info.build === null ? {} : { preview }),
+    ...(info.build === null ? {} : trustedDesktopApi),
   }),
 );

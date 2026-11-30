@@ -35,6 +35,7 @@ import {
   XIcon,
   VolumeIcon,
   VolumeOffIcon,
+  UsersIcon,
 } from "~/components/solar";
 import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 
@@ -147,6 +148,8 @@ function SurfaceIcon({
   pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
 }) {
   switch (surface.kind) {
+    case "agents":
+      return <UsersIcon className="size-3 shrink-0" />;
     case "preview":
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":

@@ -278,6 +278,101 @@ fn holder_text(holder: &Option<HostJson>) -> String {
 /// supervisor reads it as "attach to that one", never as a crash.
 pub const ALREADY_RUNNING_EXIT: i32 = 75;
 
+/// The soft open-file limit (RLIMIT_NOFILE) the host raises itself to: macOS caps it at OPEN_MAX
+/// (10240) or `kern.maxfilesperproc` if lower, Linux at 65536; never above the hard limit.
+#[cfg(target_os = "macos")]
+fn open_file_cap() -> u64 {
+    const OPEN_MAX: u64 = 10_240;
+    let mut per_proc: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: reads one c_int sysctl into a local of exactly that size.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut per_proc).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match u64::try_from(per_proc) {
+        Ok(per_proc) if rc == 0 && per_proc > 0 => OPEN_MAX.min(per_proc),
+        _ => OPEN_MAX,
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_file_cap() -> u64 {
+    65_536
+}
+
+/// The current (soft, hard) RLIMIT_NOFILE.
+#[cfg(unix)]
+fn open_file_limits() -> std::io::Result<(u64, u64)> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit into a local.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((lim.rlim_cur, lim.rlim_max))
+}
+
+/// Raises this process's soft open-file limit toward the hard limit, up to [open_file_cap], and
+/// returns the soft limit (before, after). It never lowers the limit and a second call changes
+/// nothing. The thread store keeps an append handle per thread it wrote to, so a host started
+/// from Finder or an ssh shell (soft limit 256 on macOS) ran out of files after a few hundred
+/// threads. A failure is logged and the host goes on with the limit it has.
+/// Windows has no such per-process soft limit: it returns (u64::MAX, u64::MAX).
+#[cfg(unix)]
+pub fn raise_open_file_limit() -> (u64, u64) {
+    let (soft, hard) = match open_file_limits() {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the open file limit");
+            return (0, 0);
+        }
+    };
+    let want = hard.min(open_file_cap());
+    if soft >= want {
+        return (soft, soft);
+    }
+    let lim = libc::rlimit {
+        rlim_cur: want,
+        rlim_max: hard,
+    };
+    // SAFETY: setrlimit reads one rlimit from a local; only the soft limit changes.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) } != 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::warn!(%error, soft, want, "could not raise the open file limit");
+        return (soft, soft);
+    }
+    (soft, open_file_limits().map_or(want, |(after, _)| after))
+}
+
+#[cfg(not(unix))]
+pub fn raise_open_file_limit() -> (u64, u64) {
+    (u64::MAX, u64::MAX)
+}
+
+/// Test fixtures that keep many threads' append handles open call this first: it raises the soft
+/// limit like a host start and fails the test, naming the limits, when it stays below `need`.
+#[cfg(test)]
+pub(crate) fn require_open_files(need: u64) {
+    let (before, after) = raise_open_file_limit();
+    #[cfg(unix)]
+    let hard = open_file_limits().map_or(0, |(_, hard)| hard);
+    #[cfg(not(unix))]
+    let hard = u64::MAX;
+    assert!(
+        after >= need,
+        "this test needs {need} open files: the soft limit (RLIMIT_NOFILE) is {after} after raising \
+         it from {before} toward the hard limit {hard}; raise the hard limit (ulimit -Hn) to run it"
+    );
+}
+
 /// This binary's version: the crate version, plus the build commit when the build set
 /// `GOAT2_BUILD_COMMIT` (scripts/build-dev-app.sh).
 pub fn version() -> String {
@@ -716,6 +811,12 @@ pub async fn start_with_engine(
     cfg: HostConfig,
     engine: Option<Arc<dyn EngineFactory>>,
 ) -> Result<Running, StartError> {
+    // Before the store opens: it keeps a file open per thread it appends to.
+    static RAISED: std::sync::Once = std::sync::Once::new();
+    RAISED.call_once(|| {
+        let (before, after) = raise_open_file_limit();
+        tracing::info!(before, after, "open file limit");
+    });
     let data_dir = cfg.data_dir.clone();
     prepare_data_dir(&data_dir).map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
     let host_json = data_dir.join("host.json");
@@ -871,6 +972,22 @@ pub async fn start_with_engine(
     host.start(&settled)
         .await
         .map_err(|e| format!("startup: {e}"))?;
+    // Test remotes and the mesh debug routes (debug builds only, logged; R-D S10). Real remotes come from the mesh
+    // in a later slice.
+    let test_remotes = crate::remote_links::test_remotes_from_env()?;
+    let mesh_test = crate::remote_links::test_switch();
+    if !test_remotes.is_empty() || mesh_test {
+        let links = crate::remote_links::RemoteLinks::new();
+        for (machine, source) in test_remotes {
+            links
+                .add(machine, source, goat2_mesh::connect::DialRank::Direct)
+                .map_err(|e| format!("{}: {e}", crate::remote_links::TEST_REMOTES_ENV))?;
+        }
+        let _ = host.inner.remote_links.set(links);
+    }
+    if mesh_test {
+        crate::ws::debug_overflow::enable();
+    }
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
@@ -902,6 +1019,13 @@ pub async fn start_with_engine(
         .merge(crate::mcp::router(Arc::new(host.clone())))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(crate::assets::router(host.inner.assets.clone()));
+    let app = match host.inner.remote_links.get() {
+        Some(links) if mesh_test => app.merge(crate::remote_links::debug_router(
+            links.clone(),
+            crate::api::WsHost::ui_token(&host),
+        )),
+        _ => app,
+    };
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
@@ -1359,6 +1483,27 @@ mod tests {
     use super::test_support::fake_cfg;
     use super::*;
 
+    /// The raise never lowers the soft limit, stays within the hard limit and the cap, and a
+    /// second call changes nothing. (Other tests in this process raise it too: host starts and
+    /// require_open_files, so the first reading is only a lower bound.)
+    #[cfg(unix)]
+    #[test]
+    fn raising_the_open_file_limit_never_lowers_it_and_is_idempotent() {
+        let (soft, hard) = open_file_limits().unwrap();
+        let (before, after) = raise_open_file_limit();
+        assert!(before >= soft, "{before} below the earlier reading {soft}");
+        assert!(after >= before, "lowered from {before} to {after}");
+        assert!(after <= hard, "{after} over the hard limit {hard}");
+        assert!(
+            after <= open_file_cap().max(before),
+            "{after} over the cap {}",
+            open_file_cap()
+        );
+        assert_eq!(open_file_limits().unwrap(), (after, hard));
+        assert_eq!(raise_open_file_limit(), (after, after));
+        assert_eq!(open_file_limits().unwrap(), (after, hard));
+    }
+
     #[test]
     fn max_runs_env_is_validated() {
         assert_eq!(parse_max_runs(None), Ok(None));
@@ -1390,15 +1535,60 @@ mod tests {
 
     use std::os::unix::process::CommandExt;
 
-    /// A process group whose leader's command name is `name` (a symlink to sleep).
+    /// A process group whose leader's command name (the `comm` in [process_identity]) is `name`,
+    /// alive until killed (about 30 s at most). Panics if the leader does not stay alive.
+    ///
+    /// Linux: a shell script named `name` that sleeps about 30 s, one second at a time (the
+    /// kernel names a script's process after the script).
+    /// Never a symlink to /bin/sleep there: uutils coreutils (Ubuntu 26.04's /bin/sleep, one multicall
+    /// binary) picks the utility from the name it was run by and exits at once ("Requested utility
+    /// `codex` does not match executable name"). Never `exec sleep` either: that renames the leader.
+    /// macOS: ps names a script's process after its interpreter (/bin/sh), so the leader is
+    /// /bin/sleep run through a symlink named `name` (ps shows that link's path).
     fn group_named(dir: &Path, name: &str) -> std::process::Child {
-        let link = dir.join(name);
-        let _ = std::os::unix::fs::symlink("/bin/sleep", &link);
-        std::process::Command::new(&link)
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap()
+        let path = dir.join(name);
+        #[cfg(target_os = "linux")]
+        let mut command = {
+            use std::os::unix::fs::PermissionsExt;
+            // About 30 s, like the macOS leader's sleep 30: a test that panics before its own
+            // cleanup leaves no group behind for good.
+            std::fs::write(
+                &path,
+                "#!/bin/sh\ni=0\nwhile [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::process::Command::new(&path)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut command = {
+            std::os::unix::fs::symlink("/bin/sleep", &path).unwrap();
+            let mut command = std::process::Command::new(&path);
+            command.arg("30");
+            command
+        };
+        command.process_group(0);
+        // A script just written can be briefly busy (ETXTBSY) while a process another test forked
+        // at that moment still holds the write descriptor; try again a few times.
+        let mut tries = 0;
+        let mut child = loop {
+            match command.spawn() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
+        // Tests that expect the group to survive (or to be killed) mean nothing if it already
+        // exited on its own.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "{name} ({}) exited right after spawning",
+            path.display()
+        );
+        child
     }
 
     fn alive(child: &mut std::process::Child) -> bool {
@@ -1451,9 +1641,12 @@ mod tests {
             pgid: child.id() as i32,
             identity: process_identity(child.id() as i32).unwrap(),
         };
-        // `other` stands for a reused group id: same pgid, different leader identity.
+        // `other` stands for a reused group id: same pgid and start time, but the leader recorded
+        // was a `codex` engine. Only the command name tells them apart.
         let mut reused = record(&other);
-        reused.identity = format!("{} (recorded earlier)", reused.identity);
+        let now = reused.identity.clone();
+        reused.identity = now.replace("sleepy", "codex");
+        assert_ne!(reused.identity, now, "the identity names the leader: {now}");
         let previous = HostJson {
             pid: 1,
             pgid: 1,

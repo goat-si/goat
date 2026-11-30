@@ -1,0 +1,370 @@
+//! Every remote machine's cards as this host holds them, for the host's card subscriptions (R-D slice S8; PRD
+//! perf.md #14 invariants 2-3 and 6, lane E's conditions on the remote-card design, 2026-11-30).
+//!
+//! One [MachineCards] per linked machine, behind one mutex that is never held across an await or a send to a
+//! subscriber: a [Feed] (one per machine, owned by that machine's link task) applies a batch of the machine's
+//! frames under the lock, releases it, then publishes the resulting changes as ONE [RemoteEvent] on a bounded
+//! broadcast. A feed is the only writer of its machine and publishes in apply order, so every subscriber sees
+//! each machine's changes in that machine's seq order. [RemoteCards::answer] copies, under the lock, what a
+//! subscription needs for its cursor: per machine one seq-range read from the projection, never a scan.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+
+use goat2_contracts::{Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason};
+use tokio::sync::broadcast;
+
+use crate::cards::{CardChange, MachineCards};
+
+/// Remote events a subscriber may fall behind by before it lags (and catches up in place from its cursor).
+pub const REMOTE_EVENTS_CAPACITY: usize = 1024;
+
+/// Machines one host holds cards of (the contract's bound on one cursor's remotes list).
+pub const MAX_REMOTE_MACHINES: usize = goat2_contracts::MAX_CURSOR_REMOTES;
+
+/// One machine's changes, published after its feed applied them.
+#[derive(Debug, Clone)]
+pub enum RemoteEvent {
+    Changes {
+        machine: Arc<MachineRef>,
+        generation: Epoch,
+        /// The projection's newest seq after this batch (every change here is at or below it).
+        seq: u64,
+        changes: Arc<[CardChange]>,
+        /// The machine has sent its first `cards_caught_up` in this generation.
+        synced: bool,
+        omitted: u64,
+    },
+    /// The machine's link went up or down (a cursorless subscription stops waiting for an unreachable machine).
+    Reachable { node_id: String, reachable: bool },
+    /// The machine left the mesh: every subscription drops its cards (one machine-scoped reset, no cards after).
+    Left {
+        machine: Arc<MachineRef>,
+        generation: Epoch,
+    },
+}
+
+/// What a subscription gets for one machine when it (re)subscribes with a cursor or without one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineAnswer {
+    pub machine: Arc<MachineRef>,
+    /// Where the subscription stands once these changes are sent.
+    pub cursor: RemoteCardCursor,
+    /// Set when the subscription sent a cursor and its entry for this machine cannot be served or is missing
+    /// (lane C, 2026-11-30): a machine-scoped reset comes first, then `changes` is every card the projection holds.
+    pub reset: Option<ResetReason>,
+    pub changes: Vec<CardChange>,
+    pub synced: bool,
+    pub reachable: bool,
+    pub omitted: u64,
+}
+
+/// The answer for one subscription's remote cursor entries.
+#[derive(Debug, Default, PartialEq)]
+pub struct RemoteAnswer {
+    /// Machines this host holds, sorted by node id.
+    pub machines: Vec<MachineAnswer>,
+    /// Entries of the subscription's cursor for machines this host no longer holds (they left while the client
+    /// was away), with the generation the entry named: each gets one machine-scoped reset with no cards after it.
+    /// The machine is the one that left (its name is kept for the last [MAX_REMOTE_MACHINES] that left), else a
+    /// ref with the node id as its name.
+    pub gone: Vec<(Arc<MachineRef>, Epoch)>,
+}
+
+/// Why a machine could not be attached.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AttachError {
+    #[error("this machine is already attached")]
+    Attached,
+    #[error("this host holds the cards of at most 256 machines")]
+    Full,
+}
+
+struct Entry {
+    machine: Arc<MachineRef>,
+    cards: MachineCards,
+    synced: bool,
+    reachable: bool,
+}
+
+/// Per machine counters for the host's perf record and `/debug/mesh`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineCounters {
+    pub node_id: String,
+    pub held: usize,
+    pub omitted: u64,
+    pub replays: u64,
+    pub seq: u64,
+    pub synced: bool,
+    pub reachable: bool,
+}
+
+pub struct RemoteCards {
+    machines: Mutex<BTreeMap<String, Entry>>,
+    /// The machines that left most recently, newest last (names for [RemoteAnswer::gone]).
+    left: Mutex<VecDeque<Arc<MachineRef>>>,
+    events: broadcast::Sender<RemoteEvent>,
+    cap: NonZeroUsize,
+}
+
+impl RemoteCards {
+    /// A hub whose machine projections hold at most `cap` cards each.
+    pub fn new(cap: NonZeroUsize) -> Arc<Self> {
+        Arc::new(RemoteCards {
+            machines: Mutex::new(BTreeMap::new()),
+            left: Mutex::new(VecDeque::new()),
+            events: broadcast::channel(REMOTE_EVENTS_CAPACITY).0,
+            cap,
+        })
+    }
+
+    /// Subscribe before [Self::answer] so no change is missed; dedupe by each machine's seq.
+    pub fn subscribe(&self) -> broadcast::Receiver<RemoteEvent> {
+        self.events.subscribe()
+    }
+
+    /// Start holding `machine`'s cards (a new projection generation). The returned feed is that machine's only
+    /// writer; dropping it is the machine leaving the mesh.
+    pub fn attach(self: &Arc<Self>, machine: MachineRef) -> Result<Feed, AttachError> {
+        let machine = Arc::new(machine);
+        let mut machines = self.lock();
+        if machines.contains_key(&machine.node_id) {
+            return Err(AttachError::Attached);
+        }
+        if machines.len() >= MAX_REMOTE_MACHINES {
+            return Err(AttachError::Full);
+        }
+        machines.insert(
+            machine.node_id.clone(),
+            Entry {
+                cards: MachineCards::new((*machine).clone(), self.cap),
+                machine: machine.clone(),
+                synced: false,
+                reachable: true,
+            },
+        );
+        Ok(Feed {
+            hub: self.clone(),
+            machine,
+        })
+    }
+
+    /// What a subscription gets for its remote cursor entries (`None`: a subscription without a cursor; the
+    /// entries must be sorted by node id, as the contract reads them). Copied under the lock; the caller sends it.
+    pub fn answer(&self, after: Option<&[RemoteCardCursor]>) -> RemoteAnswer {
+        let machines = self.lock();
+        let entry_of = |node: &str| {
+            after.and_then(|list| {
+                list.binary_search_by(|c| c.node_id.as_str().cmp(node))
+                    .ok()
+                    .map(|i| &list[i])
+            })
+        };
+        let mut answer = RemoteAnswer::default();
+        for (node, e) in machines.iter() {
+            let generation = e.cards.generation();
+            let (reset, changes) = match entry_of(node) {
+                Some(c) => match e.cards.catch_up(&c.epoch, c.card_seq) {
+                    Ok(changes) => (None, changes),
+                    Err(_) => {
+                        let reason = if c.epoch != *generation {
+                            ResetReason::EpochChanged
+                        } else if c.card_seq > e.cards.seq() {
+                            ResetReason::InvalidCursor
+                        } else {
+                            ResetReason::TooFarBehind
+                        };
+                        (Some(reason), every(&e.cards))
+                    }
+                },
+                // a cursor without an entry for this machine: reset, then every card (lane C (b), 2026-11-30)
+                None if after.is_some() => (Some(ResetReason::EpochChanged), every(&e.cards)),
+                None => (None, every(&e.cards)),
+            };
+            answer.machines.push(MachineAnswer {
+                machine: e.machine.clone(),
+                cursor: RemoteCardCursor {
+                    node_id: node.clone(),
+                    epoch: generation.clone(),
+                    card_seq: e.cards.seq(),
+                },
+                reset,
+                changes,
+                synced: e.synced,
+                reachable: e.reachable,
+                omitted: e.cards.omitted(),
+            });
+        }
+        if let Some(list) = after {
+            let left = self.left.lock().unwrap_or_else(|p| p.into_inner());
+            answer.gone = list
+                .iter()
+                .filter(|c| !machines.contains_key(&c.node_id))
+                .map(|c| {
+                    let machine = left
+                        .iter()
+                        .rev()
+                        .find(|m| m.node_id == c.node_id)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            Arc::new(MachineRef {
+                                node_id: c.node_id.clone(),
+                                name: c.node_id.clone(),
+                            })
+                        });
+                    (machine, c.epoch.clone())
+                })
+                .collect();
+        }
+        answer
+    }
+
+    /// Every card the host holds of one machine and where that leaves a subscription (no reset decided here): for a
+    /// subscription that must start that machine over. None when the machine is not held.
+    pub fn answer_one(&self, node_id: &str) -> Option<MachineAnswer> {
+        let machines = self.lock();
+        let e = machines.get(node_id)?;
+        Some(MachineAnswer {
+            machine: e.machine.clone(),
+            cursor: RemoteCardCursor {
+                node_id: node_id.to_owned(),
+                epoch: e.cards.generation().clone(),
+                card_seq: e.cards.seq(),
+            },
+            reset: None,
+            changes: every(&e.cards),
+            synced: e.synced,
+            reachable: e.reachable,
+            omitted: e.cards.omitted(),
+        })
+    }
+
+    /// Per machine counters, sorted by node id.
+    pub fn counters(&self) -> Vec<MachineCounters> {
+        self.lock()
+            .iter()
+            .map(|(node, e)| MachineCounters {
+                node_id: node.clone(),
+                held: e.cards.len(),
+                omitted: e.cards.omitted(),
+                replays: e.cards.replays(),
+                seq: e.cards.seq(),
+                synced: e.synced,
+                reachable: e.reachable,
+            })
+            .collect()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
+        self.machines.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn publish(&self, event: RemoteEvent) {
+        // no subscriber is not an error: the next subscription reads the projection
+        let _ = self.events.send(event);
+    }
+}
+
+/// `remotesTruncated` for `cards_caught_up` from per machine omitted counts (only machines with some left out).
+pub fn truncated<'a>(
+    omitted: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Vec<RemoteCardsTruncated> {
+    omitted
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(node, n)| RemoteCardsTruncated {
+            node_id: node.to_owned(),
+            omitted_cards: n,
+        })
+        .collect()
+}
+
+fn every(cards: &MachineCards) -> Vec<CardChange> {
+    cards.cards().into_iter().map(CardChange::Changed).collect()
+}
+
+/// The only writer of one machine's projection (its link task holds it across reconnects).
+pub struct Feed {
+    hub: Arc<RemoteCards>,
+    machine: Arc<MachineRef>,
+}
+
+impl Feed {
+    pub fn machine(&self) -> &MachineRef {
+        &self.machine
+    }
+
+    /// Apply a batch of the machine's frames (everything ready on its socket) under one lock, then publish the
+    /// changes as one event. `f` returns the changes and anything else the caller wants back (e.g. `resume_from`).
+    pub fn apply<R>(&mut self, f: impl FnOnce(&mut MachineCards) -> (Vec<CardChange>, R)) -> R {
+        let (event, r) = {
+            let mut machines = self.hub.lock();
+            let e = machines
+                .get_mut(&self.machine.node_id)
+                .expect("a feed's machine stays attached until the feed drops");
+            let omitted_before = e.cards.omitted();
+            let (changes, r) = f(&mut e.cards);
+            let was_synced = e.synced;
+            e.synced |= e.cards.resume_from().is_some();
+            // a change in how many cards are left out alone is news too: remotesTruncated (review of 25fac5f8ee1, P2 3)
+            let news = !changes.is_empty()
+                || e.synced != was_synced
+                || e.cards.omitted() != omitted_before;
+            let event = news.then(|| RemoteEvent::Changes {
+                machine: self.machine.clone(),
+                generation: e.cards.generation().clone(),
+                seq: e.cards.seq(),
+                changes: changes.into(),
+                synced: e.synced,
+                omitted: e.cards.omitted(),
+            });
+            (event, r)
+        };
+        if let Some(event) = event {
+            self.hub.publish(event);
+        }
+        r
+    }
+
+    /// The machine's link went up or down.
+    pub fn set_reachable(&mut self, reachable: bool) {
+        let changed = {
+            let mut machines = self.hub.lock();
+            let e = machines
+                .get_mut(&self.machine.node_id)
+                .expect("a feed's machine stays attached until the feed drops");
+            std::mem::replace(&mut e.reachable, reachable) != reachable
+        };
+        if changed {
+            self.hub.publish(RemoteEvent::Reachable {
+                node_id: self.machine.node_id.clone(),
+                reachable,
+            });
+        }
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        let gone = self.hub.lock().remove(&self.machine.node_id);
+        if let Some(e) = gone {
+            {
+                let mut left = self.hub.left.lock().unwrap_or_else(|p| p.into_inner());
+                left.retain(|m| m.node_id != self.machine.node_id);
+                if left.len() >= MAX_REMOTE_MACHINES {
+                    left.pop_front();
+                }
+                left.push_back(self.machine.clone());
+            }
+            self.hub.publish(RemoteEvent::Left {
+                machine: self.machine.clone(),
+                generation: e.cards.generation().clone(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "remote_tests.rs"]
+mod tests;

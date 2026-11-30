@@ -35,6 +35,11 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
         },
         follow_up_mode: FollowUpMode::Steer,
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
     };
     goat2_thread_store::fold::initial(
         &ThreadId::from("t1"),

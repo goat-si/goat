@@ -1,0 +1,10 @@
+{
+  "hello": {
+    "capabilities": [],
+    "hostVersion": "1",
+    "minProtocolVersion": 1,
+    "protocolVersion": 1
+  },
+  "machine": null,
+  "type": "mesh_hello"
+}

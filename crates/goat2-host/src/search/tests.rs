@@ -25,6 +25,11 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
         bot_id: None,
         parent: None,
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
         engine: EngineConfig {
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
@@ -43,6 +48,9 @@ fn input(id: &str, text: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
         input_id: InputId::from(id),
         from: InputSource::User,
+        kind: None,
+        source: None,
+        request_hash: None,
         mode: InputMode::Followup,
         text: text.into(),
         attachments: Vec::new(),
@@ -164,6 +172,38 @@ impl World {
     fn search(&self, req: SearchRequest) -> Vec<super::SearchMatch> {
         self.index().search(&req).unwrap().matches
     }
+}
+
+#[test]
+fn checked_decision_sees_intervening_card_and_rejects_recreated_thread() {
+    let world = World::new();
+    let id = world.thread("checked-decision", "before", None);
+    let store = world.store();
+    let boundary = store.recovery_boundary(&id).unwrap();
+    store.append(&id, vec![title("intervening")]).unwrap();
+    let appended = store
+        .append_recovery_decided(&id, &boundary, &mut |card| {
+            assert_eq!(card.title, "intervening");
+            vec![title("decided")]
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(appended.card.title, "decided");
+    assert!(world.find("decided").contains(&id.to_string()));
+
+    store.delete(&id).unwrap();
+    store.create(&id, created("replacement", None)).unwrap();
+    let mut called = false;
+    assert!(
+        store
+            .append_recovery_decided(&id, &boundary, &mut |_| {
+                called = true;
+                vec![title("wrong incarnation")]
+            })
+            .is_err()
+    );
+    assert!(!called);
+    assert_eq!(store.card(&id).unwrap().title, "replacement");
 }
 
 #[test]

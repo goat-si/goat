@@ -1,0 +1,130 @@
+import { isKnownTurnItem } from '@goat2/contracts-rs'
+import { type HostState } from '../host/store.ts'
+import { deriveThreadCached } from '../host/HostProvider.tsx'
+import type { TurnItem } from '../host/wire.ts'
+import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
+import type { AgentEntry, AgentLifecycle, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+
+const time = (value: string | null | undefined): number | null => {
+  if (!value) return null
+  const result = Date.parse(value)
+  return Number.isFinite(result) ? result : null
+}
+const lifecycle = (status: string): AgentLifecycle => {
+  switch (status) {
+    case 'queued': return 'queued'
+    case 'pending': case 'running': case 'waiting': case 'needs_you': return 'running'
+    case 'completed': return 'done'
+    case 'failed': return 'failed'
+    case 'cancelled': case 'interrupted': case 'interrupted_by_restart': case 'stopped_by_person': return 'interrupted'
+    default: return 'unknown'
+  }
+}
+const terminal = (status: string) => ['done', 'failed', 'interrupted'].includes(lifecycle(status))
+const keyOf = (driver: string, id: string) => JSON.stringify([driver, id])
+type ExtendedChildCounts = { total: number; running: number; needsYou: number; failed: number; done: number }
+function extendedChildCounts(value: { total: number; running: number } | undefined): value is ExtendedChildCounts {
+  if (!value) return false
+  const extra = value as Partial<ExtendedChildCounts>
+  return typeof extra.needsYou === 'number' && typeof extra.failed === 'number' && typeof extra.done === 'number'
+}
+
+export function projectAgents({ state, parentThreadId, recoveredNative, snapshotNative, running }: {
+  state: HostState; parentThreadId: string; recoveredNative: RecoveredNativeSnapshot; snapshotNative?: RecoveredNativeSnapshot; running?: { epoch: string; items: Readonly<Record<string, TurnItem>> }
+}): AgentProjection {
+  const view = state.threads[parentThreadId]
+  const epoch = view?.cursor?.epoch
+  const valid = !!epoch && (!state.cards[parentThreadId] || state.cards[parentThreadId].epoch === epoch)
+  const loading = !valid || !view?.caughtUp || !state.cardsCaughtUp
+  const details = new Map<string, { task: string | null; summary: string | null; at: number | null; status: string | null }>()
+  if (valid) for (const line of view!.lines) {
+    if (line.type === 'child.started') details.set(line.childThreadId, { task: line.task, summary: null, at: time(line.at), status: null })
+    if (line.type === 'child.reported') {
+      const old = details.get(line.childThreadId)
+      details.set(line.childThreadId, { task: old?.task ?? null, summary: line.summary, at: old?.at ?? null, status: line.status })
+    }
+  }
+  const entries: AgentEntry[] = Object.values(state.cards).filter(card => card.parent?.threadId === parentThreadId).map(card => {
+    const detail = details.get(card.id)
+    const archived = card.archivedAt !== null
+    // C5-9: absent is unknown on old cards and no active run once the current store has refreshed them.
+    const activeRunId = card.activeRunId
+    const status = archived ? card.latestRunOutcome ?? detail?.status ?? 'unknown'
+      : activeRunId ? 'running'
+      : card.status === 'needs_you' ? 'unknown'
+      : card.status === 'idle' ? card.latestRunOutcome ?? detail?.status ?? 'unknown' : card.status
+    return { key: `thread:${card.id}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, itemId: null, runId: activeRunId || null, driver: null, subagentId: null,
+      title: card.title, task: detail?.task ?? null, providerInstanceId: card.engine.providerInstanceId, model: card.engine.modelSelection.model,
+      effort: null, lifecycle: lifecycle(status), needsYou: !archived && cardNeedsYouCount(card) > 0, createdAt: detail?.at ?? null,
+      updatedAt: time(card.updatedAt), summary: detail?.summary ?? card.latestAnswerExcerpt ?? null, canOpen: true, canStop: !archived && !card.fenced && !!activeRunId, canOpenDetail: true }
+  })
+  const parentCounts = state.cards[parentThreadId]?.children
+  const appCounts = extendedChildCounts(parentCounts) ? parentCounts : {
+    total: parentCounts?.total ?? entries.length, running: parentCounts?.running ?? entries.filter(e => e.lifecycle === 'running').length, needsYou: entries.filter(e => e.needsYou).length,
+    failed: entries.filter(e => e.lifecycle === 'failed').length, done: entries.filter(e => e.lifecycle === 'done').length,
+  }
+  const appEntryCount = entries.length
+  const cards = new Set(entries.map(entry => entry.childThreadId))
+  const candidates = new Map<string, NativeAgentRecord>()
+  const itemKeys = new Map<string, string>()
+  const add = (record: NativeAgentRecord) => {
+    if (!valid || record.epoch !== epoch) return
+    const key = keyOf(record.driver, record.subagentId)
+    const old = candidates.get(key)
+    if (old && old.nativeKey === record.nativeKey && old.runId === record.runId && old.lastSeq === record.lastSeq
+      && (!old.itemId || !record.itemId || old.itemId === record.itemId)) {
+      candidates.set(key, { ...old, itemId: old.itemId || record.itemId, firstItemId: old.firstItemId || record.firstItemId,
+        ordinal: old.ordinal ?? record.ordinal ?? null, childThreadId: old.childThreadId ?? record.childThreadId,
+        title: old.title ?? record.title, task: old.task ?? record.task, provider: old.provider ?? record.provider,
+        model: old.model ?? record.model, summary: old.summary ?? record.summary ?? null })
+      return
+    }
+    const newer = !old || record.lastSeq > old.lastSeq || (record.lastSeq === old.lastSeq && (record.lastAt > old.lastAt || (record.lastAt === old.lastAt && terminal(record.status) && !terminal(old.status))))
+    if (!old) candidates.set(key, record)
+    else if (newer) candidates.set(key, { ...record, firstItemId: old.firstItemId || record.firstItemId })
+    else if (!old.firstItemId && record.firstItemId) candidates.set(key, { ...old, firstItemId: record.firstItemId })
+  }
+  if (valid && snapshotNative?.epoch === epoch) for (const record of snapshotNative.entries.values()) add(record)
+  if (valid && recoveredNative.epoch === epoch) for (const record of recoveredNative.entries.values()) add(record)
+  const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
+    if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentThreadId) return null
+    return { epoch: epoch!, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
+      childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: null, summary: item.result ?? item.progress ?? null,
+      firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }
+  }
+  if (valid) for (const line of view!.lines) if (line.type === 'item.completed') {
+    const record = fromItem(line.item, line.seq)
+    if (record) { itemKeys.set(record.itemId, record.nativeKey); add(record) }
+  }
+  if (valid && running?.epoch === epoch) for (const item of Object.values(running.items)) {
+    const record = fromItem(item, 0)
+    if (!record) continue
+    const old = candidates.get(keyOf(record.driver, record.subagentId))
+    const currentRun = !!record.runId && record.runId === state.cards[parentThreadId]?.activeRunId
+    const newItem = !!old?.itemId && !!record.itemId && old.itemId !== record.itemId
+    const advancesCurrentRun = currentRun && newItem && lifecycle(record.status) === 'running'
+      && (old!.runId !== record.runId || (old!.ordinal != null && record.ordinal != null && record.ordinal >= old!.ordinal))
+    if (old && !advancesCurrentRun && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
+    candidates.set(keyOf(record.driver, record.subagentId), old ? { ...record, firstItemId: old.firstItemId || old.itemId, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
+  }
+  const derived = valid ? deriveThreadCached(view) : null
+  const requestItems = new Set((derived?.openRequests ?? []).flatMap(request => {
+    const item = request.item ?? derived?.requestItems[request.requestId]
+    return [request.itemId, item?.parentItemId].filter((id): id is string => !!id)
+  }))
+  const requestKeys = new Set([...requestItems].map(id => itemKeys.get(id)).filter((key): key is string => !!key))
+  for (const record of candidates.values()) {
+    if (record.childThreadId && cards.has(record.childThreadId)) continue
+    entries.push({ key: `native:${parentThreadId}:${record.driver}:${record.subagentId}`, origin: 'provider_native', parentThreadId,
+      childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: record.title, task: record.task,
+      providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou: (!!record.itemId && requestItems.has(record.itemId)) || (!!record.firstItemId && requestItems.has(record.firstItemId)) || requestKeys.has(keyOf(record.driver, record.subagentId)),
+      createdAt: record.firstAt, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
+  }
+  const nativeAgentsDropped = valid && recoveredNative.epoch === epoch ? recoveredNative.truncatedCount : 0
+  const nativeEntries = entries.slice(appEntryCount)
+  const counts = { total: appCounts.total + nativeEntries.length, running: appCounts.running + nativeEntries.filter(e => e.lifecycle === 'running').length,
+    needsYou: appCounts.needsYou + nativeEntries.filter(e => e.needsYou).length, failed: appCounts.failed + nativeEntries.filter(e => e.lifecycle === 'failed').length,
+    done: appCounts.done + nativeEntries.filter(e => e.lifecycle === 'done').length }
+  const complete = !loading && appCounts.total === appEntryCount && recoveredNative.epoch === epoch && recoveredNative.complete && nativeAgentsDropped === 0
+  return { entries, counts, loading, stale: !valid, complete, nativeAgentsTruncated: nativeAgentsDropped > 0, nativeAgentsDropped, sourceRevision: view?.cursor?.seq ?? 0 }
+}

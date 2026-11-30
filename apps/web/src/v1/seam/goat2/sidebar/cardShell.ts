@@ -26,6 +26,8 @@ export interface Goat2SidebarCard {
   readonly kind: string;
   readonly title: string;
   readonly fenced?: unknown;
+  /** P5-W: a failed preparation shows the thread as a failed run. */
+  readonly workspace?: { readonly preparation: string | null } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly sideChatOf?: string | undefined;
@@ -38,9 +40,12 @@ export interface Goat2SidebarCard {
   readonly unread?: boolean | undefined;
   readonly pinnedAt?: string | undefined;
   readonly pinOrderKey?: string | undefined;
-  /** Thread action fields the row menu reads (host ThreadCard, P5-T). */
+  /** Thread action fields the row menu and settle/snooze controls read (host ThreadCard, P5-T). */
   readonly settledOverride?: string | null | undefined;
+  readonly settledAt?: string | null | undefined;
+  readonly unsettledAt?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
+  readonly snoozedAt?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
   /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
@@ -66,7 +71,8 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
 /** The v1 wire shell for a card (exported for tests). */
 export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
   const fenced = card.fenced !== undefined && card.fenced !== null;
-  const status = fenced ? "failed" : card.status;
+  // A failed workspace preparation (P5-W) is a failed run, never a live one, whatever the waiting input folds the card to.
+  const status = fenced || card.workspace?.preparation === "failed" ? "failed" : card.status;
   const runStatus = RUN_STATUS[status];
   // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
   const answered = card.latestAnswerExcerpt.length > 0 || card.unread === true;
@@ -115,8 +121,12 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     createdAt: card.updatedAt,
     updatedAt: card.updatedAt,
     archivedAt: card.archivedAt,
-    settledOverride: null,
-    settledAt: null,
+    settledOverride: card.settledOverride === "settled" || card.settledOverride === "active" ? card.settledOverride : null,
+    settledAt: card.settledAt ?? null,
+    ...(card.unsettledAt !== undefined ? { unsettledAt: card.unsettledAt } : {}),
+    ...(card.snoozedUntil !== undefined ? { snoozedUntil: card.snoozedUntil } : {}),
+    ...(card.snoozedAt !== undefined ? { snoozedAt: card.snoozedAt } : {}),
+    ...(card.autoSettleDisabledAt !== undefined ? { autoSettleDisabledAt: card.autoSettleDisabledAt } : {}),
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).

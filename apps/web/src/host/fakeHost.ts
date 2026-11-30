@@ -4,10 +4,11 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { Project } from "@goat2/contracts-rs";
+import type { Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
+import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -35,9 +36,12 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
-  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served, deleted ones kept
+   * with deletedAt as goat2-host keeps their rows (the feed lists the others); none when absent. The project commands
+   * (C5-15, fakeProjects.ts) change it. */
   projects?: Project[];
-  /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
+  /** subscribe_projects and the project commands refused like goat2-host before lane P5-P's projects module
+   * (ws/mod.rs and core/commands.rs not_available). */
   projectsRefused?: string;
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
@@ -57,6 +61,8 @@ export interface FakeOptions {
 }
 
 let cardSeqCounter = 1000;
+/** Ids of projects the demo host creates (C5-15). */
+let projectCounter = 0;
 /** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
 const TUI_HOLDS = "This session is open in the terminal. Close it or send from there.";
 /** Where the demo machine's CLIs live: goat2-host lists a TUI terminal's program by the absolute path it resolved
@@ -268,7 +274,7 @@ export class FakeHost implements Transport {
           return;
         }
         this.projectSubs.add(frame.subId);
-        this.emit({ type: "projects", subId: frame.subId, projects: this.world.projects ?? [] });
+        this.emit({ type: "projects", subId: frame.subId, projects: this.liveProjects() });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -410,6 +416,40 @@ export class FakeHost implements Transport {
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
 
+  /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */
+  private removeThread(threadId: string) {
+    const pending = this.starts.get(threadId);
+    if (pending) { clearTimeout(pending.timer); this.starts.delete(threadId); }
+    delete this.world.threads[threadId];
+    const cardSeq = ++cardSeqCounter;
+    for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId, cardSeq });
+  }
+
+  private liveProjects(): Project[] { return (this.world.projects ?? []).filter((p) => p.deletedAt === null); }
+
+  /** C5-15 project commands; a change sends the projects feed again, as goat2-host's projects module does. */
+  private projectCommand(frame: Extract<ClientFrame, { type: "create_project" | "update_project" | "delete_project" | "open_project_folder" }>, now: string): Omit<CommandResult, "reqId"> {
+    if (this.world.projectsRefused !== undefined) return this.fail("not_available", "Projects are not available yet.");
+    const projects = (this.world.projects ??= []);
+    const newId = () => { let id: string; do id = `prj-demo-${++projectCounter}`; while (projects.some((p) => p.id === id)); return id; };
+    let outcome: ProjectOutcome;
+    switch (frame.type) {
+      case "create_project": outcome = createProject(projects, frame, now, newId); break;
+      case "update_project": outcome = updateProject(projects, frame, now); break;
+      case "open_project_folder": outcome = openProjectFolder(projects, frame, now, newId); break;
+      case "delete_project": {
+        const threadIds = Object.values(this.world.threads).filter((t) => t.card.projectId === frame.projectId).map((t) => t.card.id);
+        outcome = deleteProject(projects, frame, threadIds, now);
+        // A forced delete deletes the project's threads first (ProjectDeleteInput).
+        if ("value" in outcome) for (const id of threadIds) this.removeThread(id);
+        break;
+      }
+    }
+    if ("error" in outcome) return { type: "command_result", ok: false, error: outcome.error };
+    if (outcome.changed) for (const subId of this.projectSubs) this.emit({ type: "projects", subId, projects: this.liveProjects() });
+    return this.ok(outcome.value);
+  }
+
   /** Like goat2-host (core/actor.rs check_tui_free): the thread's session is held while its TUI terminal runs. */
   private tuiHolds(threadId: string): boolean {
     const terminalId = this.tuiTerminals.get(threadId);
@@ -449,6 +489,10 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "fork_thread":
+        return this.fail("not_available", "Thread fork is not available in this demo.");
+      case "merge_back":
+        return this.fail("not_available", "Merge back is not available in this demo.");
       case "open_machine":
       case "set_machine_interest":
         return frame.machine.nodeId === "demo-local"
@@ -565,13 +609,14 @@ export class FakeHost implements Transport {
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const pending = this.starts.get(frame.threadId);
-        if (pending) { clearTimeout(pending.timer); this.starts.delete(frame.threadId); }
-        delete this.world.threads[frame.threadId];
-        const cardSeq = ++cardSeqCounter;
-        for (const subId of this.cardSubs) this.emit({ type: "card_removed", subId, threadId: frame.threadId, cardSeq });
+        this.removeThread(frame.threadId);
         return this.ok({ threadId: frame.threadId });
       }
+      case "create_project":
+      case "update_project":
+      case "delete_project":
+      case "open_project_folder":
+        return this.projectCommand(frame, now);
       case "regenerate_thread_title": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -683,7 +728,7 @@ export class FakeHost implements Transport {
       }
       case "start_thread": {
         if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
-        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
+        if (frame.workspaceStrategy !== undefined && !frame.cwd) return this.fail("invalid_request", "A workspace strategy needs the project folder (cwd).");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
         if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
@@ -694,6 +739,10 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });
         if (main) card.sideChatOf = main.id;
         card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
+        if (frame.workspaceStrategy !== undefined && frame.cwd) {
+          card.workspace = demoWorkspace(frame.cwd, frame.workspaceStrategy, id);
+          card.engine = { ...card.engine, cwd: card.workspace.worktreePath ?? card.workspace.root };
+        }
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
         this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
@@ -927,4 +976,19 @@ export function blankCard(id: string, kind: ThreadCard["kind"], title: string, a
     status: "idle", needsYou: null, latestAnswerExcerpt: "", children: { running: 0, total: 0 }, archivedAt: null,
     followUpMode: kind === "bot" ? "followup" : "steer", updatedAt: at, epoch: "demo", appliedSeq: 0, cardSeq: ++cardSeqCounter,
   };
+}
+
+/** The workspace P5-W's host gives a thread started with a strategy (goat2 9fbe006: crates/goat2-host/src/worktree), the
+ * demo's way: a managed worktree on goat/<hex> (unless a branch is given) is ready at once, root only records the branch
+ * (no checkout, v1 launchBranch.ts), an existing worktree is attached unmanaged. */
+function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadId: string): ThreadWorkspace {
+  if (strategy.type === "worktree") {
+    const hex = Array.from(threadId).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, "0").slice(0, 8);
+    const name = root.split("/").filter(Boolean).at(-1) ?? "project";
+    return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: strategy.branch ?? `goat/${hex}`, baseRef: strategy.baseRef, managed: true, preparation: "ready" };
+  }
+  if (strategy.type === "existing_worktree") {
+    return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
+  }
+  return { mode: "local", root, worktreePath: null, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
 }

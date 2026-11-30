@@ -190,6 +190,19 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
         }
         LogEvent::InputAccepted(e) => {
             require_known!(e.mode, "mode");
+            if let Some(kind) = &e.kind {
+                require_known!(kind, "kind");
+            }
+            if e.kind == Some(InputKind::MergeBack) {
+                if e.source.is_none() {
+                    return Some("source");
+                }
+                if e.request_hash.is_none() {
+                    return Some("requestHash");
+                }
+            } else if e.source.is_some() || e.request_hash.is_some() {
+                return Some("kind");
+            }
             return attachments(&e.attachments);
         }
         LogEvent::InputChanged(e) => {

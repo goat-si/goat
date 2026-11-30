@@ -147,3 +147,144 @@ async fn a_read_key_is_reserved_both_ways() {
     assert_eq!(reused.reason, "idempotency_conflict");
     host.shutdown().await;
 }
+
+/// Lane P3-F viewer prerequisite: `workspace_asset_url` through the real host mints a URL from the
+/// shared asset service (P3-R) that serves the file over HTTP, and refuses with the read rules' v1
+/// reasons.
+#[tokio::test]
+async fn a_workspace_asset_url_is_minted_and_served() {
+    use futures_util::{SinkExt, StreamExt};
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path()).unwrap();
+    std::fs::write(cwd.join("logo.png"), b"\x89PNG\r\n\x1a\nbytes").unwrap();
+    let cwd = cwd.to_str().unwrap().to_owned();
+    let host = Arc::new(host(data.path()).await);
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
+        .merge(goat2_host::assets::router(host.assets().unwrap()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    let mut ask = async |req: &str, rel: &str| -> serde_json::Value {
+        let frame = serde_json::json!({"type":"workspace_asset_url","reqId":req,
+            "clientRequestId":req,"cwd":cwd,"relativePath":rel});
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == req {
+                    return value;
+                }
+            }
+        }
+    };
+    let minted = ask("u1", "logo.png").await;
+    let relative = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{minted}"))
+        .to_owned();
+    assert!(
+        relative.starts_with("/api/assets/") && relative.ends_with("/logo.png"),
+        "{relative}"
+    );
+    let served = reqwest::get(format!("http://{addr}{relative}"))
+        .await
+        .unwrap();
+    assert_eq!(served.status(), 200);
+    assert_eq!(served.headers()["accept-ranges"], "bytes");
+    assert_eq!(
+        &served.bytes().await.unwrap()[..],
+        b"\x89PNG\r\n\x1a\nbytes"
+    );
+    // Pages of a large file (v1 LargeTextViewer fetches 16 KB with a Range header): 206 with only
+    // those bytes, a suffix range, and 416 past the end.
+    let http = reqwest::Client::new();
+    let ranged = |range: &'static str| {
+        http.get(format!("http://{addr}{relative}"))
+            .header("range", range)
+            .send()
+    };
+    let first = ranged("bytes=0-3").await.unwrap();
+    assert_eq!(first.status(), 206);
+    assert_eq!(first.headers()["content-range"], "bytes 0-3/13");
+    assert_eq!(&first.bytes().await.unwrap()[..], b"\x89PNG");
+    let tail = ranged("bytes=-5").await.unwrap();
+    assert_eq!(tail.status(), 206);
+    assert_eq!(tail.headers()["content-range"], "bytes 8-12/13");
+    assert_eq!(&tail.bytes().await.unwrap()[..], b"bytes");
+    let past = ranged("bytes=40-").await.unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(past.headers()["content-range"], "bytes */13");
+    // Review on fcb161bd0: an asset URL needs no token once minted, so it never reaches a host file
+    // outside the workspace (v1 workspaceAssetFile.ts inspectCanonicalWorkspaceFile): absolute and ~
+    // paths, links leading out, .git and the host's data folder are refused at mint.
+    let outside = tempfile::tempdir().unwrap();
+    let secret = std::fs::canonicalize(outside.path())
+        .unwrap()
+        .join("secret.txt");
+    std::fs::write(&secret, "secret").unwrap();
+    let root = std::path::Path::new(&cwd);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, root.join("out.png")).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/config"), "[core]").unwrap();
+    let absolute = secret.to_str().unwrap().to_owned();
+    let mut cases = vec![
+        ("u2", "../x.png", "workspace_path_outside_root"),
+        ("u3", "none.png", "operation_failed"),
+        ("u4", absolute.as_str(), "workspace_path_outside_root"),
+        ("u5", "~/.ssh/id_ed25519", "workspace_path_outside_root"),
+        ("u6", ".git/config", "resolved_path_outside_root"),
+    ];
+    if cfg!(unix) {
+        cases.push(("u7", "out.png", "resolved_path_outside_root"));
+    }
+    for (req, rel, reason) in cases {
+        let refused = ask(req, rel).await;
+        assert_eq!(refused["error"]["reason"], reason, "{rel}: {refused}");
+    }
+    // Checked again on every serve: the minted file swapped for a link out is not served.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(root.join("logo.png")).unwrap();
+        std::os::unix::fs::symlink(&secret, root.join("logo.png")).unwrap();
+        let again = reqwest::get(format!("http://{addr}{relative}"))
+            .await
+            .unwrap();
+        assert_eq!(again.status(), 404);
+    }
+}
+
+/// The asset route's Range rules (RFC 9110 14.1.2, one range; anything else serves the whole file).
+#[test]
+fn asset_ranges_follow_http() {
+    use goat2_host::assets::{MAX_WORKSPACE_FILE, RangeAsk, parse_range};
+    assert_eq!(parse_range(None, 10), RangeAsk::Whole);
+    assert_eq!(parse_range(Some("bytes=2-4"), 10), RangeAsk::Bytes(2, 4));
+    assert_eq!(parse_range(Some("bytes=2-"), 10), RangeAsk::Bytes(2, 9));
+    assert_eq!(parse_range(Some("bytes=5-99"), 10), RangeAsk::Bytes(5, 9));
+    assert_eq!(parse_range(Some("bytes=-3"), 10), RangeAsk::Bytes(7, 9));
+    assert_eq!(parse_range(Some("bytes=-30"), 10), RangeAsk::Bytes(0, 9));
+    assert_eq!(parse_range(Some("bytes=10-"), 10), RangeAsk::Unsatisfiable);
+    assert_eq!(parse_range(Some("bytes=-0"), 10), RangeAsk::Unsatisfiable);
+    assert_eq!(parse_range(Some("bytes=0-1"), 0), RangeAsk::Unsatisfiable);
+    assert_eq!(parse_range(Some("bytes=0-1,4-5"), 10), RangeAsk::Whole);
+    assert_eq!(parse_range(Some("bytes=4-2"), 10), RangeAsk::Whole);
+    assert_eq!(parse_range(Some("items=0-1"), 10), RangeAsk::Whole);
+    assert_eq!(
+        parse_range(Some("bytes=0-"), u64::MAX),
+        RangeAsk::Bytes(0, MAX_WORKSPACE_FILE - 1)
+    );
+}

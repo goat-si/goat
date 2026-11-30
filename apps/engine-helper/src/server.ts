@@ -4,6 +4,9 @@ import {
   ENGINE_KINDS,
   HelperError,
   PROTOCOL_VERSION,
+  type AuthCancelParams,
+  type AuthStartParams,
+  type AuthTargetParams,
   type EngineEvent,
   type EngineKind,
   type InitializeParams,
@@ -125,6 +128,30 @@ export function createServer(options: ServerOptions): HelperServer {
     return module.probe(params as unknown as ProbeParams, host);
   };
 
+  const authMethods = async (params: unknown) => {
+    const [engine, module] = await loadEngine(params);
+    if (module.authMethods === undefined) throw new HelperError("unsupported", `${engine} does not support auth_methods`);
+    return { methods: await module.authMethods(params as unknown as AuthTargetParams, host) };
+  };
+
+  const authStart = async (params: unknown) => {
+    const [engine, module] = await loadEngine(params);
+    if (module.authStart === undefined) throw new HelperError("unsupported", `${engine} does not support auth_start`);
+    return module.authStart(params as unknown as AuthStartParams, host);
+  };
+
+  const authCancel = async (params: unknown) => {
+    const [engine, module] = await loadEngine(params);
+    if (module.authCancel === undefined) throw new HelperError("unsupported", `${engine} does not support auth_cancel`);
+    return module.authCancel(params as unknown as AuthCancelParams, host);
+  };
+
+  const authLogout = async (params: unknown) => {
+    const [engine, module] = await loadEngine(params);
+    if (module.authLogout === undefined) throw new HelperError("unsupported", `${engine} does not support auth_logout`);
+    return module.authLogout(params as unknown as AuthTargetParams, host);
+  };
+
   const dispatch = async (frame: RequestFrame): Promise<unknown> => {
     const params = isObject(frame.params) ? frame.params : {};
     switch (frame.method) {
@@ -132,6 +159,14 @@ export function createServer(options: ServerOptions): HelperServer {
         return initialize(frame.params);
       case "probe":
         return probe(frame.params);
+      case "auth.methods":
+        return authMethods(frame.params);
+      case "auth.start":
+        return authStart(frame.params);
+      case "auth.cancel":
+        return authCancel(frame.params);
+      case "auth.logout":
+        return authLogout(frame.params);
       case "turn.start":
         return requireSession().startTurn(
           (params.inputs ?? []) as never,

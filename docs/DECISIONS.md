@@ -153,3 +153,21 @@ Newest at the bottom.
   soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
   `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and
   lists are unchanged.
+- **Assistant answers keep single tildes literal** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, whose
+  assistant markdown uses remark-gfm defaults (`packages/shared/src/markdownPipeline.ts:273/:289`), so '1만~2만 줄' struck
+  the text between two tildes. GOAT 2's assistant lists set `singleTilde: false` like v1's user list; `~~double~~` still
+  strikes. See docs/parity/answer-tildes.md.
+- **UI without a Paper board is built now** (owner, 2026-11-30): screens that have a Paper board follow it; screens without one
+  (Settings sub-pages projects / storage / source-control / integrations (Skills & MCP) / relay, ConfirmDialogHost,
+  ToastProvider, CustomSnoozeDialog, AddProjectToMachineDialog, ThreadFindBar, BotSettings / BotMemory editing, banners and
+  dialogs) are implemented now from Paper tokens / colours / window frame + `docs/DESIGN.md` + GOAT 1's real UI code (cite
+  file:line in PROVENANCE). Do not park a control whose backend exists as `Planned`; the 2026-11-28 Planned-shell rule stays only
+  for screens whose backend does not exist yet. No lying controls: a visible control either works or says why it cannot.
+- **Composer model picker v2: one panel with model list + effort + speed** (Jun 2026-11-30, supersedes the 2026-11-29
+  "two controls" entry above; image `design/proposals/model-list-effort-speed.png`). Pressing the model chip is enough: one
+  panel opens with v1's provider rail (red status dots stay, #D83A3A) + search + model list in the middle, a **vertical effort
+  slider on the right** (level name on top, "Effort" under it) that follows the selected/hovered-then-picked model and is hidden
+  when the model has no steps, and a **Speed row at the bottom**: one compact segmented control (v1 ToggleGroup) with exactly
+  the tiers that model offers (Codex: Standard | Fast | Ultrafast; others: Standard | Fast; no row when it offers none).
+  The separate effort popover/button goes away; the chip shows "<model> · <effort>" (+ speed icon when not Standard) and every
+  part of it opens this same panel. Sign-in panel on a red-dot provider stays as before.

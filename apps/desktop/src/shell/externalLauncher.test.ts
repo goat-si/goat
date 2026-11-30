@@ -1,0 +1,460 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  createExternalLauncher,
+  EDITORS,
+  formatTargetWithPosition,
+  isPrereleaseZedPath,
+  isVersionedBundle,
+  parseTargetPathAndPosition,
+  resolveAvailableEditors,
+  resolveCommandEditorArgs,
+  resolveFileManagerRevealKind,
+  resolveWindowsCmdShimLaunch,
+  sanitizeExternalLaunchEnv,
+  validateAbsoluteLocalPath,
+  type LauncherFs,
+  type SpawnDetachedRequest,
+} from "./externalLauncher.ts";
+
+interface FakeFsSpec {
+  readonly files?: readonly string[];
+  readonly dirs?: readonly string[];
+  readonly nonExecutableFiles?: readonly string[];
+  readonly realpaths?: Readonly<Record<string, string>>;
+}
+
+function makeFakeFs(spec: FakeFsSpec): LauncherFs {
+  const files = new Set(spec.files ?? []);
+  const nonExec = new Set(spec.nonExecutableFiles ?? []);
+  const dirs = new Set(spec.dirs ?? []);
+  const realpaths = spec.realpaths ?? {};
+
+  return {
+    async stat(filePath) {
+      if (files.has(filePath) || nonExec.has(filePath)) {
+        return { isFile: () => true, isDirectory: () => false };
+      }
+      if (dirs.has(filePath)) {
+        return { isFile: () => false, isDirectory: () => true };
+      }
+      throw Object.assign(new Error(`ENOENT: ${filePath}`), { code: "ENOENT" });
+    },
+    async accessExecutable(filePath) {
+      return files.has(filePath);
+    },
+    async readdir(dirPath) {
+      const normalized = dirPath.endsWith("/") || dirPath.endsWith("\\") ? dirPath.slice(0, -1) : dirPath;
+      const entries = new Set<string>();
+      for (const candidate of [...files, ...nonExec, ...dirs]) {
+        if (!candidate.startsWith(`${normalized}/`) && !candidate.startsWith(`${normalized}\\`)) continue;
+        const rest = candidate.slice(normalized.length + 1);
+        const first = rest.split(/[\\/]/)[0];
+        if (first) entries.add(first);
+      }
+      return [...entries];
+    },
+    async realpath(filePath) {
+      if (filePath in realpaths) return realpaths[filePath]!;
+      if (files.has(filePath) || nonExec.has(filePath) || dirs.has(filePath)) return filePath;
+      throw Object.assign(new Error(`ENOENT: ${filePath}`), { code: "ENOENT" });
+    },
+  };
+}
+
+const editorOf = (id: (typeof EDITORS)[number]["id"]) => {
+  const found = EDITORS.find((e) => e.id === id);
+  assert.ok(found, `missing editor ${id}`);
+  return found;
+};
+
+describe("externalLauncher helpers", () => {
+  it("parses and formats target paths with line and column", () => {
+    assert.deepEqual(parseTargetPathAndPosition("/repo/a.ts:42:7"), {
+      path: "/repo/a.ts",
+      line: "42",
+      column: "7",
+    });
+    assert.deepEqual(parseTargetPathAndPosition("/repo/a.ts:42"), {
+      path: "/repo/a.ts",
+      line: "42",
+      column: undefined,
+    });
+    assert.equal(parseTargetPathAndPosition("/repo/a.ts"), null);
+
+    assert.equal(formatTargetWithPosition("/repo/a.ts", 12, 3), "/repo/a.ts:12:3");
+    assert.equal(formatTargetWithPosition("/repo/a.ts", 12), "/repo/a.ts:12");
+    assert.equal(formatTargetWithPosition("/repo/a.ts:9:2", 12, 3), "/repo/a.ts:9:2");
+    assert.throws(() => formatTargetWithPosition("   "), /non-empty/);
+    assert.throws(() => formatTargetWithPosition("/repo/a.ts\0bad"), /control characters/);
+    assert.throws(() => formatTargetWithPosition("/repo/a.ts\nrm -rf /"), /control characters/);
+    assert.throws(() => formatTargetWithPosition("/repo/a.ts", 0), /Invalid line/);
+    assert.throws(() => formatTargetWithPosition("/repo/a.ts", 1, 0), /Invalid column/);
+  });
+
+  it("builds command arguments per editor launchStyle", () => {
+    assert.deepEqual(resolveCommandEditorArgs(editorOf("vscode"), "/repo/src", true, undefined), [
+      "--new-window",
+      "/repo/src",
+    ]);
+    assert.deepEqual(resolveCommandEditorArgs(editorOf("vscode"), "/repo/a.ts", false, undefined), ["/repo/a.ts"]);
+    assert.deepEqual(resolveCommandEditorArgs(editorOf("cursor"), "/repo/a.ts:15:3", false, undefined), [
+      "--goto",
+      "/repo/a.ts:15:3",
+    ]);
+    assert.deepEqual(resolveCommandEditorArgs(editorOf("zed"), "/repo/a.ts:15:3", false, undefined), [
+      "/repo/a.ts:15:3",
+    ]);
+    assert.deepEqual(resolveCommandEditorArgs(editorOf("idea"), "/repo/a.ts:15:3", false, "/repo"), [
+      "/repo",
+      "--line",
+      "15",
+      "--column",
+      "2",
+      "/repo/a.ts",
+    ]);
+    assert.deepEqual(resolveCommandEditorArgs(editorOf("idea"), "/repo/a.ts:15", false, undefined), [
+      "--line",
+      "15",
+      "/repo/a.ts",
+    ]);
+  });
+
+  it("strips ELECTRON_RUN_AS_NODE, GOAT2_* internal vars, and Node inspector variables from launch env", () => {
+    const cleaned = sanitizeExternalLaunchEnv({
+      PATH: "/usr/bin",
+      ELECTRON_RUN_AS_NODE: "1",
+      GOAT2_DEV_INSPECT: "1",
+      GOAT2_APP_OWNER_ID: "owner-secret",
+      GOAT2_ENGINE_HELPER_ENTRY: "/app/helper.js",
+      NODE_OPTIONS: "--in\\spect=9229",
+    });
+    assert.equal(cleaned.PATH, "/usr/bin");
+    assert.equal(cleaned.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(cleaned.GOAT2_DEV_INSPECT, undefined);
+    assert.equal(cleaned.GOAT2_APP_OWNER_ID, undefined);
+    assert.equal(cleaned.GOAT2_ENGINE_HELPER_ENTRY, undefined);
+    assert.equal(cleaned.NODE_OPTIONS, undefined);
+
+    const benign = sanitizeExternalLaunchEnv({
+      NODE_OPTIONS: "--max-old-space-size=4096",
+    });
+    assert.equal(benign.NODE_OPTIONS, "--max-old-space-size=4096");
+  });
+
+  it("enforces absolute local paths and rejects UNC, device, relative, and leading-dash paths", () => {
+    assert.equal(validateAbsoluteLocalPath("/Users/jun/repo/a.ts", "darwin"), "/Users/jun/repo/a.ts");
+    assert.equal(validateAbsoluteLocalPath("C:\\repo\\a.ts", "win32"), "C:\\repo\\a.ts");
+    assert.equal(validateAbsoluteLocalPath("D:/repo/a.ts", "win32"), "D:/repo/a.ts");
+
+    for (const bad of ["relative/a.ts", "//network/share/a.ts", "-flag", "--new-window", "a.ts"]) {
+      assert.throws(() => validateAbsoluteLocalPath(bad, "darwin"));
+    }
+    for (const bad of [
+      "\\\\server\\share\\a.ts",
+      "//server/share/a.ts",
+      "\\\\?\\C:\\repo\\a.ts",
+      "\\\\.\\COM1",
+      "C:relative\\a.ts",
+      "-flag",
+      "relative\\a.ts",
+    ]) {
+      assert.throws(() => validateAbsoluteLocalPath(bad, "win32"));
+    }
+  });
+
+  it("wraps Windows .cmd/.bat shims via cmd.exe /d /s /c and rejects metacharacters", () => {
+    const launch = resolveWindowsCmdShimLaunch(
+      "C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd",
+      ["--goto", "C:\\repo\\src\\a.ts:10:2"],
+      { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    );
+    assert.equal(launch.command, "C:\\Windows\\System32\\cmd.exe");
+    assert.equal(launch.windowsVerbatimArguments, true);
+    assert.deepEqual(launch.args, [
+      "/d",
+      "/s",
+      "/c",
+      '""C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd" "--goto" "C:\\repo\\src\\a.ts:10:2""',
+    ]);
+
+    for (const unsafe of [
+      "C:\\repo\\a&calc.ts",
+      "C:\\repo\\a|calc.ts",
+      "C:\\repo\\a>out.ts",
+      "C:\\repo\\a<in.ts",
+      "C:\\repo\\a^b.ts",
+      "C:\\repo\\%TEMP%\\a.ts",
+      "C:\\repo\\!VAR!\\a.ts",
+      'C:\\repo\\a"b.ts',
+      "C:\\repo\\a\\",
+    ]) {
+      assert.throws(
+        () => resolveWindowsCmdShimLaunch("C:\\bin\\code.cmd", [unsafe], {}),
+        /unsafe characters/,
+      );
+    }
+  });
+
+  it("detects versioned macOS bundles and prerelease Zed paths accurately", () => {
+    assert.equal(isVersionedBundle("IntelliJ IDEA 2025.1.app", "IntelliJ IDEA"), true);
+    assert.equal(isVersionedBundle("Visual Studio Code - Insiders.app", "Visual Studio Code"), false);
+    assert.equal(isPrereleaseZedPath("C:\\Users\\zedpreview\\AppData\\Local\\Programs\\Zed\\zed.exe"), false);
+    assert.equal(isPrereleaseZedPath("C:\\Users\\jun\\AppData\\Local\\Programs\\Zed Preview\\zed.exe"), true);
+  });
+});
+
+describe("externalLauncher discovery & launch", () => {
+  it("detects macOS editors from PATH, app bundles, and guards OpenZFS zed", async () => {
+    const fs = makeFakeFs({
+      files: [
+        "/opt/homebrew/bin/cursor",
+        "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        "/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders",
+        "/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide",
+        "/Applications/IntelliJ IDEA 2025.1.app/Contents/MacOS/idea",
+        "/usr/local/bin/zed",
+      ],
+      dirs: [
+        "/Applications",
+        "/Applications/Visual Studio Code.app",
+        "/Applications/Visual Studio Code - Insiders.app",
+        "/Applications/Antigravity IDE.app",
+        "/Applications/IntelliJ IDEA 2025.1.app",
+      ],
+    });
+
+    const snapshot = await resolveAvailableEditors({
+      platform: "darwin",
+      env: { PATH: "/opt/homebrew/bin:/usr/local/bin", HOME: "/Users/jun" },
+      homeDirectory: "/Users/jun",
+      fs,
+      // Simulate OpenZFS `zed` rejecting --version.
+      probeZed: async () => false,
+    });
+
+    assert.equal(snapshot.revealKind, "finder");
+    assert.deepEqual(snapshot.editors, [
+      "cursor",
+      "vscode",
+      "vscode-insiders",
+      "antigravity",
+      "idea",
+      "file-manager",
+    ]);
+
+    // When Zed.app bundle CLI exists, Zed is detected without falling back to PATH zed.
+    const fsWithZed = makeFakeFs({
+      files: ["/Applications/Zed.app/Contents/MacOS/cli"],
+      dirs: ["/Applications", "/Applications/Zed.app"],
+    });
+    const zedSnap = await resolveAvailableEditors({
+      platform: "darwin",
+      env: { PATH: "/usr/bin", HOME: "/Users/jun" },
+      homeDirectory: "/Users/jun",
+      fs: fsWithZed,
+      probeZed: async () => false,
+    });
+    assert.deepEqual(zedSnap.editors, ["zed", "file-manager"]);
+  });
+
+  it("reports file-manager revealKind across platforms", () => {
+    assert.equal(resolveFileManagerRevealKind("darwin", {}), "finder");
+    assert.equal(resolveFileManagerRevealKind("win32", {}), "file-explorer");
+    assert.equal(resolveFileManagerRevealKind("linux", { DISPLAY: ":0" }), "files");
+    assert.equal(resolveFileManagerRevealKind("linux", {}), null);
+  });
+
+  it("spawns editors with argv array and sanitized env, and caches discovery", async () => {
+    let clock = 1_000;
+    let statCalls = 0;
+    const spawned: SpawnDetachedRequest[] = [];
+    const revealed: string[] = [];
+    const opened: string[] = [];
+    const baseFs = makeFakeFs({
+      files: ["/usr/local/bin/cursor", "/repo/src/index.ts"],
+      dirs: ["/repo", "/repo/src", "/Applications/Test.app"],
+    });
+    const countingFs: LauncherFs = {
+      ...baseFs,
+      stat: async (p) => {
+        statCalls += 1;
+        return baseFs.stat(p);
+      },
+    };
+
+    const launcher = createExternalLauncher({
+      platform: "darwin",
+      getEnv: () => ({
+        PATH: "/usr/local/bin",
+        HOME: "/Users/jun",
+        ELECTRON_RUN_AS_NODE: "1",
+        NODE_OPTIONS: "--inspect-brk=9229",
+      }),
+      homeDirectory: "/Users/jun",
+      fs: countingFs,
+      spawnDetached: async (req) => {
+        spawned.push(req);
+      },
+      showItemInFolder: (filePath) => {
+        revealed.push(filePath);
+      },
+      openPath: async (filePath) => {
+        opened.push(filePath);
+        return "";
+      },
+      now: () => clock,
+      cacheTtlMs: 60_000,
+    });
+
+    const first = await launcher.getAvailableEditors();
+    const afterFirst = statCalls;
+    const second = await launcher.getAvailableEditors();
+    assert.deepEqual(first, second);
+    assert.equal(statCalls, afterFirst, "cached snapshot should not re-stat filesystem");
+
+    clock += 61_000;
+    await launcher.getAvailableEditors();
+    assert.ok(statCalls > afterFirst, "expired cache should re-probe");
+
+    await launcher.openInEditor({ path: "/repo/src/index.ts", editor: "cursor", line: 24, col: 5 });
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0]!.command, "/usr/local/bin/cursor");
+    assert.deepEqual(spawned[0]!.args, ["--classic", "--goto", "/repo/src/index.ts:24:5"]);
+    assert.equal(spawned[0]!.env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(spawned[0]!.env.NODE_OPTIONS, undefined);
+
+    await launcher.openInEditor({ path: "/repo/src", editor: "cursor" });
+    assert.deepEqual(spawned[1]!.args, ["--classic", "--new-window", "/repo/src"]);
+
+    await launcher.revealInFinder("/repo/src/index.ts");
+    assert.deepEqual(revealed, ["/repo/src/index.ts"]);
+
+    await launcher.openInEditor({ path: "/repo/src/index.ts", editor: "file-manager", reveal: true });
+    assert.deepEqual(revealed, ["/repo/src/index.ts", "/repo/src/index.ts"]);
+
+    await launcher.openInEditor({ path: "/Applications/Test.app", editor: "file-manager" });
+    assert.deepEqual(opened, ["/Applications/Test.app"]);
+  });
+
+  it("rejects missing reveal targets, unknown editors, relative/flag paths, and invalid macOS .app bundles", async () => {
+    const opened: string[] = [];
+    const fs = makeFakeFs({
+      files: ["/Applications/NotADir.app", "/Applications/NotADirUpper.APP", "/repo/a.ts"],
+      dirs: ["/repo", "/Applications/Valid.APP"],
+      realpaths: {
+        "/Applications/Symlink.app": "/repo/evil.sh",
+        "/Applications/SymlinkUpper.APP": "/repo/evil.sh",
+        "/Applications/Valid.APP": "/Applications/Valid.APP",
+      },
+    });
+    const launcher = createExternalLauncher({
+      platform: "darwin",
+      getEnv: () => ({ PATH: "/usr/bin", HOME: "/Users/jun" }),
+      homeDirectory: "/Users/jun",
+      fs,
+      openPath: async (filePath) => {
+        opened.push(filePath);
+        return "";
+      },
+      spawnDetached: async () => {
+        throw new Error("should not spawn");
+      },
+    });
+
+    await assert.rejects(() => launcher.revealInFinder("/repo/missing.ts"), /No file or folder exists/);
+    await assert.rejects(() => launcher.revealInFinder("relative/file.ts"), /absolute local path/);
+    await assert.rejects(() => launcher.revealInFinder("//network/file.ts"), /absolute local path/);
+    await assert.rejects(() => launcher.revealInFinder("-R"), /must not start with '-'/);
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "/repo", editor: "not-a-real-editor" as never }),
+      /Unknown editor/,
+    );
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "relative/Fake.app", editor: "file-manager" }),
+      /absolute local path/,
+    );
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "/Applications/NotADir.app", editor: "file-manager" }),
+      /macOS app bundle directory/,
+    );
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "/Applications/NotADirUpper.APP/", editor: "file-manager" }),
+      /macOS app bundle directory/,
+    );
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "/Applications/Symlink.app", editor: "file-manager" }),
+      /macOS app bundle directory/,
+    );
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "/Applications/SymlinkUpper.APP/", editor: "file-manager" }),
+      /macOS app bundle directory/,
+    );
+
+    // Valid uppercase .APP with trailing slash canonicalizes cleanly; file-manager ignores line/col.
+    await launcher.openInEditor({ path: "/Applications/Valid.APP/", editor: "file-manager" });
+    await launcher.openInEditor({ path: "/repo/a.ts", editor: "file-manager", line: 10, col: 4 });
+    assert.deepEqual(opened, ["/Applications/Valid.APP", "/repo/a.ts"]);
+  });
+
+  it("clears inflightSnapshot after a discovery rejection so retries succeed", async () => {
+    let fail = true;
+    const launcher = createExternalLauncher({
+      platform: "darwin",
+      getEnv: () => {
+        if (fail) throw new Error("transient env read failure");
+        return { PATH: "/usr/bin", HOME: "/Users/jun" };
+      },
+      homeDirectory: "/Users/jun",
+      fs: makeFakeFs({}),
+    });
+
+    await assert.rejects(() => launcher.getAvailableEditors(), /transient env read failure/);
+    fail = false;
+    const recovered = await launcher.getAvailableEditors();
+    assert.deepEqual(recovered.editors, ["file-manager"]);
+  });
+
+  it("invokes Windows .cmd shims through cmd.exe /d /s /c with windowsVerbatimArguments", async () => {
+    const spawned: SpawnDetachedRequest[] = [];
+    const fs = makeFakeFs({
+      files: [
+        "C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd",
+        "C:\\repo\\src\\index.ts",
+      ],
+    });
+    const launcher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({
+        PATH: "C:\\Program Files\\Microsoft VS Code\\bin",
+        PATHEXT: ".CMD;.EXE",
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      }),
+      homeDirectory: "C:\\Users\\jun",
+      fs,
+      spawnDetached: async (req) => {
+        spawned.push(req);
+      },
+    });
+
+    await launcher.openInEditor({ path: "C:\\repo\\src\\index.ts", editor: "vscode", line: 5, col: 2 });
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0]!.command, "C:\\Windows\\System32\\cmd.exe");
+    assert.equal(spawned[0]!.windowsVerbatimArguments, true);
+    assert.deepEqual(spawned[0]!.args, [
+      "/d",
+      "/s",
+      "/c",
+      '""C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd" "--goto" "C:\\repo\\src\\index.ts:5:2""',
+    ]);
+
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "\\\\evil\\share\\index.ts", editor: "vscode" }),
+      /absolute local Windows drive path/,
+    );
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "C:\\repo\\a&calc.ts", editor: "vscode" }),
+      /unsafe characters/,
+    );
+  });
+});

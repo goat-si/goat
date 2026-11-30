@@ -1,10 +1,12 @@
-//! Bot commands from the UI (contracts step 2): `update_bot`. The core's command handler (dedupe
-//! by clientRequestId) calls in here.
+//! Bot commands from the UI (contracts step 2): `update_bot`, `list_bot_notes`, `write_bot_notes`,
+//! `mark_read`. The core command handler (dedupe by clientRequestId) calls in here.
 
-use goat2_contracts::{BotFace, BotId, ModelSelection};
+use std::sync::Arc;
 
-use super::{mcp::NOTES_LOCK, notes, registry};
-use crate::api::{CommandReply, CommandValue, Reason, command_error};
+use goat2_contracts::{BotFace, BotId, ModelSelection, ThreadId};
+
+use super::{attention, mcp::NOTES_LOCK, notes, registry};
+use crate::api::{CardUpdate, CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 
 /// `update_bot` fields (None = unchanged; `instructions: Some("")` clears them).
@@ -142,6 +144,20 @@ pub(crate) async fn write_bot_notes(
     Ok(CommandValue {
         bot_id: Some(bot_id.clone()),
         notes: Some(listed),
+        ..Default::default()
+    })
+}
+
+#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
+pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandReply {
+    let card = attention::mark_read(host, thread, seq)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let _ = host
+        .inner
+        .cards_tx
+        .send(CardUpdate::Refreshed(Arc::new(card)));
+    Ok(CommandValue {
+        thread_id: Some(thread.clone()),
         ..Default::default()
     })
 }

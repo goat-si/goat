@@ -114,7 +114,58 @@ fn call_goat_mcp(
     Ok(summary)
 }
 
+/// The host also runs this binary for title generation (goat2-engine-codex text_generation.rs:
+/// `codex ... mcp list --json`, then `codex exec ... --output-schema <f> --output-last-message
+/// <f> -`). Those calls are answered here without touching the recording's claims, so a title
+/// job can never take the app-server session a scenario's turn replays (lane D, after ac5d421).
+/// Each call appends one line to `$GOAT2_PARITY_FAKE_DIR/exec-calls.jsonl`. `Ok(true)` = answered.
+fn side_command(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
+    let log = |kind: &str| -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(dir) = std::env::var_os("GOAT2_PARITY_FAKE_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("exec-calls.jsonl"))?;
+            writeln!(file, "{}", json!({"kind": kind, "args": args}))?;
+        }
+        Ok(())
+    };
+    if args.ends_with(&["mcp".into(), "list".into(), "--json".into()]) {
+        log("mcp list")?;
+        // No MCP servers configured.
+        println!("[]");
+        return Ok(true);
+    }
+    // `codex exec` only (lane D review): an app-server launch never carries both.
+    let Some(at) = args
+        .iter()
+        .position(|a| a == "--output-last-message")
+        .filter(|_| args.iter().any(|a| a == "exec"))
+    else {
+        return Ok(false);
+    };
+    let out = args
+        .get(at + 1)
+        .ok_or("--output-last-message without a path")?;
+    // The prompt comes on stdin; read it to the end as codex does.
+    let mut prompt = String::new();
+    io::stdin().read_to_string(&mut prompt)?;
+    log("exec")?;
+    // A schema-valid title answer (title_prompt.rs output_schema: title, needsRefinement).
+    std::fs::write(
+        out,
+        json!({"title": "Parity title", "needsRefinement": false}).to_string(),
+    )?;
+    Ok(true)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if side_command(&args)? {
+        return Ok(());
+    }
     let transcript = PathBuf::from(
         std::env::var_os("GOAT2_PARITY_FAKE_TRANSCRIPT")
             .ok_or("missing GOAT2_PARITY_FAKE_TRANSCRIPT")?,

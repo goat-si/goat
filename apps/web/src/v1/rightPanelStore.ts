@@ -28,6 +28,7 @@ const RIGHT_PANEL_KINDS = [
   "pull-request",
   "pull-requests",
   "side-chat",
+  "agents",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -53,6 +54,7 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  | { id: "agents"; kind: "agents"; selectedAgentKey?: string; selectionRevision?: number }
   | {
       id: "files";
       kind: "files";
@@ -144,6 +146,7 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request">,
   ) => void;
+  openAgents: (ref: ScopedThreadRef, selectedAgentKey?: string) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
@@ -245,6 +248,8 @@ const singletonSurface = (
   kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request">,
 ): RightPanelSurface => {
   switch (kind) {
+    case "agents":
+      return { id: "agents", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -458,7 +463,11 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
               const surfaces = Array.isArray(validThreadState?.surfaces)
                 ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
                     const kind = (surface as { kind?: string }).kind;
-                    if (kind === "plan" || kind === "agents") return [];
+                    if (kind === "plan") return [];
+                    if (kind === "agents") {
+                      if (surface.id !== "agents") return [];
+                      return [{ id: "agents", kind: "agents", ...(typeof (surface as { selectedAgentKey?: unknown }).selectedAgentKey === "string" ? { selectedAgentKey: (surface as { selectedAgentKey: string }).selectedAgentKey } : {}) }];
+                    }
                     if (
                       (surface.kind === "file" || surface.kind === "files") &&
                       "folderTrail" in surface &&
@@ -656,6 +665,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return upsertSurface(current, singletonSurface(kind));
           }),
         ),
+      openAgents: (ref, selectedAgentKey) =>
+        set((state) => userAction(state, scopedThreadKey(ref), (current) => {
+          const previous = current.surfaces.find((surface) => surface.kind === "agents");
+          const surface: RightPanelSurface = { id: "agents", kind: "agents", ...(selectedAgentKey === undefined ? {} : { selectedAgentKey, selectionRevision: (previous?.selectionRevision ?? 0) + 1 }) };
+          const next = upsertSurface(current, surface);
+          return { ...next, surfaces: next.surfaces.map((entry) => entry.id === "agents" ? surface : entry) };
+        })),
       openDevice: (ref, target, automatic = false) =>
         set((state) =>
           (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {

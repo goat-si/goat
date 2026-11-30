@@ -217,16 +217,17 @@ impl AcpEngineFactory {
         &self.flavor
     }
 
-    /// This factory as `target` runs it: the flavor's [AcpFlavor::with_home] when the target has
-    /// a private home, else this factory unchanged. Sessions and probes both go through it.
+    /// This factory as `target` runs it: the flavor's [AcpFlavor::with_target] (private home,
+    /// per-instance credentials, Antigravity auth config), else this factory unchanged. Sessions
+    /// and probes both go through it.
     pub fn for_target(
         &self,
         target: Option<&goat2_engine_api::ProviderTarget>,
     ) -> Result<std::borrow::Cow<'_, Self>, EngineError> {
-        let Some(home) = target.and_then(|t| t.home.as_deref()) else {
+        let Some(target) = target else {
             return Ok(std::borrow::Cow::Borrowed(self));
         };
-        Ok(match self.flavor.with_home(home)? {
+        Ok(match self.flavor.with_target(target)? {
             Some(flavor) => {
                 let mut factory = self.clone();
                 factory.flavor = flavor;
@@ -2947,11 +2948,14 @@ impl EngineFactory for AcpEngineFactory {
         crate::probe::probe_instance_with(self, target, options).await
     }
 
-    /// Antigravity signs in from provider settings (v1 `makeAntigravityAuth`, see
-    /// [crate::agents::antigravity_sign_in]); other flavors keep the trait's refusal.
+    /// Antigravity and Grok sign in from provider settings (v1 `makeAntigravityAuth`,
+    /// `makeGrokAuth`); other flavors keep the trait's refusal.
     fn setup(&self) -> goat2_contracts::ProviderSetup {
         if self.flavor.antigravity_accounts().is_some() {
             return crate::agents::antigravity_sign_in::setup();
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::setup();
         }
         goat2_contracts::ProviderSetup {
             can_authenticate: false,
@@ -2962,10 +2966,13 @@ impl EngineFactory for AcpEngineFactory {
 
     async fn auth_methods(
         &self,
-        _target: &goat2_engine_api::ProviderTarget,
+        target: &goat2_engine_api::ProviderTarget,
     ) -> Result<Vec<goat2_contracts::ProviderAuthMethod>, EngineError> {
         if self.flavor.antigravity_accounts().is_some() {
-            return Ok(crate::agents::antigravity_sign_in::methods());
+            return crate::agents::antigravity_sign_in::methods_for_target(self, target);
+        }
+        if self.flavor.grok_auth().is_some() {
+            return Ok(crate::agents::grok_sign_in::methods());
         }
         Err(EngineError::Unsupported("auth_methods".into()))
     }
@@ -2973,11 +2980,14 @@ impl EngineFactory for AcpEngineFactory {
     async fn auth_start(
         &self,
         target: &goat2_engine_api::ProviderTarget,
-        _method_id: Option<String>,
+        method_id: Option<String>,
         updates: mpsc::UnboundedSender<goat2_contracts::ProviderAuthState>,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
         if self.flavor.antigravity_accounts().is_some() {
             return crate::agents::antigravity_sign_in::start(self, target, updates);
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::start(self, target, method_id, updates);
         }
         Err(EngineError::Unsupported("auth_start".into()))
     }
@@ -2998,6 +3008,15 @@ impl EngineFactory for AcpEngineFactory {
                 response,
             );
         }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::respond(
+                self,
+                target,
+                flow_id,
+                interaction_id,
+                response,
+            );
+        }
         Err(EngineError::Unsupported("auth_respond".into()))
     }
 
@@ -3009,7 +3028,23 @@ impl EngineFactory for AcpEngineFactory {
         if self.flavor.antigravity_accounts().is_some() {
             return crate::agents::antigravity_sign_in::cancel(self, target, flow_id);
         }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::cancel(self, target, flow_id);
+        }
         Err(EngineError::Unsupported("auth_cancel".into()))
+    }
+
+    async fn auth_logout(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::logout(self, target).await;
+        }
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::logout(self, target);
+        }
+        Err(EngineError::Unsupported("auth_logout".into()))
     }
 }
 
@@ -3354,6 +3389,10 @@ impl AcpEngineFactory {
                 session.insert("notices".into(), json!({}));
             }
             caps.insert("elicitation".into(), json!({"form": {}, "url": {}}));
+            if self.probe || self.sign_in.is_some() {
+                // v1 probe.ts:425 and auth.ts:96: advertise terminal auth when PTY is available.
+                caps.insert("auth".into(), json!({"terminal": cfg!(unix)}));
+            }
         }
         let init_value = match shared
             .request("initialize", init_params, self.timeouts.request)
@@ -3526,11 +3565,11 @@ impl AcpEngineFactory {
         };
         let setup = match setup_once().await {
             Ok(setup) => setup,
-            // v1 auth.ts:320-326: the session check after sign-in.
+            // v1 auth.ts:294-304,320-326: the session check after sign-in.
             Err(error) if self.sign_in.is_some() => {
                 let run = self.sign_in.as_ref().expect("checked");
                 return Err(run.agent_failure(
-                    "The provider could not create a session after sign-in.",
+                    run.verify_failure(),
                     &error.message,
                     error.data.as_ref(),
                 ));
@@ -3699,6 +3738,10 @@ impl AcpEngineFactory {
                         error.data.as_ref(),
                     ),
                 })
+            }
+            SignInAction::VerifySession => {
+                run.verifying();
+                Ok(())
             }
             SignInAction::Authenticate { method_id } => {
                 let Some(method) = init.auth_methods.iter().find(|m| &m.id == method_id) else {

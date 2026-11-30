@@ -365,16 +365,16 @@ impl ControlNode {
             machine: machine.to_owned(),
         };
         let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
+        let home_index = loop {
             match me.propose(home.clone()).await {
-                Ok(_) => break,
+                Ok((index, _)) => break index,
                 Err(e) if tokio::time::Instant::now() > limit => {
                     return Err(NewHomeError(e.to_string()));
                 }
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
             }
-        }
-        me.seal_seed()
+        };
+        me.seal_seed(home_index)
             .await
             .map_err(|e| NewHomeError(e.to_string()))?;
         Ok(me)
@@ -385,16 +385,33 @@ impl ControlNode {
     /// carried leases, placements or receipts) and compute other tokens than the leader. So
     /// before anyone joins, the state goes into a snapshot and the log behind it is purged:
     /// openraft then has to send the snapshot, and with it the lineage and carried state.
-    async fn seal_seed(&self) -> Result<(), ProposeError> {
-        let m = self.raft.metrics().borrow_watched().clone();
-        if self.lineage.n <= 1 || m.purged.is_some() {
+    ///
+    /// `applied_at_least`: the log index the seal must cover (SetHome's from `start_new_home`).
+    /// openraft's metrics can lag an entry that was already applied and answered, most on a busy
+    /// machine, so this waits for them instead of reading them once.
+    async fn seal_seed(&self, applied_at_least: u64) -> Result<(), ProposeError> {
+        if self.lineage.n <= 1 {
             return Ok(());
         }
-        let Some(applied) = m.last_applied else {
-            return Err(ProposeError::SeedNotSealed("nothing applied yet".into()));
-        };
         let failed = |e: &dyn std::fmt::Display| ProposeError::SeedNotSealed(e.to_string());
         let limit = Some(std::time::Duration::from_secs(30));
+        let m = self
+            .raft
+            .wait(limit)
+            .metrics(
+                |m| {
+                    m.purged.is_some()
+                        || m.last_applied
+                            .is_some_and(|l| l.index() >= applied_at_least)
+                },
+                "applied before sealing",
+            )
+            .await
+            .map_err(|e| failed(&e))?;
+        if m.purged.is_some() {
+            return Ok(());
+        }
+        let applied = m.last_applied.expect("waited for it");
         self.raft
             .trigger()
             .snapshot()
@@ -425,7 +442,7 @@ impl ControlNode {
     /// lineage it first makes sure the carried state reaches it as a snapshot (see `seal_seed`).
     pub async fn add_learner(&self, id: NodeId, machine: &str) -> Result<(), ProposeError> {
         self.writable()?;
-        self.seal_seed().await?;
+        self.seal_seed(0).await?;
         self.raft
             .add_learner(id, BasicNode::new(machine), true)
             .await

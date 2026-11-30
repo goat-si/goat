@@ -803,8 +803,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
 }
 
 /// (1) Once `initialize` advertised sign-in methods, the row can sign in and lists them idle
-/// (v1 driverSnapshots.ts:69-79, auth.ts:166-176: env_var as credentials, no terminal method
-/// without a login terminal).
+/// (v1 driverSnapshots.ts:69-79, auth.ts:166-176: env_var as credentials, and terminal on Unix
+/// where the PTY runner is available).
 #[tokio::test]
 async fn a_signed_out_agent_offers_its_sign_in_methods() {
     let dir = tempfile::tempdir().unwrap();
@@ -825,21 +825,26 @@ async fn a_signed_out_agent_offers_its_sign_in_methods() {
         .into_iter()
         .map(|m| (m.id, m.name, m.r#type))
         .collect();
-    assert_eq!(
-        methods,
-        [
-            (
-                "agent-login".to_owned(),
-                "Sign in with Mock".to_owned(),
-                goat2_contracts::ProviderAuthMethodType::Agent
-            ),
-            (
-                "api-key".to_owned(),
-                "Use Mock API key".to_owned(),
-                goat2_contracts::ProviderAuthMethodType::Credentials
-            ),
-        ]
-    );
+    let mut expected = vec![
+        (
+            "agent-login".to_owned(),
+            "Sign in with Mock".to_owned(),
+            goat2_contracts::ProviderAuthMethodType::Agent,
+        ),
+        (
+            "api-key".to_owned(),
+            "Use Mock API key".to_owned(),
+            goat2_contracts::ProviderAuthMethodType::Credentials,
+        ),
+    ];
+    if cfg!(unix) {
+        expected.push((
+            "tty".to_owned(),
+            "Terminal login".to_owned(),
+            goat2_contracts::ProviderAuthMethodType::Terminal,
+        ));
+    }
+    assert_eq!(methods, expected);
 }
 
 /// (2) An agent method runs ACP `authenticate` on a fresh agent process, checks a session, and

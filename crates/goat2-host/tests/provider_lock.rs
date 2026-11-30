@@ -176,7 +176,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     .unwrap();
     let start = Instant::now();
     while fake.start_targets().is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(5), "no engine start");
+        assert!(start.elapsed() < Duration::from_secs(30), "no engine start");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let target = fake.start_targets().last().cloned().flatten().unwrap();
@@ -321,7 +321,7 @@ async fn two_drivers(
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(30),
             "no provider list: {:?}",
             rx.borrow().as_ref().map(|l| l
                 .iter()
@@ -421,7 +421,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
                 break token;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(5),
+                start.elapsed() < Duration::from_secs(30),
                 "engine never started"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -432,7 +432,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
     let me = loop {
         match host.caller(&grant).await {
             Ok(caller) => break caller,
-            Err(_) if start.elapsed() < Duration::from_secs(5) => {
+            Err(_) if start.elapsed() < Duration::from_secs(30) => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Err(err) => panic!("no active run: {err:?}"),

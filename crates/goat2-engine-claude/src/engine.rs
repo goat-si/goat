@@ -2393,7 +2393,11 @@ impl Inner {
             self.complete(state, &turn_id, item, Some(tool_id));
             return;
         }
-        let body = items::tool_body(&call.name, &call.input, structured, is_error);
+        let mut body = items::tool_body(&call.name, &call.input, structured, is_error);
+        if let TurnItemBody::DynamicTool { output_meta, .. } = &mut body {
+            *output_meta = self.output_meta(items::stored_output(content, structured));
+        }
+        self.scrub_goat_target(&mut body);
         let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
         item.title = Some(call.name.clone());
         if let Some((ordinal, started_at)) = call.started {
@@ -2401,6 +2405,38 @@ impl Inner {
             item.started_at = Some(started_at);
         }
         self.complete(state, &turn_id, item, Some(tool_id));
+    }
+
+    /// The compact metadata of a finished tool's output (v1 WireProjection: compactDynamicToolOutput
+    /// of the stored output of every `dynamic_tool` item), so html-render and McpApp rows survive.
+    /// Metadata that the secret rules would change is dropped whole (the GOAT bearer or any
+    /// `Bearer` credential in a key or value).
+    fn output_meta(
+        &self,
+        value: Option<&Value>,
+    ) -> Option<Box<goat2_contracts::CompactToolOutput>> {
+        let compact = goat2_contracts::tool_output::compact_dynamic_tool_output(value)?;
+        let text = compact.to_string();
+        if util::redact_secrets(&text, &self.mcp_token) != text {
+            return None;
+        }
+        serde_json::from_value(compact).ok().map(Box::new)
+    }
+
+    /// A goat_call target the secret rules would change is dropped (the Codex driver's
+    /// `scrub_tool_call` rule), on the running row and the finished one alike.
+    fn scrub_goat_target(&self, body: &mut TurnItemBody) {
+        if let TurnItemBody::DynamicTool {
+            tool_name: Some(name),
+            input,
+            ..
+        } = body
+            && name == items::GOAT_CALL_TOOL
+            && let Some(path) = input.get("path").and_then(Value::as_str)
+            && util::redact_secrets(path, &self.mcp_token) != path
+        {
+            *input = Value::Null;
+        }
     }
 
     /// Whether a tool call shows as a running item while it runs (v1 ensureToolCallStarted from
@@ -2427,7 +2463,8 @@ impl Inner {
         if call.started.is_some() || !Self::shows_running(&call.name) {
             return;
         }
-        let body = items::tool_body(&call.name, &call.input, None, false);
+        let mut body = items::tool_body(&call.name, &call.input, None, false);
+        self.scrub_goat_target(&mut body);
         let mut item = self.item(
             state,
             turn_id,
@@ -2462,7 +2499,8 @@ impl Inner {
         for (tool_id, call) in open {
             turn.tools.remove(&tool_id);
             let failed = matches!(status, TurnItemStatus::Failed);
-            let body = items::tool_body(&call.name, &call.input, None, failed);
+            let mut body = items::tool_body(&call.name, &call.input, None, failed);
+            self.scrub_goat_target(&mut body);
             let mut item = self.item(
                 state,
                 &turn.id,

@@ -259,10 +259,26 @@ impl MachineCards {
         if let Some(st) = self.staging.as_mut() {
             if st.fences.admit(&card.id, card.card_seq) {
                 st.cards.insert(card.id.clone(), card);
+            } else if st.fences.last.get(&card.id) == Some(&card.card_seq)
+                && st.cards.contains_key(&card.id)
+            {
+                // the same cardSeq again with other content replaces the staged card (contract C5-3)
+                st.cards.insert(card.id.clone(), card);
             }
             return Vec::new();
         }
         if !self.fences.admit(&card.id, card.card_seq) {
+            // C5-3: a card republished at the same cardSeq (the host's fence after a failed log write, mark_read's
+            // refresh) replaces the held one in place and goes on as a change; an identical repeat changes nothing
+            // (lane E, goat2 49a5cb333fc)
+            if self.fences.last.get(&card.id) == Some(&card.card_seq)
+                && self
+                    .held
+                    .get(&card.id)
+                    .is_some_and(|h| !same(&h.card, &card))
+            {
+                return self.apply(card);
+            }
             return Vec::new();
         }
         self.apply(card)

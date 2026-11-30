@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { resolveDailyShortcut, visibleSidebarThreadIds, type DailyShortcutContext, type ShortcutKeyEventLike } from "./shortcuts.ts";
+
+const macCtx = (patch: Partial<DailyShortcutContext> = {}): DailyShortcutContext => ({
+  platform: "MacIntel",
+  inTerminal: false,
+  inEditable: false,
+  inNonComposerInput: false,
+  inContentEditable: false,
+  inSideChat: false,
+  inKeybindingCapture: false,
+  hasOverlay: false,
+  canStopTurn: false,
+  ...patch,
+});
+
+const keyEvent = (key: string, patch: Partial<ShortcutKeyEventLike> = {}): ShortcutKeyEventLike => ({
+  key,
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...patch,
+});
+
+describe("daily keyboard shortcuts", () => {
+  it("resolves Cmd+B, Cmd+N, Cmd+1..9, Cmd+D, Cmd+\\, Cmd+Alt+B, and Cmd+W on macOS", () => {
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx())).toEqual({ type: "toggle_sidebar" });
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true }), macCtx())).toEqual({ type: "new_thread" });
+    expect(resolveDailyShortcut(keyEvent("1", { metaKey: true, code: "Digit1" }), macCtx())).toEqual({ type: "jump_slot", index: 0 });
+    expect(resolveDailyShortcut(keyEvent("9", { metaKey: true, code: "Digit9" }), macCtx())).toEqual({ type: "jump_slot", index: 8 });
+    expect(resolveDailyShortcut(keyEvent("d", { metaKey: true }), macCtx())).toEqual({ type: "toggle_diff" });
+    expect(resolveDailyShortcut(keyEvent("\\", { metaKey: true, code: "Backslash" }), macCtx())).toEqual({ type: "toggle_right_panel" });
+    expect(resolveDailyShortcut(keyEvent("∫", { metaKey: true, altKey: true, code: "KeyB" }), macCtx())).toEqual({ type: "toggle_right_panel" });
+    expect(resolveDailyShortcut(keyEvent("w", { metaKey: true }), macCtx())).toEqual({ type: "close_active" });
+  });
+
+  it("does not clobber macOS Ctrl+B/D/N/W readline text editing bindings", () => {
+    for (const k of ["b", "d", "n", "w"]) {
+      expect(resolveDailyShortcut(keyEvent(k, { ctrlKey: true }), macCtx({ inEditable: true }))).toBeNull();
+    }
+    // On Linux/Windows, Ctrl is the mod key.
+    expect(resolveDailyShortcut(keyEvent("b", { ctrlKey: true }), macCtx({ platform: "Linux x86_64" }))).toEqual({ type: "toggle_sidebar" });
+    expect(resolveDailyShortcut(keyEvent("n", { ctrlKey: true }), macCtx({ platform: "Win32" }))).toEqual({ type: "new_thread" });
+  });
+
+  it("blocks all shortcuts during IME composition, repeat, defaultPrevented, or keybinding capture", () => {
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, isComposing: true }), macCtx())).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, keyCode: 229 }), macCtx())).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true, repeat: true }), macCtx())).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true, defaultPrevented: true }), macCtx())).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx({ inKeybindingCapture: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape", { isComposing: true }), macCtx({ canStopTurn: true }))).toBeNull();
+  });
+
+  it("guards Escape stop_turn when no turn is running, a modal/popover is open, or focus is in terminal/search input", () => {
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true }))).toEqual({ type: "stop_turn" });
+    // Allowed from main composer textarea (inEditable=true, inNonComposerInput=false).
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true, inEditable: true, inNonComposerInput: false }))).toEqual({ type: "stop_turn" });
+    // Blocked when not running, modal/popover open, terminal focused, side-chat focused, search/rename input focused, or modifier held.
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: false }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true, hasOverlay: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true, inTerminal: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true, inSideChat: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape"), macCtx({ canStopTurn: true, inEditable: true, inNonComposerInput: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape", { shiftKey: true }), macCtx({ canStopTurn: true }))).toBeNull();
+  });
+
+  it("blocks Cmd+N, Cmd+W, and Cmd+1..9 while a modal or confirm dialog overlay is open", () => {
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true }), macCtx({ hasOverlay: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("w", { metaKey: true }), macCtx({ hasOverlay: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("1", { metaKey: true, code: "Digit1" }), macCtx({ hasOverlay: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("5", { metaKey: true, code: "Digit5" }), macCtx({ hasOverlay: true }))).toBeNull();
+  });
+
+  it("leaves terminal-owned shortcuts (Cmd+N, Cmd+D, Cmd+W) alone when terminal has focus, and Cmd+B in contentEditable", () => {
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true }), macCtx({ inTerminal: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("d", { metaKey: true }), macCtx({ inTerminal: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("w", { metaKey: true }), macCtx({ inTerminal: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx({ inTerminal: true }))).toEqual({ type: "toggle_sidebar" });
+    expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx({ inContentEditable: true }))).toBeNull();
+  });
+
+  it("extracts visible sidebar thread IDs in display order while skipping pagination rows", () => {
+    const fakeRows = [
+      { getAttribute: () => "goat2-local::t1" },
+      { getAttribute: () => "priority:more" },
+      { getAttribute: () => "goat2-local::t2" },
+      { getAttribute: () => "t3" },
+      { getAttribute: () => "settled:more" },
+    ];
+    const ids = visibleSidebarThreadIds({
+      querySelectorAll: () => fakeRows as unknown as NodeListOf<HTMLElement>,
+    });
+    expect(ids).toEqual(["t1", "t2", "t3"]);
+  });
+});

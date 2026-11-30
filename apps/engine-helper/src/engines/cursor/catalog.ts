@@ -1,5 +1,44 @@
-import type { SDKModel } from "@cursor/sdk";
+import type { SDKModel, SDKUser } from "@cursor/sdk";
 import type { ServerProviderModel, ProviderOptionDescriptor } from "@goat2/contracts-rs";
+
+import { cursorVerificationUrl } from "./backend.ts";
+
+export class CursorCatalogError extends Error {
+  readonly authenticationFailure: boolean;
+  readonly status: number | undefined;
+  readonly code: string | undefined;
+
+  constructor(options: { authenticationFailure: boolean; status?: number; code?: string }) {
+    super(
+      options.authenticationFailure
+        ? "Cursor SDK authentication failed."
+        : "Cursor SDK catalog request failed.",
+    );
+    this.name = "CursorCatalogError";
+    this.authenticationFailure = options.authenticationFailure;
+    this.status = options.status;
+    this.code = options.code;
+  }
+
+  get planRequired(): boolean {
+    return this.code === "plan_required";
+  }
+
+  get accountBlocked(): boolean {
+    return this.status === 403 && !this.planRequired;
+  }
+}
+
+function parseErrorCode(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const nested = Reflect.get(body, "error");
+  if (typeof nested === "object" && nested !== null) {
+    const code = Reflect.get(nested, "code");
+    if (typeof code === "string") return code;
+  }
+  const code = Reflect.get(body, "code");
+  return typeof code === "string" ? code : undefined;
+}
 
 // v1 status.ts:88-188: surface the SDK's parameters as GOAT model options.
 export function cursorCatalog(models: ReadonlyArray<SDKModel>): ServerProviderModel[] {
@@ -31,24 +70,75 @@ export function cursorCatalog(models: ReadonlyArray<SDKModel>): ServerProviderMo
     return [{ slug, name, ...(aliases.length ? { aliases } : {}), isCustom: false, capabilities: { optionDescriptors } }];
   });
 }
-// v1 CursorSdkCatalog.ts:111-165: read public catalog routes directly, without SDK key exchange.
-export async function fetchCursorCatalog(key: string): Promise<{ user: object; models: ServerProviderModel[] }> {
-  const configured = (process.env.CURSOR_BACKEND_URL?.trim() || "https://api2.cursor.sh").replace(/\/+$/, "");
-  const parsed = new URL(configured);
-  const base = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, "")}` === "https://api2.cursor.sh" ? "https://api.cursor.com" : configured;
+
+// v1 CursorSdkCatalog.ts:111-212: read public catalog routes directly, without SDK key exchange.
+export async function fetchCursorCatalog(
+  key: string,
+  backendUrl: string | undefined = process.env.CURSOR_BACKEND_URL,
+): Promise<{ user: Partial<SDKUser> | undefined; models: ServerProviderModel[] }> {
+  let base: string;
+  try {
+    base = cursorVerificationUrl(backendUrl);
+  } catch {
+    throw new CursorCatalogError({ authenticationFailure: false });
+  }
   const get = async (path: string) => {
-    const response = await fetch(`${base}${path}`, { method: "GET", headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30_000), redirect: "error" });
-    if (!response.ok) throw Object.assign(new Error("Cursor catalog request failed"), { status: response.status });
+    let response: Response;
+    try {
+      response = await fetch(`${base}${path}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(30_000),
+        redirect: "error",
+      });
+    } catch {
+      throw new CursorCatalogError({ authenticationFailure: false });
+    }
+    if (!response.ok) {
+      let code: string | undefined;
+      try {
+        code = parseErrorCode(await response.json());
+      } catch {
+        code = undefined;
+      }
+      throw new CursorCatalogError({
+        authenticationFailure: response.status === 401,
+        status: response.status,
+        ...(code === undefined ? {} : { code }),
+      });
+    }
     const length = Number(response.headers.get("content-length") ?? 0);
-    if (length > 4 * 1024 * 1024) throw new Error("Cursor catalog response too large");
+    if (length > 4 * 1024 * 1024) throw new CursorCatalogError({ authenticationFailure: false });
     const body = await response.text();
-    if (Buffer.byteLength(body) > 4 * 1024 * 1024) throw new Error("Cursor catalog response too large");
-    return JSON.parse(body) as unknown;
+    if (Buffer.byteLength(body) > 4 * 1024 * 1024) throw new CursorCatalogError({ authenticationFailure: false });
+    try {
+      return JSON.parse(body) as unknown;
+    } catch {
+      throw new CursorCatalogError({ authenticationFailure: false });
+    }
   };
-  const [user, models] = await Promise.all([get("/v1/me"), get("/v1/models")]);
-  if (typeof user !== "object" || user === null || typeof models !== "object" || models === null || !("items" in models) || !Array.isArray(models.items)) throw new Error("Invalid Cursor catalog response");
-  return { user, models: cursorCatalog(models.items as Parameters<typeof cursorCatalog>[0]) };
+
+  // Enterprise teams can block /v1/me (403) while /v1/models still works (v1 CursorSdkCatalog.ts:196-202).
+  const userPromise = get("/v1/me").catch((error: unknown) => {
+    if (error instanceof CursorCatalogError && error.accountBlocked) return undefined;
+    throw error;
+  });
+  const [user, models] = await Promise.all([userPromise, get("/v1/models")]);
+  if (
+    (user !== undefined && (typeof user !== "object" || user === null)) ||
+    typeof models !== "object" ||
+    models === null ||
+    !("items" in models) ||
+    !Array.isArray(models.items)
+  ) {
+    throw new CursorCatalogError({ authenticationFailure: false });
+  }
+  return {
+    user: user as Partial<SDKUser> | undefined,
+    models: cursorCatalog(models.items as Parameters<typeof cursorCatalog>[0]),
+  };
 }
+
 function priority(id: string): number {
   switch (id) { case "effort": case "reasoning": return 0; case "context": return 1; case "fast": return 2; case "thinking": return 3; default: return 4; }
 }

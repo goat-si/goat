@@ -66,7 +66,8 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            // Only a hang guard: what is awaited is an event, never a time.
+            start.elapsed() < Duration::from_secs(30),
             "timed out waiting for: {what}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -232,7 +233,9 @@ async fn a_second_request_is_refused_while_the_first_runs_and_a_rename_meanwhile
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
-    let t = open(Duration::from_millis(300)).await;
+    // A deadline no answer here comes near, so a loaded machine never turns these cases into a
+    // timeout; the deadline itself is tested below on its own host with the answer held.
+    let t = open(Duration::from_secs(10)).await;
     let id = answered_thread(&t, "failures").await;
     let status = card(&t, &id).status;
 
@@ -269,19 +272,28 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
         ))
     );
 
-    // The deadline.
-    t.fake.set_text_answer(
+    // The deadline: the answer is held, so the job's deadline is the only way the call can end.
+    let short = open(Duration::from_millis(300)).await;
+    let late = answered_thread(&short, "deadline").await;
+    short.fake.set_text_answer(
         Some(Ok(
             serde_json::json!({"title": "Late", "needsRefinement": false}),
         )),
-        Duration::from_secs(3),
+        Duration::ZERO,
     );
-    t.host.command(regenerate_frame("f-3", &id)).await.unwrap();
+    short.fake.hold_text();
+    short
+        .host
+        .command(regenerate_frame("f-3", &late))
+        .await
+        .unwrap();
     eventually("timed out", || {
-        card(&t, &id).title_regeneration.is_none()
-            && outcome(&t, &id).is_some_and(|(_, m)| m.as_deref() == Some(TIMED_OUT))
+        card(&short, &late).title_regeneration.is_none()
+            && outcome(&short, &late).is_some_and(|(_, m)| m.as_deref() == Some(TIMED_OUT))
     })
     .await;
+    assert_eq!(card(&short, &late).title, "deadline");
+    short.fake.release_text();
     assert_eq!(card(&t, &id).title, "failures");
     assert_eq!(
         card(&t, &id).status,
@@ -354,26 +366,29 @@ async fn titles_run_one_at_a_time_and_never_hold_up_a_thread_start() {
         Some(Ok(
             serde_json::json!({"title": "Generated", "needsRefinement": false}),
         )),
-        Duration::from_millis(2_000),
+        Duration::ZERO,
     );
-    let started = Instant::now();
+    // Decided by event order, never by elapsed time (AGENTS.md 2026-11-30): the first title is
+    // held inside its provider call until the end.
+    t.fake.hold_text();
     t.host.command(regenerate_frame("one-a", &a)).await.unwrap();
     t.host.command(regenerate_frame("one-b", &b)).await.unwrap();
-    // A new thread starts and finishes its run while the titles are generating.
+    eventually("one generation started", || text_calls(&t).len() == 1).await;
+    // A new thread starts and finishes its run while a title is held: a run never waits for one.
     let c = answered_thread(&t, "third").await;
-    assert!(
-        started.elapsed() < Duration::from_millis(600),
-        "the run waited for a title"
-    );
     assert!(card(&t, &c).title_regeneration.is_none());
+    assert!(
+        outcome(&t, &a).is_none() && outcome(&t, &b).is_none(),
+        "the title was still held when the run finished"
+    );
+    // One at a time: while the first is held the second never reached the provider.
+    assert_eq!(text_calls(&t).len(), 1, "the two generations overlapped");
+    t.fake.release_text();
     eventually("both titles", || {
         outcome(&t, &a).is_some() && outcome(&t, &b).is_some()
     })
     .await;
-    assert!(
-        started.elapsed() >= Duration::from_millis(1200),
-        "the two generations overlapped"
-    );
+    assert_eq!(text_calls(&t).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -856,11 +871,13 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
     let t = open(Duration::from_secs(30)).await;
     t.fake
         .set_text_answer(Some(Err("codex: unavailable".into())), Duration::ZERO);
+    // Timed from before the request: the job's 2 s and 4 s waits are then a lower bound however
+    // slowly the start returns; the upper bound only catches a hang.
+    let start = Instant::now();
     let id = start_untitled(&t, "retry", "plan the release").await;
     let status = card(&t, &id).status;
-    let start = Instant::now();
     while outcome(&t, &id).is_none() {
-        assert!(start.elapsed() < Duration::from_secs(15), "no completion");
+        assert!(start.elapsed() < Duration::from_secs(60), "no completion");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(text_calls(&t).len(), 3, "v1 retries an initial title twice");
@@ -877,4 +894,134 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
     );
     assert_eq!(card(&t, &id).title, "plan the release");
     let _ = status;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_first_title_is_tried_once() {
+    // Review cc-01 P3 on 93fa2a1ed4 / lane E: v1 never retries an auth, permission or quota
+    // refusal; the title fails at once with the fixed sentence.
+    let t = open(Duration::from_secs(30)).await;
+    t.fake.set_text_result(
+        Some(Err(goat2_engine_api::EngineError::Refused {
+            reason: goat2_engine_api::RefusalReason::Auth,
+            message: "not signed in".into(),
+        })),
+        Duration::ZERO,
+    );
+    let id = start_untitled(&t, "refused", "plan the release").await;
+    eventually("done", || outcome(&t, &id).is_some()).await;
+    assert_eq!(text_calls(&t).len(), 1, "a refusal is not retried");
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+    assert_eq!(card(&t, &id).title, "plan the release");
+}
+
+/// Cards' lines for one thread.
+fn lines(t: &T, id: &ThreadId) -> Vec<goat2_contracts::LogLine> {
+    t.host.store().read_after(id, 0).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_append() {
+    // Review P2 on 93fa2a1ed4: v1 requests the title on any first thread.message.send
+    // (Orchestrator.ts:5277-5310), in the same commit as the message.
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    let id = t
+        .host
+        .command(frame(serde_json::json!({
+            "type": "start_thread", "reqId": "r", "clientRequestId": "empty", "kind": "user",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"}, "cwd": "/tmp"
+        })))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert!(card(&t, &id).title_regeneration.is_none());
+    assert!(text_calls(&t).is_empty(), "no message, no title");
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "first", "threadId": id,
+            "text": "plan the release", "mode": "followup"
+        })))
+        .await
+        .unwrap();
+    // The request and the message are one append: consecutive lines with the batch's one time.
+    let log = lines(&t, &id);
+    let request = log
+        .iter()
+        .find(|l| matches!(&l.event, goat2_contracts::LogEvent::ThreadChanged(c) if c.title_regeneration.is_some()))
+        .expect("the title request is written with the message");
+    let message = log
+        .iter()
+        .find(|l| matches!(&l.event, goat2_contracts::LogEvent::InputAccepted(_)))
+        .unwrap();
+    assert_eq!(request.seq, message.seq + 1);
+    assert_eq!(request.at, message.at);
+    eventually("titled", || card(&t, &id).title == "Release Plan").await;
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
+    eventually("the run finishes", || {
+        card(&t, &id).latest_run_completed_at.is_some()
+    })
+    .await;
+    // A second message is not a first message: no new request.
+    t.host
+        .command(frame(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "second", "threadId": id,
+            "text": "and the changelog", "mode": "followup"
+        })))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(text_calls(&t).len(), 1);
+    assert!(card(&t, &id).title_regeneration.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_first_title_runs_keeps_the_message_and_ends_the_request_as_failed() {
+    // Review P2 on 93fa2a1ed4: the request is on disk with the message, so a stop before the
+    // title comes back leaves a pending request the store settles, never a message without one.
+    let t = open(Duration::from_secs(60)).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Never Written", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.fake.hold_text();
+    let id = start_untitled(&t, "crash", "fix the login page").await;
+    eventually("generation started", || !text_calls(&t).is_empty()).await;
+    t.host.shutdown().await;
+    let T {
+        host,
+        fake: old_fake,
+        _dir: dir,
+    } = t;
+    drop(host);
+    let t = open_in(dir, Duration::from_secs(60)).await;
+    old_fake.release_text();
+    let after = card(&t, &id);
+    assert!(after.title_regeneration.is_none());
+    assert_eq!(after.title, "fix the login page");
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some("The host restarted before the title was generated.".into())
+        ))
+    );
+    assert!(lines(&t, &id).iter().any(|l| matches!(
+        &l.event,
+        goat2_contracts::LogEvent::InputAccepted(a) if a.text == "fix the login page"
+    )));
 }

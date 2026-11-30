@@ -3,16 +3,17 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ChatAttachment, EngineDriver, EngineItemLocator, EngineRef, InputId, ItemId,
-    ProviderCapabilities, ProviderProbeResult, RequestKind, ServerProviderState, ThreadId,
-    TurnItem,
+    ChatAttachment, CredentialOwner, EngineDriver, EngineItemLocator, EngineRef, InputId, ItemId,
+    ProviderAuthMethod, ProviderAuthPhase, ProviderAuthState, ProviderCapabilities,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, ServerProviderState,
+    ThreadId, TurnItem,
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
@@ -108,9 +109,13 @@ pub struct HelperFactory {
     driver: EngineDriver,
     launch: HelperLaunch,
     attachments: Option<AttachmentResolver>,
+    /// Private host data folder (instance-scoped credentials such as Cursor OAuth).
+    data_dir: Option<PathBuf>,
     /// Capabilities the engine reported from its last successful probe (v1 OpenCode: the selected
     /// generation's flags, driver.ts "Hot reads use the last successful probe"). None = static.
     probed_capabilities: Arc<std::sync::Mutex<Option<ProviderCapabilities>>>,
+    /// Active sign-in flows by provider instance; at most one runs per instance.
+    auth_flows: Arc<AuthFlows>,
 }
 
 /// Finds the saved file of an attachment; the host knows the thread folder (same shape as lane
@@ -127,7 +132,9 @@ impl HelperFactory {
             driver,
             launch,
             attachments: None,
+            data_dir: None,
             probed_capabilities: Arc::default(),
+            auth_flows: Arc::default(),
         })
     }
 
@@ -138,7 +145,9 @@ impl HelperFactory {
             driver,
             launch,
             attachments: None,
+            data_dir: None,
             probed_capabilities: Arc::default(),
+            auth_flows: Arc::default(),
         }
     }
 
@@ -146,6 +155,44 @@ impl HelperFactory {
     pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
         self.attachments = Some(resolver);
         self
+    }
+
+    /// Set the host's private data directory for instance-scoped stored credentials (e.g. Cursor OAuth).
+    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
+        self
+    }
+
+    /// Instance credential file path: private instance home when set, else under `data_dir/provider-auth/`.
+    /// Cursor only; never logged or exposed on wire frames (goat2-engine-api ProviderTarget rule).
+    fn credential_path(&self, instance_id: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+        if !matches!(self.engine, HelperEngine::Cursor) {
+            return None;
+        }
+        if let Some(home) = home {
+            return Some(home.join("cursor-auth.json"));
+        }
+        let data_dir = self.data_dir.as_ref()?;
+        let id = instance_id.unwrap_or(self.engine.wire_name());
+        Some(
+            data_dir
+                .join("provider-auth")
+                .join(encode_path_segment(id))
+                .join("cursor.json"),
+        )
+    }
+
+    fn auth_target_params(&self, target: &ProviderTarget) -> Value {
+        let credential_path = self
+            .credential_path(Some(target.instance_id.as_str()), target.home.as_deref())
+            .map(|p| p.to_string_lossy().into_owned());
+        json!({
+            "protocol": PROTOCOL_VERSION,
+            "engine": self.engine.wire_name(),
+            "instanceId": target.instance_id,
+            "credentialPath": credential_path,
+            "launch": launch_json(target.launch.as_ref()),
+        })
     }
 
     /// Start a helper process with its stdio connected.
@@ -188,6 +235,19 @@ impl HelperFactory {
             })
         });
         let launch = launch_json(spec.launch());
+        let instance_id = spec
+            .instance
+            .as_ref()
+            .map(|target| target.instance_id.as_str())
+            .unwrap_or(spec.engine.provider_instance_id.as_str());
+        let credential_path = self
+            .credential_path(
+                Some(instance_id),
+                spec.instance
+                    .as_ref()
+                    .and_then(|target| target.home.as_deref()),
+            )
+            .map(|p| p.to_string_lossy().into_owned());
         json!({
             "protocol": PROTOCOL_VERSION,
             "engine": self.engine.wire_name(),
@@ -199,6 +259,8 @@ impl HelperFactory {
             "mcp": { "url": spec.mcp.url, "bearerToken": spec.mcp.bearer_token },
             "instructions": instructions,
             "launch": launch,
+            "instanceId": instance_id,
+            "credentialPath": credential_path,
         })
     }
 }
@@ -289,31 +351,221 @@ impl EngineFactory for HelperFactory {
     /// model checks) and exits. A `capabilities` field next to the probe result replaces the
     /// static capabilities until the next successful probe says otherwise.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
-        self.probe_with(None).await
+        self.probe_with(Some(self.driver.driver_kind()), None, None)
+            .await
     }
 
-    /// Probe one provider instance with its launch settings (binary, args, env), so a
-    /// non-default instance's install and sign-in are what it reports (the host probes every
-    /// instance this way). The helper engines read them from the probe's `launch` field.
+    /// Probe one provider instance with its launch settings (binary, args, env) and private home,
+    /// so a non-default instance's install and sign-in are what it reports (the host probes every
+    /// instance this way).
     async fn probe_instance(
         &self,
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
-        self.probe_with(target.launch.as_ref()).await
+        self.probe_with(
+            Some(target.instance_id.as_str()),
+            target.home.as_deref(),
+            target.launch.as_ref(),
+        )
+        .await
+    }
+
+    fn setup(&self) -> ProviderSetup {
+        ProviderSetup {
+            can_authenticate: matches!(self.engine, HelperEngine::Cursor),
+            can_install: false,
+            documentation_url: None,
+        }
+    }
+
+    async fn auth_methods(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
+        if !matches!(self.engine, HelperEngine::Cursor) {
+            return Err(EngineError::Unsupported("auth_methods".into()));
+        }
+        let (mut process, client, _inbound) = self.spawn(None)?;
+        let params = self.auth_target_params(target);
+        let answer = client.call("auth.methods", params, PROBE_TIMEOUT).await;
+        let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
+        client.connection.close_input().await;
+        process.shutdown().await;
+        let value = answer.map_err(auth_error)?;
+        let methods = value
+            .get("methods")
+            .cloned()
+            .ok_or_else(|| EngineError::Transport("invalid auth.methods result".into()))?;
+        serde_json::from_value(methods)
+            .map_err(|error| EngineError::Transport(format!("invalid auth methods: {error}")))
+    }
+
+    async fn auth_start(
+        &self,
+        target: &ProviderTarget,
+        method_id: Option<String>,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+    ) -> Result<ProviderAuthState, EngineError> {
+        if !matches!(self.engine, HelperEngine::Cursor) {
+            return Err(EngineError::Unsupported("auth_start".into()));
+        }
+        // Stop any existing flow for this instance before spawning its replacement.
+        if let Some(previous) = self.auth_flows.take_instance(target.instance_id.as_str()) {
+            previous.cancel_and_shutdown(target).await;
+        }
+        let flow_id = next_auth_flow_id();
+        let (mut process, client, inbound) = self.spawn(None)?;
+        let mut params = self.auth_target_params(target);
+        if let Value::Object(map) = &mut params {
+            map.insert("flowId".into(), json!(flow_id));
+            if let Some(method_id) = method_id {
+                map.insert("methodId".into(), json!(method_id));
+            }
+        }
+        let answer = client.call("auth.start", params, PROBE_TIMEOUT).await;
+        let value = match answer {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
+                client.connection.close_input().await;
+                process.shutdown().await;
+                return Err(auth_error(error));
+            }
+        };
+        let initial: ProviderAuthState = match serde_json::from_value(value) {
+            Ok(state) => state,
+            Err(error) => {
+                let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
+                client.connection.close_input().await;
+                process.shutdown().await;
+                return Err(EngineError::Transport(format!(
+                    "invalid auth.start result: {error}"
+                )));
+            }
+        };
+
+        if is_terminal_auth_phase(&initial.phase) {
+            let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
+            client.connection.close_input().await;
+            process.shutdown().await;
+            return Ok(initial);
+        }
+
+        let flow = Arc::new(AuthFlow {
+            id: flow_id.clone(),
+            instance_id: target.instance_id.clone(),
+            client: Arc::new(client),
+            process: Arc::new(tokio::sync::Mutex::new(Some(process))),
+            updates: Mutex::new(Some(updates)),
+        });
+
+        // No `.await` between inserting `flow` and spawning `watch_helper_auth`.
+        if let Some(raced) = self
+            .auth_flows
+            .replace(target.instance_id.as_str(), Arc::clone(&flow))
+        {
+            raced.kill_sync();
+        }
+        let flows = Arc::downgrade(&self.auth_flows);
+        let watch_flow = Arc::clone(&flow);
+        tokio::spawn(async move {
+            watch_helper_auth(flows, watch_flow, inbound).await;
+        });
+
+        Ok(initial)
+    }
+
+    async fn auth_cancel(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        if !matches!(self.engine, HelperEngine::Cursor) {
+            return Err(EngineError::Unsupported("auth_cancel".into()));
+        }
+        let Some(flow) = self
+            .auth_flows
+            .take_matching(target.instance_id.as_str(), flow_id)
+        else {
+            return Err(EngineError::Unavailable(
+                "This sign-in is no longer active in this client.".into(),
+            ));
+        };
+        let mut kill_guard = KillOnDrop::new(Arc::clone(&flow));
+        if flow.ended() {
+            flow.shutdown_process().await;
+            kill_guard.disarm();
+            return Err(EngineError::Unavailable(
+                "This sign-in is no longer active in this client.".into(),
+            ));
+        }
+        let mut params = self.auth_target_params(target);
+        if let Value::Object(map) = &mut params {
+            map.insert("flowId".into(), json!(flow_id));
+        }
+        let rpc_state = flow
+            .client
+            .call("auth.cancel", params, SHUTDOWN_TIMEOUT)
+            .await
+            .ok()
+            .and_then(|value| serde_json::from_value::<ProviderAuthState>(value).ok());
+        let cancelled = rpc_state.unwrap_or_else(|| {
+            terminal_auth_state(
+                &target.instance_id,
+                Some(flow_id.to_owned()),
+                ProviderAuthPhase::Cancelled,
+                "Cursor sign-in was cancelled.",
+            )
+        });
+        flow.publish(cancelled.clone());
+        flow.shutdown_process().await;
+        kill_guard.disarm();
+        Ok(cancelled)
+    }
+
+    async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
+        if !matches!(self.engine, HelperEngine::Cursor) {
+            return Err(EngineError::Unsupported("auth_logout".into()));
+        }
+        if let Some(active) = self.auth_flows.take_instance(target.instance_id.as_str()) {
+            active.cancel_and_shutdown(target).await;
+        }
+        let (mut process, client, _inbound) = self.spawn(None)?;
+        let params = self.auth_target_params(target);
+        let answer = client.call("auth.logout", params, PROBE_TIMEOUT).await;
+        let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
+        client.connection.close_input().await;
+        process.shutdown().await;
+        let value = answer.map_err(auth_error)?;
+        serde_json::from_value(value)
+            .map_err(|error| EngineError::Transport(format!("invalid auth.logout result: {error}")))
+    }
+}
+
+impl Drop for HelperFactory {
+    fn drop(&mut self) {
+        self.auth_flows.kill_all();
     }
 }
 
 impl HelperFactory {
     async fn probe_with(
         &self,
+        instance_id: Option<&str>,
+        home: Option<&Path>,
         launch: Option<&LaunchSpec>,
     ) -> Result<ProviderProbeResult, EngineError> {
         let (mut process, client, _inbound) = self.spawn(None)?;
+        let credential_path = self
+            .credential_path(instance_id, home)
+            .map(|p| p.to_string_lossy().into_owned());
         let params = json!({
             "protocol": PROTOCOL_VERSION,
             "engine": self.engine.wire_name(),
             "cwd": Value::Null,
             "launch": launch_json(launch),
+            "instanceId": instance_id,
+            "credentialPath": credential_path,
         });
         let answer = client.call("probe", params, PROBE_TIMEOUT).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
@@ -359,6 +611,275 @@ impl HelperFactory {
 }
 
 type Spawned = (ChildProcess, Client, mpsc::UnboundedReceiver<Inbound>);
+
+/// Percent-encode a provider instance id for a single directory segment so no path traversal is possible.
+fn encode_path_segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    if out.is_empty() {
+        "default".to_owned()
+    } else {
+        out
+    }
+}
+
+fn next_auth_flow_id() -> String {
+    static NEXT_FLOW: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_FLOW.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("cursor-auth-{}-{nanos}-{seq}", std::process::id())
+}
+
+fn is_terminal_auth_phase(phase: &ProviderAuthPhase) -> bool {
+    matches!(
+        phase,
+        ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed | ProviderAuthPhase::Cancelled
+    )
+}
+
+fn terminal_auth_state(
+    instance_id: &ProviderInstanceId,
+    flow_id: Option<String>,
+    phase: ProviderAuthPhase,
+    message: &str,
+) -> ProviderAuthState {
+    ProviderAuthState {
+        instance_id: instance_id.clone(),
+        phase,
+        flow_id,
+        authorization_url: None,
+        expires_at: None,
+        message: Some(message.to_owned()),
+        methods: None,
+        interaction: Some(None),
+        credential_owner: Some(CredentialOwner::T3),
+    }
+}
+
+fn auth_error(error: CallError) -> EngineError {
+    match error {
+        CallError::Remote(RemoteError { code, message }) => match code.as_deref() {
+            Some("unsupported") => EngineError::Unsupported(message),
+            Some("unavailable") => EngineError::Unavailable(message),
+            _ => EngineError::StartFailed(message),
+        },
+        CallError::Transport(reason) => {
+            EngineError::Transport(format!("engine helper exited before answering: {reason}"))
+        }
+        CallError::Timeout(after) => {
+            EngineError::Transport(format!("engine helper did not answer within {after:?}"))
+        }
+    }
+}
+
+struct AuthFlow {
+    id: String,
+    instance_id: ProviderInstanceId,
+    client: Arc<Client>,
+    process: Arc<tokio::sync::Mutex<Option<ChildProcess>>>,
+    updates: Mutex<Option<mpsc::UnboundedSender<ProviderAuthState>>>,
+}
+
+/// Ensures a flow taken out of `AuthFlows` still kills its helper process group if the calling
+/// async task is cancelled before `shutdown_process().await` finishes.
+struct KillOnDrop(Option<Arc<AuthFlow>>);
+
+impl KillOnDrop {
+    fn new(flow: Arc<AuthFlow>) -> Self {
+        Self(Some(flow))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(flow) = self.0.take() {
+            flow.kill_sync();
+        }
+    }
+}
+
+impl AuthFlow {
+    fn ended(&self) -> bool {
+        self.updates.lock().map(|u| u.is_none()).unwrap_or(true)
+    }
+
+    fn publish(&self, state: ProviderAuthState) {
+        let Ok(mut updates) = self.updates.lock() else {
+            return;
+        };
+        let Some(sender) = updates.as_ref() else {
+            return;
+        };
+        let terminal = is_terminal_auth_phase(&state.phase);
+        let _ = sender.send(state);
+        if terminal {
+            *updates = None;
+        }
+    }
+
+    async fn shutdown_process(&self) {
+        let process = self.process.lock().await.take();
+        if let Some(mut process) = process {
+            let _ = self
+                .client
+                .call("shutdown", json!({}), SHUTDOWN_TIMEOUT)
+                .await;
+            self.client.connection.close_input().await;
+            process.shutdown().await;
+        }
+    }
+
+    async fn cancel_and_shutdown(self: &Arc<Self>, target: &ProviderTarget) {
+        let mut kill_guard = KillOnDrop::new(Arc::clone(self));
+        if !self.ended() {
+            let _ = self
+                .client
+                .call(
+                    "auth.cancel",
+                    json!({
+                        "protocol": PROTOCOL_VERSION,
+                        "engine": HelperEngine::Cursor.wire_name(),
+                        "instanceId": target.instance_id,
+                        "credentialPath": Value::Null,
+                        "launch": launch_json(target.launch.as_ref()),
+                        "flowId": self.id,
+                    }),
+                    SHUTDOWN_TIMEOUT,
+                )
+                .await;
+            self.publish(terminal_auth_state(
+                &self.instance_id,
+                Some(self.id.clone()),
+                ProviderAuthPhase::Cancelled,
+                "Cursor sign-in was cancelled.",
+            ));
+        }
+        self.shutdown_process().await;
+        kill_guard.disarm();
+    }
+
+    fn kill_sync(&self) {
+        self.publish(terminal_auth_state(
+            &self.instance_id,
+            Some(self.id.clone()),
+            ProviderAuthPhase::Cancelled,
+            "Cursor sign-in was cancelled.",
+        ));
+        if let Ok(mut guard) = self.process.try_lock()
+            && let Some(mut process) = guard.take()
+        {
+            process.kill_group();
+        }
+    }
+}
+
+#[derive(Default)]
+struct AuthFlows {
+    flows: Mutex<HashMap<String, Arc<AuthFlow>>>,
+}
+
+impl AuthFlows {
+    fn replace(&self, instance_id: &str, flow: Arc<AuthFlow>) -> Option<Arc<AuthFlow>> {
+        self.flows
+            .lock()
+            .ok()
+            .and_then(|mut flows| flows.insert(instance_id.to_owned(), flow))
+    }
+
+    fn take_matching(&self, instance_id: &str, flow_id: &str) -> Option<Arc<AuthFlow>> {
+        let mut flows = self.flows.lock().ok()?;
+        if flows.get(instance_id).is_some_and(|f| f.id == flow_id) {
+            flows.remove(instance_id)
+        } else {
+            None
+        }
+    }
+
+    fn take_instance(&self, instance_id: &str) -> Option<Arc<AuthFlow>> {
+        self.flows
+            .lock()
+            .ok()
+            .and_then(|mut flows| flows.remove(instance_id))
+    }
+
+    fn kill_all(&self) {
+        let flows: Vec<Arc<AuthFlow>> = match self.flows.lock() {
+            Ok(mut flows) => flows.drain().map(|(_, flow)| flow).collect(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .drain()
+                .map(|(_, flow)| flow)
+                .collect(),
+        };
+        for flow in flows {
+            flow.kill_sync();
+        }
+    }
+}
+
+impl Drop for AuthFlows {
+    fn drop(&mut self) {
+        self.kill_all();
+    }
+}
+
+async fn watch_helper_auth(
+    flows: Weak<AuthFlows>,
+    flow: Arc<AuthFlow>,
+    mut inbound: mpsc::UnboundedReceiver<Inbound>,
+) {
+    while let Some(message) = inbound.recv().await {
+        match message {
+            Inbound::Record(record) => {
+                if let Some(event) = record.get("event")
+                    && event.get("type").and_then(Value::as_str) == Some("auth_state")
+                    && let Some(raw_state) = event.get("state")
+                    && let Ok(state) =
+                        serde_json::from_value::<ProviderAuthState>(raw_state.clone())
+                {
+                    if state.flow_id.as_deref() != Some(flow.id.as_str()) {
+                        continue;
+                    }
+                    let terminal = is_terminal_auth_phase(&state.phase);
+                    flow.publish(state);
+                    if terminal {
+                        if let Some(flows) = flows.upgrade() {
+                            flows.take_matching(flow.instance_id.as_str(), &flow.id);
+                        }
+                        flow.shutdown_process().await;
+                        return;
+                    }
+                }
+            }
+            Inbound::Closed(_) => break,
+        }
+    }
+    if !flow.ended() {
+        flow.publish(terminal_auth_state(
+            &flow.instance_id,
+            Some(flow.id.clone()),
+            ProviderAuthPhase::Failed,
+            "Cursor sign-in failed unexpectedly. Start sign-in again.",
+        ));
+    }
+    if let Some(flows) = flows.upgrade() {
+        flows.take_matching(flow.instance_id.as_str(), &flow.id);
+    }
+    flow.shutdown_process().await;
+}
 
 /// The helper's own sign-in message (an `auth_required` event, fixed engine text) written before
 /// initialize failed. The reader forwards events in stdout order and resolves the failed call only
@@ -1047,5 +1568,39 @@ impl Translator {
         map.insert("ordinal".into(), json!(ordinal));
         map.insert("providerThreadId".into(), json!(self.engine_ref));
         serde_json::from_value(Value::Object(map)).map_err(|error| format!("invalid item: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[test]
+    fn credential_path_is_only_populated_for_cursor() {
+        let dir = PathBuf::from("/tmp/goat2-test-data");
+        let launch = HelperLaunch::new("node", "/opt/engine-helper/dist/main.js");
+        let cursor = HelperFactory::new(EngineDriver::Cursor, launch.clone())
+            .unwrap()
+            .with_data_dir(dir.clone());
+        let opencode = HelperFactory::new(EngineDriver::Opencode, launch.clone())
+            .unwrap()
+            .with_data_dir(dir.clone());
+        let muse = HelperFactory::new(EngineDriver::Muse, launch)
+            .unwrap()
+            .with_data_dir(dir);
+
+        assert!(cursor.credential_path(Some("cursor"), None).is_some());
+        assert!(
+            cursor
+                .credential_path(Some("cursor-2"), Some(Path::new("/tmp/h")))
+                .is_some()
+        );
+        assert!(opencode.credential_path(Some("opencode"), None).is_none());
+        assert!(
+            opencode
+                .credential_path(Some("opencode"), Some(Path::new("/tmp/h")))
+                .is_none()
+        );
+        assert!(muse.credential_path(Some("muse"), None).is_none());
     }
 }

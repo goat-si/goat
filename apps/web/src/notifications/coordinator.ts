@@ -12,6 +12,7 @@
 // - One host, so one environment: no remote parents, owning-bot lookups or decision-feed approvals (:276-345, :589-680).
 // - Bots' threads alert from card changes with v1's bot rules (needs_you / needs_you_and_results / off); the host
 //   attention feed (structure/71 I-2) is not served yet.
+import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import type { CardChanges } from "../host/client.ts";
@@ -51,7 +52,7 @@ export interface NotificationSource {
   getSnapshot(): {
     readonly connection: string;
     readonly fromCache: boolean;
-    readonly state: { readonly cards: Readonly<Record<string, ThreadCard>>; readonly bots: Readonly<Record<string, BotProfile>>; readonly cardsCaughtUp: boolean; readonly cardsSubId?: string | null; readonly cardsResets?: number };
+    readonly state: { readonly cards: Readonly<Record<string, ThreadCard>>; readonly bots: Readonly<Record<string, BotProfile>>; readonly cardsCaughtUp: boolean; readonly cardsSubId?: string | null; readonly cardsResets?: number; readonly machinesReplaying?: readonly string[] };
   };
   subscribe(listener: () => void): () => void;
   /** HostClient.watchCards: coalesced wakes with the cards changed since the last one, also while the window is hidden.
@@ -374,7 +375,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (stopped) return;
     const snapshot = source.getSnapshot();
     const { cards, bots } = snapshot.state;
-    if (snapshot.connection !== "open" || !snapshot.state.cardsCaughtUp || snapshot.fromCache) {
+    // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset they are briefly missing;
+    // pausing keeps their gates and history, and the re-check after it notifies only for what really changed.
+    if (snapshot.connection !== "open" || !cardsSettled(snapshot.state) || snapshot.fromCache) {
       // v1 paused the gate here to stop background-wake grace timers; GOAT 2 cards have no background wakes
       // (observeCard sets backgroundWake false), so the gates hold no timers and nothing walks them.
       paused = true;

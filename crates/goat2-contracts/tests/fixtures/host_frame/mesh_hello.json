@@ -1,0 +1,15 @@
+{
+  "hello": {
+    "capabilities": [
+      "text_append_replace"
+    ],
+    "hostVersion": "0.0.0+b17d84ee58d5",
+    "minProtocolVersion": 1,
+    "protocolVersion": 1
+  },
+  "machine": {
+    "name": "Machine A",
+    "nodeId": "machine-a"
+  },
+  "type": "mesh_hello"
+}

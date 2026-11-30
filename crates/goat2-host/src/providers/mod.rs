@@ -46,7 +46,7 @@ pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// from the instances file, never on the providers frame.
 const SECRETS_FILE: &str = "provider-secrets.json";
 
-mod settings;
+pub(crate) mod settings;
 
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
 const ACP_REGISTRY: &str = "acpRegistry";
@@ -64,6 +64,29 @@ pub trait RegistryAgents: Send + Sync {
     /// Forget the instance's setup flags (a turned-off instance cannot sign in, v1
     /// driverSnapshots.ts:71-78).
     fn clear_setup(&self, agent_id: &str, instance_id: &str);
+    /// The factory for one `acpRegistry` instance (registry agent, local preset, or custom local
+    /// command). Defaults to looking up by `acp_agent_id`.
+    fn factory_for_instance(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
+        let agent_id = instance.acp_agent_id.as_deref().filter(|a| !a.is_empty())?;
+        Some(self.factory(agent_id))
+    }
+    /// Record or update an `acpRegistry` instance's settings (source, commandPath, commandArgs,
+    /// authMethodId, distribution, readMiniMaxCodeQuota).
+    fn sync_instance(&self, _instance: &ProviderInstance) {}
+    /// Setup flags for one `acpRegistry` instance (works for both registry and local commands).
+    fn setup_for_instance(&self, instance: &ProviderInstance) -> goat2_contracts::ProviderSetup {
+        self.setup(
+            instance.acp_agent_id.as_deref().unwrap_or_default(),
+            &instance.instance_id,
+        )
+    }
+    /// Forget setup flags for one `acpRegistry` instance.
+    fn clear_setup_for_instance(&self, instance: &ProviderInstance) {
+        self.clear_setup(
+            instance.acp_agent_id.as_deref().unwrap_or_default(),
+            &instance.instance_id,
+        );
+    }
 }
 
 /// v1 settings `providerInstances` entry.
@@ -158,6 +181,7 @@ struct State {
 }
 
 pub struct Providers {
+    data_dir: PathBuf,
     path: PathBuf,
     secrets_path: PathBuf,
     /// `<dataDir>/provider-homes`: one private folder per non-default instance.
@@ -235,7 +259,17 @@ impl Providers {
                 BTreeMap::new()
             }
         };
+        for instance in &instances {
+            if instance.driver == crate::engine::acp::ANTIGRAVITY {
+                crate::engine::acp::update_antigravity_auth(
+                    data_dir,
+                    &instance.instance_id,
+                    &instance.config,
+                );
+            }
+        }
         Self {
+            data_dir: data_dir.to_path_buf(),
             path,
             secrets_path,
             homes: data_dir.join(HOMES),
@@ -269,7 +303,20 @@ impl Providers {
     /// `server.rs` does through `Host::set_acp_registry`: an instance probed before it is set
     /// has no factory and is left out of the list.
     pub fn set_registry(&self, registry: Arc<dyn RegistryAgents>) {
-        let _ = self.registry.set(registry);
+        if self.registry.set(Arc::clone(&registry)).is_ok() {
+            let instances: Vec<ProviderInstance> = self
+                .state
+                .lock()
+                .expect("providers")
+                .instances
+                .iter()
+                .filter(|i| i.driver == ACP_REGISTRY)
+                .cloned()
+                .collect();
+            for instance in &instances {
+                registry.sync_instance(instance);
+            }
+        }
     }
 
     /// Keep a sign-in's values as the instance's environment variables (v1 keeps an env_var
@@ -374,11 +421,11 @@ impl Providers {
         Ok(removed)
     }
 
-    /// The factory an instance runs on: its driver's, or for `acpRegistry` its agent's.
+    /// The factory an instance runs on: its driver's, or for `acpRegistry` its agent's / local
+    /// command's engine.
     fn factory_of(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
         if instance.driver == ACP_REGISTRY {
-            let agent_id = instance.acp_agent_id.as_deref().filter(|a| !a.is_empty())?;
-            return Some(self.registry.get()?.factory(agent_id));
+            return self.registry.get()?.factory_for_instance(instance);
         }
         self.factories.get(&instance.driver).cloned()
     }
@@ -390,10 +437,7 @@ impl Providers {
         factory: &dyn EngineFactory,
     ) -> goat2_contracts::ProviderSetup {
         match (instance.driver == ACP_REGISTRY, self.registry.get()) {
-            (true, Some(registry)) => registry.setup(
-                instance.acp_agent_id.as_deref().unwrap_or_default(),
-                &instance.instance_id,
-            ),
+            (true, Some(registry)) => registry.setup_for_instance(instance),
             _ => factory.setup(),
         }
     }
@@ -439,9 +483,12 @@ impl Providers {
                 .any(|m| m.slug == model && !m.is_custom)
         };
         // Registry agents share the acpRegistry driver but each runs its own agent
-        // (factory_of picks it by acp_agent_id): each agent is a provider of its own.
+        // (factory_of picks it by acp_agent_id or local command): each agent is a provider of its own.
         let same = |a: &ServerProviderEntry, b: &ServerProviderEntry| {
-            a.driver == b.driver && (a.driver != ACP_REGISTRY || a.acp_agent_id == b.acp_agent_id)
+            a.driver == b.driver
+                && (a.driver != ACP_REGISTRY
+                    || a.instance_id == b.instance_id
+                    || (a.acp_agent_id.is_some() && a.acp_agent_id == b.acp_agent_id))
         };
         let own = list
             .iter()
@@ -587,8 +634,7 @@ impl Providers {
                     }
                 };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
-                let turned_off = (!i.enabled && i.driver == ACP_REGISTRY)
-                    .then(|| i.acp_agent_id.clone().unwrap_or_default());
+                let turned_off = !i.enabled && i.driver == ACP_REGISTRY;
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
@@ -608,8 +654,8 @@ impl Providers {
                     if applied {
                         state.probes.insert(id.clone(), probe);
                         state.row_gens.insert(id.clone(), generation);
-                        if let Some(agent_id) = turned_off {
-                            self.forget_registry_sign_in(&mut state, &agent_id, &id);
+                        if turned_off {
+                            self.forget_registry_sign_in(&mut state, i);
                         }
                     }
                     self.update_ready(&mut state);
@@ -1130,23 +1176,13 @@ impl Providers {
                 "instanceId must start with a letter and use only letters, digits, '_' or '-' (at most 64)".into(),
             ));
         }
-        if next.driver == ACP_REGISTRY
-            && self.registry.get().is_some()
-            && next.acp_agent_id.as_deref().is_none_or(str::is_empty)
-        {
-            return Err(ProviderRefusal::Invalid(
-                "An acpRegistry instance needs its acpAgentId.".into(),
-            ));
+        if next.driver == ACP_REGISTRY && self.registry.get().is_none() {
+            return Err(ProviderRefusal::DriverUnavailable(format!(
+                "This GOAT 2 build has no {} driver yet.",
+                next.driver
+            )));
         }
-        if next.driver == ACP_REGISTRY
-            && let Some(registry) = self.registry.get()
-            && !registry.valid_agent_id(next.acp_agent_id.as_deref().unwrap_or_default())
-        {
-            return Err(ProviderRefusal::Invalid(
-                "acpAgentId must be an ACP Registry agent id: lowercase letters, digits, '.', '_' or '-', at most 128 characters.".into(),
-            ));
-        }
-        if self.factory_of(&next).is_none() {
+        if next.driver != ACP_REGISTRY && self.factory_of(&next).is_none() {
             return Err(ProviderRefusal::DriverUnavailable(format!(
                 "This GOAT 2 build has no {} driver yet.",
                 next.driver
@@ -1203,6 +1239,30 @@ impl Providers {
                 config,
             )
             .map_err(ProviderRefusal::Invalid)?;
+            if next.driver == ACP_REGISTRY
+                && let Some(registry) = self.registry.get()
+            {
+                let source = next.config.get(settings::SOURCE).map(String::as_str);
+                let agent_id = next.acp_agent_id.as_deref().filter(|a| !a.is_empty());
+                let is_local = source == Some("local")
+                    || (source != Some("registry")
+                        && agent_id.is_some_and(|id| {
+                            goat2_engine_acp::registry::local_presets::LocalPreset::find(id)
+                                .is_some()
+                        }));
+                if !is_local && agent_id.is_none() {
+                    return Err(ProviderRefusal::Invalid(
+                        "An acpRegistry instance needs its acpAgentId.".into(),
+                    ));
+                }
+                if let Some(id) = agent_id
+                    && !registry.valid_agent_id(id)
+                {
+                    return Err(ProviderRefusal::Invalid(
+                        "acpAgentId must be an ACP Registry agent id: lowercase letters, digits, '.', '_' or '-', at most 128 characters.".into(),
+                    ));
+                }
+            }
             let values = settings::apply_environment(
                 &state
                     .secrets
@@ -1250,14 +1310,25 @@ impl Providers {
             let mut state = self.state.lock().expect("providers");
             self.apply_settings(&mut state, version, instances, secrets);
             invalidate_probes(&mut state, &next.instance_id);
+            if next.driver == ACP_REGISTRY
+                && let Some(registry) = self.registry.get()
+            {
+                registry.sync_instance(&next);
+            }
+            if next.driver == crate::engine::acp::ANTIGRAVITY {
+                crate::engine::acp::update_antigravity_auth(
+                    &self.data_dir,
+                    &next.instance_id,
+                    &next.config,
+                );
+            }
             if !next.enabled {
                 state.probes.insert(
                     next.instance_id.clone(),
                     status_only(ServerProviderState::Disabled, "Turned off in settings."),
                 );
                 if next.driver == ACP_REGISTRY {
-                    let agent_id = next.acp_agent_id.clone().unwrap_or_default();
-                    self.forget_registry_sign_in(&mut state, &agent_id, &next.instance_id);
+                    self.forget_registry_sign_in(&mut state, &next);
                 }
             } else if state
                 .probes
@@ -1707,16 +1778,16 @@ impl Providers {
 
     /// A turned-off registry instance offers no sign-in (v1 driverSnapshots.ts:71-78): its setup
     /// flags are cleared and an idle sign-in entry (its methods) goes; a running flow stays.
-    fn forget_registry_sign_in(&self, state: &mut State, agent_id: &str, instance_id: &str) {
+    fn forget_registry_sign_in(&self, state: &mut State, instance: &ProviderInstance) {
         if let Some(registry) = self.registry.get() {
-            registry.clear_setup(agent_id, instance_id);
+            registry.clear_setup_for_instance(instance);
         }
         if state
             .auth
-            .get(instance_id)
+            .get(&instance.instance_id)
             .is_some_and(|a| a.phase == ProviderAuthPhase::Idle)
         {
-            state.auth.remove(instance_id);
+            state.auth.remove(&instance.instance_id);
         }
     }
 
@@ -2692,6 +2763,164 @@ mod usage_tests {
             shown(&host).map(|u| u.checked_at),
             Some("2026-11-30T00:00:10Z".to_owned()),
             "a session started after it is taken"
+        );
+    }
+}
+
+#[cfg(test)]
+mod acp_local_and_antigravity_settings_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use goat2_contracts::ProviderConfigPatch;
+
+    use super::{ACP_REGISTRY, ProviderInstance, ProviderRefusal, settings};
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::acp::{ANTIGRAVITY, RegistrySource};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn set_instance_wires_local_acp_presets_custom_local_and_antigravity_auth_modes() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
+            BTreeMap::new();
+        factories.insert(
+            "codex".into(),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+        );
+        factories.insert(
+            ANTIGRAVITY.into(),
+            Arc::new(crate::engine::acp::antigravity_factory(
+                &path,
+                Some(std::path::Path::new("/goat2-no/agy")),
+            )),
+        );
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_acp_registry(RegistrySource::new(&path).unwrap());
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+
+        // 1. Registry source without acpAgentId is still rejected.
+        let err = providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: "reg-missing".into(),
+                    driver: ACP_REGISTRY.into(),
+                    acp_agent_id: None,
+                    enabled: true,
+                    ..Default::default()
+                },
+                &ProviderConfigPatch::default(),
+                &[],
+            )
+            .unwrap_err();
+        assert!(matches!(err, ProviderRefusal::Invalid(_)), "{err:?}");
+
+        // 2. Custom local ACP command without acpAgentId succeeds.
+        let local_patch = ProviderConfigPatch(
+            [
+                (settings::SOURCE.to_owned(), Some("local".to_owned())),
+                (
+                    settings::COMMAND_PATH.to_owned(),
+                    Some("/goat2-no/custom-acp".to_owned()),
+                ),
+                (
+                    settings::COMMAND_ARGS.to_owned(),
+                    Some(r#"["acp","--stdio"]"#.to_owned()),
+                ),
+            ]
+            .into(),
+        );
+        providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: "my-local-acp".into(),
+                    driver: ACP_REGISTRY.into(),
+                    acp_agent_id: None,
+                    enabled: true,
+                    ..Default::default()
+                },
+                &local_patch,
+                &[],
+            )
+            .unwrap();
+        assert!(providers.instance("my-local-acp").is_some());
+
+        // 3. Built-in local preset ("omp" / "minimax-code") succeeds without needing source patch.
+        for (id, preset) in [("omp-inst", "omp"), ("mcode-inst", "minimax-code")] {
+            providers
+                .set_instance(
+                    &host,
+                    ProviderInstance {
+                        instance_id: id.into(),
+                        driver: ACP_REGISTRY.into(),
+                        acp_agent_id: Some(preset.into()),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    &ProviderConfigPatch::default(),
+                    &[],
+                )
+                .unwrap();
+        }
+
+        // 4. Antigravity auth settings update without exposing secret apiKey values on the wire.
+        let agy_patch = ProviderConfigPatch(
+            [
+                (
+                    settings::AUTH_METHOD.to_owned(),
+                    Some("gemini-api-key".to_owned()),
+                ),
+                (
+                    settings::API_KEY.to_owned(),
+                    Some("AIza-never-on-wire-999".to_owned()),
+                ),
+            ]
+            .into(),
+        );
+        providers
+            .set_instance(
+                &host,
+                ProviderInstance {
+                    instance_id: ANTIGRAVITY.into(),
+                    driver: ANTIGRAVITY.into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                &agy_patch,
+                &[],
+            )
+            .unwrap();
+        let entry = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.instance_id.as_str() == ANTIGRAVITY)
+            .unwrap();
+        assert!(entry.config.contains(&settings::AUTH_METHOD.to_owned()));
+        assert!(entry.config.contains(&settings::API_KEY.to_owned()));
+        let wire_json = serde_json::to_string(&entry).unwrap();
+        assert!(
+            !wire_json.contains("AIza-never-on-wire-999"),
+            "apiKey leaked onto providers wire: {wire_json}"
         );
     }
 }

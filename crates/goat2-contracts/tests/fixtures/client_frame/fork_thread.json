@@ -1,0 +1,6 @@
+{
+  "type": "fork_thread",
+  "reqId": "req-fork",
+  "clientRequestId": "fork-request",
+  "threadId": "source"
+}

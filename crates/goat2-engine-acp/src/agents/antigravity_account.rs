@@ -182,6 +182,8 @@ struct Profile {
     requeued_by: u64,
     /// The hold of `requeued_by` was dropped without ending: that refresh is owed for sure.
     requeued_gone: bool,
+    /// Last Antigravity auth config applied to this profile; a change clears cached account state.
+    auth_config: Option<super::antigravity_auth::AntigravityAuthConfig>,
 }
 
 impl Profile {
@@ -479,6 +481,7 @@ impl AntigravityAccounts {
                 rerun: p.rerun,
                 requeued_by: if live { p.owner } else { p.requeued_by },
                 requeued_gone: !live && p.requeued_gone,
+                auth_config: std::mem::take(&mut p.auth_config),
                 ..Profile::default()
             };
             self.claim(p)
@@ -561,6 +564,7 @@ impl AntigravityAccounts {
                 rerun: p.rerun,
                 requeued_by: p.requeued_by,
                 requeued_gone: p.requeued_gone,
+                auth_config: std::mem::take(&mut p.auth_config),
                 ..Profile::default()
             };
         });
@@ -574,6 +578,28 @@ impl AntigravityAccounts {
             .expect("antigravity accounts")
             .get(profile)
             .and_then(|p| p.account.clone())
+    }
+
+    /// Record the profile's current auth configuration; when the auth mode or credentials change,
+    /// forget any stale observed account and models so the next probe checks the new mode.
+    pub fn sync_auth_config(
+        &self,
+        profile: &Path,
+        auth: &super::antigravity_auth::AntigravityAuthConfig,
+    ) {
+        self.with(profile, |p| {
+            if let Some(previous) = &p.auth_config
+                && previous != auth
+            {
+                p.account = None;
+                p.default_model = None;
+                p.thinking.clear();
+                if p.catalog != CatalogCheck::Running {
+                    p.catalog = CatalogCheck::Idle;
+                }
+            }
+            p.auth_config = Some(auth.clone());
+        });
     }
 }
 
@@ -1145,5 +1171,57 @@ mod tests {
         assert_eq!(accounts.recheck(Path::new("/more")), None);
         assert_eq!(accounts.profiles.lock().unwrap().len(), MAX_PROFILES);
         assert_eq!(accounts.catalog(Path::new("/r0")), CatalogCheck::Running);
+    }
+
+    /// Review P1: `sign_in_required` and `recheck` preserve `auth_config`, so switching auth modes
+    /// afterward via `sync_auth_config` invalidates the stale `SignedOut`/`SignedIn` cache cleanly.
+    #[test]
+    fn sync_auth_config_invalidates_after_sign_in_required_and_recheck() {
+        use super::super::antigravity_auth::{AntigravityAuthConfig, AntigravityAuthMethod};
+
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/profile-switch");
+        let personal = AntigravityAuthConfig::default();
+        let gemini_key = AntigravityAuthConfig {
+            auth_method: AntigravityAuthMethod::GeminiApiKey,
+            api_key: "AIza-test-key".into(),
+            ..Default::default()
+        };
+        let agent_platform = AntigravityAuthConfig {
+            auth_method: AntigravityAuthMethod::AgentPlatform,
+            api_key: "AIza-platform-key".into(),
+            gcp_project: "proj-1".into(),
+            gcp_location: "us-central1".into(),
+        };
+
+        // 1. After sign_in_required on oauth-personal, switching to gemini-api-key invalidates SignedOut.
+        accounts.sync_auth_config(profile, &personal);
+        accounts.session_started(profile, &SessionSetup::default(), false, Some("1.5.2"));
+        accounts.sign_in_required(profile);
+        assert_eq!(accounts.observed(profile), Some(ObservedAccount::SignedOut));
+
+        accounts.sync_auth_config(profile, &gemini_key);
+        assert_eq!(
+            accounts.observed(profile),
+            None,
+            "switching auth mode after sign_in_required must clear stale SignedOut state"
+        );
+
+        // 2. After recheck + session_started on gemini-api-key, switching to agent-platform invalidates SignedIn.
+        let claim = accounts.recheck(profile).expect("recheck claim");
+        accounts.session_started(profile, &SessionSetup::default(), false, Some("1.5.2"));
+        assert!(accounts.end_catalog(profile, claim, Ok(())).is_none());
+        assert!(matches!(
+            accounts.observed(profile),
+            Some(ObservedAccount::SignedIn { .. })
+        ));
+
+        accounts.sync_auth_config(profile, &agent_platform);
+        assert_eq!(
+            accounts.observed(profile),
+            None,
+            "switching auth mode after recheck must clear stale SignedIn state"
+        );
+        assert_eq!(accounts.catalog(profile), CatalogCheck::Idle);
     }
 }

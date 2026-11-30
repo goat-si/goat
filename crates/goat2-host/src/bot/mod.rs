@@ -1,30 +1,122 @@
 //! Bots on the host (PRD part2/bot.md): the bot registry and main bot, a bot's default model
 //! resolved against the live provider catalog, bot notes (bot.md 6), the session brief and its
-//! rotation, and the bot commands from the UI. The core calls in through single-call hooks (boundary agreed with lane E).
+//! rotation, receipt guards for a person's messages (bot-reply.md), and the bot commands from the
+//! UI. The core calls in through single-call hooks (boundary agreed with lane E).
 
+pub mod alerts;
+pub mod asks;
+pub mod attention;
 pub mod brief;
 pub mod commands;
+pub mod decisions;
+pub mod expiry;
+pub mod guards;
 pub mod mcp;
 pub mod models;
 pub mod notes;
 pub mod registry;
+pub mod routing;
 
 use std::sync::Mutex;
 
-use goat2_contracts::{BotProfile, EngineRef, InputId, ThreadCard, ThreadId, ThreadKind};
+use goat2_contracts::{
+    BotProfile, EngineRef, InputId, InputMode, InputSource, RunId, ThreadCard, ThreadId, ThreadKind,
+};
 
 use crate::core::Host;
 use crate::engine::EngineInput;
 
 /// Bot state the host keeps in memory.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BotState {
     pub(crate) briefed: Mutex<brief::Briefed>,
+    pub(crate) guards: Mutex<guards::Guards>,
+    pub(crate) routes: Mutex<routing::Routes>,
+    pub(crate) attention: Mutex<attention::Attention>,
+    pub(crate) alerts: Mutex<alerts::Alerts>,
+    /// Newest attention event sequence ([alerts::watch]).
+    pub(crate) alerts_seq: tokio::sync::watch::Sender<u64>,
+    /// Bumped when routing changes what the inbox shows ([decisions::watch]).
+    pub(crate) inbox_gen: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for BotState {
+    fn default() -> Self {
+        Self {
+            briefed: Mutex::default(),
+            guards: Mutex::default(),
+            routes: Mutex::default(),
+            attention: Mutex::default(),
+            alerts: Mutex::default(),
+            alerts_seq: tokio::sync::watch::channel(0).0,
+            inbox_gen: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 /// Hook (host start): background work of the bot module.
 pub(crate) fn start(host: &Host) {
+    attention::start(host);
+    expiry::start(host);
     models::start(host);
+}
+
+/// Whether the bot thread's engine can steer a message into a running turn (v1 capability flag
+/// supportsActiveSteering of its provider's driver; Codex: true, `CodexCapabilities.ts`). A
+/// provider that cannot start queues the message (followup).
+pub(crate) fn engine_steers(host: &Host, card: &ThreadCard) -> bool {
+    host.inner
+        .providers
+        .factory_for_start(card.engine.provider_instance_id.as_str())
+        .is_ok_and(|(factory, _)| factory.capabilities().turns.supports_active_steering)
+}
+
+/// Hook (accept): the mode of a person's message to a bot. GOAT 2 decision (owner 2026-11-28):
+/// v1 queues a message behind the bot's running turn; GOAT 2 steers it into the turn when the
+/// engine can, so the bot sees it at once, and queues it as a followup only for engines without
+/// steering. The bot chat sends followup (the bot thread's mode) or steer; an explicit interrupt
+/// or collect is kept.
+pub(crate) fn input_mode(
+    host: &Host,
+    card: &ThreadCard,
+    from: &InputSource,
+    requested: Option<InputMode>,
+) -> Option<InputMode> {
+    if card.kind != ThreadKind::Bot || !matches!(from, InputSource::User) {
+        return requested;
+    }
+    match requested {
+        None | Some(InputMode::Followup | InputMode::Steer) => Some(if engine_steers(host, card) {
+            InputMode::Steer
+        } else {
+            InputMode::Followup
+        }),
+        other => other,
+    }
+}
+
+/// Hook (accept, after the input is on disk): a person's message to a bot starts its guard.
+pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, from: &InputSource) {
+    if card.kind == ThreadKind::Bot && matches!(from, InputSource::User) {
+        guards::watch(host, &card.id, input);
+    }
+}
+
+/// Hook (before a start or a steer goes to the engine, so a goat_send_to_user in the start
+/// window counts for them): the person's messages it carries.
+pub(crate) fn inputs_bound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    guards::bind(host, run, inputs);
+}
+
+/// Hook (a steer the engine declined): the input is queued again, its guard goes on.
+pub(crate) fn inputs_unbound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    guards::unbind(host, run, inputs);
+}
+
+/// Hook (a start or steer refused for good, or held behind a resend request): no guard line
+/// for these inputs.
+pub(crate) fn inputs_dropped(host: &Host, run: &RunId, inputs: &[InputId]) {
+    guards::drop_inputs(host, run, inputs);
 }
 
 /// Hook (before an engine start or a run on a live session): why the bot's engine session must
@@ -124,5 +216,19 @@ pub(crate) fn brief_taken(host: &Host, pending: PendingBrief) {
         && let Err(err) = brief::write_worker_record(host, &pending.bot, worker, engine_ref)
     {
         tracing::warn!(bot = %pending.bot.bot_id, %worker, %err, "worker brief record not written");
+    }
+}
+
+/// Hook (finish_run, under the run fence, after `run.finished`).
+pub(crate) fn run_finished(
+    host: &Host,
+    card_kind: ThreadKind,
+    thread: &ThreadId,
+    run: &RunId,
+    outcome: &goat2_contracts::RunOutcome,
+    last_answer: &str,
+) {
+    if card_kind == ThreadKind::Bot {
+        guards::run_finished(host, thread, run, outcome, last_answer);
     }
 }

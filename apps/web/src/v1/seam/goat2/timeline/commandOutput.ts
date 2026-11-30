@@ -17,7 +17,7 @@ import { fetchTurnItemDetail, TurnItemDetailError, timelineHostAtom } from "./ho
 
 /** What the row shows now: live text (running or not), a logged final output, or "ask the host". */
 export type OutputSource =
-  | { readonly kind: "text"; readonly text: string; readonly running: boolean }
+  | { readonly kind: "text"; readonly text: string; readonly running: boolean; readonly base?: number; readonly rev?: number }
   | { readonly kind: "fetch" };
 
 /** Where this row's output comes from in the current host state. */
@@ -25,7 +25,8 @@ export function commandOutputSource(state: HostState, threadId: string, itemId: 
   const view = state.threads[threadId];
   const running = view?.running[itemId] !== undefined;
   const live = state.toolOutput[threadId]?.[itemId];
-  if (live !== undefined) return { kind: "text", text: live.text, running };
+  // base: the host kept only the command's last units (E2 bounded tail); v1 shows "Earlier output not shown".
+  if (live !== undefined) return { kind: "text", text: live.text, running, ...(live.base ? { base: live.base } : {}), ...(live.rev ? { rev: live.rev } : {}) };
   if (running) return { kind: "text", text: "", running: true };
   const lines = view?.lines ?? [];
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -37,18 +38,33 @@ export function commandOutputSource(state: HostState, threadId: string, itemId: 
   return { kind: "fetch" };
 }
 
-/** Characters of the previous text compared to tell growth from a replacement (the store only appends, or resends whole
- * from offset 0 on a resync); comparing them all would cost the whole output on every wake. */
+/** Characters of the previous text compared to tell growth from a replacement (the store appends, or resends from its
+ * base on a resync); comparing them all would cost the whole output on every wake. */
 const GROWTH_PROBE = 256;
 
-/** Feed only what is new since \`prev\` (same text grown at its end); otherwise start over. */
-export function advanceOutput(prev: { readonly text: string; readonly view: CommandOutputView } | null, text: string, running: boolean): CommandOutputView {
-  if (prev !== null && text === prev.text) return running === prev.view.running ? prev.view : { output: prev.view.output, running };
-  const n = prev?.text.length ?? 0;
-  if (prev !== null && text.length > n && text.slice(Math.max(0, n - GROWTH_PROBE), n) === prev.text.slice(-GROWTH_PROBE)) {
-    return { output: appendTerminalOutput(prev.view.output, text.slice(n)), running };
+/** What a row has shown: the text (the stream from unit base on) and v1's view of it. */
+export interface ShownOutput { readonly text: string; readonly view: CommandOutputView; readonly base?: number; readonly rev?: number }
+
+/** Feed only what is new since `prev` (the same stream grown at its end, also when its kept start moved on); otherwise
+ * start over. A stream whose start is not kept (base > 0) shows as truncated (v1 CommandOutputPanel). */
+export function advanceOutput(prev: ShownOutput | null, text: string, running: boolean, base = 0, rev = 0): CommandOutputView {
+  const prevBase = prev?.base ?? 0;
+  // The host replaced the output since it was shown (rev): a replacement may change text already shown, so build it again.
+  if (prev !== null && (prev.rev ?? 0) !== rev) prev = null;
+  if (prev !== null && text === prev.text && base === prevBase) return running === prev.view.running ? prev.view : { output: prev.view.output, running };
+  const view = (output: CommandOutputView["output"]): CommandOutputView => ({ output: base > 0 && !output.truncated ? { ...output, truncated: true } : output, running });
+  if (prev !== null) {
+    // Positions in the whole stream: what was shown ends at prevEnd; the new text runs from base to its end.
+    const prevEnd = prevBase + prev.text.length;
+    const at = prevEnd - base;
+    // Only while the kept start stays or moves on: a stream whose start comes back (the finished command's whole output
+    // after a live tail) is built again, so what its restored start sets (colors, cursor moves) applies.
+    if (base >= prevBase && at >= 0 && at < text.length) {
+      const probe = Math.min(GROWTH_PROBE, at, prev.text.length);
+      if (text.slice(at - probe, at) === prev.text.slice(prev.text.length - probe)) return view(appendTerminalOutput(prev.view.output, text.slice(at)));
+    }
   }
-  return { output: text.length === 0 ? EMPTY_TERMINAL_OUTPUT : appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, text), running };
+  return view(text.length === 0 ? EMPTY_TERMINAL_OUTPUT : appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, text));
 }
 
 type OutputResult = AsyncResult.AsyncResult<CommandOutputView, TurnItemDetailError>;
@@ -60,7 +76,7 @@ export const commandOutputFamily = Atom.family((key: string) => {
   return Atom.make((get): OutputResult => {
     const client: HostClient | null = appAtomRegistry.get(timelineHostAtom);
     if (client === null) return fail("Not connected to this Mac's GOAT.");
-    let shown: { text: string; view: CommandOutputView } | null = null;
+    let shown: ShownOutput | null = null;
     let fetching = false;
     let cancelled = false;
     let lastResult: OutputResult = AsyncResult.initial(true);
@@ -75,9 +91,9 @@ export const commandOutputFamily = Atom.family((key: string) => {
       const source = commandOutputSource(state, threadId, itemId);
       if (source.kind === "text") {
         fetching = false;
-        const next = advanceOutput(shown, source.text, source.running);
+        const next = advanceOutput(shown, source.text, source.running, source.base ?? 0, source.rev ?? 0);
         if (shown !== null && next === shown.view) return lastResult;
-        shown = { text: source.text, view: next };
+        shown = { text: source.text, view: next, ...(source.base ? { base: source.base } : {}), ...(source.rev ? { rev: source.rev } : {}) };
         return AsyncResult.success(next);
       }
       // Ask the host only for a caught-up view: during a reset's replay the row has no source yet (review P2 on 3f4fcac).

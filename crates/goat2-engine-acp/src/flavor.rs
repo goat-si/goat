@@ -757,6 +757,17 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
         Ok(None)
     }
+    /// The flavor specialized for one provider instance target (its `instance_id`, private `home`,
+    /// or per-instance auth settings). Defaults to [Self::with_home] when `target.home` is set.
+    fn with_target(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
+        match target.home.as_deref() {
+            Some(home) => self.with_home(home),
+            None => Ok(None),
+        }
+    }
     /// v1 `extractSubagentEndNotice`: a subagent end announced in injected user text.
     fn subagent_end_notice(&self, _text: &str) -> Option<SubagentEndNotice> {
         None
@@ -827,6 +838,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn antigravity_accounts(
         &self,
     ) -> Option<crate::agents::antigravity_account::AntigravityAccounts> {
+        None
+    }
+    /// Antigravity: the configured authentication mode and credential settings.
+    fn antigravity_auth_config(
+        &self,
+    ) -> Option<crate::agents::antigravity_auth::AntigravityAuthConfig> {
+        None
+    }
+    /// Grok: per-instance stored xAI API key store and in-app sign-in controller.
+    fn grok_auth(&self) -> Option<Arc<crate::agents::grok_auth::GrokAuth>> {
         None
     }
     /// The profile folder whose account [Self::observed_account] describes (empty: none).

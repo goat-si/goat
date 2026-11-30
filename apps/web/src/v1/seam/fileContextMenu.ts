@@ -1,15 +1,18 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/fileContextMenu.ts @916b5cc. No native file context menu in GOAT 2.
+// Seam (lane F, wp7 / neon desktop open): replaces v1 apps/web/src/fileContextMenu.ts @916b5cc.
+// Wires file context menu capabilities (Open, Reveal in Finder/Explorer/Files, Open with <editors>,
+// Copy relative/full path) through GOAT 2's desktop bridge (window.goat2Desktop).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId } from "@goat/contracts";
+import { EDITORS, type ContextMenuItem, type EditorId, type EnvironmentId } from "@goat/contracts";
+import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 
-export function useFileContextMenuHandler(_environmentId: EnvironmentId | null) {
-  return (_target: unknown, _event?: { clientX: number; clientY: number }) => {};
-}
+import { resolveDiffPathForWorkspace } from "../diffFileActions";
+import { revealInFileExplorerLabelForKind } from "../components/preview/fileExplorerLabel";
+import { copyFilePath, resolveFilePathCopyTargets } from "../filePathCopy";
+import { toastManager } from "../components/ui/toast";
+import { readLocalApi } from "./localApi";
+import { shellEnvironment, useDesktopAvailableEditors } from "./state/shell";
+import { useAtomCommand } from "../state/use-atom-command";
 
-// Lane P3-F: the lifted Files tree (FileBrowserPanel, useFileTreeActions) reads v1's menu model. GOAT 2's host offers no
-// shell actions (open in the default app, reveal, open with an editor) yet, so v1's capability rules leave every one
-// of them out (v1 fileContextMenu.ts:76-108 offers only what the environment advertises): no items, no reveal label,
-// and the tree's own copy and mention items stay. Types copied from v1 :24-39, :65-69.
 export type FileContextMenuAction =
   | "copy-relative"
   | "copy-full"
@@ -17,7 +20,7 @@ export type FileContextMenuAction =
   | "open"
   /** Submenu parent; never the activated id. */
   | "open-with"
-  | `editor:${string}`;
+  | `editor:${EditorId}`;
 
 export interface FileContextMenuTarget {
   readonly environmentId: EnvironmentId | null;
@@ -27,19 +30,156 @@ export interface FileContextMenuTarget {
   readonly repositoryRoot?: string | undefined;
 }
 
+export function resolveFileContextMenuAbsolutePath(target: FileContextMenuTarget): string | null {
+  const workspaceFilePath = resolveDiffPathForWorkspace({
+    filePath: target.filePath,
+    workspaceRoot: target.workspaceRoot,
+    repositoryRoot: target.repositoryRoot,
+  });
+  if (workspaceFilePath === null) return null;
+  if (target.workspaceRoot === undefined) {
+    return workspaceFilePath.startsWith("/") || /^[a-zA-Z]:/.test(workspaceFilePath)
+      ? workspaceFilePath
+      : null;
+  }
+  return resolvePathLinkTarget(workspaceFilePath, target.workspaceRoot);
+}
+
+const EDITOR_LABEL_BY_ID = new Map(EDITORS.map((editor) => [editor.id, editor.label]));
+
 export interface FileContextMenuCapabilities {
   readonly revealLabel: string | undefined;
   readonly canOpenDefault: boolean;
-  readonly editorIds: ReadonlyArray<string>;
+  readonly editorIds: ReadonlyArray<EditorId>;
 }
 
-const NO_SHELL: FileContextMenuCapabilities = { revealLabel: undefined, canOpenDefault: false, editorIds: [] };
+/**
+ * Menu items for a resolved file, offering only what the desktop environment advertises:
+ * default-app open, reveal (with platform wording), and an "Open with" submenu of detected editors.
+ * Copying does not require shell capabilities.
+ */
+export function buildFileContextMenuItems(input: {
+  readonly hasAbsolutePath: boolean;
+  readonly hasRelativePath: boolean;
+  readonly hasFullPath: boolean;
+  readonly capabilities: FileContextMenuCapabilities;
+}): readonly ContextMenuItem<FileContextMenuAction>[] {
+  const items: ContextMenuItem<FileContextMenuAction>[] = [];
+  if (input.hasAbsolutePath && input.capabilities.canOpenDefault) {
+    items.push({ id: "open", label: "Open", icon: "pencil" });
+  }
+  if (input.hasAbsolutePath && input.capabilities.revealLabel !== undefined) {
+    items.push({
+      id: "reveal-in-folder",
+      label: input.capabilities.revealLabel,
+      icon: "folder-tree",
+    });
+  }
+  const editorIds = input.capabilities.editorIds.filter((id) => id !== "file-manager");
+  if (input.hasAbsolutePath && editorIds.length > 0) {
+    items.push({
+      id: "open-with",
+      label: "Open with",
+      children: editorIds.map((editorId) => ({
+        id: `editor:${editorId}` as FileContextMenuAction,
+        label: EDITOR_LABEL_BY_ID.get(editorId) ?? editorId,
+      })),
+    });
+  }
+  if (input.hasRelativePath) items.push({ id: "copy-relative", label: "Copy relative path" });
+  if (input.hasFullPath) items.push({ id: "copy-full", label: "Copy full path" });
+  return items;
+}
 
-export function useFileContextMenu(_environmentId: EnvironmentId | null) {
+export function useFileContextMenu(environmentId: EnvironmentId | null) {
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
+  const { editors: availableEditors, revealKind } = useDesktopAvailableEditors();
+
+  const capabilities: FileContextMenuCapabilities = {
+    revealLabel:
+      environmentId !== null &&
+      revealKind !== null &&
+      availableEditors.includes("file-manager")
+        ? revealInFileExplorerLabelForKind(revealKind)
+        : undefined,
+    canOpenDefault: environmentId !== null && availableEditors.includes("file-manager"),
+    editorIds: environmentId !== null ? availableEditors : [],
+  };
+
+  const activate = async (
+    action: FileContextMenuAction,
+    target: FileContextMenuTarget,
+  ): Promise<void> => {
+    const copyPaths = resolveFilePathCopyTargets(target);
+    if (action === "copy-relative" || action === "copy-full") {
+      const path = action === "copy-relative" ? copyPaths.relativePath : copyPaths.fullPath;
+      if (path !== null) {
+        await copyFilePath(path, action === "copy-relative" ? "Relative path" : "Full path");
+      }
+      return;
+    }
+    const absolutePath = resolveFileContextMenuAbsolutePath(target);
+    if (absolutePath === null || environmentId === null) return;
+
+    const reveal = action === "reveal-in-folder";
+    if (action === "open" && !capabilities.canOpenDefault) return;
+    if (reveal && capabilities.revealLabel === undefined) return;
+    const editor =
+      action === "open" || reveal
+        ? ("file-manager" as const)
+        : (action.slice("editor:".length) as EditorId);
+    if (action !== "open" && !reveal && !capabilities.editorIds.includes(editor)) return;
+
+    const result = await openInEditor({
+      environmentId,
+      input: { cwd: absolutePath, editor, ...(reveal ? { reveal: true } : {}) },
+    });
+    if (result._tag !== "Failure") return;
+    toastManager.add({
+      type: "error",
+      title:
+        action === "open"
+          ? "Could not open file"
+          : reveal
+            ? "Unable to reveal file"
+            : `Could not open in ${EDITOR_LABEL_BY_ID.get(editor) ?? editor}`,
+      description: absolutePath,
+    });
+  };
+
+  const buildItems = (target: FileContextMenuTarget) => {
+    const copyPaths = resolveFilePathCopyTargets(target);
+    return buildFileContextMenuItems({
+      hasAbsolutePath: resolveFileContextMenuAbsolutePath(target) !== null,
+      hasRelativePath: copyPaths.relativePath !== null,
+      hasFullPath: copyPaths.fullPath !== null,
+      capabilities,
+    });
+  };
+
+  const show = async (
+    target: FileContextMenuTarget,
+    position?: { x: number; y: number },
+  ): Promise<void> => {
+    const api = readLocalApi();
+    const items = buildItems(target);
+    if (items.length === 0 || api === undefined) return;
+    const clicked = await api.contextMenu.show(items, position);
+    if (clicked === null) return;
+    await activate(clicked as FileContextMenuAction, target);
+  };
+
   return {
-    buildItems: (_target: FileContextMenuTarget): Array<{ id: string; label: string }> => [],
-    capabilities: NO_SHELL,
-    activate: async (_action: FileContextMenuAction, _target: FileContextMenuTarget): Promise<void> => {},
-    show: async (_target: FileContextMenuTarget, _position?: { x: number; y: number }): Promise<void> => {},
+    buildItems,
+    capabilities,
+    activate,
+    show,
+  };
+}
+
+export function useFileContextMenuHandler(environmentId: EnvironmentId | null) {
+  const contextMenu = useFileContextMenu(environmentId);
+  return (target: FileContextMenuTarget, event?: { clientX: number; clientY: number }) => {
+    void contextMenu.show(target, event ? { x: event.clientX, y: event.clientY } : undefined);
   };
 }

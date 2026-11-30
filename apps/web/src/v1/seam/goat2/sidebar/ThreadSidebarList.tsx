@@ -42,6 +42,7 @@ import { SidebarSearchResultRow, SortableThreadRow, type SidebarProviderEntry } 
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
 import { pinOrderKeyBetween, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
@@ -207,6 +208,8 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
 
 let sidebarCommits = 0;
 const noop = () => {};
+const returnFalse = () => false;
+const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
 /** At most one card update of the list per this many ms while the window is visible (any other prop goes through at once). */
@@ -365,17 +368,22 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // rank them while being read); a failed read restores its row through markPriorityRead.
   const releasingKeys = useRef(new Map<string, number>());
   const [, setReleaseVersion] = useState(0);
+  const nowMs = Date.parse(now);
   const rankOf = new Map<string, ThreadPriorityRank>();
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
   const threads: EnvironmentThreadShell[] = [];
   for (const thread of fold.roots) {
     const key = keyOf(thread);
+    const isSnoozed = thread.snoozedUntil != null && Date.parse(thread.snoozedUntil) > nowMs;
     const lifted = liftedPriorityRank(ownRank(thread), fold.liftByKey.get(key));
     if (lifted !== null && !releasingKeys.current.has(key)) releasedKeys.current.delete(key);
-    const rank = holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released: releasedKeys.current.has(key) });
+    const rank = isSnoozed
+      ? null
+      : holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released: releasedKeys.current.has(key) });
     const isPinned = thread.pinnedAt != null;
-    const section = resolveThreadListSection({ snoozed: false, settled: !isPinned && rank === null, pinned: isPinned, priority: rank !== null });
+    const isSettled = !isPinned && !isSnoozed && (thread.settledOverride === "settled" || rank === null);
+    const section = resolveThreadListSection({ snoozed: isSnoozed, settled: isSettled, pinned: isPinned, priority: rank !== null });
     if (rank !== null) rankOf.set(key, rank);
     if (section === "priority") priority.push(thread);
     else if (section === "pinned") pinned.push(thread);
@@ -437,12 +445,68 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   };
 
-  const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
+  const cardByKeyRef = useRef(cardByKey);
+  cardByKeyRef.current = cardByKey;
+  const openMenuRef = useRef(openMenu);
+  openMenuRef.current = openMenu;
+
+  // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
+  // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
+  const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
+    props.onOpenThread(threadIdOf(ref));
+  }, [props.onOpenThread]);
+  const handleThreadClick = useCallback((_event: unknown, ref: ScopedThreadRef) => {
+    props.onOpenThread(threadIdOf(ref));
+  }, [props.onOpenThread]);
+  const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
+    setRenaming({ key: scopedThreadKey(ref), title });
+  }, []);
+  const handleRenameTitleChange = useCallback((title: string) => {
+    setRenaming((r) => (r ? { ...r, title } : r));
+  }, []);
+  const handleCommitRename = useCallback((ref: ScopedThreadRef, title: string) => {
+    setRenaming(null);
+    const next = title.trim();
+    const current = cardByKeyRef.current.get(scopedThreadKey(ref))?.title;
+    if (next && next !== current) props.onRename(threadIdOf(ref), next);
+  }, [props.onRename]);
+  const handleCancelRename = useCallback(() => {
+    setRenaming(null);
+  }, []);
+  const handleRowContextMenu = useCallback((ref: ScopedThreadRef, position: { x: number; y: number }) => {
+    openMenuRef.current(scopedThreadKey(ref), position);
+  }, []);
+  const handleSettle = useCallback((ref: ScopedThreadRef) => {
+    props.onSettle(threadIdOf(ref));
+  }, [props.onSettle]);
+  const handleUnsettle = useCallback((ref: ScopedThreadRef) => {
+    props.onUnsettle(threadIdOf(ref));
+  }, [props.onUnsettle]);
+  const handleSnooze = useCallback((ref: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => {
+    props.onSnooze(threadIdOf(ref), preset.snoozedUntil);
+  }, [props.onSnooze]);
+  const handleUnsnooze = useCallback((ref: ScopedThreadRef) => {
+    props.onUnsnooze(threadIdOf(ref));
+  }, [props.onUnsnooze]);
+  const handleUnpin = useCallback((ref: ScopedThreadRef) => {
+    props.onUnpin(threadIdOf(ref));
+  }, [props.onUnpin]);
+  const providerEntries = providerEntriesOf(props.providers);
+
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string): ReactNode => {
     const key = keyOf(thread);
     const card = cardByKey.get(key)!;
     const children = fold.childrenByParentKey.get(key);
     const expanded = groups.isExpanded(key);
+    const isSnoozed = thread.snoozedUntil != null && Date.parse(thread.snoozedUntil) > nowMs;
+    const variantAction = isSnoozed
+      ? "unsnooze"
+      : section === "settled" || thread.settledOverride === "settled"
+        ? "unsettle"
+        : "settle";
+    const snoozeWakeLabelText = isSnoozed && thread.snoozedUntil != null
+      ? snoozeWakeLabel(thread.snoozedUntil, { now })
+      : null;
     return (
       <SortableThreadRow
         key={key}
@@ -450,7 +514,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         sortableDisabled
         contextDrag={false}
         thread={thread}
-        section={section}
+        section={isSnoozed ? "snoozed" : section}
         reorderable={false}
         dropPending={false}
         openSubagent={null}
@@ -469,52 +533,48 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             />
           )
         }
-        onOpenDelegatedChild={(ref) => props.onOpenThread(threadIdOf(ref))}
+        onOpenDelegatedChild={handleOpenThreadRef}
         onStopDelegatedChild={noop}
         onDelegatedChildContextMenu={noop}
         isStoppingOpenSubagent={false}
         variant="card"
         navigationParent={parentKey ?? (section === "settled" ? "shelf:settled" : undefined)}
-        variantAction="settle"
-        settlementSupported={false}
-        snoozeSupported={false}
+        variantAction={variantAction}
+        settlementSupported
+        snoozeSupported
         pinningSupported
         isPinned={thread.pinnedAt != null}
         dropVerb={null}
         dragOverPinned={false}
         sweepAction={null}
-        snoozeWakeLabelText={null}
+        snoozeWakeLabelText={snoozeWakeLabelText}
         wokeAt={null}
         isActive={key === activeKey}
         isRouteThread={key === activeKey}
-        readOpensPullRequestsInRightPanel={() => false}
+        readOpensPullRequestsInRightPanel={returnFalse}
         jumpLabel={null}
         currentEnvironmentId={GOAT2_ENVIRONMENT_ID}
         environmentLabel={null}
         environmentHueClassName=""
         environmentMachine="server"
         {...rowProject(thread, card)}
-        providerEntryByInstanceId={providerEntriesOf(props.providers)}
+        providerEntryByInstanceId={providerEntries}
         timestampFormat="locale"
-        onThreadClick={(_event, ref) => props.onOpenThread(threadIdOf(ref))}
-        onThreadActivate={(ref) => props.onOpenThread(threadIdOf(ref))}
-        onStartRename={(_ref, title) => setRenaming({ key, title })}
-        onRenameTitleChange={(title) => setRenaming((r) => (r ? { ...r, title } : r))}
-        onCommitRename={(ref, title) => {
-          setRenaming(null);
-          const next = title.trim();
-          if (next && next !== thread.title) props.onRename(threadIdOf(ref), next);
-        }}
-        onCancelRename={() => setRenaming(null)}
+        onThreadClick={handleThreadClick}
+        onThreadActivate={handleOpenThreadRef}
+        onStartRename={handleStartRename}
+        onRenameTitleChange={handleRenameTitleChange}
+        onCommitRename={handleCommitRename}
+        onCancelRename={handleCancelRename}
         isRenaming={renaming?.key === key}
         renamingTitle={renaming?.key === key ? renaming.title : ""}
-        onContextMenu={(_ref, position) => openMenu(key, position)}
-        onSettle={noop}
+        onContextMenu={handleRowContextMenu}
+        onSettle={handleSettle}
         onActionSweepStart={noop}
-        onUnsettle={noop}
-        onSnooze={noop}
-        onUnsnooze={noop}
-        onUnpin={(ref) => props.onUnpin(threadIdOf(ref))}
+        onUnsettle={handleUnsettle}
+        onSnooze={handleSnooze}
+        onUnsnooze={handleUnsnooze}
+        onUnpin={handleUnpin}
         onAcknowledgeWoke={noop}
       />
     );

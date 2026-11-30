@@ -110,6 +110,23 @@ fn not_found(e: &io::Error) -> bool {
 }
 
 /// `root` is `path` or contains it (both canonical).
+/// The host data folder's subfolder that holds GOAT's managed worktrees by default
+/// (worktree/wiring.rs): user workspaces, readable like any other (review on f90cd1e04).
+pub const MANAGED_WORKTREES: &str = "worktrees";
+
+/// `path` is the host's own data (inside `internal`, the canonical data folder), outside the managed
+/// worktrees kept there. Host state (host.json, secrets, provider homes, keys, threads, logs) is never
+/// readable; a worktree's files are.
+fn internal_hit(internal: &Path, path: &Path) -> bool {
+    inside(internal, path) && !inside(&internal.join(MANAGED_WORKTREES), path)
+}
+
+/// The canonical data folder, when one is configured. A configured folder that cannot be resolved
+/// refuses the read instead of skipping the check (review on 05762a37d).
+fn internal_dir(internal: Option<&Path>) -> Outcome<Option<PathBuf>> {
+    internal.map(fs::canonicalize).transpose().or_else(failed)
+}
+
 fn inside(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
 }
@@ -269,17 +286,35 @@ fn text_format(contents: &str, encoding: WorkspaceTextEncoding, bom: bool) -> Wo
 
 const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
-/// A workspace file an asset URL may serve (P3-R asset service): the Files viewer's read rules
-/// (`resolve_read_target`, the host's data folder never), an existing regular file.
+/// A workspace file an asset URL may serve (P3-R asset service; v1 apps/server/src/assets/workspaceAssetFile.ts
+/// `inspectCanonicalWorkspaceFile` @ 916b5ccc1b2): a path relative to the workspace that stays inside it (never
+/// an absolute or `~` path: unlike a viewer read, an asset URL needs no token once minted, so it must never
+/// reach a host file outside the workspace; review on fcb161bd0), whose real path is inside the real root,
+/// outside `.git` and the host's data folder (its managed worktrees excepted), and a regular file. Used both
+/// when minting and on every serve.
 pub(crate) fn resolve_asset_file(
     cwd: &str,
     requested: &str,
     internal: Option<&Path>,
 ) -> Outcome<PathBuf> {
-    let (_, target) = resolve_read_target(cwd, requested, false)?;
-    let target = target.ok_or(FileFailure::DeletedOnDisk)?;
-    if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
-        && inside(&internal, &target)
+    if requested == "~" || requested.starts_with("~/") || requested.starts_with("~\\") {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
+    let (absolute, _) = paths::resolve_within_root(&root, requested)
+        .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    let real_root = fs::canonicalize(&root).or_else(failed)?;
+    // A missing file fails like v1 readFile without allowMissing (realpath fails).
+    let target = fs::canonicalize(&absolute).or_else(failed)?;
+    if !inside(&real_root, &target)
+        || target == real_root
+        || in_git_folder(&target)
+        || in_git_folder(&absolute)
+    {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
+    if let Some(internal) = internal_dir(internal)?
+        && internal_hit(&internal, &target)
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
@@ -289,9 +324,40 @@ pub(crate) fn resolve_asset_file(
     Ok(target)
 }
 
+/// The workspace file an asset URL serves, resolved by [resolve_asset_file] and opened for reading
+/// (P3-R asset route). On Unix it is opened from the held workspace root one name at a time without
+/// following links, so a folder swapped for a link between the check and the open is refused instead
+/// of followed (reviews on fcb161bd0 and 91738bfb8). Returns the file and its resolved path.
+pub(crate) fn open_asset_file(
+    cwd: &str,
+    requested: &str,
+    internal: Option<&Path>,
+) -> Outcome<(File, PathBuf)> {
+    let target = resolve_asset_file(cwd, requested, internal)?;
+    #[cfg(unix)]
+    let file = {
+        let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
+        let (real_root, held) = super::anchored::hold_root(&root).or_else(failed)?;
+        let relative = target
+            .strip_prefix(&real_root)
+            .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+        super::anchored::open_file_in(&held, relative).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => FileFailure::ResolvedPathOutsideRoot,
+            _ => FileFailure::OperationFailed,
+        })?
+    };
+    #[cfg(not(unix))]
+    let file = open_read(&target).or_else(failed)?;
+    if !file.metadata().or_else(failed)?.is_file() {
+        return Err(FileFailure::PathNotFile);
+    }
+    Ok((file, target))
+}
+
 /// Reads a workspace file (v1 `readFile`), or one page of it when `range` is given (v1
 /// `readFilePage` rules: the page starts on a character boundary and ends on one).
-/// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`).
+/// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`) except
+/// the managed worktrees it holds ([MANAGED_WORKTREES]).
 pub fn read(
     cwd: &str,
     requested: &str,
@@ -304,8 +370,8 @@ pub fn read(
     let Some(target) = target else {
         return Ok(absent(relative));
     };
-    if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
-        && inside(&internal, &target)
+    if let Some(internal) = internal_dir(internal)?
+        && internal_hit(&internal, &target)
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
@@ -321,6 +387,119 @@ pub fn read(
     match range {
         None => read_whole(&mut file, before.len(), relative, escaped_budget),
         Some(range) => read_page(&mut file, &before, range, relative, escaped_budget),
+    }
+}
+
+/// Reads `relative` under the workspace `root` for an agent that already checked the path (MCP
+/// `workspace.read`, lane P5-M), with no window between check and open on Unix: the root is held
+/// ([super::anchored::hold_root]) and the file opened one name at a time without following links,
+/// so a link swapped in on the file or any folder on the way fails instead of leading outside the
+/// workspace or into `.git`. Then the same decoding as [read] (whole file, or one page with
+/// `range`). `relative` holds plain names only (no `..`, `.`, absolute path, or `.git` part).
+/// Refusals: a bad name or the host's own data folder (by identity on Unix, whatever the spelling)
+/// `WorkspacePathOutsideRoot`; a link, or a
+/// non-folder, on the way `ResolvedPathOutsideRoot`; a missing file or folder `DeletedOnDisk`; not
+/// a regular file `PathNotFile`. Other platforms open the named path after the same name checks
+/// (the Windows residual of [super::anchored]).
+pub fn read_anchored(
+    root: &Path,
+    relative: &str,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
+    let parts: Vec<&str> = relative.split('/').collect();
+    if relative.is_empty()
+        || Path::new(relative).is_absolute()
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || is_git_metadata_name(p))
+        || (cfg!(windows) && relative.contains(['\\', ':']))
+    {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    let internal = internal_dir(internal)?;
+    // Unix: the host data folder is refused by identity (device and inode), never by spelling: a
+    // case- or normalization-insensitive volume opens it under another spelling of its name (review
+    // on c9ac0aeee). Every folder opened on the way, the held root included, is compared with it.
+    #[cfg(unix)]
+    let mut file = {
+        use super::anchored::{hold_root, identity_of, open_dir_at, open_file_at};
+        let refuse = |e: io::Error| match e.raw_os_error() {
+            Some(libc::ENOENT) => FileFailure::DeletedOnDisk,
+            Some(libc::ELOOP | libc::ENOTDIR) => FileFailure::ResolvedPathOutsideRoot,
+            _ => FileFailure::OperationFailed,
+        };
+        let (real_root, held) = hold_root(root).map_err(|e| {
+            if not_found(&e) {
+                FileFailure::DeletedOnDisk
+            } else {
+                FileFailure::OperationFailed
+            }
+        })?;
+        // A root inside a managed worktree never passes through the data folder itself on a walk
+        // down (no "..", no links), so only a root in the rest of the data folder is refused here.
+        let avoid = match &internal {
+            Some(internal) if internal_hit(internal, &real_root) => {
+                return Err(FileFailure::WorkspacePathOutsideRoot);
+            }
+            Some(internal) => {
+                use std::os::unix::fs::MetadataExt;
+                // Refuse rather than skip the check when the data folder cannot be identified.
+                let meta = fs::metadata(internal).or_else(failed)?;
+                Some((meta.dev(), meta.ino()))
+            }
+            None => None,
+        };
+        if avoid.is_some() && identity_of(&held).ok() == avoid {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
+        let mut dir = held;
+        for segment in &parts[..parts.len() - 1] {
+            dir = open_dir_at(&dir, std::ffi::OsStr::new(segment)).map_err(refuse)?;
+            if avoid.is_some() && identity_of(&dir).ok() == avoid {
+                return Err(FileFailure::WorkspacePathOutsideRoot);
+            }
+        }
+        let last = parts[parts.len() - 1];
+        open_file_at(&dir, std::ffi::OsStr::new(last)).map_err(refuse)?
+    };
+    #[cfg(not(unix))]
+    let mut file = {
+        let real_root = fs::canonicalize(root).or_else(|e| {
+            if not_found(&e) {
+                Err(FileFailure::DeletedOnDisk)
+            } else {
+                failed(e)
+            }
+        })?;
+        let real = fs::canonicalize(real_root.join(Path::new(relative))).map_err(|e| {
+            if not_found(&e) {
+                FileFailure::DeletedOnDisk
+            } else {
+                FileFailure::OperationFailed
+            }
+        })?;
+        if !inside(&real_root, &real) || in_git_folder(&real) {
+            return Err(FileFailure::ResolvedPathOutsideRoot);
+        }
+        // Windows canonical paths carry the names' real case, so this compares like for like.
+        if internal
+            .as_ref()
+            .is_some_and(|internal| internal_hit(internal, &real))
+        {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
+        open_read(&real).or_else(failed)?
+    };
+    let before = file.metadata().or_else(failed)?;
+    if !before.is_file() {
+        return Err(FileFailure::PathNotFile);
+    }
+    let shown = relative.to_owned();
+    match range {
+        None => read_whole(&mut file, before.len(), shown, escaped_budget),
+        Some(range) => read_page(&mut file, &before, range, shown, escaped_budget),
     }
 }
 
@@ -646,6 +825,14 @@ fn in_git_folder(path: &Path) -> bool {
 fn libc_enotdir() -> i32 {
     libc::ENOTDIR
 }
+#[cfg(unix)]
+fn libc_eloop() -> i32 {
+    libc::ELOOP
+}
+#[cfg(not(unix))]
+fn libc_eloop() -> i32 {
+    -1
+}
 #[cfg(not(unix))]
 fn libc_enotdir() -> i32 {
     -1
@@ -794,6 +981,30 @@ pub fn write(
     expected_version: Option<&str>,
     format: Option<&WorkspaceTextFormat>,
 ) -> Outcome<WorkspaceFileWritten> {
+    save(cwd, requested, contents, expected_version, format, false)
+}
+
+/// Creates a workspace file that must not exist yet (v1 createOnly, atomicWorkspaceWrite.ts:233,
+/// :297-304; MCP workspace.write with no expected version): an existing file, or one another
+/// writer creates first, is changed_on_disk and keeps its bytes. Published with a hard link, which
+/// fails atomically when the name is taken, instead of a rename, which would replace it.
+pub fn create(
+    cwd: &str,
+    requested: &str,
+    contents: &str,
+    format: Option<&WorkspaceTextFormat>,
+) -> Outcome<WorkspaceFileWritten> {
+    save(cwd, requested, contents, None, format, true)
+}
+
+fn save(
+    cwd: &str,
+    requested: &str,
+    contents: &str,
+    expected_version: Option<&str>,
+    format: Option<&WorkspaceTextFormat>,
+    create_only: bool,
+) -> Outcome<WorkspaceFileWritten> {
     let target = resolve_write_target(cwd, requested)?;
     let lock = write_lock(&target.real_target);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -805,7 +1016,7 @@ pub fn write(
     if bytes.len() > limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES {
         return Err(FileFailure::UnsupportedTextFormat);
     }
-    atomic_write(&target, &bytes, expected_version)?;
+    atomic_write(&target, &bytes, expected_version, create_only)?;
     Ok(WorkspaceFileWritten {
         relative_path: target.relative,
         version: Some(version_of(&bytes)),
@@ -813,10 +1024,20 @@ pub fn write(
 }
 
 /// v1 `assertVersion` (atomicWorkspaceWrite.ts:60-96).
-fn assert_version(target: &Path, expected: &str) -> Outcome<()> {
-    let mut file = match open_read(target) {
+/// `open` opens the destination: on Unix through held descriptors without following links, so the
+/// version is read from the file the save will replace (P5-M write review), elsewhere by its path.
+/// It is called again afterwards to check the file there is still the one read.
+fn assert_version(open: &dyn Fn() -> io::Result<File>, expected: &str) -> Outcome<()> {
+    // A link (or a non-folder) on the way: the file there is not the one that was read.
+    let swapped = |e: &io::Error| {
+        cfg!(unix)
+            && e.raw_os_error()
+                .is_some_and(|c| c == libc_eloop() || c == libc_enotdir())
+    };
+    let mut file = match open() {
         Ok(file) => file,
         Err(e) if not_found(&e) => return Err(FileFailure::DeletedOnDisk),
+        Err(e) if swapped(&e) => return Err(FileFailure::ChangedOnDisk),
         Err(e) => return failed(e),
     };
     let before = file.metadata().or_else(failed)?;
@@ -826,9 +1047,10 @@ fn assert_version(target: &Path, expected: &str) -> Outcome<()> {
     let mut bytes = vec![0u8; before.len() as usize + 1];
     let got = read_up_to(&mut file, &mut bytes).or_else(failed)?;
     let after = file.metadata().or_else(failed)?;
-    let current = match fs::metadata(target) {
+    let current = match open().and_then(|f| f.metadata()) {
         Ok(m) => m,
         Err(e) if not_found(&e) => return Err(FileFailure::DeletedOnDisk),
+        Err(e) if swapped(&e) => return Err(FileFailure::ChangedOnDisk),
         Err(e) => return failed(e),
     };
     if before.len() != got as u64
@@ -853,7 +1075,12 @@ fn same_identity(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 }
 
 /// v1 `prepareAtomicWorkspaceWrite` + publish (atomicWorkspaceWrite.ts:124-308).
-fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&str>) -> Outcome<()> {
+fn atomic_write(
+    target: &WriteTarget,
+    bytes: &[u8],
+    expected_version: Option<&str>,
+    create_only: bool,
+) -> Outcome<()> {
     let real_root = &target.real_root;
     let canonical = |p: &Path| -> Outcome<PathBuf> {
         let real = fs::canonicalize(p).or_else(failed)?;
@@ -863,6 +1090,9 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
             Err(FileFailure::ResolvedPathOutsideRoot)
         }
     };
+    // The root held once for the whole save, walked from `/` without links (review on 0b8e879b3).
+    #[cfg(unix)]
+    let held_root = super::anchored::open_root(real_root).or_else(failed)?;
     // Deletion is detected before any missing parent folder is made.
     if let Some(expected) = expected_version {
         let named = target
@@ -877,8 +1107,30 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         if !inside(real_root, &guarded) {
             return Err(FileFailure::ResolvedPathOutsideRoot);
         }
-        assert_version(&guarded, expected)?;
+        #[cfg(unix)]
+        {
+            let relative = guarded
+                .strip_prefix(real_root)
+                .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+            assert_version(
+                &|| super::anchored::open_file_in(&held_root, relative),
+                expected,
+            )?;
+        }
+        #[cfg(not(unix))]
+        assert_version(&|| open_read(&guarded), expected)?;
     }
+    // The folder at `dir` (canonical, inside the root) opened from the root's descriptor without
+    // following links (Unix): every create, link and rename below happens relative to it, so a
+    // folder swapped for a link after a check cannot send them outside (review on 2a5a534cc). The
+    // root is held once, walked from `/` without links (review on 0b8e879b3).
+    #[cfg(unix)]
+    let anchor = |dir: &Path| -> Outcome<std::os::fd::OwnedFd> {
+        let relative = dir
+            .strip_prefix(real_root)
+            .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+        super::anchored::open_dir_in(&held_root, relative).or_else(failed)
+    };
     // One folder at a time: a recursive create on an unchecked suffix could leave the root through
     // a link.
     let (basename, folders) = target
@@ -888,7 +1140,11 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
     let mut parent = real_root.clone();
     for folder in folders {
         let candidate = parent.join(folder);
-        match fs::create_dir(&candidate) {
+        #[cfg(unix)]
+        let made = super::anchored::mkdir_at(&anchor(&parent)?, folder);
+        #[cfg(not(unix))]
+        let made = fs::create_dir(&candidate);
+        match made {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return failed(e),
@@ -913,6 +1169,10 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         Some(_) => Some(fs::metadata(&destination).or_else(failed)?),
         None => None,
     };
+    // v1 :233: a create finds the name taken before staging anything.
+    if create_only && existing_link.is_some() {
+        return Err(FileFailure::ChangedOnDisk);
+    }
     if existing.as_ref().is_some_and(|m| !m.is_file()) {
         return Err(FileFailure::PathNotFile);
     }
@@ -923,26 +1183,79 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         return Err(FileFailure::OperationFailed);
     }
     // Staging names stay short even when the destination is near NAME_MAX.
-    let temporary = parent.join(format!(".goat.{}.tmp", uuid::Uuid::new_v4()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    let temporary_name = std::ffi::OsString::from(format!(".goat.{}.tmp", uuid::Uuid::new_v4()));
+    let temporary = parent.join(&temporary_name);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.custom_flags(libc::O_NOFOLLOW);
-        options.mode(
+    let destination_name = destination
+        .file_name()
+        .ok_or(FileFailure::OperationFailed)?
+        .to_owned();
+    #[cfg(unix)]
+    let parent_dir = anchor(&parent)?;
+    #[cfg(unix)]
+    let staged = {
+        use std::os::unix::fs::PermissionsExt;
+        super::anchored::create_new_at(
+            &parent_dir,
+            &temporary_name,
             existing
                 .as_ref()
                 .map_or(0o666, |m| m.permissions().mode() & 0o7777),
-        );
-    }
-    let staged = options.open(&temporary).or_else(failed)?;
-    let cleanup = |temporary: &Path| {
-        let _ = fs::remove_file(temporary);
+        )
+        .or_else(failed)?
+    };
+    #[cfg(not(unix))]
+    let staged = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .or_else(failed)?;
+    // The name in the held folder is still the staged file (same inode, never a link).
+    #[cfg(unix)]
+    let ours = {
+        use std::os::unix::fs::MetadataExt;
+        let staged_id = staged.metadata().or_else(failed)?;
+        let (dev, ino) = (staged_id.dev(), staged_id.ino());
+        let parent_dir = &parent_dir;
+        move |name: &std::ffi::OsStr| {
+            super::anchored::identity_at(parent_dir, name)
+                .is_ok_and(|(d, i, regular)| regular && d == dev && i == ino)
+        }
+    };
+    // The held folder is still the one at its checked path, walked afresh from `/`: a folder moved
+    // out of the workspace (a link or another folder left in its place) fails this.
+    #[cfg(unix)]
+    let still_inside = || -> Outcome<()> {
+        let relative = parent
+            .strip_prefix(real_root)
+            .map_err(|_| FileFailure::ResolvedPathOutsideRoot)?;
+        match super::anchored::open_dir_under(real_root, relative) {
+            Ok(now) if super::anchored::same_folder(&now, &parent_dir).unwrap_or(false) => Ok(()),
+            _ => Err(FileFailure::ResolvedPathOutsideRoot),
+        }
+    };
+    // Only ever removes the staged file: a name taken over by someone else is left alone.
+    let cleanup = || {
+        #[cfg(unix)]
+        if ours(&temporary_name) {
+            let _ = super::anchored::unlink_at(&parent_dir, &temporary_name);
+        }
+        #[cfg(not(unix))]
+        let _ = fs::remove_file(&temporary);
     };
     let result = (|mut staged: File| -> Outcome<()> {
         let identity = staged.metadata().or_else(failed)?;
         let validate = || -> Outcome<()> {
+            // The staged name in the held folder is still the file written (never a link).
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let (dev, ino, regular) =
+                    super::anchored::identity_at(&parent_dir, &temporary_name).or_else(failed)?;
+                if !regular || dev != identity.dev() || ino != identity.ino() {
+                    return Err(FileFailure::OperationFailed);
+                }
+            }
             let real_parent = canonical(&parent)?;
             let real_temporary = canonical(&temporary)?;
             let current = fs::symlink_metadata(&temporary).or_else(failed)?;
@@ -968,14 +1281,171 @@ fn atomic_write(target: &WriteTarget, bytes: &[u8], expected_version: Option<&st
         // Closed before the rename: Windows cannot rename an open file.
         drop(staged);
         validate()?;
+        #[cfg(test)]
+        publish_hook::run(&destination, publish_hook::Stage::Version);
         if let Some(expected) = expected_version {
-            assert_version(&destination, expected)?;
+            #[cfg(unix)]
+            assert_version(
+                &|| super::anchored::open_file_at(&parent_dir, &destination_name),
+                expected,
+            )?;
+            #[cfg(not(unix))]
+            assert_version(&|| open_read(&destination), expected)?;
         }
-        // A failed rename keeps the old bytes: the destination is never removed first.
+        #[cfg(test)]
+        publish_hook::run(&destination, publish_hook::Stage::Before);
+        #[cfg(unix)]
+        return publish_held(PublishHeld {
+            parent_dir: &parent_dir,
+            temporary_name: &temporary_name,
+            destination_name: &destination_name,
+            create_only,
+            replaces: existing.is_some(),
+            still_inside: &still_inside,
+            ours: &ours,
+            #[cfg(test)]
+            destination: &destination,
+        });
+        #[cfg(not(unix))]
+        if create_only {
+            // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.
+            return match fs::hard_link(&temporary, &destination) {
+                Ok(()) => {
+                    cleanup();
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    Err(FileFailure::ChangedOnDisk)
+                }
+                Err(e) => failed(e),
+            };
+        }
+        #[cfg(not(unix))]
         fs::rename(&temporary, &destination).or_else(failed)
     })(staged);
     if result.is_err() {
-        cleanup(&temporary);
+        cleanup();
     }
     result
+}
+
+/// What [publish_held] needs from [atomic_write].
+#[cfg(unix)]
+struct PublishHeld<'a> {
+    parent_dir: &'a std::os::fd::OwnedFd,
+    temporary_name: &'a std::ffi::OsStr,
+    destination_name: &'a std::ffi::OsStr,
+    create_only: bool,
+    replaces: bool,
+    still_inside: &'a dyn Fn() -> Outcome<()>,
+    ours: &'a dyn Fn(&std::ffi::OsStr) -> bool,
+    #[cfg(test)]
+    destination: &'a Path,
+}
+
+/// Publishes the staged file inside the held parent folder (Unix; reviews on 2a5a534cc and
+/// 0b8e879b3). The folder is checked to still be at its path just before and just after: a folder
+/// moved out of the workspace in between gets nothing. A create links (never replaces) and, if the
+/// folder moved, removes its link only while the name is still its file. A save over an existing
+/// file exchanges the two in one step, so if the folder moved the exchange is undone and the old
+/// bytes are back; where the filesystem cannot exchange, it renames (the old bytes are then gone,
+/// and the new ones stay). A save to a new name renames and, if the folder moved, removes its file.
+/// A move after the last check is the same as one after the save finished.
+#[cfg(unix)]
+fn publish_held(p: PublishHeld<'_>) -> Outcome<()> {
+    use super::anchored::{exchange_at, link_at, rename_at, unlink_at};
+    let after = || {
+        #[cfg(test)]
+        publish_hook::run(p.destination, publish_hook::Stage::After);
+    };
+    (p.still_inside)()?;
+    let undo_new = |failure: FileFailure| -> Outcome<()> {
+        if (p.ours)(p.destination_name) {
+            let _ = unlink_at(p.parent_dir, p.destination_name);
+        }
+        Err(failure)
+    };
+    if p.create_only {
+        // v1 :298-303: a link, never a rename, so a file created meanwhile is not replaced.
+        return match link_at(p.parent_dir, p.temporary_name, p.destination_name) {
+            Ok(()) => {
+                let _ = unlink_at(p.parent_dir, p.temporary_name);
+                after();
+                (p.still_inside)().or_else(undo_new)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(FileFailure::ChangedOnDisk),
+            Err(e) => failed(e),
+        };
+    }
+    if p.replaces {
+        match exchange_at(p.parent_dir, p.temporary_name, p.destination_name) {
+            Ok(()) => {
+                after();
+                if let Err(failure) = (p.still_inside)() {
+                    // Put the old file back; the new bytes return to the staging name for cleanup.
+                    if (p.ours)(p.destination_name) {
+                        let _ = exchange_at(p.parent_dir, p.temporary_name, p.destination_name);
+                    }
+                    return Err(failure);
+                }
+                // The staging name now holds the old file.
+                let _ = unlink_at(p.parent_dir, p.temporary_name);
+                return Ok(());
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::NotFound
+                ) => {}
+            Err(e) => return failed(e),
+        }
+    }
+    // A failed rename keeps the old bytes: the destination is never removed first.
+    rename_at(p.parent_dir, p.temporary_name, p.destination_name).or_else(failed)?;
+    after();
+    match (p.still_inside)() {
+        Ok(()) => Ok(()),
+        Err(failure) if p.replaces => Err(failure),
+        Err(failure) => undo_new(failure),
+    }
+}
+
+/// Test seam: runs a step just before or just after one destination is published, so a test can
+/// swap folders and names at exactly that point. Keyed by destination so parallel tests do not see
+/// it.
+#[cfg(test)]
+pub(crate) mod publish_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Stage {
+        /// Just before the version is checked a last time.
+        Version,
+        Before,
+        After,
+    }
+
+    type Hook = (PathBuf, Stage, Box<dyn FnOnce() + Send>);
+    static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+
+    pub fn set(destination: PathBuf, stage: Stage, step: impl FnOnce() + Send + 'static) {
+        HOOKS
+            .lock()
+            .unwrap()
+            .push((destination, stage, Box::new(step)));
+    }
+
+    pub(super) fn run(destination: &Path, stage: Stage) {
+        let step = {
+            let mut hooks = HOOKS.lock().unwrap();
+            let at = hooks
+                .iter()
+                .position(|(d, s, _)| d == destination && *s == stage);
+            at.map(|at| hooks.remove(at).2)
+        };
+        if let Some(step) = step {
+            step();
+        }
+    }
 }

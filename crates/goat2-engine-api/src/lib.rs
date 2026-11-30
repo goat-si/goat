@@ -49,6 +49,18 @@ pub struct SessionSpec {
     pub instance: Option<ProviderTarget>,
 }
 
+/// Arguments for a native fork within the selected provider instance/account.
+#[derive(Debug, Clone)]
+pub struct NativeForkSpec {
+    pub request_id: String,
+    pub source: EngineRef,
+    pub source_turn: Option<EngineTurnRef>,
+    pub target_thread_id: ThreadId,
+    /// Carries the target cwd and model.
+    pub target_engine: EngineConfig,
+    pub target_instance: ProviderTarget,
+}
+
 impl SessionSpec {
     /// How to launch the engine binary. None = the driver's default (its CLI on PATH).
     pub fn launch(&self) -> Option<&LaunchSpec> {
@@ -354,7 +366,12 @@ pub enum EngineEvent {
 }
 
 /// Engine error outside turn results (start, resume, transport).
+///
+/// A message never carries a prompt, model output or a secret; provider detail is redacted or
+/// goes to the host's diagnostics log. `Refused`'s message is fixed, value-free text. New
+/// variants may be added, so a match keeps a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum EngineError {
     #[error("engine unavailable: {0}")]
     Unavailable(String),
@@ -365,6 +382,27 @@ pub enum EngineError {
     /// The driver does not support this operation (see its capabilities).
     #[error("not supported by this engine: {0}")]
     Unsupported(String),
+    /// The provider refused the request for a reason a retry cannot fix (v1's non-retryable
+    /// auth, permission and quota failures). A driver returns it only on positive evidence: an
+    /// error code or exit status the provider documents, never a guess from stderr text;
+    /// anything unclassified stays `Transport` or `StartFailed`. Callers stop retrying on it.
+    #[error("refused by the provider: {message}")]
+    Refused {
+        reason: RefusalReason,
+        message: String,
+    },
+}
+
+/// Why a provider refused a request for good ([EngineError::Refused]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefusalReason {
+    /// Not signed in, or the sign-in is no longer valid.
+    Auth,
+    /// Signed in, but not allowed (the account or the organisation forbids it).
+    Permission,
+    /// A usage or rate limit that waiting a few seconds does not lift.
+    Quota,
 }
 
 /// A started engine process for one thread.
@@ -387,6 +425,13 @@ impl std::fmt::Debug for EngineHandle {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Fork a native thread without starting a session or sending input. `Unsupported` guarantees
+    /// no native thread was created and no turn or input was sent, so fallback is safe. Every
+    /// other error may leave the outcome uncertain.
+    async fn fork(&self, spec: NativeForkSpec) -> Result<EngineRef, EngineError> {
+        let _ = spec;
+        Err(EngineError::Unsupported("fork".into()))
+    }
     /// Prepare the interactive CLI for an already-owned native session, without starting it.
     /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
     /// engine runs with. May touch the file system (an instance home): call it off the runtime.

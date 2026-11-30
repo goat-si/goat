@@ -717,6 +717,94 @@ async fn a_send_refused_by_the_tui_hold_is_accepted_when_resent_after_the_termin
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn merge_back_refused_by_tui_hold_can_retry_same_key() {
+    use goat2_contracts::{
+        FollowUpMode, ForkedFrom, RunFinished, RunOutcome, RunStarted, ThreadCreated, ThreadKind,
+    };
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Codex;
+    let (host, fake) = host(root, &core.socket, &driver, 1).await;
+    let target = create(
+        &host,
+        &driver,
+        json!({"binaryPath":"/opt/test/codex", "homePath":root.join("home")}),
+    )
+    .await;
+    first_run(&host, &fake, &target).await;
+    let store = host.store();
+    let card = store.card(&target).unwrap();
+    let source = ThreadId::new("merge-source");
+    store
+        .create(
+            &source,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "fork".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: Some(ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch),
+                    seq: card.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Followup,
+            },
+        )
+        .unwrap();
+    store
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: "merge-run".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: "merge-run".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let tui = open_tui(&host, &target, "open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    let frame = || json!({"type":"merge_back", "threadId":source, "targetThreadId":target, "runId":"merge-run"});
+    assert_eq!(
+        command(&host, frame(), "merge-retry")
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    quit_tui(&core, &tui.terminal_id);
+    let accepted = command(&host, frame(), "merge-retry").await.unwrap();
+    let replay = command(&host, frame(), "merge-retry").await.unwrap();
+    assert_eq!(accepted.input_id, replay.input_id);
+    assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
+        &line.event, LogEvent::InputAccepted(input) if input.client_request_id == "merge-retry"
+    )).count(), 1);
+    host.shutdown().await;
+}
+
 /// P3-T review P2: start_thread creates the thread, and a worker's `child.started` in its
 /// parent's log, before it sends the first message. The new thread checks the terminal UI hold
 /// first; when the terminal core cannot tell (here the stat of the TUI marker fails: its

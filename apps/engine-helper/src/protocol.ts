@@ -4,6 +4,8 @@ import type {
   ContentStreamKind,
   ItemId,
   ModelSelection,
+  ProviderAuthMethod,
+  ProviderAuthState,
   ProviderCapabilities,
   ProviderProbeResult,
   RequestOutcome,
@@ -49,6 +51,10 @@ export interface InitializeParams {
   readonly mcp: McpEndpoint | null;
   readonly instructions: Instructions | null;
   readonly launch: LaunchSpec | null;
+  /** Provider instance id (optional; defaults to modelSelection.instanceId or engine kind). */
+  readonly instanceId?: string | null;
+  /** Private file path for instance-scoped stored credentials (e.g. Cursor OAuth). */
+  readonly credentialPath?: string | null;
 }
 
 /** `probe`: install, version, sign-in state and models without a session. */
@@ -57,6 +63,32 @@ export interface ProbeParams {
   readonly engine: EngineKind;
   readonly cwd: string | null;
   readonly launch: LaunchSpec | null;
+  /** Provider instance id (optional; defaults to engine kind). */
+  readonly instanceId?: string | null;
+  /** Private file path for instance-scoped stored credentials (e.g. Cursor OAuth). */
+  readonly credentialPath?: string | null;
+}
+
+/** Common target parameters for `auth.methods`, `auth.start`, `auth.cancel`, `auth.logout`. */
+export interface AuthTargetParams {
+  readonly protocol: number;
+  readonly engine: EngineKind;
+  readonly instanceId: string;
+  readonly credentialPath: string | null;
+  readonly launch: LaunchSpec | null;
+}
+
+export interface AuthStartParams extends AuthTargetParams {
+  readonly methodId?: string | null;
+  readonly flowId: string;
+}
+
+export interface AuthCancelParams extends AuthTargetParams {
+  readonly flowId: string;
+}
+
+export interface AuthMethodsResult {
+  readonly methods: ReadonlyArray<ProviderAuthMethod>;
 }
 
 /**
@@ -150,6 +182,7 @@ export type EngineEvent =
       /** Engine handle the host answers with request.answer (accepted/declined); null when none. */
       readonly key?: string | null;
     }
+  | { readonly type: "auth_state"; readonly state: ProviderAuthState }
   | { readonly type: "token_usage"; readonly turnId: string | null; readonly usage: ThreadTokenUsageSnapshot }
   | {
       readonly type: "subagent_update";

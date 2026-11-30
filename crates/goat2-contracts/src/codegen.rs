@@ -75,6 +75,7 @@ pub const ROOTS: [&str; 95] = [
     "ProjectCreateInput",
     "ProjectCreateResult",
     "ProjectDeleteInput",
+    "ProjectOpened",
     "ProjectListInput",
     "ProjectListResult",
     "ProjectReadInput",
@@ -232,6 +233,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProjectCreateInput>(&cfg)?;
         export::<ProjectCreateResult>(&cfg)?;
         export::<ProjectDeleteInput>(&cfg)?;
+        export::<ProjectOpened>(&cfg)?;
         export::<ProjectListInput>(&cfg)?;
         export::<ProjectListResult>(&cfg)?;
         export::<ProjectReadInput>(&cfg)?;
@@ -349,7 +351,11 @@ pub fn render_limits() -> String {
         REPLAY_MAX_EVENTS,
         REPLAY_MAX_BYTES,
         CLIENT_FRAME_ID_MAX_UTF16,
+        COMMAND_OUTPUT_TAIL_UTF16,
+        COMMAND_OUTPUT_LIVE_MAX,
+        COMMAND_OUTPUT_BEHIND_UTF16,
         PING_INTERVAL_SECS,
+        MESH_HELLO_WAIT_SECS,
         AGENT_NICE,
         ENGINE_GROUP_MEMORY_LIMIT_BYTES,
         ENGINE_MEMORY_SAMPLE_SECS,
@@ -460,6 +466,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectCreateInput>(&mut files, "ProjectCreateInput");
     schema_file::<ProjectCreateResult>(&mut files, "ProjectCreateResult");
     schema_file::<ProjectDeleteInput>(&mut files, "ProjectDeleteInput");
+    schema_file::<ProjectOpened>(&mut files, "ProjectOpened");
     schema_file::<ProjectListInput>(&mut files, "ProjectListInput");
     schema_file::<ProjectListResult>(&mut files, "ProjectListResult");
     schema_file::<ProjectReadInput>(&mut files, "ProjectReadInput");
@@ -540,7 +547,30 @@ pub fn render_json_schemas() -> Files {
 pub fn render_all() -> Result<Files, String> {
     let mut files = render_typescript()?;
     files.extend(render_json_schemas());
-    files.insert(FIXTURE_TS.into(), render_fixture_module(&load_fixtures()?));
+    let mut fixture_module = render_fixture_module(&load_fixtures()?);
+    // Fork boundary cases are raw data: invalid inputs cannot satisfy the generated wire types.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut boundary = Files::new();
+    for dir in ["normalize", "invalid/client_frame", "invalid/log_line"] {
+        read_tree(&base, &base.join(dir), &mut boundary)?;
+    }
+    for (path, text) in boundary {
+        let name = path.rsplit('/').next().ok_or("invalid fixture path")?;
+        if !name.starts_with("fork_") {
+            continue;
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        let identifier = path
+            .strip_suffix(".json")
+            .ok_or("invalid fixture path")?
+            .replace('/', "__");
+        fixture_module.push_str(&format!(
+            "export const {identifier} = {} as const;\n\n",
+            serde_json::to_string_pretty(&sorted(value)).expect("fixture JSON")
+        ));
+    }
+    files.insert(FIXTURE_TS.into(), fixture_module);
     Ok(files)
 }
 
@@ -603,6 +633,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "project_clone_result",
         "project_create_input",
         "project_create_result",
+        "project_opened",
         "project_delete_input",
         "project_list_input",
         "project_list_result",

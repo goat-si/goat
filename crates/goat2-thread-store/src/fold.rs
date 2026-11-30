@@ -32,7 +32,7 @@ pub fn initial(
         parent: created.parent.clone(),
         side_chat_of: created.side_chat_of.clone(),
         engine: created.engine.clone(),
-        engine_ref: None,
+        engine_ref: created.engine_ref.clone(),
         status: ThreadStatus::Idle,
         needs_you: None,
         active_run_id: None,
@@ -42,14 +42,14 @@ pub fn initial(
         archived_at: None,
         pinned_at: None,
         pin_order_key: None,
-        workspace: None,
+        workspace: created.workspace.clone(),
         snoozed_until: None,
         snoozed_at: None,
         settled_at: None,
         unsettled_at: None,
         settled_override: None,
         auto_settle_disabled_at: None,
-        forked_from: None,
+        forked_from: created.forked_from.clone(),
         title_source: None,
         needs_you_at: None,
         last_activity_at: None,
@@ -618,8 +618,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 }
 
 /// Card status precedence (structure/20_data.md): open request (incl. an unresolved unknown run,
-/// kind `resend`) -> needs_you; active run -> running; queued inputs -> queued; last run failed ->
-/// failed; else idle.
+/// kind `resend`) -> needs_you; active run -> running; a failed workspace preparation -> failed
+/// (its input waits for Retry, nothing runs; v1 marks that run failed, threadStatus.ts:105);
+/// queued inputs -> queued; last run failed -> failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
@@ -633,6 +634,12 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     card.needs_you = None;
     card.status = if fold.active_run_id.is_some() {
         ThreadStatus::Running
+    } else if card
+        .workspace
+        .as_ref()
+        .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+    {
+        ThreadStatus::Failed
     } else if !fold.queued_inputs.is_empty() {
         ThreadStatus::Queued
     } else if fold.last_run_outcome == Some(RunOutcome::Failed) {

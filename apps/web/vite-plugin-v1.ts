@@ -55,7 +55,15 @@ export function v1Aliases(webRoot: string): Plugin {
     },
     async resolveId(source, importer, options) {
       if (source === "@v1/surfaces") return path.join(v1Dir, "seam", "goat2", "surfaces.ts");
-      if (!importer || !importer.split("?")[0]!.startsWith(v1Dir)) return null;
+      const importerPath = importer?.split("?")[0];
+      if (!importerPath || !importerPath.startsWith(v1Dir)) return null;
+      // perf.md #10: tighten MarkdownCodeBlock's 50MB highlight LRU cap to 16MB while keeping v1 lifts verbatim.
+      if (
+        source === "../../lib/lruCache" &&
+        importerPath.endsWith(path.join("components", "chat", "MarkdownCodeBlock.tsx"))
+      ) {
+        return this.resolve(path.join(v1Dir, "seam", "lib", "highlightLruCache.ts"), importer, { ...options, skipSelf: true });
+      }
       let target: string | undefined;
       if (source.startsWith("~/")) target = path.join(repoRoot, map["~"]!, source.slice(2));
       else if (map[source] !== undefined) target = path.join(repoRoot, map[source]!);

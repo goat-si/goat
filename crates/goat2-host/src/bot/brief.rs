@@ -48,17 +48,18 @@ pub const SESSION_RULES: [&str; 6] = [
     "You are GOAT Bot's working session for one conversation. GOAT sends each message from the person as its own message.",
     "Keep each turn short: anything that needs more than about a minute goes to a worker thread with goat_thread_start (mode async), so the next message is not stuck behind it. When a worker finishes, GOAT wakes you with its result; tell the person with goat_send_to_user {kind: \"result\"}.",
     "When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), reply at once with goat_send_to_user {kind: \"result\"} carrying the whole answer: no other tool calls, and no reading notes or memory first. Any other request begins with goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step. The person reads it at once, so never say it again: your result carries only what the ack did not say.",
-    "A new message from the person can arrive while you work. Answer it first, then go on with what you were doing.",
+    "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first, then go on with what you were doing.",
     "When the person must choose, call goat_ask with questions, each with 2 to 4 options and a one-line description per option, the option you recommend first with \" (Recommended)\" at the end of its label; then end your turn. The answer arrives as a new message. Save a note only when the person asks you to remember something, with goat_bot_notes_change; read older notes with goat_bot_notes_read.",
     PERSONAL_DATA_RULE,
 ];
 
 const TAIL_MESSAGES: usize = 20;
-const TAIL_BYTES: usize = 16 * 1024;
+/// v1 budgets count JavaScript string length (UTF-16 code units).
+const TAIL_UNITS: usize = 16 * 1024;
 const TAIL_SCAN_LINES: usize = 400;
 const JOURNAL_ENTRIES: usize = 15;
-const JOURNAL_CHARS: usize = 3_000;
-const JOURNAL_RESULT_CHARS: usize = 160;
+const JOURNAL_UNITS: usize = 3_000;
+const JOURNAL_RESULT_UNITS: usize = 160;
 
 /// v1 section(): a body line that looks like a heading is escaped, so every heading line in a
 /// prefix is GOAT's own.
@@ -293,12 +294,27 @@ pub fn rotation_reason(
     }
 }
 
-fn cut(text: &str, chars: usize) -> String {
+/// Length as v1 counts it (JavaScript string length: UTF-16 code units).
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// v1 clip: whitespace collapsed, at most \`max\` UTF-16 units with an ellipsis, never splitting a
+/// character.
+fn cut(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= chars {
+    if units(&flat) <= max {
         return flat;
     }
-    let mut out: String = flat.chars().take(chars.saturating_sub(1)).collect();
+    let mut out = String::new();
+    let mut used = 0;
+    for c in flat.chars() {
+        if used + c.len_utf16() > max.saturating_sub(1) {
+            break;
+        }
+        used += c.len_utf16();
+        out.push(c);
+    }
     out.push('…');
     out
 }
@@ -345,10 +361,10 @@ pub fn journal(cards: &[ThreadCard]) -> String {
         let mut line = format!("- {at} [{}] {}", status_word(&c.status), c.title);
         if !c.latest_answer_excerpt.trim().is_empty() {
             line.push_str(": ");
-            line.push_str(&cut(&c.latest_answer_excerpt, JOURNAL_RESULT_CHARS));
+            line.push_str(&cut(&c.latest_answer_excerpt, JOURNAL_RESULT_UNITS));
         }
-        let len = line.chars().count();
-        if used + len + 1 > JOURNAL_CHARS {
+        let len = units(&line);
+        if used + len + 1 > JOURNAL_UNITS {
             break;
         }
         used += len + 1;
@@ -382,7 +398,7 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
     // Newest first, page by page backward until the budget is spent or the log starts (other
     // events between messages never push an exchange out of the tail).
     let mut newest_first: Vec<Said> = Vec::new();
-    let mut bytes = 0;
+    let mut used = 0;
     let mut before = last + 1;
     'pages: while before > 1 {
         let Ok((lines, _)) = store.read_page(thread, before, TAIL_SCAN_LINES) else {
@@ -403,12 +419,12 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
                 _ => continue,
             };
             let len = match &said {
-                Said::Person(t) | Said::Bot(t) => t.len(),
+                Said::Person(t) | Said::Bot(t) => units(t),
             };
-            if newest_first.len() == TAIL_MESSAGES || bytes + len > TAIL_BYTES {
+            if newest_first.len() == TAIL_MESSAGES || used + len > TAIL_UNITS {
                 break 'pages;
             }
-            bytes += len;
+            used += len;
             newest_first.push(said);
         }
     }
@@ -501,6 +517,14 @@ pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn budgets_count_utf16_units_like_v1() {
+        assert_eq!(units("a😀"), 3);
+        let clipped = cut(&"😀".repeat(100), 9);
+        assert_eq!(clipped, format!("{}…", "😀".repeat(4)));
+        assert!(units(&clipped) <= 9);
+    }
 
     #[test]
     fn body_headings_are_escaped() {

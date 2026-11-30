@@ -11,7 +11,8 @@
 //! - approval presentation and removal-check denial: `ClaudeApproval.ts`
 //!
 //! Tool output is not kept (`outputOmitted`), as the Codex driver does: the log stores tools as
-//! name, summary and engine locator only.
+//! name, summary and engine locator only, plus a finished dynamic tool's compact output metadata
+//! (v1 compactDynamicToolOutput) and a goat_call's target.
 
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, FileChangeDetail, PlanStep, PlanStepStatus,
@@ -175,13 +176,71 @@ pub fn tool_body(
         }
         ToolItemType::DynamicTool => TurnItemBody::DynamicTool {
             tool_name: Some(tool_name.to_string()),
-            input: input.clone(),
+            // A goat_call to GOAT's own server keeps only the target it names (its args are
+            // never kept), as the Codex driver does.
+            input: if tool_name == GOAT_CALL_TOOL {
+                goat_call_target(input)
+            } else {
+                input.clone()
+            },
             output: None,
             output_omitted: Some(true),
             tool_summary: None,
             output_meta: None,
         },
     }
+}
+
+/// The goat_call tool of the GOAT MCP server the driver registers as `goat`.
+pub const GOAT_CALL_TOOL: &str = "mcp__goat__goat_call";
+
+/// Longest target kept for a goat_call (the Codex driver's `SUMMARY_MAX_CHARS`).
+const TARGET_MAX_CHARS: usize = 200;
+
+/// The GOAT tool a goat_call ran, as `{path}`: v1's fold of the call's spellings
+/// (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: `path`, `name`, `tool`,
+/// or `resource` with `verb`), the same rule as the Codex driver's `goat_call_target`. Every
+/// spelling present must name the same string and the argument spellings (`args`, `arguments`,
+/// `input`) must agree, else the server refused the call and nothing is kept; one line of at most
+/// 200 characters. The call's args are never kept.
+pub fn goat_call_target(arguments: &Value) -> Value {
+    let Some(arguments) = arguments.as_object() else {
+        return Value::Null;
+    };
+    let mut spellings: Vec<&Value> = ["path", "name", "tool"]
+        .into_iter()
+        .filter_map(|key| arguments.get(key))
+        .collect();
+    let joined = match (arguments.get("resource"), arguments.get("verb")) {
+        (Some(Value::String(resource)), Some(Value::String(verb))) => {
+            Some(Value::from(format!("{resource}.{verb}")))
+        }
+        _ => None,
+    };
+    spellings.extend(joined.as_ref());
+    let args: Vec<&Value> = ["args", "arguments", "input"]
+        .into_iter()
+        .filter_map(|key| arguments.get(key))
+        .collect();
+    let Some(Value::String(path)) = spellings.first().copied() else {
+        return Value::Null;
+    };
+    let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
+        && args.windows(2).all(|pair| pair[0] == pair[1]);
+    if !agree || path.chars().count() > TARGET_MAX_CHARS || path.contains(['\n', '\r']) {
+        return Value::Null;
+    }
+    json!({ "path": path })
+}
+
+/// The output v1 stored for a finished Claude tool call (`claudeNativeToolOutputValue`,
+/// ClaudeToolFrames.ts:302-312, 660-683): the user frame's structured `tool_use_result` when the
+/// frame carries this one result, else the result block's content.
+pub fn stored_output<'a>(
+    content: Option<&'a Value>,
+    structured: Option<&'a Value>,
+) -> Option<&'a Value> {
+    structured.filter(|s| !s.is_null()).or(content)
 }
 
 /// v1 `claudeFileChangeLineCounts`: `+`/`-` lines in the structured patch.

@@ -48,7 +48,8 @@ snapshot), `read_page` pages back into segments; see `crates/goat2-thread-store/
 Input text over 64 KB is refused by the store; the host turns it into an attachment (`blobs/`) first. One type for `card.json` and `checkpoint`; the store never keeps its own.
 
 Card status precedence: needs_you (open request or unresolved unknown, kind `resend`) > running >
-queued > failed > idle.
+failed workspace preparation (`workspace.preparation` failed: its input waits for Retry; P5-W) >
+queued > failed (last run) > idle.
 
 Engines' own transcripts are pointed at, never copied: Codex by thread id + `(turnId, itemId)`.
 
@@ -61,3 +62,5 @@ acceptAlways | decline | cancel`; decision option `consequence` required; `input
 ## Keyed MCP state (E2, P5-M, P5-K, 2026-11-30)
 
 `<dataDir>/mcp-keys/` (E2 `crates/goat2-host/src/mcp/keys.rs`, private permissions, hourly prune, memory-only on Windows) is the one host-wide keyed-outcome store. Namespaces: keyed MCP outcomes (24 h); coding MCP approval/delete state (P5-M: owner-approved `needs_human` deletes, no new data file, no new log event kind); merge-back receipts (P5-K, pending its final shape). Not thread history.
+
+Merge-back receipts (P5-K, d915ba6, owner-approved 2026-11-30): a `merge_back` KeyDomain table inside `<dataDir>/mcp-keys/mcp-keys.sqlite` (E2's shared keyed-record store; `crates/goat2-host/src/mcp/key_domains/merge_back.rs`), same private open/permission checks and the one hourly prune; Windows and data-dir-less hosts use Memory, so merge-back answers `not_available` there. Key = sha256("merge-back:" + clientRequestId) (raw id never stored). Row: salted canonical request digest, target thread id, target boundary {epoch (canonical UUID = incarnation), lower_seq > 0}, state reserved | admitting | accepted | rejected | unresolved, boot id + attempt id (ownership), input id when accepted, fixed reject code when rejected, timestamps; ids capped at 256 chars; no free text. Retention: accepted/rejected expire 7 days after settlement (a clientRequestId is honoured for 7 days, then it is a new request); reserved/admitting/unresolved are never pruned; prune validates each full row and rolls back on inconsistency. Not a log event and not thread history; the `InputAccepted` log line gains optional `kind` (`merge_back`), `source {threadId, runId, seq, epoch}` and `requestHash`.

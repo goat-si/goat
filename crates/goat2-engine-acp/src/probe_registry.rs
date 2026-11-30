@@ -157,6 +157,10 @@ pub struct ProbeAuthMethod {
     pub command: Option<String>,
     pub env_var_names: Vec<String>,
     pub link: Option<String>,
+    /// Extra argv advertised by a `terminal` auth method (v1 `method.args`).
+    pub terminal_args: Vec<String>,
+    /// Extra environment advertised by a `terminal` auth method (v1 `method.env`).
+    pub terminal_env: BTreeMap<String, String>,
 }
 
 /// v1 `shellDisplayToken`.
@@ -255,6 +259,28 @@ pub fn normalize_auth_methods(
             }
             _ => None,
         };
+        let (terminal_args, terminal_env) = if kind == "terminal" {
+            let args = method
+                .get("args")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let env = method
+                .get("env")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (args, env)
+        } else {
+            (Vec::new(), BTreeMap::new())
+        };
         let link = if kind == "env_var" {
             method
                 .get("link")
@@ -283,6 +309,8 @@ pub fn normalize_auth_methods(
             command,
             env_var_names,
             link,
+            terminal_args,
+            terminal_env,
         });
         if normalized.len() == MAX_AUTH_METHODS {
             break;
@@ -1111,6 +1139,11 @@ mod tests {
             methods[1].command.as_deref(),
             Some("MODE='a b' /bin/agent acp login --device")
         );
+        assert_eq!(methods[1].terminal_args, ["login", "--device"]);
+        assert_eq!(
+            methods[1].terminal_env,
+            BTreeMap::from([("MODE".to_owned(), "a b".to_owned())])
+        );
         assert_eq!(methods[2].name, "agent");
         assert_eq!(methods[2].kind, "agent");
     }
@@ -1133,6 +1166,8 @@ mod tests {
             command: None,
             env_var_names: vec!["MOCK_KEY".into()],
             link: None,
+            terminal_args: Vec::new(),
+            terminal_env: BTreeMap::new(),
         };
         let error = classify_probe_failure(&failure, vec![env_method]);
         assert_eq!(error.reason, ProbeErrorReason::AuthenticationFailed);

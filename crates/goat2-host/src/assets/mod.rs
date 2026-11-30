@@ -94,6 +94,9 @@ pub enum AssetError {
     Storage,
     #[error("busy")]
     Busy,
+    /// A range that starts past the end of an asset of this many bytes (HTTP 416).
+    #[error("range not satisfiable")]
+    Unsatisfiable(u64),
 }
 
 /// What a URL serves.
@@ -114,6 +117,60 @@ pub enum AssetSource {
 pub struct ServedAsset {
     pub bytes: Vec<u8>,
     pub content_type: String,
+    /// The whole asset's size in bytes.
+    pub total: u64,
+    /// The inclusive byte range `bytes` holds when a range was asked for and served (a 206).
+    pub range: Option<(u64, u64)>,
+}
+
+/// An HTTP `Range` header against an asset of `total` bytes (one range; RFC 9110 14.1.2). Anything this
+/// does not understand, several ranges included, is ignored and the whole asset is served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeAsk {
+    Whole,
+    Bytes(u64, u64),
+    Unsatisfiable,
+}
+
+pub fn parse_range(header: Option<&str>, total: u64) -> RangeAsk {
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+        return RangeAsk::Whole;
+    };
+    if spec.contains(',') {
+        return RangeAsk::Whole;
+    }
+    let Some((first, last)) = spec.trim().split_once('-') else {
+        return RangeAsk::Whole;
+    };
+    let (first, last) = (first.trim(), last.trim());
+    let (start, end) = if first.is_empty() {
+        // A suffix: the last `n` bytes.
+        let Ok(n) = last.parse::<u64>() else {
+            return RangeAsk::Whole;
+        };
+        if n == 0 || total == 0 {
+            return RangeAsk::Unsatisfiable;
+        }
+        (total.saturating_sub(n), total - 1)
+    } else {
+        let Ok(start) = first.parse::<u64>() else {
+            return RangeAsk::Whole;
+        };
+        let end = if last.is_empty() {
+            u64::MAX
+        } else {
+            match last.parse::<u64>() {
+                Ok(end) if end >= start => end,
+                _ => return RangeAsk::Whole,
+            }
+        };
+        if start >= total {
+            return RangeAsk::Unsatisfiable;
+        }
+        (start, end.min(total - 1))
+    };
+    // One answer holds at most MAX_WORKSPACE_FILE bytes; a reader asks again from where it ends.
+    RangeAsk::Bytes(start, end.min(start + MAX_WORKSPACE_FILE - 1))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -457,6 +514,13 @@ impl AssetService {
 
     /// Serve a minted URL: an unknown or expired token, or a source no longer valid, is not found.
     pub fn serve(&self, token: &str) -> Result<ServedAsset, AssetError> {
+        self.serve_range(token, None)
+    }
+
+    /// [Self::serve] for an HTTP `Range` header: a workspace file answers one range with only those
+    /// bytes read (so files larger than [MAX_WORKSPACE_FILE] can be paged, as v1's large-file viewer
+    /// does); a thread file, or a request without a range, gets the whole asset.
+    pub fn serve_range(&self, token: &str, range: Option<&str>) -> Result<ServedAsset, AssetError> {
         let source = {
             let claims = self.claims.lock().expect("asset claims");
             let claim = claims.get(token).ok_or(AssetError::NotFound)?;
@@ -475,27 +539,59 @@ impl AssetService {
                 let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
                 let (bytes, mime) = self.read_thread_blob(&thread_id, &attachment_id)?;
                 Ok(ServedAsset {
+                    total: bytes.len() as u64,
                     bytes,
                     content_type: mime,
+                    range: None,
                 })
             }
             AssetSource::WorkspaceFile { cwd, relative_path } => {
-                let path = self.workspace_file(&cwd, &relative_path)?;
+                // Resolved again with the asset rules and opened without following links (P3-F).
+                let (file, path) = crate::files::file_io::open_asset_file(
+                    &cwd,
+                    &relative_path,
+                    self.internal_dir.as_deref(),
+                )
+                .map_err(|_| AssetError::Outside)?;
                 // At most MAX_WORKSPACE_READS files in memory at once (lane E review P2 on 6081a8a).
                 let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
-                use std::io::Read;
-                let file = std::fs::File::open(&path).map_err(|_| AssetError::NotFound)?;
-                let mut bytes = Vec::new();
-                file.take(MAX_WORKSPACE_FILE + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| AssetError::NotFound)?;
-                if bytes.len() as u64 > MAX_WORKSPACE_FILE {
-                    return Err(AssetError::TooLarge);
+                use std::io::{Read, Seek, SeekFrom};
+                let total = file.metadata().map_err(|_| AssetError::NotFound)?.len();
+                let content_type = content_type_for_path(&path).to_string();
+                match parse_range(range, total) {
+                    RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
+                    RangeAsk::Bytes(start, end) => {
+                        let mut file = file;
+                        file.seek(SeekFrom::Start(start))
+                            .map_err(|_| AssetError::NotFound)?;
+                        let mut bytes = Vec::new();
+                        file.take(end - start + 1)
+                            .read_to_end(&mut bytes)
+                            .map_err(|_| AssetError::NotFound)?;
+                        let end = start + (bytes.len() as u64).saturating_sub(1);
+                        Ok(ServedAsset {
+                            bytes,
+                            content_type,
+                            total,
+                            range: Some((start, end)),
+                        })
+                    }
+                    RangeAsk::Whole => {
+                        let mut bytes = Vec::new();
+                        file.take(MAX_WORKSPACE_FILE + 1)
+                            .read_to_end(&mut bytes)
+                            .map_err(|_| AssetError::NotFound)?;
+                        if bytes.len() as u64 > MAX_WORKSPACE_FILE {
+                            return Err(AssetError::TooLarge);
+                        }
+                        Ok(ServedAsset {
+                            bytes,
+                            content_type,
+                            total,
+                            range: None,
+                        })
+                    }
                 }
-                Ok(ServedAsset {
-                    bytes,
-                    content_type: content_type_for_path(&path).to_string(),
-                })
             }
         }
     }
@@ -544,11 +640,30 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
     async fn get(
         State(assets): State<Arc<AssetService>>,
         UrlPath((token, _name)): UrlPath<(String, String)>,
+        headers: axum::http::HeaderMap,
     ) -> Response {
-        let served = tokio::task::spawn_blocking(move || assets.serve(&token)).await;
+        let range = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let served =
+            tokio::task::spawn_blocking(move || assets.serve_range(&token, range.as_deref())).await;
         match served {
             Ok(Ok(asset)) => {
+                let partial = asset.range;
+                let total = asset.total;
                 let mut response = asset.bytes.into_response();
+                if let Some((start, end)) = partial {
+                    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+                    if let Ok(value) =
+                        HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+                    {
+                        response.headers_mut().insert("content-range", value);
+                    }
+                }
+                response
+                    .headers_mut()
+                    .insert("accept-ranges", HeaderValue::from_static("bytes"));
                 for (name, value) in response_headers(&asset.content_type) {
                     if let Ok(value) = HeaderValue::from_str(&value) {
                         response
@@ -559,6 +674,13 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                 response
             }
             Ok(Err(AssetError::TooLarge)) => refusal(StatusCode::PAYLOAD_TOO_LARGE),
+            Ok(Err(AssetError::Unsatisfiable(total))) => {
+                let mut r = refusal(StatusCode::RANGE_NOT_SATISFIABLE);
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                    r.headers_mut().insert("content-range", value);
+                }
+                r
+            }
             Ok(Err(AssetError::Busy)) => {
                 let mut r = refusal(StatusCode::SERVICE_UNAVAILABLE);
                 r.headers_mut()

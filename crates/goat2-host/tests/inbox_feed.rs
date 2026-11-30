@@ -1,0 +1,872 @@
+//! The inbox feed through the real host (structure/71 I-1, lane E): one host task computes the
+//! inbox once per change and publishes it to every subscribe_inbox; card churn outside the inbox
+//! fields never recomputes it, and an unchanged list is never published.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{ClientFrame, InputMode, ItemId, ThreadId};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, WsHost};
+use goat2_host::bot::decisions;
+use goat2_host::core::inbox_feed::InboxItems;
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::EngineEvent;
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript, assistant_item};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use tokio::sync::watch;
+
+struct T {
+    host: Host,
+    fake: FakeEngine,
+    _dir: tempfile::TempDir,
+}
+
+fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
+    HostOptions {
+        idle_stop: Duration::from_secs(30),
+        ..HostOptions::new(path, generation, "ui-token".into(), "/tmp".into())
+    }
+}
+
+async fn setup() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        options(path, 1),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    T {
+        host,
+        fake,
+        _dir: dir,
+    }
+}
+
+/// The same data folder in a new host (a restart).
+async fn reopen(t: T) -> T {
+    let T { host, fake, _dir } = t;
+    host.shutdown().await;
+    drop(host);
+    let path = _dir.path().to_path_buf();
+    let (store, report) = LaneAStore::open(&path).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(
+        options(path, 2),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&settled).await.unwrap();
+    T { host, fake, _dir }
+}
+
+async fn eventually(what: &str, f: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn bot(t: &T) -> ThreadId {
+    t.host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap()
+        .session_thread_id
+}
+
+fn running(t: &T, id: &ThreadId) -> bool {
+    t.fake.active_turn(id).is_some()
+}
+
+async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
+    t.host
+        .command(ClientFrame::SendInput {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: id.clone(),
+            text: text.into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+}
+
+async fn caller(t: &T, id: &ThreadId) -> Caller {
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let grant = t.host.grant(&token).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Ok(c) = t.host.caller(&grant).await {
+            return c;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
+    let started = t
+        .host
+        .thread_start(
+            me,
+            goat2_host::api::ThreadStartArgs {
+                task: task.into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = started else {
+        panic!("{started:?}")
+    };
+    ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
+}
+
+fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
+    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: label.into(),
+        consequence: format!("{label} it is"),
+    };
+    goat2_host::api::RequestAskArgs {
+        kind: goat2_host::api::AskKind::Decision,
+        summary: summary.into(),
+        detail: None,
+        options: vec![opt("a", "A"), opt("b", "B")],
+        recommended: None,
+        questions: Vec::new(),
+        expires_at: None,
+        client_request_id: None,
+    }
+}
+
+/// A user thread's creation, written straight to the store (no run, no engine).
+fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
+    goat2_contracts::ThreadCreated {
+        kind: goat2_contracts::ThreadKind::User,
+        title: title.into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        engine: goat2_contracts::EngineConfig {
+            provider_instance_id: "codex".into(),
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "m".into(),
+                options: None,
+            },
+            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+            cwd: "/tmp".into(),
+        },
+        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+    }
+}
+
+/// An open request of `kind` as the store records it.
+fn open_request(
+    kind: goat2_contracts::RequestKind,
+    request_id: &str,
+    run_id: Option<&str>,
+) -> goat2_contracts::LogEvent {
+    goat2_contracts::LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+        opened_at: None,
+        request_id: goat2_contracts::RequestId::new(request_id),
+        run_id: run_id.map(goat2_contracts::RunId::new),
+        item_id: None,
+        kind,
+        summary: format!("{request_id}?"),
+        context: None,
+        options: None,
+        recommended: None,
+        item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    })
+}
+
+/// The next list the feed publishes.
+async fn next(rx: &mut watch::Receiver<InboxItems>) -> InboxItems {
+    tokio::time::timeout(Duration::from_secs(5), rx.changed())
+        .await
+        .expect("no inbox published")
+        .unwrap();
+    rx.borrow_and_update().clone()
+}
+
+/// Lists published within `window`, counted.
+async fn published_within(rx: &mut watch::Receiver<InboxItems>, window: Duration) -> usize {
+    let end = tokio::time::Instant::now() + window;
+    let mut n = 0;
+    while let Ok(changed) = tokio::time::timeout_at(end, rx.changed()).await {
+        changed.unwrap();
+        rx.borrow_and_update();
+        n += 1;
+    }
+    n
+}
+
+/// Waits until the feed has been quiet (no recompute) for `quiet`; the recompute count then.
+async fn settled_recomputes(t: &T, quiet: Duration) -> u64 {
+    let start = Instant::now();
+    let mut last = t.host.inbox_recomputes();
+    loop {
+        tokio::time::sleep(quiet).await;
+        let now = t.host.inbox_recomputes();
+        if now == last {
+            return now;
+        }
+        last = now;
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the feed never settled"
+        );
+    }
+}
+
+const QUIET: Duration = Duration::from_millis(300);
+
+/// The inbox folds only threads whose card shows needsYou (decisions::inbox). A resend hold and
+/// a usage limit, the two open requests no agent asks for, on threads with no run and nothing
+/// else open, are both in the feed's first list after a restart (cards from the index): the
+/// store's "open request <=> needsYou" invariant covers them.
+#[tokio::test]
+async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
+    use goat2_contracts::RequestKind;
+    use goat2_host::store::ThreadStore;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    {
+        let (store, _) = LaneAStore::open(&path).unwrap();
+        // A resend hold as the host opens one (its run may not have reached the engine); the
+        // restart below settles that run, so the thread is left with the hold alone.
+        let held = ThreadId::new("resend-held");
+        store.create(&held, quiet_thread("resend-held")).unwrap();
+        let input = goat2_contracts::LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+            input_id: goat2_contracts::InputId::new("in-1"),
+            from: goat2_contracts::InputSource::User,
+            mode: InputMode::Followup,
+            text: "hi".into(),
+            attachments: Vec::new(),
+            client_request_id: "k-1".into(),
+            starts_run: false,
+            kind: None,
+            source: None,
+            request_hash: None,
+        });
+        let started = goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: goat2_contracts::RunId::new("run-1"),
+            input_ids: vec![goat2_contracts::InputId::new("in-1")],
+            generation: 1,
+            engine_ref: None,
+        });
+        store.append(&held, vec![input, started]).unwrap();
+        let hold = open_request(RequestKind::Resend, "resend:run-1", Some("run-1"));
+        let card = store.append(&held, vec![hold]).unwrap().card;
+        assert!(card.needs_you.is_some());
+        let limited = ThreadId::new("usage-limited");
+        store
+            .create(&limited, quiet_thread("usage-limited"))
+            .unwrap();
+        let limit = open_request(RequestKind::UsageLimit, "limit-1", None);
+        let card = store.append(&limited, vec![limit]).unwrap().card;
+        assert!(card.needs_you.is_some());
+        store
+            .create(&ThreadId::new("idle"), quiet_thread("idle"))
+            .unwrap();
+        store.flush().unwrap();
+    }
+    let (store, report) = LaneAStore::open(&path).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let held = store.card(&ThreadId::new("resend-held")).unwrap();
+    assert!(held.active_run_id.is_none(), "the restart settles the run");
+    assert_eq!(held.open_resends, Some(1));
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let host = Host::open(options(path, 2), Arc::new(store), Arc::new(fake), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&settled).await.unwrap();
+    let rx = host.watch_inbox().unwrap();
+    let mut listed: Vec<(String, Option<RequestKind>)> = rx
+        .borrow()
+        .iter()
+        .map(|i| {
+            (
+                i.dock.as_ref().unwrap().thread_id.to_string(),
+                i.kind.clone(),
+            )
+        })
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        listed,
+        [
+            ("resend-held".to_owned(), Some(RequestKind::Resend)),
+            ("usage-limited".to_owned(), Some(RequestKind::UsageLimit)),
+        ]
+    );
+    host.shutdown().await;
+}
+
+/// A host that starts with an open item serves it from the first moment: the list is computed
+/// before the host serves anyone.
+#[tokio::test]
+async fn the_first_list_is_there_when_the_host_starts() {
+    let t = setup().await;
+    let id = bot(&t);
+    say(&t, &id, "s-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    t.host.request_ask(&me, decision_args("Still open?")).await;
+    let t = reopen(t).await;
+    let rx = t.host.watch_inbox().unwrap();
+    let titles: Vec<String> = rx.borrow().iter().map(|i| i.title.clone()).collect();
+    assert_eq!(titles, ["Still open?"]);
+}
+
+/// The first value is the inbox as the host computes it; a card change that opens an item and a
+/// routing change (an escalation, no card change) each publish exactly one new list.
+#[tokio::test]
+async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().expect("the host serves the inbox");
+    assert_eq!(**rx.borrow_and_update(), decisions::inbox(&t.host));
+    let id = bot(&t);
+    say(&t, &id, "f-1", "plan the release").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    settled_recomputes(&t, QUIET).await;
+    assert_eq!(published_within(&mut rx, Duration::ZERO).await, 0);
+
+    // A card change: the bot's own ask.
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("Mine?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    let items = next(&mut rx).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].title, "Mine?");
+    assert_eq!(*items, decisions::inbox(&t.host));
+    assert_eq!(
+        published_within(&mut rx, QUIET).await,
+        0,
+        "one change, one list"
+    );
+
+    // A routing change: a worker's decision goes to the bot first; the bot escalates it.
+    let worker = start_worker(&t, &me, "Prepare it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    assert!(matches!(
+        t.host.request_ask(&wme, decision_args("Ship today?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    let routed = |items: &InboxItems| {
+        items
+            .iter()
+            .find(|i| i.title == "Ship today?")
+            .and_then(|i| i.routed_to)
+    };
+    let start = Instant::now();
+    while routed(&rx.borrow_and_update()) != Some(goat2_contracts::DecisionRoute::Parent) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "never routed to the bot"
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(100), rx.changed()).await;
+    }
+    settled_recomputes(&t, QUIET).await;
+    rx.borrow_and_update();
+    let item_id = rx
+        .borrow()
+        .iter()
+        .find(|i| i.title == "Ship today?")
+        .unwrap()
+        .id
+        .clone();
+    let done = t
+        .host
+        .decision_escalate(
+            &me,
+            goat2_contracts::DecisionEscalateInput {
+                id: item_id,
+                reason: "Needs the person".into(),
+            },
+        )
+        .await;
+    assert!(matches!(done, SurfaceResult::Ok { .. }), "{done:?}");
+    let items = next(&mut rx).await;
+    assert_eq!(routed(&items), Some(goat2_contracts::DecisionRoute::Person));
+    assert_eq!(*items, decisions::inbox(&t.host));
+    assert_eq!(
+        published_within(&mut rx, QUIET).await,
+        0,
+        "one change, one list"
+    );
+}
+
+/// Card churn from a streaming run (appliedSeq, timestamps) recomputes nothing; a change of an
+/// inbox field (the run ends) recomputes, and an unchanged list is not published.
+#[tokio::test]
+async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "n-1", "work").await;
+    eventually("running", || running(&t, &id)).await;
+    let before = settled_recomputes(&t, QUIET).await;
+    rx.borrow_and_update();
+    let mut cards = t.host.watch_cards();
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    for n in 0..10 {
+        let item = assistant_item(&id, &ItemId::new(format!("a-{n}")), &turn_id, "streaming");
+        assert!(t.fake.emit(
+            &id,
+            EngineEvent::ItemCompleted {
+                turn_id: turn_id.clone(),
+                item: Box::new(item),
+                locator: None,
+            },
+        ));
+    }
+    // The cards did change (ten times, the run's own lines).
+    let mut changed = 0;
+    while changed < 10 {
+        let update = tokio::time::timeout(Duration::from_secs(5), cards.recv())
+            .await
+            .expect("the bot's card did not change")
+            .unwrap();
+        if matches!(&update, goat2_host::api::CardUpdate::Changed(c) if c.id == id) {
+            changed += 1;
+        }
+    }
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        t.host.inbox_recomputes(),
+        before,
+        "streaming churn recomputed the inbox"
+    );
+
+    // The run ends: status and active run change, so the inbox is recomputed; it is still
+    // empty, so nothing is published.
+    t.fake.finish_turn(&id, "Done.");
+    eventually("idle", || !running(&t, &id)).await;
+    let after = settled_recomputes(&t, QUIET).await;
+    assert!(after > before, "the run's end did not recompute");
+    assert_eq!(
+        published_within(&mut rx, Duration::ZERO).await,
+        0,
+        "an unchanged list was published"
+    );
+}
+
+/// Review r1 P1: a worker's item routed to its bot while the bot's wake waits in its queue goes to
+/// the person when that wake is cancelled, though the bot keeps running (no card field the feed
+/// compares changes): the input.changed line pokes the feed.
+#[tokio::test]
+async fn a_cancelled_parent_wake_routes_the_item_to_the_person() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "w-1", "plan").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Prepare it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    let routed = |items: &InboxItems| items.first().and_then(|i| i.routed_to);
+    eventually("routed to the bot", || {
+        routed(&rx.borrow()) == Some(goat2_contracts::DecisionRoute::Parent)
+    })
+    .await;
+    let wake = t
+        .host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .queued_inputs
+        .into_iter()
+        .find(|q| q.text.contains("asked you to decide"))
+        .expect("the wake waits behind the bot's running turn")
+        .input_id;
+    settled_recomputes(&t, QUIET).await;
+    rx.borrow_and_update();
+    let card_before = t.host.store().card(&id).unwrap();
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "cancel_queued", "reqId": "r", "clientRequestId": "cancel-wake",
+        "threadId": id, "inputId": wake,
+    }))
+    .unwrap();
+    t.host.command(frame).await.unwrap();
+    let card_after = t.host.store().card(&id).unwrap();
+    assert_eq!(
+        (card_before.status, card_before.active_run_id),
+        (card_after.status, card_after.active_run_id),
+        "the bot keeps running"
+    );
+    let items = next(&mut rx).await;
+    assert_eq!(routed(&items), Some(goat2_contracts::DecisionRoute::Person));
+    assert!(items[0].counted);
+    assert_eq!(*items, decisions::inbox(&t.host));
+}
+
+/// Review r1 P2: a usage limit that closes while a later ask stays open leaves the card's
+/// counts, needsYou and needsYouAt as they were; the request.resolved line pokes the feed and the
+/// limit leaves the list.
+#[tokio::test]
+async fn a_usage_limit_closing_under_a_later_ask_leaves_the_list() {
+    use goat2_contracts::RequestKind;
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "u-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::RequestOpened {
+            turn_id,
+            key: "limit-1".into(),
+            item_id: None,
+            kind: RequestKind::UsageLimit,
+            summary: "Usage limit reached".into(),
+            item: None,
+        },
+    ));
+    eventually("the limit is listed", || rx.borrow().len() == 1).await;
+    t.host.request_ask(&me, decision_args("Mine?")).await;
+    eventually("both listed", || rx.borrow().len() == 2).await;
+    settled_recomputes(&t, QUIET).await;
+    rx.borrow_and_update();
+    let card_before = t.host.store().card(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::RequestClosed {
+            key: "limit-1".into()
+        }
+    ));
+    let items = next(&mut rx).await;
+    let card_after = t.host.store().card(&id).unwrap();
+    assert_eq!(
+        (
+            card_before.open_asks,
+            card_before.needs_you,
+            card_before.needs_you_at,
+            card_before.status
+        ),
+        (
+            card_after.open_asks,
+            card_after.needs_you,
+            card_after.needs_you_at,
+            card_after.status
+        ),
+        "the card shows nothing of the closed limit"
+    );
+    let kinds: Vec<_> = items.iter().map(|i| i.kind.clone()).collect();
+    assert_eq!(kinds, [Some(RequestKind::Decision)]);
+}
+
+/// Review r2 P2: a request whose waiting item is completed in a later append (the item id named,
+/// no item inline) gets its questions in the list once the item lands: item.completed of a
+/// user_input_request pokes the feed.
+#[tokio::test]
+async fn a_request_item_completed_after_its_request_updates_the_list() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "i-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::RequestOpened {
+            turn_id: turn_id.clone(),
+            key: "q-key".into(),
+            item_id: Some(ItemId::new("q-1")),
+            kind: goat2_contracts::RequestKind::Question,
+            summary: "Which way?".into(),
+            item: None,
+        },
+    ));
+    eventually("listed", || rx.borrow().len() == 1).await;
+    settled_recomputes(&t, QUIET).await;
+    let questions = |items: &InboxItems| {
+        items[0]
+            .pending
+            .as_ref()
+            .map(|p| p.questions.len())
+            .unwrap_or_default()
+    };
+    assert_eq!(questions(&rx.borrow_and_update()), 0);
+    let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    let mut item = assistant_item(&id, &ItemId::new("q-1"), &turn_id, "");
+    item.body = goat2_contracts::TurnItemBody::UserInputRequest {
+        request_id,
+        questions: vec![goat2_contracts::UserInputQuestion {
+            id: "way".into(),
+            header: "Way".into(),
+            question: "Left or right?".into(),
+            options: ["Left", "Right"]
+                .iter()
+                .map(|l| goat2_contracts::UserInputOption {
+                    label: (*l).into(),
+                    description: String::new(),
+                    value: None,
+                    preview: None,
+                })
+                .collect(),
+            multi_select: None,
+            allow_custom_answer: None,
+            initial_answer: None,
+            required: None,
+        }],
+    };
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id,
+            item: Box::new(item),
+            locator: None,
+        },
+    ));
+    let items = next(&mut rx).await;
+    assert_eq!(questions(&items), 1);
+    assert_eq!(*items, decisions::inbox(&t.host));
+}
+
+/// Twenty renames of a thread with an open item, 5 ms apart (each one a change of the list),
+/// share recomputes: the 50 ms window takes several at once, where one recompute per change
+/// would run twenty times (a recompute here takes well under 5 ms). The last list carries the
+/// last title.
+#[tokio::test]
+async fn a_burst_of_changes_is_coalesced() {
+    let t = setup().await;
+    let mut rx = t.host.watch_inbox().unwrap();
+    let id = bot(&t);
+    say(&t, &id, "c-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    t.host.request_ask(&me, decision_args("Mine?")).await;
+    eventually("listed", || rx.borrow().len() == 1).await;
+    let before = settled_recomputes(&t, QUIET).await;
+    rx.borrow_and_update();
+    for n in 0..20 {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "rename_thread", "reqId": "r", "clientRequestId": format!("rn-{n}"),
+            "threadId": id, "title": format!("Title {n}"),
+        }))
+        .unwrap();
+        t.host.command(frame).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let lists = published_within(&mut rx, Duration::from_millis(500)).await;
+    let recomputes = settled_recomputes(&t, QUIET).await - before;
+    let title = rx.borrow()[0].from.thread_title.clone();
+    assert_eq!(title.as_deref(), Some("Title 19"));
+    assert!(
+        (1..=8).contains(&recomputes),
+        "{recomputes} recomputes for 20 changes"
+    );
+    assert!(
+        lists as u64 <= recomputes,
+        "{lists} lists, {recomputes} recomputes"
+    );
+}
+
+/// Cost of one inbox read on a store with 2,000 cards and 50 open requests (lane E asked for it;
+/// over ~50 ms means asking P2-E for an incremental inbox). Run:
+/// `cargo test -p goat2-host --test inbox_feed -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, not a check"]
+async fn inbox_cost_with_2000_cards_and_50_open_requests() {
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, LogEvent, NotifyKind, RequestId, RequestKind, RequestOpened,
+        RequestOrigin, ThreadCreated, ThreadKind, UserNotified,
+    };
+    use goat2_host::store::ThreadStore;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    {
+        let (store, _) = LaneAStore::open(&path).unwrap();
+        let created = |n: usize| ThreadCreated {
+            kind: ThreadKind::User,
+            title: format!("thread {n}"),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+        };
+        let context = "c".repeat(500);
+        std::thread::scope(|scope| {
+            for part in 0..16 {
+                let store = &store;
+                let context = &context;
+                scope.spawn(move || {
+                    for n in (part..2000).step_by(16) {
+                        let id = ThreadId::new(format!("t{n:04}"));
+                        store.create(&id, created(n)).unwrap();
+                        if n % 40 != 0 {
+                            continue;
+                        }
+                        // 50 threads with a 200-line log and one open agent ask.
+                        let lines: Vec<LogEvent> = (0..200)
+                            .map(|i| {
+                                LogEvent::UserNotified(UserNotified {
+                                    run_id: None,
+                                    kind: NotifyKind::Result,
+                                    text: format!("line {i} {}", "x".repeat(200)),
+                                    source: None,
+                                })
+                            })
+                            .collect();
+                        store.append(&id, lines).unwrap();
+                        store
+                            .append(
+                                &id,
+                                vec![LogEvent::RequestOpened(RequestOpened {
+                                    opened_at: None,
+                                    request_id: RequestId::new(format!("ask-{n}")),
+                                    run_id: None,
+                                    item_id: None,
+                                    kind: RequestKind::Decision,
+                                    summary: format!("Decide {n}?"),
+                                    context: Some(context.clone()),
+                                    options: None,
+                                    recommended: None,
+                                    item: None,
+                                    origin: Some(RequestOrigin::Agent),
+                                    expires_at: None,
+                                    secret: None,
+                                    handoff: None,
+                                })],
+                            )
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        store.flush().unwrap();
+    }
+    // Reopened, so the read starts from what a restarted host has in memory.
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let host = Host::open(options(path, 1), Arc::new(store), Arc::new(fake), stall).unwrap();
+    assert_eq!(host.store().cards().len(), 2000);
+    let mut times = Vec::new();
+    for _ in 0..11 {
+        let h = host.clone();
+        let (ms, n) = tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
+            let items = decisions::inbox(&h);
+            (start.elapsed().as_secs_f64() * 1000.0, items.len())
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 50);
+        times.push(ms);
+    }
+    let first = times.remove(0);
+    times.sort_by(f64::total_cmp);
+    // Where the time goes: the card list, every card's fold, the asking threads' logs.
+    let store = host.store().clone();
+    let (cards_ms, folds_ms, logs_ms) = tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let cards = store.cards();
+        let cards_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let asking: Vec<ThreadId> = cards
+            .iter()
+            .filter(|c| {
+                store
+                    .fold(&c.id)
+                    .is_some_and(|f| !f.open_requests.is_empty())
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        let folds_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        for id in &asking {
+            store.read_after(id, 0).unwrap();
+        }
+        (cards_ms, folds_ms, start.elapsed().as_secs_f64() * 1000.0)
+    })
+    .await
+    .unwrap();
+    println!(
+        "inbox() over 2000 cards / 50 open requests: first {first:.1} ms, then median {:.1} ms, max {:.1} ms \
+         (cards() {cards_ms:.1} ms, 2000 folds {folds_ms:.1} ms, 50 logs {logs_ms:.1} ms)",
+        times[times.len() / 2],
+        times[times.len() - 1]
+    );
+}

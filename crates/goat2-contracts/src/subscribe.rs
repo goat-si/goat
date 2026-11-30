@@ -219,6 +219,20 @@ crate::open_enum! {
     pub enum MachineInterest { Focus => "focus", Visible => "visible", Summary => "summary", }
 }
 
+/// Worktree contents to carry into a fork. Omission includes uncommitted changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForkWorktreeOptions {
+    /// Whether uncommitted files are carried. Defaults to true.
+    #[serde(default = "default_include_uncommitted")]
+    #[ts(optional, as = "Option<bool>")]
+    pub include_uncommitted: bool,
+}
+
+fn default_include_uncommitted() -> bool {
+    true
+}
+
 /// Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
 /// `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
 /// its result, refusals included). One exception: a refusal that the host marks as a passing
@@ -314,6 +328,178 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+    },
+    /// Create a project (the UI's add project; C5-15). The fields and rules of
+    /// [crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,
+    /// `ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the
+    /// frame, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`
+    /// absent or null for none, the other optional fields absent-only (the real host refuses a
+    /// non-null `defaultModelSelection` here with `invalid_request` / `project_invalid`, as v1
+    /// records none at create: set it with `update_project`). The input's own retry key is
+    /// this frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the
+    /// title in its own projects folder; a folder that another live project has is refused.
+    ///
+    /// Answered by `command_result` with `value.projectCreated`; the new project then arrives on
+    /// `subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags
+    /// (`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /
+    /// `project_conflict` (another live project has the folder), `failed_precondition` /
+    /// `project_not_empty` (`delete_project` of a project with threads, without `force`),
+    /// `invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1
+    /// `ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the
+    /// projects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer
+    /// maps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).
+    /// The real host serves all four (P5-P, goat2 0b589a78fec). Two cases still answer
+    /// `unavailable` / `not_available` through normal deduplication until P5-P's next slices: a
+    /// `create_project` without `workspaceRoot` (v1 starts a title-only project in its managed
+    /// projects folder) and a forced `delete_project` of a project that still has threads (the
+    /// cascade through thread delete).
+    /// A host whose `projects.json` could not be opened at start answers every project frame
+    /// `unavailable` / `not_available` until it restarts; `project_operation` is a store failure
+    /// after the store opened.
+    #[serde(deserialize_with = "closed_create_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    CreateProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        title: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        workspace_root: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        create_workspace_root_if_missing: Option<bool>,
+        /// Absent or null: no default model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable, as = "Option<crate::project_ops::ClosedModelSelection>")]
+        #[schemars(with = "Option<crate::project_ops::ClosedModelSelection>")]
+        default_model_selection: Option<ModelSelection>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
+        scripts: Option<Vec<crate::ProjectScript>>,
+    },
+    /// Change a project (project settings; C5-15). The fields of [crate::ProjectUpdateInput] (v1
+    /// `project.update`, tools.ts:108, `ProjectUpdatePayload` project.ts:203-222) laid flat and decoded by
+    /// its decoder, with its nullability: an absent field stays as it is; `defaultModelSelection`,
+    /// `projectIcon`, `faviconPath` and `defaultThreadEnvMode` take null to clear; the others are
+    /// absent-only. `archived: false` brings an archived project back. Answered by `value.project`, the
+    /// updated project, which then arrives on `subscribe_projects`. Refusals as `create_project`.
+    #[serde(deserialize_with = "closed_update_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    UpdateProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        project_id: crate::ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        title: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        workspace_root: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(
+            optional,
+            as = "Option<Option<crate::project_ops::ClosedModelSelection>>"
+        )]
+        #[schemars(with = "Option<crate::project_ops::ClosedModelSelection>")]
+        default_model_selection: Option<Option<ModelSelection>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        auto_pull: Option<bool>,
+        /// Only the known icon kinds (v1 `ProjectIconOverride`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::project_ops::ClosedProjectIcon>")]
+        project_icon: Option<Option<crate::KnownProjectIcon>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::ProjectText>")]
+        favicon_path: Option<Option<crate::ProjectText>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::card::ThreadEnvModeKnown>")]
+        default_thread_env_mode: Option<Option<crate::card::ThreadEnvModeKnown>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
+        scripts: Option<Vec<crate::ProjectScript>>,
+        /// Pinned projects lead project pickers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        pinned: Option<bool>,
+        /// Archived projects leave pickers; threads and files are kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        archived: Option<bool>,
+    },
+    /// Delete a project (C5-15) with the rules of [crate::ProjectDeleteInput] (v1 `project.delete`,
+    /// tools.ts:113-117): a project with threads needs `force: true`, which deletes its threads first
+    /// (card subscribers receive `card_removed` for each); the repository directory stays. Answered by
+    /// `value.project`, the deleted project (`deletedAt` set); `subscribe_projects` then no longer lists
+    /// it. Refusals as `create_project`.
+    #[serde(deserialize_with = "closed_delete_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    DeleteProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        project_id: crate::ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        force: Option<bool>,
+    },
+    /// Open a folder as a project (a folder dropped on the sidebar, `goat <dir>`; C5-15): GOAT 2's host
+    /// step for v1's `open-workspace` activation (v1 `apps/web/src/components/sidebar/SidebarFolderDrop.tsx:60-86`
+    /// -> `apps/web/src/hooks/useOpenLocalWorkspace.ts:25` -> `apps/web/src/desktopAppActivation.ts:57-91`;
+    /// `goat <dir>` builds the same request in `apps/server/src/cli/app.ts:253-258` @ 916b5ccc1b2).
+    ///
+    /// v1's client looks the folder up among its projects (`findProjectByPath`,
+    /// `packages/client-runtime/src/state/projects.ts:124-136`: whitespace and trailing separators
+    /// trimmed, Windows drive and UNC paths compared without case) and creates a project when none has
+    /// it. GOAT 2's host does it in one step, as v1's server `ProjectService.bootstrap` does
+    /// (`ProjectService.ts:531-537`): the folder is normalized as `create_project` normalizes a root
+    /// (`getByWorkspaceRoot`, `ProjectService.ts:392-410`: trimmed, a leading `~` expanded, made absolute,
+    /// it must exist, symlinks resolved) and a project that is not deleted and names the same folder is
+    /// answered with `created: false`. An archived one is unarchived first, as v1's open does
+    /// (`useOpenLocalWorkspace.ts:80-86`). Otherwise a project is created with v1's values
+    /// (`useOpenLocalWorkspace.ts:55-64`): the title is the folder's last path segment after trimming
+    /// whitespace and trailing separators (`inferProjectTitleFromPath`, `projects.ts:149-157`; the
+    /// whole path when it has none, as `/`), `createWorkspaceRootIfMissing` false, no default model,
+    /// no scripts; it is answered with `created: true`. A missing folder is refused as `create_project`
+    /// refuses it. Opening a thread in the project is the client's next step (v1
+    /// `desktopAppActivation.ts:93-111`).
+    ///
+    /// Answered by `value.projectOpened`; a created or unarchived project then arrives on
+    /// `subscribe_projects`. Refusals as `create_project`.
+    #[serde(deserialize_with = "closed_open_project_folder")]
+    #[schemars(extend("additionalProperties" = false))]
+    OpenProjectFolder {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        workspace_root: crate::ProjectText,
     },
     /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
     /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
@@ -912,10 +1098,14 @@ pub enum ClientFrame {
     /// `expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes
     /// (serde is authoritative; the schema counts code points). Answer: `command_result` with
     /// `workspaceFileWritten`.
-    /// Residual, as v1 (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked,
-    /// then published by name with one rename, so a folder swapped for a link in between can move
-    /// the save elsewhere. It needs write access inside the workspace and only redirects the
-    /// person's own save; descriptor-relative writes (`openat`/`renameat`) are a follow-up.
+    /// On Unix the host walks from `/` to the parent folder without following links and makes
+    /// folders, stages and publishes relative to it (`openat`/`linkat`/`renameat`), so a folder
+    /// swapped for a link cannot redirect the save. The folder is checked to still be in place just
+    /// before and after publishing: if it moved out, a save over a file is undone by an atomic
+    /// exchange (the old bytes return; filesystems that cannot exchange keep the new bytes) and a
+    /// new file is removed while it is still the host's. Residual on Windows, as v1
+    /// (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked, then published
+    /// by name, so a folder swapped for a link in between can move the person's own save elsewhere.
     #[serde(deserialize_with = "closed_workspace_write_file")]
     #[schemars(extend("additionalProperties" = false))]
     WorkspaceWriteFile {
@@ -940,9 +1130,9 @@ pub enum ClientFrame {
     },
     /// Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one
     /// with `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`
-    /// with `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,
-    /// never replayed. The host refuses it with `not_available` until its asset service lands
-    /// (lane P3-F, shared with P3-R's `create_asset_url`).
+    /// with `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,
+    /// shared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1
+    /// `ProjectFileFailure` reason; a host without an asset service answers `not_available`.
     #[serde(deserialize_with = "closed_workspace_asset_url")]
     #[schemars(extend("additionalProperties" = false))]
     WorkspaceAssetUrl {
@@ -1001,6 +1191,88 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::WorkspaceStrategy")]
         workspace_strategy: Option<crate::WorkspaceStrategy>,
+    },
+    /// Fork an existing thread. An absent runId selects the latest stable boundary. The
+    /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
+    /// idempotent; changed arguments with the same key yield idempotency_conflict. Refusals include
+    /// not_available, not_allowed and unknown_outcome.
+    /// After the 30-second native fork deadline, unknown_outcome means the engine may still create
+    /// a native thread late. No GOAT thread exists in that case; a same-key retry forks natively
+    /// again, leaving the earlier engine-side thread orphaned.
+    #[serde(deserialize_with = "closed_fork_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForkThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        run_id: Option<RunId>,
+        /// At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "fork_title"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(max = 200))]
+        title: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ForkWorktreeOptions")]
+        worktree: Option<ForkWorktreeOptions>,
+    },
+    /// Submit a fork's selected completed run to its direct origin as a system followup.
+    /// An absent runId selects the latest stable run. Retries use clientRequestId;
+    /// changing source, target or requested run with the same key conflicts.
+    /// A clientRequestId is honoured for 7 days; after that it is a new request.
+    /// Refusals include `not_allowed` for a source that is not a direct fork, a missing or
+    /// mismatched origin epoch, different projects when both have one, or an archived target.
+    /// Older forks without an epoch in `ForkedFrom` cannot merge back. A selected source run
+    /// that is not completed yields `failed_precondition` / `run_not_completed`; a missing
+    /// requested run yields `failed_precondition` / `run_not_found`, and a source that moved past
+    /// the selection yields `conflict` / `stale_run`. Other reasons include `thread_not_found`,
+    /// `idempotency_conflict`, `unknown_outcome` when durable keys or reservation fail, and
+    /// `not_available` for a transient preparation failure after its reservation is released.
+    /// Stored rejections (missing source or target, lineage, archived target, invalid run) replay
+    /// for seven days with the same `clientRequestId`; after fixing the cause, such as unarchiving
+    /// the target, use a fresh ID. Pass-through refusals (`run_not_completed`, `not_found`,
+    /// `invalid_request`, `permission_denied`) are not stored and re-evaluate on retry.
+    /// The summary can also yield `payload_too_large` or `invalid_request`.
+    #[serde(deserialize_with = "closed_merge_back")]
+    #[schemars(extend("additionalProperties" = false))]
+    MergeBack {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        thread_id: ThreadId,
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        target_thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        run_id: Option<RunId>,
     },
     /// Create a thread, optionally with its first input.
     StartThread {
@@ -1541,10 +1813,28 @@ impl ClientFrame {
             | Self::UpdateSettings {
                 client_request_id, ..
             }
+            | Self::CreateProject {
+                client_request_id, ..
+            }
+            | Self::UpdateProject {
+                client_request_id, ..
+            }
+            | Self::DeleteProject {
+                client_request_id, ..
+            }
+            | Self::OpenProjectFolder {
+                client_request_id, ..
+            }
             | Self::AnswerSecretRequest {
                 client_request_id, ..
             }
             | Self::StartThread {
+                client_request_id, ..
+            }
+            | Self::ForkThread {
+                client_request_id, ..
+            }
+            | Self::MergeBack {
                 client_request_id, ..
             }
             | Self::RetryThread {
@@ -1822,6 +2112,34 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
     pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+    /// `create_project`: the new project (`commitError` when the first commit of a title-only
+    /// creation failed; the project exists either way).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ProjectCreateResult")]
+    pub project_created: Option<crate::ProjectCreateResult>,
+    /// `update_project`: the updated project; `delete_project`: the deleted one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::Project")]
+    pub project: Option<crate::Project>,
+    /// `open_project_folder`: the folder's project and whether this command created it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ProjectOpened")]
+    pub project_opened: Option<crate::ProjectOpened>,
     /// `stop_agents`: one result per target, in request order. Absent for every other command;
     /// never null.
     #[serde(
@@ -1869,6 +2187,7 @@ pub enum AgentSurfaceErrorCode {
 /// - `resource_exhausted` / `child_budget`;
 /// - `invalid_request` / `invalid_request`, `payload_too_large`;
 /// - `unavailable` / `not_available` (the command's host module has not landed yet);
+/// - `unknown_outcome` / `unknown_outcome`;
 /// - `internal` / `internal`.
 ///
 /// `workspace_read_file` and `workspace_write_file` refuse with a v1
@@ -1888,6 +2207,10 @@ pub enum AgentSurfaceErrorCode {
 /// `not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /
 /// `directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder
 /// that could not be read).
+///
+/// The project frames (`create_project`, `update_project`, `delete_project`,
+/// `open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,
+/// `project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -1952,7 +2275,10 @@ pub enum HostFrame {
     /// new one; a client that resubscribes before it sends none for that machine); the local cards, the local
     /// cursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's
     /// projection of that machine. Sent only to a subscription with `includeRemote`, and only when that
-    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A client
+    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps), when a
+    /// subscription that sent a cursor has no entry for that machine (for example it resubscribed before that
+    /// machine's replay ended: it then gets this reset, then all of that machine's current cards), or when the
+    /// machine left the mesh. A client
     /// that sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`
     /// as a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a
     /// cursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset
@@ -1961,6 +2287,12 @@ pub enum HostFrame {
     /// reset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the
     /// first `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing
     /// epoch is never a reset: the host sends the differences as card_changed / card_removed.
+    ///
+    /// Every machine-scoped reset, live or on resume or for a machine that left, is followed by that machine's
+    /// fresh cards (possibly none) and then a `cards_caught_up` carrying the whole cursor (for a machine that
+    /// left, without an entry for it). So a client drops that machine's cards at the reset, as above, treats
+    /// the machine as replaying, and ends the replay at the next `cards_caught_up`: the cards it got in
+    /// between are that machine's current cards.
     CardsReset {
         sub_id: String,
         reason: ResetReason,
@@ -2001,8 +2333,10 @@ pub enum HostFrame {
         card_seq: u64,
     },
     /// The subscription holds everything up to `cursor`, which is the whole cursor (local and remotes); the
-    /// client keeps the latest one it got. Later frames on the same subscription are allowed (a slow machine
-    /// caught up): each carries the whole cursor and is never behind an earlier one on that subscription,
+    /// client keeps the latest one it got. Later frames on the same subscription follow every live
+    /// machine-scoped `cards_reset` (a reset on resume comes before the first one; see there) and may also
+    /// come when a slow machine catches up: each carries the whole
+    /// cursor and is never behind an earlier one on that subscription,
     /// meaning per entry: the local `cardSeq` and each machine's `cardSeq` never fall within the same epoch
     /// (a machine-scoped reset in between starts that machine over). The host batches them (never one per
     /// card). For a cursorless subscription with `includeRemote`, the first one comes only after the local
@@ -2022,6 +2356,28 @@ pub enum HostFrame {
         #[ts(optional, as = "Option<Vec<RemoteCardsTruncated>>")]
         #[schemars(length(max = 256), extend("uniqueItems" = true))]
         remotes_truncated: Vec<RemoteCardsTruncated>,
+    },
+    /// The first frame of every PEER stream (R-D; lane C review 2026-11-30): sent exactly once by the peer router
+    /// (path /mesh/cards over the Pen 2 service stream goat2) before any other frame. Never sent on the UI socket;
+    /// a UI client that ever sees one ignores it. `hello` is the sender's protocol range and capabilities: a
+    /// receiver whose range does not overlap refuses the link (logged), never attaches it partly; capabilities are
+    /// an open set (an unknown flag is kept and ignored, a missing flag means not supported). `machine` is the
+    /// sender's own MachineRef (its R-E device id; `name` is display only, nothing is keyed on it). The receiving
+    /// host checks it and never takes it on trust: the stream is Pen-proved to the node it dialed, and a device id
+    /// stays bound to the first node it arrived through (the host's disk-only binding table; trust on first use): a device id
+    /// another node holds, a device id other than the one this node presented before, or a device id that already
+    /// has a live link (the newer link is refused, both node ids logged) refuses the link, and the fleet shows a
+    /// fleet alert of kind identity. A second mesh_hello, or any frame before it, closes the link; the receiver
+    /// waits at most [crate::limits::MESH_HELLO_WAIT_SECS] for it. Unknown fields inside are ignored (mesh record,
+    /// R-C3). Every identity refusal is logged with both Pen node ids; cards attach only after the check passes,
+    /// under the bound device id. The identity alert names the refused Pen node with a fixed name, never the
+    /// hello's machine or name (a refused hello's name is never shown). HostFrame is internally tagged, so a frame
+    /// type this build does not know fails to decode: the peer client decodes each peer frame as a JSON value first
+    /// and skips an unknown type (logged once per type), so the next additive peer frame does not break an older
+    /// host (a catch-all variant is a lane C follow-up).
+    MeshHello {
+        hello: crate::MeshHello,
+        machine: crate::MachineRef,
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
     ThreadReset {
@@ -2152,9 +2508,28 @@ pub enum HostFrame {
         item: crate::TurnItem,
     },
     /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
-    /// code units (JavaScript `string.length`) of text already sent for this item; on
-    /// reconnect the host first sends the whole text so far with offset 0. One append never
+    /// code units (JavaScript `string.length`) into the item's whole stream; one append never
     /// splits a UTF-16 surrogate pair.
+    ///
+    /// `replace: true` (absent otherwise, never `false` or null): drop your copy of this item and
+    /// keep `text` as the stream from `offset` on; the units before `offset` were dropped by the
+    /// host. The host sends one on subscribe and on a resync (the first append for each streaming
+    /// item, after a reconnect or a resumed overflow too), for a `resync_item`, and when a
+    /// subscriber fell too far behind on a `command_output` item. Only `command_output` streams
+    /// get a non-zero `offset` on a replace append (the host keeps their last
+    /// [crate::limits::COMMAND_OUTPUT_TAIL_UTF16] units; offset > 0 means earlier output is not
+    /// shown); every other kind replays from 0. The tail size, the live-command count and the
+    /// far-behind threshold are host limits in limits.rs, not wire rules.
+    ///
+    /// An ordinary append continues the stream: at `offset` == your base + length append it, below
+    /// that skip the units you already hold, above it resync (`resync_item`).
+    ///
+    /// Versions: a client that ignores `replace` reads a replace append with offset > 0 as a gap,
+    /// resyncs, gets the same replace back and loops. So a host sends a replace with offset > 0
+    /// only to a client that understands it: the UI built with that host, or a mesh peer that
+    /// announced support (MeshHello capability). For any other client it re-bases that item: it
+    /// sends the kept tail at offset 0 and subtracts the dropped prefix from that item's later
+    /// offsets, so an older client sees the tail as the whole stream and never resyncs in a loop.
     TextAppend {
         /// Forwarded origin; absent for this host.
         #[serde(
@@ -2177,6 +2552,15 @@ pub enum HostFrame {
         #[ts(optional)]
         stream_kind: Option<ContentStreamKind>,
         text: String,
+        /// See above: present only as `true`.
+        #[serde(
+            default,
+            skip_serializing_if = "crate::serde_util::is_false",
+            deserialize_with = "crate::serde_util::true_when_present"
+        )]
+        #[ts(type = "true", optional)]
+        #[schemars(schema_with = "crate::serde_util::true_schema")]
+        replace: bool,
     },
     /// Answer to [ClientFrame::ReadPage], oldest line first.
     Page {
@@ -2315,6 +2699,28 @@ fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
     Ok(id)
 }
 
+pub(crate) fn present_client_frame_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    client_frame_id(d).map(Some)
+}
+
+fn merge_thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
+    client_frame_id(d).map(ThreadId)
+}
+
+fn merge_run_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RunId>, D::Error> {
+    client_frame_id(d).map(|id| Some(RunId(id)))
+}
+
+fn fork_title<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let title = String::deserialize(d)?;
+    if title.chars().count() > crate::limits::CARD_TITLE_MAX_CHARS {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((!title.trim().is_empty()).then_some(title))
+}
+
 // Variant-level deserializers keep the public enum shape and leave older frames open.
 // Map every parse failure to the same message so rejected input cannot leak into errors.
 macro_rules! closed_frame {
@@ -2375,6 +2781,146 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_id: Option<RunId>,
+    #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.run_id, r.title, r.worktree));
+closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "merge_thread_id")] thread_id: ThreadId,
+    #[serde(deserialize_with = "merge_thread_id")] target_thread_id: ThreadId,
+    #[serde(default, deserialize_with = "merge_run_id")] run_id: Option<RunId>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_thread_id, r.run_id));
+closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
+}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));
+
+/// A JSON object that refuses a repeated key, as a struct decoder does.
+struct UniqueObject(serde_json::Map<String, serde_json::Value>);
+impl<'de> Deserialize<'de> for UniqueObject {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = UniqueObject;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<UniqueObject, A::Error> {
+                let mut map = serde_json::Map::new();
+                while let Some((key, value)) = access.next_entry::<String, serde_json::Value>()? {
+                    if map.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom("duplicate field"));
+                    }
+                }
+                Ok(UniqueObject(map))
+            }
+        }
+        d.deserialize_map(Visitor)
+    }
+}
+
+/// A flat project command (C5-15): the frame's `reqId` and `clientRequestId` are taken out and the
+/// rest decodes as the agent tool's input T, so the frame has exactly that input's rules. Every
+/// failure is the fixed `invalid client frame`, which quotes nothing.
+fn keyed_project_input<'de, D, T>(d: D) -> Result<(String, String, T), D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    fn invalid<E: serde::de::Error>() -> E {
+        E::custom("invalid client frame")
+    }
+    fn take_id<E: serde::de::Error>(
+        map: &mut serde_json::Map<String, serde_json::Value>,
+        key: &str,
+    ) -> Result<String, E> {
+        client_frame_id(map.remove(key).ok_or_else(invalid)?).map_err(|_| invalid())
+    }
+    let UniqueObject(mut map) = UniqueObject::deserialize(d).map_err(|_| invalid())?;
+    let req_id = take_id(&mut map, "reqId")?;
+    let client_request_id = take_id(&mut map, "clientRequestId")?;
+    let input = T::deserialize(serde_json::Value::Object(map)).map_err(|_| invalid())?;
+    Ok((req_id, client_request_id, input))
+}
+
+type CreateProjectFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<crate::ProjectText>,
+    Option<bool>,
+    Option<ModelSelection>,
+    Option<Vec<crate::ProjectScript>>,
+);
+fn closed_create_project<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<CreateProjectFields, D::Error> {
+    let (req_id, client_request_id, input): (_, _, crate::ProjectCreateInput) =
+        keyed_project_input(d)?;
+    Ok((
+        req_id,
+        client_request_id,
+        input.title,
+        input.workspace_root,
+        input.create_workspace_root_if_missing,
+        input.default_model_selection,
+        input.scripts,
+    ))
+}
+
+type UpdateProjectFields = (
+    String,
+    String,
+    crate::ProjectId,
+    Option<crate::ProjectText>,
+    Option<crate::ProjectText>,
+    Option<Option<ModelSelection>>,
+    Option<bool>,
+    Option<Option<crate::KnownProjectIcon>>,
+    Option<Option<crate::ProjectText>>,
+    Option<Option<crate::card::ThreadEnvModeKnown>>,
+    Option<Vec<crate::ProjectScript>>,
+    Option<bool>,
+    Option<bool>,
+);
+fn closed_update_project<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<UpdateProjectFields, D::Error> {
+    let (req_id, client_request_id, input): (_, _, crate::ProjectUpdateInput) =
+        keyed_project_input(d)?;
+    Ok((
+        req_id,
+        client_request_id,
+        input.project_id,
+        input.title,
+        input.workspace_root,
+        input.default_model_selection,
+        input.auto_pull,
+        input.project_icon,
+        input.favicon_path,
+        input.default_thread_env_mode,
+        input.scripts,
+        input.pinned,
+        input.archived,
+    ))
+}
+
+fn closed_delete_project<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, crate::ProjectId, Option<bool>), D::Error> {
+    let (req_id, client_request_id, input): (_, _, crate::ProjectDeleteInput) =
+        keyed_project_input(d)?;
+    Ok((req_id, client_request_id, input.project_id, input.force))
+}
+
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));

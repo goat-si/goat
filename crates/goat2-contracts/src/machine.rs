@@ -17,8 +17,124 @@ pub struct MeshCache {
     )]
     #[schemars(length(max = 1000))]
     pub machines: Vec<MeshCacheEntry>,
+    /// Which Pen node each remote device id arrived through (R-D; lane C review 2026-11-30): sorted by
+    /// deviceId, each deviceId and each penNodeId at most once, at most 1000, absent when empty (null is invalid).
+    ///
+    /// Trust model, in plain words: a host links a remote machine over a Pen stream that Pen proved to come from
+    /// one mesh node, and that machine names its own device id in its mesh_hello. The first node a device id
+    /// arrives through keeps it (trust on first use): later, a node presenting a device id another node holds, or a
+    /// device id other than the one it presented before, is refused (a fleet alert of kind identity says so). This
+    /// stops one member from taking over a device id another node already holds; it does not prove a device id
+    /// that has never linked. Every refusal is logged with both Pen node ids as well as alerted, and a machine's
+    /// cards attach only after the check passes, under the bound device id. With 1000 bindings a new device id is
+    /// refused (identity alert); no binding is ever evicted, since eviction would reopen takeover. The authority
+    /// comes later with the signed membership of R-H / Part 10; the peer
+    /// access check and this table are the two places it plugs in.
+    ///
+    /// Recovery: a binding is dropped when its Pen node leaves the mesh membership (the same moment the machine's
+    /// cards go), so a reinstalled machine that rejoins binds afresh. A reinstall that keeps its Pen node key but
+    /// gets a new device id (or the reverse) needs the owner's "forget machine" command (R-D / lane E, not built
+    /// yet); until it exists that refusal persists.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bindings_read",
+        serialize_with = "bindings_write"
+    )]
+    #[ts(optional, as = "Option<Vec<MeshBinding>>")]
+    #[schemars(length(max = 1000), extend("uniqueItems" = true))]
+    pub bindings: Vec<MeshBinding>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// One device id and the Pen node it arrived through (see [MeshCache::bindings]). Unknown fields are kept.
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshBinding {
+    /// The remote's R-E device id (MachineRef.nodeId rules).
+    #[serde(serialize_with = "write_id")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub device_id: String,
+    /// The Pen 2 node id (26 lowercase base32 characters).
+    #[serde(serialize_with = "write_pen_node")]
+    #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+    pub pen_node_id: String,
+    #[serde(serialize_with = "write_rfc3339")]
+    #[schemars(with = "String", regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub first_seen_at: String,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+impl<'de> Deserialize<'de> for MeshBinding {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(deserialize_with = "read_id")]
+            device_id: String,
+            pen_node_id: String,
+            first_seen_at: String,
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let bad = || serde::de::Error::custom("invalid mesh binding");
+        let raw = Raw::deserialize(d).map_err(|_| bad())?;
+        if !valid_pen_node(&raw.pen_node_id) || !crate::serde_util::is_rfc3339(&raw.first_seen_at) {
+            return Err(bad());
+        }
+        Ok(Self {
+            device_id: raw.device_id,
+            pen_node_id: raw.pen_node_id,
+            first_seen_at: raw.first_seen_at,
+            extra: raw.extra,
+        })
+    }
+}
+/// A Pen 2 node id: 26 lowercase base32 characters (the reader and the writer share this rule).
+fn valid_pen_node(id: &str) -> bool {
+    id.len() == 26
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
+}
+fn write_pen_node<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    if valid_pen_node(value) {
+        serializer.serialize_str(value)
+    } else {
+        Err(serde::ser::Error::custom("invalid mesh binding"))
+    }
+}
+fn write_rfc3339<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    if crate::serde_util::is_rfc3339(value) {
+        serializer.serialize_str(value)
+    } else {
+        Err(serde::ser::Error::custom("invalid mesh binding"))
+    }
+}
+fn bindings_ok(values: &[MeshBinding]) -> bool {
+    let mut nodes = std::collections::BTreeSet::new();
+    values.len() <= 1000
+        && values.windows(2).all(|w| w[0].device_id < w[1].device_id)
+        && values.iter().all(|b| nodes.insert(b.pen_node_id.as_str()))
+}
+fn bindings_read<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MeshBinding>, D::Error> {
+    let values = Vec::<MeshBinding>::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("invalid mesh bindings"))?;
+    if bindings_ok(&values) {
+        Ok(values)
+    } else {
+        Err(serde::de::Error::custom("invalid mesh bindings"))
+    }
+}
+fn bindings_write<S: Serializer>(values: &[MeshBinding], serializer: S) -> Result<S::Ok, S::Error> {
+    if !bindings_ok(values) {
+        return Err(serde::ser::Error::custom("invalid mesh bindings"));
+    }
+    values.serialize(serializer)
 }
 /// One cached machine and its last card and observation time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -120,7 +236,7 @@ crate::open_enum! { pub enum DirectRoute { Lan => "lan", Tailscale => "tailscale
 crate::open_enum! { pub enum MachinePath { Direct => "direct", Relay => "relay", } }
 crate::open_enum! { pub enum MemberRole { Machine => "machine", Vm => "vm", Phone => "phone", Web => "web", Witness => "witness", } }
 crate::open_enum! { pub enum HostOwner { App => "app", Service => "service", } }
-crate::open_enum! { pub enum FleetAlertKind { Connection => "connection", Unreadable => "unreadable", Reach => "reach", ChildSetup => "child_setup", IdleBilling => "idle_billing", Responsive => "responsive", Storage => "storage", Strays => "strays", } }
+crate::open_enum! { pub enum FleetAlertKind { Connection => "connection", Unreadable => "unreadable", Reach => "reach", ChildSetup => "child_setup", IdleBilling => "idle_billing", Responsive => "responsive", Storage => "storage", Strays => "strays", Identity => "identity", } }
 crate::open_enum! { pub enum FleetAlertTone { Destructive => "destructive", Warning => "warning", Muted => "muted", } }
 crate::open_enum! { pub enum FleetAlertActionKind { Retry => "retry", Compact => "compact", CleanUp => "clean_up", MemorySettings => "memory_settings", Storage => "storage", CloudMachines => "cloud_machines", } }
 

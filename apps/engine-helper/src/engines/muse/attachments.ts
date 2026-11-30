@@ -1,0 +1,181 @@
+import { constants as fsConstants } from "node:fs";
+import { open } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import type { SendUserTurnOptions } from "@muse-code/sdk";
+import type { EngineInput } from "../../protocol.ts";
+
+export type MuseTurnInputPart = NonNullable<SendUserTurnOptions<unknown>["input"]>[number];
+
+// v1 packages/contracts/src/chatAttachment.ts:18-30 (PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES).
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+/** Per-image byte limit (matching opencode/attachments.ts:8). */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Per-turn total image byte limit (matching v1 chatAttachment.ts:16). */
+export const MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
+
+class ImageReadError extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+async function readRegularImageFile(path: string, maxBytes: number): Promise<Uint8Array> {
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
+  const handle = await open(path, flags);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size <= 0) {
+      throw new ImageReadError("Cannot read Muse image");
+    }
+    if (stat.size > maxBytes) {
+      throw new ImageReadError("Muse image attachment is too large");
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(stat.size, 64 * 1024));
+    while (true) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new ImageReadError("Muse image attachment is too large");
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    if (total === 0) {
+      throw new ImageReadError("Cannot read Muse image");
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle.close();
+  }
+}
+
+export type MuseInputPartsResult =
+  | { readonly ok: true; readonly parts: MuseTurnInputPart[] }
+  | { readonly ok: false; readonly reason: string };
+
+/** Synchronous fast path when no attachments are present (avoids an extra microtask before `turn/start`). */
+export function buildMuseTextParts(
+  inputs: readonly EngineInput[],
+  preamble?: string,
+): MuseInputPartsResult {
+  const parts: MuseTurnInputPart[] = [];
+  if (preamble) parts.push({ type: "text", text: preamble });
+  for (const input of inputs) {
+    if (input.text.length > 0) parts.push({ type: "text", text: input.text });
+  }
+  const userPartCount = preamble ? parts.length - 1 : parts.length;
+  if (userPartCount === 0) {
+    return { ok: false, reason: "Muse needs text or an image" };
+  }
+  return { ok: true, parts };
+}
+
+/**
+ * Port of GOAT v1 `packages/provider-muse/src/server/adapter.ts:1845-1871` (`prompt`):
+ * encodes supported image attachments as `@muse-code/sdk` `TurnInputPart` image items alongside
+ * text parts, enforcing per-image and per-turn byte caps and refusing symlinks/non-regular files,
+ * unsupported non-image attachments, and missing/unreadable images cleanly.
+ */
+export async function buildMuseInputParts(
+  inputs: readonly EngineInput[],
+  options: {
+    readonly preamble?: string;
+    readonly maxImageBytes?: number;
+    readonly maxTotalImageBytes?: number;
+    readonly readBytes?: (path: string, maxBytes: number) => Promise<Uint8Array>;
+  } = {},
+): Promise<MuseInputPartsResult> {
+  const parts: MuseTurnInputPart[] = [];
+  if (options.preamble) parts.push({ type: "text", text: options.preamble });
+  const maxImageBytes = options.maxImageBytes ?? MAX_IMAGE_BYTES;
+  const maxTotalImageBytes = options.maxTotalImageBytes ?? MAX_TOTAL_IMAGE_BYTES;
+  const readBytes = options.readBytes ?? readRegularImageFile;
+  let declaredTotalBytes = 0;
+  let totalImageBytes = 0;
+
+  for (const input of inputs) {
+    let text = input.text;
+    const imageParts: MuseTurnInputPart[] = [];
+    for (const attachment of input.attachments) {
+      if (attachment.type !== "image") {
+        return { ok: false, reason: "Muse only supports image attachments" };
+      }
+      const mediaType = attachment.mimeType.trim().toLowerCase();
+      if (!SUPPORTED_IMAGE_MIME_TYPES.has(mediaType)) {
+        return { ok: false, reason: "Muse only supports PNG, JPEG, GIF, and WebP images" };
+      }
+      if (typeof attachment.sizeBytes === "number" && attachment.sizeBytes > maxImageBytes) {
+        return { ok: false, reason: "Muse image attachment is too large" };
+      }
+      if (typeof attachment.sizeBytes === "number" && attachment.sizeBytes > 0) {
+        declaredTotalBytes += attachment.sizeBytes;
+        if (
+          declaredTotalBytes > maxTotalImageBytes ||
+          totalImageBytes + attachment.sizeBytes > maxTotalImageBytes
+        ) {
+          return { ok: false, reason: "Muse image attachments exceed the total size limit" };
+        }
+      }
+      const path =
+        typeof attachment.path === "string" && isAbsolute(attachment.path) ? attachment.path : null;
+      if (!path) {
+        return { ok: false, reason: "Muse image attachment is missing" };
+      }
+      const remainingBytes = maxTotalImageBytes - totalImageBytes;
+      const readCap = Math.min(maxImageBytes, remainingBytes);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readBytes(path, readCap);
+      } catch (error) {
+        if (error instanceof ImageReadError) {
+          return {
+            ok: false,
+            reason:
+              error.reason === "Muse image attachment is too large" && readCap < maxImageBytes
+                ? "Muse image attachments exceed the total size limit"
+                : error.reason,
+          };
+        }
+        return { ok: false, reason: "Cannot read Muse image" };
+      }
+      if (bytes.byteLength === 0) {
+        return { ok: false, reason: "Cannot read Muse image" };
+      }
+      if (bytes.byteLength > maxImageBytes) {
+        return { ok: false, reason: "Muse image attachment is too large" };
+      }
+      if (totalImageBytes + bytes.byteLength > maxTotalImageBytes) {
+        return { ok: false, reason: "Muse image attachments exceed the total size limit" };
+      }
+      totalImageBytes += bytes.byteLength;
+      const context = `[Attached image "${attachment.name}" is saved at: ${path}]`;
+      text = text ? `${text}\n\n${context}` : context;
+      imageParts.push({
+        type: "image",
+        base64Data: Buffer.from(bytes).toString("base64"),
+        mediaType,
+      });
+    }
+    if (text.length > 0) parts.push({ type: "text", text });
+    parts.push(...imageParts);
+  }
+
+  const userPartCount = options.preamble ? parts.length - 1 : parts.length;
+  if (userPartCount === 0) {
+    return { ok: false, reason: "Muse needs text or an image" };
+  }
+  return { ok: true, parts };
+}

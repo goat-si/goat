@@ -94,8 +94,83 @@ export class CursorAgentPlatform {
     } };
   }
 }
-export const Cursor = { me: async ({ apiKey }: { apiKey?: string }) => {
-  if (apiKey === "bad-key") throw Object.assign(new Error("unauthorized"), { status: 401 });
-  if (!apiKey && process.env.GOAT_TEST_SIGNED_IN !== "1") throw Object.assign(new Error("offline"), { name: "NetworkError" });
-  return { apiKeyName: "" };
-}, models: { list: async () => [{ id: "test-model", displayName: "Test model" }] } };
+export class InMemoryCredentialStore {
+  private credentials: any;
+  async load() { return this.credentials; }
+  async save(credentials: any) { this.credentials = credentials; }
+  async clear() { this.credentials = undefined; }
+}
+
+export async function readKeychainAccessToken(): Promise<string | null> {
+  if (process.env.GOAT_TEST_KEYCHAIN_ERROR) {
+    throw new Error(`keychain boom ${process.env.GOAT_TEST_KEYCHAIN_ERROR}`);
+  }
+  const token = process.env.GOAT_TEST_KEYCHAIN_TOKEN?.trim();
+  return token ? token : null;
+}
+
+export const Cursor = {
+  me: async ({ apiKey }: { apiKey?: string }) => {
+    if (apiKey === "bad-key") throw Object.assign(new Error("unauthorized"), { status: 401 });
+    if (!apiKey && process.env.GOAT_TEST_SIGNED_IN !== "1") throw Object.assign(new Error("offline"), { name: "NetworkError" });
+    return { apiKeyName: "" };
+  },
+  models: { list: async () => [{ id: "test-model", displayName: "Test model" }] },
+  auth: {
+    login: async (options: {
+      backendUrl?: string;
+      openBrowser?: boolean;
+      store?: { save(c: any): Promise<void> } | null;
+      signal?: AbortSignal;
+      apiKeyName?: string;
+      onLoginUrl?: (url: string) => void;
+    } = {}) => {
+      if (options.openBrowser !== false) throw new Error("expected openBrowser: false");
+      const mode = process.env.GOAT_TEST_AUTH_MODE ?? "succeed";
+      const url = process.env.GOAT_TEST_AUTH_URL ?? "https://cursor.com/loginDeepControl?challenge=fake-challenge";
+      const apiKey = process.env.GOAT_TEST_AUTH_KEY ?? "oauth-minted-key";
+      const email = process.env.GOAT_TEST_AUTH_EMAIL ?? "oauth@example.com";
+      const backendUrl = options.backendUrl ?? "https://api2.cursor.sh";
+      const apiKeyExpiresAtMs = Date.now() + 86_400_000;
+      const creds = { version: 1, backendUrl, apiKey, createdAtMs: Date.now(), apiKeyExpiresAtMs, email };
+
+      options.onLoginUrl?.(url);
+
+      if (mode === "fail-secret") {
+        throw Object.assign(new Error(`Login failed or timed out: Bearer ${apiKey}`), { name: "CursorSdkError" });
+      }
+      if (mode === "fail-api-key-restricted") {
+        throw Object.assign(new Error(`Login succeeded, but creating an SDK API key failed: ${apiKey}`), { name: "CursorSdkError" });
+      }
+      if (mode === "fail-generic-secret") {
+        throw new Error(`unexpected error containing ${apiKey}`);
+      }
+      if (mode === "hold") {
+        await new Promise<void>((_, reject) => {
+          const onAbort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          if (options.signal?.aborted) { onAbort(); return; }
+          options.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+      if (mode === "late-after-cancel") {
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) { resolve(); return; }
+          options.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        await options.store?.save(creds);
+        return { apiKey, email, apiKeyExpiresAtMs };
+      }
+
+      const delayMs = Number(process.env.GOAT_TEST_AUTH_DELAY_MS ?? 10);
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => { clearTimeout(timer); reject(Object.assign(new Error("aborted"), { name: "AbortError" })); };
+        const timer = setTimeout(() => { options.signal?.removeEventListener("abort", onAbort); resolve(); }, delayMs);
+        if (options.signal?.aborted) { onAbort(); return; }
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+
+      await options.store?.save(creds);
+      return { apiKey, email, apiKeyExpiresAtMs };
+    },
+  },
+};

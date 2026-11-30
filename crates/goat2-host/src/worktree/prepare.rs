@@ -1,0 +1,642 @@
+//! Preparing a thread's workspace before its first run.
+//!
+//! Ported from v1 `orchestration-v2/ThreadLaunchService.ts:383-459` (branch, start from origin,
+//! fetch), `:740-822` (setup script, sync vs async), `launchBranch.ts`,
+//! `packages/shared/src/git.ts:19,108-127` (`goat/<hex>` branch names) and the v1 setting default
+//! `newWorktreesStartFromOrigin: true` (`settings.ts:1307-1309`). PRD part5/worktree §3-4: the
+//! send is accepted first; preparation runs before `run.started`, so a failure is "not sent yet"
+//! (an `item.completed` of kind `workspace_preparation` with Retry), never "maybe sent".
+//!
+//! The setup script comes from the new worktree's `goat.json` (`runOnWorktreeCreate`) until the
+//! projects module (lane P5-P) supplies stored project scripts.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use goat2_contracts::{
+    GoatProjectFile, PreparationFailureReason, ThreadEnvMode, ThreadWorkspace, WorkspaceNote,
+    WorkspaceStrategy, WorktreePreparation, WorktreeSubmodulesKnown,
+};
+
+use super::attach::check_worktree_path;
+use super::create::{
+    CreateWorktreeInput, SubmoduleMode, create_worktree, fetch_worktree_base_commit,
+    inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
+};
+use super::directory::managed_worktrees_directories;
+use super::git::{Git, GitFailureReason};
+use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
+use super::prep_log::PreparationLog;
+use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
+
+/// v1 `newWorktreesStartFromOrigin` default (`settings.ts:1307-1309`).
+pub const START_FROM_ORIGIN_DEFAULT: bool = true;
+
+/// Where and how a thread's workspace is prepared.
+#[derive(Debug, Clone)]
+pub struct PrepareRequest {
+    pub project_title: String,
+    pub project_root: PathBuf,
+    pub strategy: WorkspaceStrategy,
+    /// `<data dir>/worktrees`.
+    pub default_dir: PathBuf,
+    /// The `worktreesDirectory` setting as typed.
+    pub worktrees_directory: String,
+    pub home: Option<PathBuf>,
+    pub shell: PathBuf,
+    pub extras: PrepareExtras,
+    /// A Retry after a setup failure: the worktree that attempt made (from the card).
+    pub resume: Option<CreatedCheckout>,
+    /// The branch an earlier attempt recorded before it asked git for the worktree (saved
+    /// launch): when that attempt stopped before its checkout was recorded, Retry finds the
+    /// checkout by this branch.
+    pub planned_branch: Option<String>,
+}
+
+/// What a start adds that the contract's [`WorkspaceStrategy`] does not carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareExtras {
+    /// A fork's pinned snapshot of the source's uncommitted changes
+    /// (`refs/goat/snapshots/fork-<uuid>`, P5-K), applied in the new worktree under the creation
+    /// lock.
+    pub carry_snapshot: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparationFailure {
+    pub error: String,
+    pub can_retry: bool,
+    pub reason: PreparationFailureReason,
+    pub log: Option<String>,
+    /// The worktree this attempt created before it failed (the setup script failed): kept on
+    /// the card so a Retry continues in it instead of making another.
+    pub created: Option<Box<CreatedCheckout>>,
+}
+
+/// A worktree a preparation made: where it is and the branch checked out in it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CreatedCheckout {
+    pub path: String,
+    pub branch: String,
+}
+
+/// What a preparation records as it goes, before the step that could leave something behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareProgress {
+    /// The branch is chosen; git is asked for the worktree next. Must be durable before that.
+    Planned { branch: String },
+    /// Git made the worktree.
+    Created(CreatedCheckout),
+}
+
+/// Records [`PrepareProgress`] durably; an error stops a `Planned` step before git runs.
+pub type OnProgress<'a> = &'a (dyn Fn(PrepareProgress) -> std::io::Result<()> + Send + Sync);
+
+/// The ready workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub workspace: ThreadWorkspace,
+}
+
+/// A `GitRefName` as text (the contract type serialises as a plain string).
+pub fn ref_text(value: &impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The workspace a strategy starts with, written by `start_thread` before preparation runs.
+pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWorkspace {
+    let root_s = root.to_string_lossy().into_owned();
+    let (mode, worktree_path, branch, base_ref, preparation) = match strategy {
+        WorkspaceStrategy::Root { branch } => (
+            ThreadEnvMode::Local,
+            None,
+            branch.as_ref().map(ref_text),
+            None,
+            None,
+        ),
+        WorkspaceStrategy::Worktree {
+            base_ref, branch, ..
+        } => (
+            ThreadEnvMode::Worktree,
+            None,
+            branch.as_ref().map(ref_text),
+            Some(ref_text(base_ref)),
+            Some(WorktreePreparation::Preparing),
+        ),
+        WorkspaceStrategy::ExistingWorktree {
+            worktree_path,
+            branch,
+        } => (
+            ThreadEnvMode::Worktree,
+            Some(worktree_path.clone()),
+            branch.as_ref().map(ref_text),
+            None,
+            Some(WorktreePreparation::Preparing),
+        ),
+    };
+    ThreadWorkspace {
+        mode,
+        root: root_s,
+        worktree_path,
+        branch,
+        base_ref,
+        managed: matches!(strategy, WorkspaceStrategy::Worktree { .. }),
+        preparation,
+        note: None,
+        repository: None,
+        same_repository: None,
+    }
+}
+
+/// The strategy a stored workspace stands for, for Retry: what the card keeps (base, branch,
+/// path); options it does not keep take their defaults.
+pub fn strategy_of(workspace: &ThreadWorkspace) -> Option<WorkspaceStrategy> {
+    let value = match (
+        &workspace.mode,
+        &workspace.base_ref,
+        &workspace.worktree_path,
+    ) {
+        (ThreadEnvMode::Worktree, Some(base), _) => serde_json::json!({
+            "type": "worktree", "baseRef": base, "branch": workspace.branch,
+        }),
+        (ThreadEnvMode::Worktree, None, Some(path)) => serde_json::json!({
+            "type": "existing_worktree", "worktreePath": path, "branch": workspace.branch,
+        }),
+        _ => return None,
+    };
+    let mut value = value;
+    if let Some(obj) = value.as_object_mut() {
+        obj.retain(|_, v| !v.is_null());
+    }
+    serde_json::from_value(value).ok()
+}
+
+/// v1 `buildTemporaryWorktreeBranchName` (`git.ts:108-117`).
+fn temporary_branch() -> String {
+    let hex = uuid::Uuid::new_v4().simple().to_string();
+    format!("goat/{}", &hex[..8])
+}
+
+struct Log(Arc<Mutex<PreparationLog>>);
+
+impl Log {
+    fn note(&self, line: &str) {
+        self.0.lock().unwrap().append(line);
+    }
+    fn render(&self) -> Option<String> {
+        self.0.lock().unwrap().render()
+    }
+}
+
+fn fail(
+    log: &Log,
+    reason: PreparationFailureReason,
+    can_retry: bool,
+    error: String,
+) -> PreparationFailure {
+    log.note(&error);
+    PreparationFailure {
+        error: clip(&error, 2000),
+        can_retry,
+        reason,
+        log: log.render(),
+        created: None,
+    }
+}
+
+fn clip(text: &str, units: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        used += c.len_utf16();
+        if used > units.saturating_sub(1) {
+            out.push('…');
+            return out;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn git_reason(reason: GitFailureReason) -> (PreparationFailureReason, bool) {
+    match reason {
+        GitFailureReason::DiskSpace => (PreparationFailureReason::DiskSpace, true),
+        GitFailureReason::BranchAlreadyExists => (PreparationFailureReason::BranchConflict, true),
+        GitFailureReason::InvalidInput => (PreparationFailureReason::InvalidInput, false),
+        _ => (PreparationFailureReason::Add, true),
+    }
+}
+
+/// Prepares the workspace. Never retries by itself (PRD §4): a failure waits for Retry.
+pub async fn prepare(git: &Git, req: &PrepareRequest) -> Result<Prepared, PreparationFailure> {
+    prepare_with(git, req, &|_| Ok(())).await
+}
+
+/// [`prepare`], recording through `on_progress` the branch before git is asked for the worktree
+/// and the checkout as soon as git made it (before its setup script): a failed setup, a
+/// cancellation, a host stop or a crash leaves the checkout findable, and a Retry continues in
+/// it instead of making another.
+pub async fn prepare_with(
+    git: &Git,
+    req: &PrepareRequest,
+    on_progress: OnProgress<'_>,
+) -> Result<Prepared, PreparationFailure> {
+    let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
+    if req.extras.carry_snapshot.is_some() {
+        // Carrying a fork's uncommitted changes needs P5-K's create_worktree support; until it
+        // is in, the start fails with the reason instead of silently leaving the changes behind.
+        return Err(PreparationFailure {
+            error: "This host build cannot carry uncommitted changes into a new worktree yet."
+                .into(),
+            can_retry: false,
+            reason: PreparationFailureReason::InvalidInput,
+            log: None,
+            created: None,
+        });
+    }
+    match &req.strategy {
+        WorkspaceStrategy::Root { .. } => Ok(Prepared {
+            workspace: initial_workspace(&req.project_root, &req.strategy),
+        }),
+        WorkspaceStrategy::ExistingWorktree {
+            worktree_path,
+            branch,
+        } => {
+            let roots = managed_worktrees_directories(
+                &req.worktrees_directory,
+                &[],
+                &req.default_dir,
+                req.home.as_deref(),
+            );
+            let check =
+                check_worktree_path(git, &req.project_root, Path::new(worktree_path), &roots)
+                    .await
+                    .map_err(|e| {
+                        fail(
+                            &log,
+                            PreparationFailureReason::InvalidInput,
+                            false,
+                            e.detail,
+                        )
+                    })?;
+            let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+            workspace.worktree_path = Some(check.worktree_root.to_string_lossy().into_owned());
+            workspace.branch = branch.as_ref().map(ref_text).or(check.branch.clone());
+            workspace.managed = !check.outside_managed_root;
+            workspace.preparation = Some(WorktreePreparation::Ready);
+            workspace.note = check.note.clone().map(|n| WorkspaceNote(clip(&n, 2000)));
+            if !check.same_repository {
+                workspace.repository = Some(check.repository.to_string_lossy().into_owned());
+                workspace.same_repository = Some(false);
+            }
+            Ok(Prepared { workspace })
+        }
+        WorkspaceStrategy::Worktree {
+            base_ref,
+            branch,
+            start_from_origin,
+            submodules,
+        } => {
+            let base_ref = ref_text(base_ref);
+            let start_from_origin = start_from_origin.unwrap_or(START_FROM_ORIGIN_DEFAULT);
+            let mut requested_branch = branch.as_ref().map(ref_text);
+            // An attempt that stopped between asking git and recording the checkout: the branch
+            // it planned leads to the checkout (a creation lock its dead process left is
+            // recovered); without one the same branch is made again.
+            //
+            // Only a checkout recorded as created (after create_worktree returned: submodules,
+            // .worktreeinclude and scratch done, and known to be this thread's) is continued. A
+            // checkout found only by the planned branch may be unfinished or another process's:
+            // it is never adopted; the Retry fails with where it is.
+            let resume = req.resume.clone();
+            // inspect_existing_branch recovers a creation lock a dead process left (a crash
+            // between recording the checkout and releasing its lock) and refuses a live one.
+            let branch_to_inspect = resume
+                .as_ref()
+                .map(|r| r.branch.clone())
+                .or_else(|| req.planned_branch.clone());
+            if let Some(inspect) = &branch_to_inspect {
+                // A recorded checkout is inspected against its own branch: only its lock and
+                // checkout matter, so a base renamed or deleted since does not block it.
+                let against = if resume.is_some() {
+                    format!("refs/heads/{inspect}")
+                } else {
+                    base_ref.clone()
+                };
+                let state = inspect_existing_branch(git, &req.project_root, inspect, &against)
+                    .await
+                    .map_err(|e| {
+                        let (reason, can_retry) = git_reason(e.reason);
+                        fail(&log, reason, can_retry, e.detail)
+                    })?;
+                if resume.is_none()
+                    && let Some(path) = state.and_then(|s| s.worktree_path)
+                {
+                    return Err(fail(
+                        &log,
+                        PreparationFailureReason::BranchConflict,
+                        true,
+                        format!(
+                            "An earlier attempt stopped while it was making the worktree for {inspect}; {inspect} is now checked out at {}, which GOAT did not finish preparing. Remove that worktree (git worktree remove) or open it as an existing worktree, then Retry.",
+                            path.display()
+                        ),
+                    ));
+                }
+                if resume.is_none() {
+                    requested_branch = Some(inspect.clone());
+                }
+            }
+            // A Retry after a failed setup continues in the worktree that attempt made, when it
+            // is still there on its branch; otherwise the same branch is made again, never a new
+            // generated one.
+            if let Some(resume) = &resume {
+                if resumable(git, req, resume).await {
+                    log.note(&format!(
+                        "Continuing in the worktree {} made earlier.",
+                        resume.path
+                    ));
+                    let path = PathBuf::from(&resume.path);
+                    run_setup(&path, &req.project_root, &req.shell, &log)
+                        .await
+                        .map_err(|mut f| {
+                            f.created = Some(Box::new(resume.clone()));
+                            f
+                        })?;
+                    let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+                    workspace.worktree_path = Some(resume.path.clone());
+                    workspace.branch = Some(resume.branch.clone());
+                    workspace.preparation = Some(WorktreePreparation::Ready);
+                    return Ok(Prepared { workspace });
+                }
+                requested_branch = Some(resume.branch.clone());
+            }
+            // The branch of an earlier attempt exists by design: only a person's own branch goes
+            // through the existing-branch check.
+            let checked_branch = if resume.is_some() || req.planned_branch.is_some() {
+                None
+            } else {
+                requested_branch.clone()
+            };
+            log.note(&format!("Preparing a worktree from {base_ref}."));
+            // The checks v1 runs before acceptance run here, after it (preflight.rs).
+            if let Err(e) = check_worktree_base(
+                git,
+                &WorktreeLaunch {
+                    project_title: &req.project_title,
+                    workspace_root: &req.project_root,
+                    base_ref: &base_ref,
+                    branch: checked_branch.as_deref(),
+                    start_from_origin,
+                },
+            )
+            .await
+            {
+                let (reason, can_retry) = match &e {
+                    PreflightError::NotRepository {
+                        check_failed: None, ..
+                    } => (PreparationFailureReason::InvalidInput, false),
+                    PreflightError::NotRepository { .. } => (PreparationFailureReason::Add, true),
+                    PreflightError::BranchConflict { .. } | PreflightError::Branch { .. } => {
+                        (PreparationFailureReason::BranchConflict, true)
+                    }
+                    PreflightError::BaseRef { .. } => (PreparationFailureReason::Fetch, true),
+                };
+                return Err(fail(&log, reason, can_retry, e.to_string()));
+            }
+            // v1 ThreadLaunchService.ts:383-104: a generated name; flat when a parent ref exists.
+            let mut branch = requested_branch.clone().unwrap_or_else(temporary_branch);
+            if requested_branch.is_none()
+                && let Some((parent, token)) = branch.split_once('/')
+                && git
+                    .lenient(
+                        "worktree.prepare",
+                        &req.project_root,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("refs/heads/{parent}"),
+                        ],
+                    )
+                    .await
+                    .is_ok_and(|s| !s.is_empty())
+            {
+                branch = format!("{parent}-{token}");
+            }
+            let mut start_ref = base_ref.clone();
+            let mut base_ref_name = base_ref.clone();
+            if start_from_origin {
+                let remote = resolve_worktree_base_remote(git, &req.project_root, &base_ref)
+                    .await
+                    .map_err(|e| fail(&log, PreparationFailureReason::Fetch, true, e.detail))?;
+                if let Some(remote) = remote {
+                    log.note(&format!("Fetching {base_ref} from its remote."));
+                    let sink = |l: &str| log.note(l);
+                    match fetch_worktree_base_commit(git, &req.project_root, &remote, Some(&sink))
+                        .await
+                    {
+                        Ok(Some(fetched)) => {
+                            log.note(&format!(
+                                "Fetched {} at {}.",
+                                fetched.remote_ref_name,
+                                &fetched.commit_sha[..fetched.commit_sha.len().min(12)]
+                            ));
+                            start_ref = fetched.commit_sha;
+                            base_ref_name = format!("refs/remotes/{}", fetched.remote_ref_name);
+                        }
+                        Ok(None) => log.note(&format!(
+                            "{}/{} is not on the remote; starting from the local {base_ref}.",
+                            remote.remote_name, remote.branch_name
+                        )),
+                        Err(e) => {
+                            return Err(fail(
+                                &log,
+                                PreparationFailureReason::Fetch,
+                                true,
+                                format!("Could not fetch {base_ref}: {}", e.detail),
+                            ));
+                        }
+                    }
+                }
+            }
+            let input = CreateWorktreeInput {
+                cwd: req.project_root.clone(),
+                ref_name: start_ref,
+                new_branch: Some(branch.clone()),
+                base_ref_name: Some(base_ref_name),
+                path: None,
+                worktrees_directory: req.worktrees_directory.clone(),
+                default_dir: req.default_dir.clone(),
+                home: req.home.clone(),
+                submodules: submodules.map(|m| match m {
+                    WorktreeSubmodulesKnown::Recursive => SubmoduleMode::Recursive,
+                    WorktreeSubmodulesKnown::TopLevel => SubmoduleMode::TopLevel,
+                    WorktreeSubmodulesKnown::None => SubmoduleMode::None,
+                }),
+                // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
+                skip_setup_hook: true,
+                // A Retry continues what an earlier attempt left when that loses nothing.
+                reuse_existing_branch: true,
+                // ...but never a checkout of it: only one recorded as made is continued (above).
+                adopt_existing_checkout: false,
+            };
+            let sink = |l: &str| log.note(l);
+            // Durable before git runs: a stop from here on leaves a branch Retry can find.
+            on_progress(PrepareProgress::Planned {
+                branch: branch.clone(),
+            })
+            .map_err(|e| {
+                fail(
+                    &log,
+                    PreparationFailureReason::Add,
+                    true,
+                    format!("Could not record the new worktree before making it: {e}"),
+                )
+            })?;
+            let created = create_worktree(git, &input, &sink).await.map_err(|e| {
+                let (reason, can_retry) = git_reason(e.reason);
+                fail(&log, reason, can_retry, e.detail)
+            })?;
+            let checkout = CreatedCheckout {
+                path: created.path.to_string_lossy().into_owned(),
+                branch: branch.clone(),
+            };
+            // Recorded before the lock goes, so the checkout is never unowned; the creation lock
+            // is released before the setup script, so cancelling a long setup leaves no lock.
+            let recorded = on_progress(PrepareProgress::Created(checkout.clone()));
+            release_worktree(git, &req.project_root, &created).await;
+            if let Err(e) = recorded {
+                // Not continued unrecorded: the failure carries the checkout to the card, where
+                // a Retry finds it.
+                let mut f = fail(
+                    &log,
+                    PreparationFailureReason::Add,
+                    true,
+                    format!("Could not record the new worktree {}: {e}", checkout.path),
+                );
+                f.created = Some(Box::new(checkout));
+                return Err(f);
+            }
+            run_setup(&created.path, &req.project_root, &req.shell, &log)
+                .await
+                .map_err(|mut f| {
+                    f.created = Some(Box::new(checkout));
+                    f
+                })?;
+            let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+            workspace.worktree_path = Some(created.path.to_string_lossy().into_owned());
+            workspace.branch = Some(branch);
+            workspace.managed = !created.outside_managed_root;
+            workspace.preparation = Some(WorktreePreparation::Ready);
+            Ok(Prepared { workspace })
+        }
+    }
+}
+
+/// Whether a Retry can continue in the worktree an earlier attempt made: it is still a checkout
+/// of this project's repository at that path, on that branch.
+async fn resumable(git: &Git, req: &PrepareRequest, resume: &CreatedCheckout) -> bool {
+    let roots = managed_worktrees_directories(
+        &req.worktrees_directory,
+        &[],
+        &req.default_dir,
+        req.home.as_deref(),
+    );
+    let path = Path::new(&resume.path);
+    let Ok(check) = check_worktree_path(git, &req.project_root, path, &roots).await else {
+        return false;
+    };
+    let same_path = match (path.canonicalize(), check.worktree_root.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    same_path && check.same_repository && check.branch.as_deref() == Some(resume.branch.as_str())
+}
+
+/// The worktree's `goat.json` setup script (v1 `ThreadLaunchService.ts:740-822`): a blocking one
+/// must exit 0 before the agent starts; an async one (the default) keeps running beside it.
+async fn run_setup(
+    worktree: &Path,
+    project_root: &Path,
+    shell: &Path,
+    log: &Log,
+) -> Result<(), PreparationFailure> {
+    let Some(script) = goat_json_setup_script(worktree) else {
+        return Ok(());
+    };
+    log.note(&format!(
+        "Running setup script \"{}\": {}",
+        script.name, script.command
+    ));
+    let lines = log.0.clone();
+    let on_line: Arc<dyn Fn(&str) + Send + Sync> =
+        Arc::new(move |l: &str| lines.lock().unwrap().append(l));
+    if script.is_async() {
+        let (shell, script, root, wt) = (
+            shell.to_path_buf(),
+            script.clone(),
+            project_root.to_path_buf(),
+            worktree.to_path_buf(),
+        );
+        tokio::spawn(async move {
+            match run_setup_script(&shell, &script, &root, &wt, on_line).await {
+                Ok(done) if done.exit_code == Some(0) => {}
+                Ok(done) => {
+                    tracing::warn!(worktree = %wt.display(), exit = ?done.exit_code, "async setup script failed")
+                }
+                Err(e) => {
+                    tracing::warn!(worktree = %wt.display(), error = %e, "async setup script did not start")
+                }
+            }
+        });
+        return Ok(());
+    }
+    match run_setup_script(shell, &script, project_root, worktree, on_line).await {
+        Ok(done) if done.exit_code == Some(0) => {
+            log.note("Setup script exited with 0.");
+            Ok(())
+        }
+        Ok(done) => {
+            let code = done
+                .exit_code
+                .map_or_else(|| "no exit code".to_owned(), |c| c.to_string());
+            Err(fail(
+                log,
+                PreparationFailureReason::SetupScript,
+                true,
+                format!("Setup script exited with {code}."),
+            ))
+        }
+        Err(e) => Err(fail(
+            log,
+            PreparationFailureReason::SetupScript,
+            true,
+            format!("Setup script did not start: {e}"),
+        )),
+    }
+}
+
+/// The first `runOnWorktreeCreate` script of `goat.json` (or legacy `t3.json`) in the worktree.
+fn goat_json_setup_script(worktree: &Path) -> Option<ProjectScriptSpec> {
+    let text = ["goat.json", "t3.json"]
+        .iter()
+        .find_map(|n| std::fs::read_to_string(worktree.join(n)).ok())?;
+    let file: GoatProjectFile = serde_json::from_str(&text).ok()?;
+    let scripts: Vec<ProjectScriptSpec> = file
+        .scripts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| ProjectScriptSpec {
+            id: s.name.as_str().to_owned(),
+            name: s.name.as_str().to_owned(),
+            command: s.command.as_str().to_owned(),
+            run_on_worktree_create: s.run_on_worktree_create.unwrap_or(false),
+            run_async: s.run_async,
+        })
+        .collect();
+    setup_project_script(&scripts).cloned()
+}

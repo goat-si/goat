@@ -7,9 +7,12 @@ import { useEffect } from "react";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, prunedReadState } from "./readState.ts";
+import { cardsSettled } from "../host/store.ts";
 
 export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
-  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache }));
+  // Settled, not just caught up: while a machine's cards are sent again after its reset (R-D) they are briefly missing,
+  // and their read state must not be pruned.
+  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache }));
   useEffect(() => {
     const cards = Object.values(snap.cards);
     if (!ui.hostReadState && cards.some((c) => c.unread === true)) { setUi({ hostReadState: true }); return; }

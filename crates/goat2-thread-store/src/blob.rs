@@ -120,16 +120,59 @@ fn valid_blob_name(name: &str) -> bool {
 /// Read a blob by its `BlobRef.path` (`blobs/<name>`). The blobs directory and the file are opened
 /// without following symlinks.
 pub fn read_blob(thread_dir: &Path, blob_path: &str) -> Result<Vec<u8>> {
+    let mut file = open_blob(thread_dir, blob_path)?;
+    let mut out = Vec::new();
+    file.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn open_blob(thread_dir: &Path, blob_path: &str) -> Result<File> {
     let name = blob_path
         .strip_prefix("blobs/")
         .filter(|n| valid_blob_name(n))
         .ok_or_else(|| StoreError::InvalidBlobPath(blob_path.to_owned()))?;
-    let mut file = open_no_follow(&thread_dir.join(BLOB_DIR), name, blob_path)?;
+    let file = open_no_follow(&thread_dir.join(BLOB_DIR), name, blob_path)?;
     if !file.metadata()?.is_file() {
         return Err(StoreError::InvalidBlobPath(blob_path.to_owned()));
     }
+    Ok(file)
+}
+
+/// Read at most `max_bytes` plus one detection byte and check the recorded length.
+pub fn read_blob_bounded(thread_dir: &Path, blob: &BlobRef, max_bytes: usize) -> Result<Vec<u8>> {
+    let file = open_blob(thread_dir, &blob.path)?;
+    read_bounded(file, blob, max_bytes)
+}
+
+fn read_bounded(mut reader: impl Read, blob: &BlobRef, max_bytes: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    file.read_to_end(&mut out)?;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let remaining = max_bytes - out.len();
+        let request = buffer.len().min(remaining.saturating_add(1));
+        let count = reader.read(&mut buffer[..request])?;
+        if count == 0 {
+            break;
+        }
+        if count > remaining {
+            return Err(StoreError::PayloadTooLarge(format!(
+                "blob {} exceeds {max_bytes} bytes",
+                blob.path
+            )));
+        }
+        out.extend_from_slice(&buffer[..count]);
+    }
+    if out.len() as u64 != blob.size_bytes {
+        return Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "blob {} has length {}, expected {}",
+                blob.path,
+                out.len(),
+                blob.size_bytes
+            ),
+        )));
+    }
     Ok(out)
 }
 
@@ -188,4 +231,24 @@ fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
         return Err(StoreError::InvalidBlobPath(shown.to_owned()));
     }
     Ok(File::open(path)?)
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn oversized_stream_consumes_only_limit_plus_one() {
+        let mut input = Cursor::new(vec![0; 100_000]);
+        let blob = BlobRef {
+            path: "blobs/test.txt".into(),
+            size_bytes: 1,
+        };
+        assert!(matches!(
+            read_bounded(&mut input, &blob, 32),
+            Err(StoreError::PayloadTooLarge(_))
+        ));
+        assert_eq!(input.position(), 33);
+    }
 }

@@ -1,0 +1,10 @@
+{
+  "bindings": [
+    {
+      "deviceId": "device-a",
+      "firstSeenAt": "2026-11-30T00:00:00Z",
+      "penNodeId": "NOT-A-PEN-NODE"
+    }
+  ],
+  "machines": []
+}

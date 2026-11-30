@@ -963,6 +963,10 @@
     "ForkedFrom": {
       "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
       "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "GOAT 2 addition: the source card epoch at fork time. Absence means unknown; history\nreaders must not match an unknown epoch using only threadId and seq."
+        },
         "runId": {
           "anyOf": [
             {
@@ -1159,9 +1163,21 @@
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
+        "kind": {
+          "$ref": "#/$defs/InputKind"
+        },
         "mode": {
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
+        },
+        "requestHash": {
+          "description": "Keyed digest of canonical source, target and requested run arguments.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/MergeBackSource",
+          "description": "Selected source fork and stable run boundary."
         },
         "startsRun": {
           "description": "The host admitted this input to start the thread's next run right away: no active run\n(or the active run already has a Stop sent and only waits for the engine's answer), no\nStop hold, no resend hold, no collect window, and run admission open. A UI shows it as\nthe start of the next run, never as a queued message. Withdrawn by `input.changed`\n`startsRun: false` when that start does not happen now; confirmed by the `run.started`\nthat carries it. Omitted when false (lines written before it read as false = queued).",
@@ -1260,6 +1276,19 @@
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
+    },
+    "InputKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "merge_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "InputMode": {
       "anyOf": [
@@ -1534,6 +1563,40 @@
         "server",
         "tool",
         "resourceUri"
+      ],
+      "type": "object"
+    },
+    "MergeBackSource": {
+      "description": "A merge source identifies an exact log generation and stable run boundary.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "epoch",
+        "seq",
+        "runId"
       ],
       "type": "object"
     },
@@ -3095,11 +3158,23 @@
             }
           ]
         },
+        "clientRequestId": {
+          "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "engine": {
           "$ref": "#/$defs/EngineConfig"
         },
+        "engineRef": {
+          "$ref": "#/$defs/EngineRef"
+        },
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"
+        },
+        "forkedFrom": {
+          "$ref": "#/$defs/ForkedFrom"
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
@@ -3124,6 +3199,11 @@
             }
           ]
         },
+        "requestHash": {
+          "description": "Keyed SHA-256 using the private persisted key over canonical source/run/title/worktree\narguments; no raw arguments are stored. An unavailable key store returns not_available;\na restored different key makes the saved replay hash mismatch with idempotency_conflict.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "sideChatOf": {
           "anyOf": [
             {
@@ -3136,6 +3216,9 @@
         },
         "title": {
           "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/ThreadWorkspace"
         }
       },
       "required": [

@@ -1,6 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -26,7 +26,11 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     AgentCursorPhase, AgentCursorSnapshot, BotId, CardCursor, ClientFrame, Epoch, HostFrame,
-    ItemId, LogLine, ResetReason, ThreadCursor, ThreadId, TurnItem, limits,
+    ItemId, LogLine, MachineRef, ResetReason, ThreadCursor, ThreadId, TurnItem, limits,
+};
+use goat2_mesh::{
+    cards::CardChange,
+    remote::{RemoteCards, RemoteEvent},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -366,10 +370,11 @@ async fn connection(socket: WebSocket, app: App) {
                             continue;
                         }
                         match frame {
-                            ClientFrame::SubscribeCards { include_remote: _, sub_id, after } => {
+                            ClientFrame::SubscribeCards { include_remote, sub_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
-                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { cards(host,tx,id,after).await }); subs.insert(sub_id,(handle,None));
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let remote=include_remote==Some(true);
+                                debug_overflow::register(&tx);
+                                let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,(handle,None));
                             }
                             ClientFrame::SubscribeThread { sub_id, thread_id, after } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -419,10 +424,16 @@ async fn connection(socket: WebSocket, app: App) {
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
-                            // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
-                            // refusal carries the subId so the client can match it.
-                            ClientFrame::SubscribeInbox { sub_id }
-                            | ClientFrame::SubscribeAttention { sub_id, .. } => {
+                            ClientFrame::SubscribeInbox { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_inbox() {
+                                    Some(rx) => { let tx=tx.for_subscription(); let id=sub_id.clone(); let handle=tokio::spawn(async move { inbox(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            // Lane P2-E implements this feed (structure/71 I-2); until then the refusal
+                            // carries the subId so the client can match it.
+                            ClientFrame::SubscribeAttention { sub_id, .. } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
                             }
                             ClientFrame::SubscribeProjects { sub_id } => {
@@ -504,6 +515,81 @@ async fn settings_feed(
                 settings,
             },
         );
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Largest inbox frame sent: the largest WebSocket message a client of this host is held to.
+const INBOX_FRAME_MAX_BYTES: usize = limits::WS_MAX_CLIENT_MESSAGE_BYTES;
+
+/// `subscribe_inbox` (structure/71 I-1, v1 DecisionFeed): every open item at once, then the
+/// whole list again after each change the host publishes ([crate::core::inbox_feed]).
+///
+/// Each frame is the whole list, so a client that reads slowly needs no catch-up: while the
+/// connection's queue is over half its cap this task waits for it to drain, then sends only the
+/// newest list (the lists published meanwhile are skipped). A list goes out whole once there is
+/// room, like the providers list and a replay (one frame never splits), and counts as a burst,
+/// so a large inbox does not push the connection's other subscriptions over the cap. The queue
+/// thus holds at most half the cap plus one inbox frame for this feed.
+///
+/// A list whose frame is larger than a WebSocket message may be ([INBOX_FRAME_MAX_BYTES]) is
+/// never sent (the client could not read it) and never cut: the subscription gets not_available
+/// "the inbox is too large to send in one frame" once, until a list fits again (lane E decision
+/// until lane C's chunked inbox contract), and the host logs it once per subscription.
+async fn inbox(
+    mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let full = tx.unbounded();
+    let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
+    // The client was told the current list is too large (until one fits); the host logged it.
+    let (mut refused, mut warned) = (false, false);
+    loop {
+        if !tx.has_burst_room() {
+            tx.wait_drained().await;
+        }
+        let items = rx.borrow_and_update().clone();
+        if last
+            .as_ref()
+            .is_none_or(|sent| !Arc::ptr_eq(sent, &items) && **sent != *items)
+        {
+            let frame = HostFrame::Inbox {
+                sub_id: sub_id.clone(),
+                items: items.as_ref().clone(),
+            };
+            match serde_json::to_string(&frame) {
+                Ok(text) if text.len() > INBOX_FRAME_MAX_BYTES => {
+                    if !warned {
+                        tracing::warn!(
+                            items = items.len(),
+                            bytes = text.len(),
+                            "an inbox frame is larger than a WebSocket message; not sent"
+                        );
+                        warned = true;
+                    }
+                    if !refused {
+                        error(
+                            &full,
+                            Some(sub_id.clone()),
+                            None,
+                            "not_available",
+                            "the inbox is too large to send in one frame",
+                        );
+                        refused = true;
+                    }
+                }
+                Ok(text) => {
+                    send_text(&full, text);
+                    tx.burst_done();
+                    refused = false;
+                }
+                Err(_) => tracing::error!("an inbox frame failed to serialize and was not sent"),
+            }
+            last = Some(items);
+        }
         if rx.changed().await.is_err() {
             return;
         }
@@ -594,6 +680,11 @@ impl CardsSeen {
             floor,
             by_thread: HashMap::new(),
         }
+    }
+
+    /// The subscriber already has this card version (a [CardUpdate::Refreshed] re-send of it).
+    fn has(&self, thread: &ThreadId, card_seq: u64) -> bool {
+        card_seq <= self.by_thread.get(thread).copied().unwrap_or(self.floor)
     }
 
     /// True when this card (or removal) is newer than what the thread was last sent at.
@@ -695,14 +786,26 @@ async fn fleet(
     }
 }
 
-async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<CardCursor>) {
+async fn cards(
+    host: Arc<dyn WsHost>,
+    tx: Tx,
+    sub_id: String,
+    after: Option<CardCursor>,
+    include_remote: bool,
+) {
     let full = tx.unbounded();
     let mut rx = host.watch_cards();
+    // Only a subscription that asked for remote cards gets them; any other takes exactly the local path
+    // below, frame for frame (lane E condition 5).
+    let mut remote = include_remote
+        .then(|| host.remote_cards())
+        .flatten()
+        .map(|hub| RemoteSide::new(hub, after.is_some()));
     let mut client = CardsClient {
         cursor: after,
         bots: HashSet::new(),
     };
-    let mut seen = cards_answer(&host, &full, &sub_id, &mut client);
+    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
     let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
     tx.burst_done();
@@ -712,21 +815,57 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         // that cursor would (PRD perf.md #14 invariant 6). cards_reset only when the store
         // answers one for that cursor, never because of the overflow itself.
         let mut lagged = tx.behind();
+        let mut remote_lag = false;
         if !lagged {
-            match rx.recv().await {
-                Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
+            let next_timer = remote.as_ref().and_then(RemoteSide::next_timer);
+            let local = match remote.as_mut() {
+                None => Some(rx.recv().await),
+                // Unbiased: a steady local flood must not starve the remote receiver into its catch-up path
+                // (lane E P3 on 24168a6ca0). Order between sources is free; each source keeps its own.
+                Some(r) => tokio::select! {
+                    local = rx.recv() => Some(local),
+                    event = r.rx.recv() => {
+                        remote_lag = match event {
+                            Ok(event) => !r.on_event(event, &tx, &sub_id, &mut client),
+                            Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            // the hub lives as long as this side holds it
+                            Err(broadcast::error::RecvError::Closed) => false,
+                        };
+                        None
+                    }
+                    () = sleep_or_never(next_timer) => {
+                        r.on_timer(&tx, &sub_id, &mut client);
+                        None
+                    }
+                },
+            };
+            match local {
+                None => {}
+                Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
                     send(
                         &tx,
                         HostFrame::CardChanged {
                             sub_id: sub_id.clone(),
-                            card: Box::new((*card).clone()),
+                            card: Box::new(host.serve_card((*card).clone())),
                         },
                     );
                 }
-                Ok(CardUpdate::Removed {
+                // The same card with host-derived state changed (unread after mark_read, fenced
+                // after a failed log write): re-sent once the subscriber has this version, never
+                // ahead of it.
+                Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
+                    send(
+                        &tx,
+                        HostFrame::CardChanged {
+                            sub_id: sub_id.clone(),
+                            card: Box::new(host.serve_card((*card).clone())),
+                        },
+                    );
+                }
+                Some(Ok(CardUpdate::Removed {
                     thread_id,
                     card_seq,
-                }) if seen.fresh(&thread_id, card_seq) => {
+                })) if seen.fresh(&thread_id, card_seq) => {
                     send(
                         &tx,
                         HostFrame::CardRemoved {
@@ -737,7 +876,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         },
                     );
                 }
-                Ok(CardUpdate::BotChanged(bot)) => {
+                Some(Ok(CardUpdate::BotChanged(bot))) => {
                     client.bots.insert(bot.bot_id.clone());
                     send(
                         &tx,
@@ -747,7 +886,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         },
                     );
                 }
-                Ok(CardUpdate::BotRemoved { bot_id }) => {
+                Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
                     send(
                         &tx,
                         HostFrame::BotRemoved {
@@ -761,9 +900,9 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         client.bots.remove(&bot_id);
                     }
                 }
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
-                Err(broadcast::error::RecvError::Closed) => break,
+                Some(Ok(_)) => {}
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => lagged = true,
+                Some(Err(broadcast::error::RecvError::Closed)) => break,
             }
         }
         if lagged {
@@ -771,9 +910,466 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             // A fresh receiver: the old one may have overflowed again while the queue drained,
             // which would send a second answer right after this one.
             rx = host.watch_cards();
-            seen = cards_answer(&host, &full, &sub_id, &mut client);
+            if let Some(r) = remote.as_mut() {
+                r.rx = r.hub.subscribe();
+            }
+            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut());
+            tx.burst_done();
+        } else if remote_lag && let Some(r) = remote.as_mut() {
+            // Behind on the remote source only (its receiver lagged, or a generation this subscription was never
+            // answered for): answer the remote side from what this subscription already sent of each machine (its
+            // delivered marks: nothing was dropped on the socket, so nothing is sent twice and no machine's seq goes
+            // back), then a caught_up with the same local cursor. The local side is not read again (lane E P2 on
+            // 24168a6ca0; review of 25fac5f8ee1, P1).
+            r.rx = r.hub.subscribe();
+            // also before a cursorless subscription's first caught_up (review of e13fc1e2575, P2 2): the local part
+            // is then the last answer's, which only the remote side reads here
+            let after = client
+                .cursor
+                .clone()
+                .or_else(|| r.local.clone())
+                .map(|mut cursor| {
+                    cursor.remotes = r.delivered();
+                    cursor
+                });
+            r.answer(&full, &sub_id, after.as_ref());
+            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
+                r.caught_up(&full, &sub_id, &mut client);
+            }
             tx.burst_done();
         }
+    }
+}
+
+/// The first `cards_caught_up` of a cursorless `includeRemote` subscription waits at most this long from
+/// subscribe for the reachable machines that have not synced yet; then they count as caught up with what the
+/// host holds of them (lane E condition 2, lane C's CardsCaughtUp rule). Local cards never wait.
+const FIRST_REMOTE_CAUGHT_UP_WAIT: Duration = Duration::from_secs(2);
+
+/// A later `cards_caught_up` (a machine synced after the first one went out) is sent at most this often.
+const LATER_CAUGHT_UP_EVERY: Duration = Duration::from_millis(50);
+
+/// One machine as an `includeRemote` subscription has been sent it.
+struct RemoteMachine {
+    generation: Epoch,
+    /// Every change of this generation at or below this seq was sent or covered by an answer. A machine's
+    /// changes arrive in its seq order (one feed per machine publishes in apply order), so one mark per machine
+    /// is the freshness rule: card identity is (machine, threadId), and a remote seq is never judged against a
+    /// local one or another machine's.
+    delivered: u64,
+    omitted: u64,
+    synced: bool,
+}
+
+/// What a cards subscription with `includeRemote` holds for the remote machines (R-D S8; lane E's conditions
+/// on the remote-card design, 2026-11-30). The hub's lock is taken only inside its own calls, which copy and
+/// release; frames are sent after.
+struct RemoteSide {
+    hub: Arc<RemoteCards>,
+    rx: broadcast::Receiver<RemoteEvent>,
+    machines: BTreeMap<String, RemoteMachine>,
+    /// The store's cursor from the last answer (the local part of every `cards_caught_up`).
+    local: Option<CardCursor>,
+    /// Machine-scoped resets may go out: the subscription sent a cursor, or its first caught_up went out.
+    may_reset: bool,
+    /// Some until the first caught_up of a cursorless subscription went out: the machines it still waits for.
+    waiting: Option<HashSet<String>>,
+    first_deadline: tokio::time::Instant,
+    /// Machines that left before that first caught_up; their reset follows it (never before it).
+    left_early: Vec<(Arc<MachineRef>, Epoch)>,
+    /// Machines to start over right after that first caught_up (reset, every card, a caught_up): one that rejoined
+    /// under a new generation, or whose entry could not be served, before it (review of e13fc1e2575, P2 2 and 3).
+    restart_after_first: std::collections::BTreeSet<String>,
+    later: Option<tokio::time::Instant>,
+}
+
+impl RemoteSide {
+    fn new(hub: Arc<RemoteCards>, has_cursor: bool) -> Self {
+        let rx = hub.subscribe();
+        Self {
+            hub,
+            rx,
+            machines: BTreeMap::new(),
+            local: None,
+            may_reset: has_cursor,
+            waiting: (!has_cursor).then(HashSet::new),
+            first_deadline: tokio::time::Instant::now() + FIRST_REMOTE_CAUGHT_UP_WAIT,
+            left_early: Vec::new(),
+            restart_after_first: std::collections::BTreeSet::new(),
+            later: None,
+        }
+    }
+
+    /// The remote part of an answer for the client's cursor: per machine a machine-scoped reset when its entry
+    /// cannot be served, then what changed after it (one range read per machine, copied under the hub's lock).
+    fn answer(&mut self, tx: &Tx, sub_id: &str, after: Option<&CardCursor>) {
+        let answer = self.hub.answer(after.map(|c| c.remotes.as_slice()));
+        let had_entry =
+            |node: &str| after.is_some_and(|c| c.remotes.iter().any(|r| r.node_id == node));
+        for (machine, epoch) in answer.gone {
+            if self.may_reset {
+                send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+            } else {
+                self.left_early.push((machine, epoch));
+            }
+        }
+        if let Some(waiting) = self.waiting.as_mut() {
+            waiting.clear();
+        }
+        self.machines.clear();
+        for m in answer.machines {
+            match m.reset {
+                Some(reason) if self.may_reset => {
+                    send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+                    for change in &m.changes {
+                        send_remote_change(tx, sub_id, &m.machine, change);
+                    }
+                }
+                // before a cursorless subscription's first caught_up no reset may go out: a machine it already
+                // holds and cannot be served starts over right after that caught_up
+                Some(_) if had_entry(&m.cursor.node_id) => {
+                    self.restart_after_first.insert(m.cursor.node_id.clone());
+                }
+                _ => {
+                    for change in &m.changes {
+                        send_remote_change(tx, sub_id, &m.machine, change);
+                    }
+                }
+            }
+            if let Some(waiting) = self.waiting.as_mut()
+                && !m.synced
+                && m.reachable
+            {
+                waiting.insert(m.cursor.node_id.clone());
+            }
+            self.machines.insert(
+                m.cursor.node_id,
+                RemoteMachine {
+                    generation: m.cursor.epoch,
+                    delivered: m.cursor.card_seq,
+                    omitted: m.omitted,
+                    synced: m.synced,
+                },
+            );
+        }
+    }
+
+    /// One hub event. False: the subscription must be answered again from its cursor (a generation it was
+    /// never answered for, after it missed a machine leaving).
+    fn on_event(
+        &mut self,
+        event: RemoteEvent,
+        tx: &Tx,
+        sub_id: &str,
+        client: &mut CardsClient,
+    ) -> bool {
+        match event {
+            RemoteEvent::Changes {
+                machine,
+                generation,
+                seq,
+                changes,
+                synced,
+                omitted,
+            } => {
+                let node = machine.node_id.clone();
+                let may_reset = self.may_reset;
+                let mut new_to_client = false;
+                let m = match self.machines.entry(node.clone()) {
+                    std::collections::btree_map::Entry::Occupied(e)
+                        if e.get().generation == generation =>
+                    {
+                        e.into_mut()
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => return false,
+                    // attached after this subscription's answer: every change of it comes through here. A client
+                    // that holds a cursor has no entry for it: its reset first, then its cards, then a caught_up
+                    // (lane C (a)/(b), 2026-11-30); never before a cursorless subscription's first caught_up.
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        if may_reset {
+                            new_to_client = true;
+                            send_machine_reset(
+                                tx,
+                                sub_id,
+                                &machine,
+                                ResetReason::EpochChanged,
+                                generation.clone(),
+                            );
+                        }
+                        e.insert(RemoteMachine {
+                            generation,
+                            delivered: 0,
+                            omitted: 0,
+                            synced: false,
+                        })
+                    }
+                };
+                for change in changes.iter() {
+                    if change_seq(change) > m.delivered {
+                        send_remote_change(tx, sub_id, &machine, change);
+                    }
+                }
+                m.delivered = m.delivered.max(seq);
+                let truncation_changed = m.omitted != omitted;
+                m.omitted = omitted;
+                let newly = synced && !m.synced;
+                m.synced |= synced;
+                if newly {
+                    self.ready(&node, tx, sub_id, client);
+                } else if new_to_client || (truncation_changed && self.waiting.is_none()) {
+                    self.caught_up_soon();
+                }
+            }
+            RemoteEvent::Reachable {
+                node_id,
+                reachable: false,
+            } => self.ready(&node_id, tx, sub_id, client),
+            RemoteEvent::Reachable { .. } => {}
+            RemoteEvent::Left {
+                machine,
+                generation,
+            } => {
+                if self
+                    .machines
+                    .get(&machine.node_id)
+                    .is_some_and(|m| m.generation == generation)
+                {
+                    // dropped from what this subscription holds, so a rejoin under a new generation starts from
+                    // nothing (lane E condition 7)
+                    self.machines.remove(&machine.node_id);
+                    let node = machine.node_id.clone();
+                    if self.may_reset {
+                        // then a caught_up without its entry (lane C (a), 2026-11-30)
+                        send_machine_reset(
+                            tx,
+                            sub_id,
+                            &machine,
+                            ResetReason::ThreadMissing,
+                            generation,
+                        );
+                        self.caught_up_soon();
+                    } else {
+                        self.left_early.push((machine, generation));
+                    }
+                    if let Some(waiting) = self.waiting.as_mut()
+                        && waiting.remove(&node)
+                        && waiting.is_empty()
+                    {
+                        self.caught_up(tx, sub_id, client);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The machine synced or became unreachable: the first caught_up stops waiting for it; after the first, a
+    /// later caught_up carries its entry.
+    fn ready(&mut self, node: &str, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        match self.waiting.as_mut() {
+            Some(waiting) => {
+                if waiting.remove(node) && waiting.is_empty() {
+                    self.caught_up(tx, sub_id, client);
+                }
+            }
+            None => self.caught_up_soon(),
+        }
+    }
+
+    /// Each machine as this subscription has been sent it, sorted by node id (the cursor of a remote-only catch-up).
+    fn delivered(&self) -> Vec<goat2_contracts::RemoteCardCursor> {
+        self.machines
+            .iter()
+            .map(|(node, m)| goat2_contracts::RemoteCardCursor {
+                node_id: node.clone(),
+                epoch: m.generation.clone(),
+                card_seq: m.delivered,
+            })
+            .collect()
+    }
+
+    /// A later caught_up within [LATER_CAUGHT_UP_EVERY] (coalesced).
+    fn caught_up_soon(&mut self) {
+        self.later
+            .get_or_insert_with(|| tokio::time::Instant::now() + LATER_CAUGHT_UP_EVERY);
+    }
+
+    fn next_timer(&self) -> Option<tokio::time::Instant> {
+        let first = self.waiting.is_some().then_some(self.first_deadline);
+        match (first, self.later) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn on_timer(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        let now = tokio::time::Instant::now();
+        let first_due = self.waiting.is_some() && self.first_deadline <= now;
+        if first_due || self.later.is_some_and(|at| at <= now) {
+            self.caught_up(tx, sub_id, client);
+        }
+    }
+
+    /// `cards_caught_up` with the whole cursor: the store's local cursor and, sorted by node id, each machine's
+    /// delivered seq (never behind an earlier one within a generation).
+    fn caught_up(&mut self, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
+        let Some(mut cursor) = self.local.clone() else {
+            return;
+        };
+        cursor.remotes = self.delivered();
+        send(
+            tx,
+            HostFrame::CardsCaughtUp {
+                remotes_truncated: goat2_mesh::remote::truncated(
+                    self.machines
+                        .iter()
+                        .map(|(node, m)| (node.as_str(), m.omitted)),
+                ),
+                sub_id: sub_id.to_owned(),
+                cursor: cursor.clone(),
+            },
+        );
+        client.cursor = Some(cursor);
+        self.waiting = None;
+        self.later = None;
+        self.may_reset = true;
+        // machines that left before the first caught_up: their reset now, then one more caught_up (lane C (a)); one
+        // that has rejoined under a new generation since is held as that one and simply left out (review of
+        // 25fac5f8ee1, P2 2)
+        for (machine, epoch) in std::mem::take(&mut self.left_early) {
+            if self.machines.contains_key(&machine.node_id) {
+                // rejoined under a new generation: the old generation's cards must go too (review of e13fc1e2575,
+                // P2 3), so that machine starts over
+                self.restart_after_first.insert(machine.node_id.clone());
+                continue;
+            }
+            send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
+            self.caught_up_soon();
+        }
+        // a start over: the machine's reset, every card it holds (copied under the hub's lock; later changes come
+        // through the receiver above that mark), then a caught_up
+        for node in std::mem::take(&mut self.restart_after_first) {
+            let Some(m) = self.hub.answer_one(&node) else {
+                continue;
+            };
+            send_machine_reset(
+                tx,
+                sub_id,
+                &m.machine,
+                ResetReason::EpochChanged,
+                m.cursor.epoch.clone(),
+            );
+            for change in &m.changes {
+                send_remote_change(tx, sub_id, &m.machine, change);
+            }
+            self.machines.insert(
+                node,
+                RemoteMachine {
+                    generation: m.cursor.epoch,
+                    delivered: m.cursor.card_seq,
+                    omitted: m.omitted,
+                    synced: m.synced,
+                },
+            );
+            self.caught_up_soon();
+        }
+    }
+}
+
+async fn sleep_or_never(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn change_seq(change: &CardChange) -> u64 {
+    match change {
+        CardChange::Changed(card) => card.card_seq,
+        CardChange::Removed { card_seq, .. } => *card_seq,
+    }
+}
+
+fn send_remote_change(tx: &Tx, sub_id: &str, machine: &Arc<MachineRef>, change: &CardChange) {
+    match change {
+        CardChange::Changed(card) => send(
+            tx,
+            HostFrame::CardChanged {
+                sub_id: sub_id.to_owned(),
+                card: Box::new((**card).clone()),
+            },
+        ),
+        CardChange::Removed {
+            thread_id,
+            card_seq,
+        } => send(
+            tx,
+            HostFrame::CardRemoved {
+                machine: Some((**machine).clone()),
+                sub_id: sub_id.to_owned(),
+                thread_id: thread_id.clone(),
+                card_seq: *card_seq,
+            },
+        ),
+    }
+}
+
+fn send_machine_reset(
+    tx: &Tx,
+    sub_id: &str,
+    machine: &MachineRef,
+    reason: ResetReason,
+    epoch: Epoch,
+) {
+    send(
+        tx,
+        HostFrame::CardsReset {
+            machine: Some(machine.clone()),
+            sub_id: sub_id.to_owned(),
+            reason,
+            epoch,
+        },
+    );
+}
+
+/// The test-only overflow trigger (R-D S10; lane D's mesh-30 phase 2 cannot make a browser stop reading a socket).
+/// Off unless the host's mesh test switch is on (a debug build with `GOAT2_MESH_TEST=1`); then every cards
+/// subscription registers its drop flag, and [trigger] marks each live one behind, as a full queue would: its frames
+/// drop until the client has read the queue down, then it catches up in place from its cursor (taking effect at the
+/// subscription's next card change).
+pub mod debug_overflow {
+    use std::sync::{
+        Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static SUBS: Mutex<Vec<Weak<AtomicBool>>> = Mutex::new(Vec::new());
+
+    /// Turn the trigger on (the mesh test switch only).
+    pub fn enable() {
+        ON.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn register(tx: &super::Tx) {
+        if !ON.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(flag) = &tx.dropped {
+            let mut subs = SUBS.lock().unwrap_or_else(|p| p.into_inner());
+            subs.retain(|w| w.strong_count() > 0);
+            subs.push(std::sync::Arc::downgrade(flag));
+        }
+    }
+
+    /// Mark every live cards subscription behind; returns how many.
+    pub fn trigger() -> usize {
+        let mut subs = SUBS.lock().unwrap_or_else(|p| p.into_inner());
+        subs.retain(|w| w.strong_count() > 0);
+        subs.iter()
+            .filter_map(Weak::upgrade)
+            .map(|flag| flag.store(true, Ordering::SeqCst))
+            .count()
     }
 }
 
@@ -800,6 +1396,7 @@ fn cards_answer(
     tx: &Tx,
     sub_id: &str,
     client: &mut CardsClient,
+    mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
     let read = host.store().cards_after(client.cursor.as_ref());
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
@@ -823,10 +1420,31 @@ fn cards_answer(
                 tx,
                 HostFrame::CardChanged {
                     sub_id: sub_id.to_owned(),
-                    card: Box::new(card),
+                    card: Box::new(host.serve_card(card)),
                 },
             );
         }
+    }
+    // The store answers only cards changed after the cursor. A fenced thread's card at or below
+    // it is in the client's cache without its fence (a fence moves no cardSeq): send it now, same
+    // cardSeq, the client replaces it. Also after an overflow, where a Refreshed may have dropped.
+    let store = host.store();
+    for id in host.overlaid_threads() {
+        if !seen.by_thread.contains_key(&id)
+            && let Some(card) = store.card(&id)
+            && seen.has(&card.id, card.card_seq)
+        {
+            send(
+                tx,
+                HostFrame::CardChanged {
+                    sub_id: sub_id.to_owned(),
+                    card: Box::new(host.serve_card(card)),
+                },
+            );
+        }
+    }
+    if let Some(r) = remote.as_deref_mut() {
+        r.answer(tx, sub_id, client.cursor.as_ref());
     }
     let bots = host.bots();
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
@@ -853,16 +1471,26 @@ fn cards_answer(
     // The store's cursor, read under its lock: the answer covers every change up to it, a
     // deletion included. The newest card's seq would sit below a later deletion, and every
     // answer for that cursor would be a reset.
-    send(
-        tx,
-        HostFrame::CardsCaughtUp {
-            remotes_truncated: Vec::new(),
-            sub_id: sub_id.to_owned(),
-            cursor: read.cursor.clone(),
-        },
-    );
-    client.cursor = Some(read.cursor);
     client.bots = current;
+    match remote {
+        None => {
+            send(
+                tx,
+                HostFrame::CardsCaughtUp {
+                    remotes_truncated: Vec::new(),
+                    sub_id: sub_id.to_owned(),
+                    cursor: read.cursor.clone(),
+                },
+            );
+            client.cursor = Some(read.cursor);
+        }
+        Some(r) => {
+            r.local = Some(read.cursor);
+            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
+                r.caught_up(tx, sub_id, client);
+            }
+        }
+    }
     seen
 }
 
@@ -1192,13 +1820,15 @@ async fn thread(
                         // has read the queue down, and that answer carries the item's snapshot (a
                         // client that repeats resync_item without reading cannot grow the queue).
                         if tx.has_burst_room() && !tx.behind() {
+                            let (base, text) = stream.sendable();
                             send(&full, HostFrame::TextAppend { machine: None,
                                 sub_id: sub.clone(),
                                 thread_id: id.clone(),
                                 item_id,
-                                offset: 0,
+                                offset: base,
                                 stream_kind: wire_kind(stream.kind),
-                                text: stream.text.clone(),
+                                text: text.to_owned(),
+                                replace: true,
                             });
                             tx.burst_done();
                         } else {
@@ -1380,7 +2010,10 @@ struct Coalesce {
 
 /// Text a thread subscription has sent per streaming item, and appends not yet sent: deltas are
 /// coalesced per item (flushed on a short timer, at a size, and before any other frame, so the
-/// client sees them in order), and each item keeps its UTF-16 length as it grows.
+/// client sees them in order), and each item keeps its UTF-16 length as it grows. A
+/// `command_output` item keeps only its tail, as the host does; a subscriber that falls more than
+/// [goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16] units behind on one gets the tail again
+/// (a `replace` append) instead of the appends (v1 CommandOutputHub.ts).
 #[derive(Default)]
 struct Streams {
     texts: HashMap<ItemId, Stream>,
@@ -1390,11 +2023,38 @@ struct Streams {
 }
 struct Stream {
     kind: goat2_contracts::ContentStreamKind,
+    /// The stream from `base` on (a `command_output` item: its tail).
     text: String,
-    /// UTF-16 code units in `text` (wire offsets count those).
+    /// UTF-16 code units of the whole stream (wire offsets count those).
     units: u64,
+    /// UTF-16 units dropped before `text`.
+    base: u64,
     /// Offset and text of the deltas not sent yet.
     unsent: Option<(u64, String)>,
+    /// Send the tail as a replace append at the next flush instead of `unsent`.
+    replace: bool,
+}
+impl Stream {
+    /// Cut a `command_output` tail back to the limit once it passed the limit plus the slack.
+    fn keep_tail(&mut self) {
+        if self.kind == goat2_contracts::ContentStreamKind::CommandOutput {
+            let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+            if self.units - self.base > max + crate::util::command_tail_slack() {
+                self.base +=
+                    crate::util::keep_utf16_tail(&mut self.text, self.units - self.base, max);
+            }
+        }
+    }
+
+    /// What a replace sends: at most the limit's tail, with its base.
+    fn sendable(&self) -> (u64, &str) {
+        if self.kind != goat2_contracts::ContentStreamKind::CommandOutput {
+            return (self.base, &self.text);
+        }
+        let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let (cut, dropped) = crate::util::utf16_tail(&self.text, self.units - self.base, max);
+        (self.base + dropped, &self.text[cut..])
+    }
 }
 impl Streams {
     fn load(&mut self, tx: &Tx, sub: &str, id: &ThreadId, items: Vec<StreamingItem>) {
@@ -1406,19 +2066,22 @@ impl Streams {
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     item_id: item.item_id.clone(),
-                    offset: 0,
+                    offset: item.base,
                     stream_kind: wire_kind(item.stream_kind),
                     text: item.text.clone(),
+                    replace: true,
                 },
             );
-            let units = utf16_len(&item.text);
+            let units = item.base + utf16_len(&item.text);
             self.texts.insert(
                 item.item_id,
                 Stream {
                     kind: item.stream_kind,
                     text: item.text,
                     units,
+                    base: item.base,
                     unsent: None,
+                    replace: false,
                 },
             );
         }
@@ -1436,23 +2099,58 @@ impl Streams {
             kind,
             text: String::new(),
             units: 0,
+            base: 0,
             unsent: None,
+            replace: false,
         });
         if offset == stream.units {
+            let units = utf16_len(&text);
             stream.text.push_str(&text);
-            stream.units += utf16_len(&text);
-            self.pending_bytes += text.len();
-            match &mut stream.unsent {
-                Some((_, unsent)) => unsent.push_str(&text),
-                None => {
-                    stream.unsent = Some((offset, text));
-                    self.pending.push(item_id);
+            stream.units += units;
+            stream.keep_tail();
+            if !stream.replace && stream.unsent.is_none() {
+                self.pending.push(item_id);
+            }
+            if stream.replace {
+                // The tail goes out whole at the next flush.
+            } else {
+                self.pending_bytes += text.len();
+                match &mut stream.unsent {
+                    Some((_, unsent)) => unsent.push_str(&text),
+                    None => stream.unsent = Some((offset, text)),
+                }
+                let behind = stream
+                    .unsent
+                    .as_ref()
+                    .map_or(0, |(at, _)| stream.units - at);
+                if stream.kind == goat2_contracts::ContentStreamKind::CommandOutput
+                    && behind > goat2_contracts::limits::COMMAND_OUTPUT_BEHIND_UTF16 as u64
+                {
+                    if let Some((_, dropped)) = stream.unsent.take() {
+                        self.pending_bytes = self.pending_bytes.saturating_sub(dropped.len());
+                    }
+                    stream.replace = true;
                 }
             }
             true
+        } else if offset < stream.base {
+            // Older than the kept tail: already sent or dropped, if it ends within the stream;
+            // the part that overlaps the kept tail must match it.
+            let end = offset + utf16_len(&text);
+            if end > stream.units {
+                return false;
+            }
+            if end <= stream.base {
+                return true;
+            }
+            let skip = stream.base - offset;
+            let Some(overlap) = utf16_suffix(&text, skip) else {
+                return false;
+            };
+            text_matches_at(&stream.text, 0, overlap)
         } else {
             // Already included in the snapshot.
-            offset < stream.units && text_matches_at(&stream.text, offset, &text)
+            offset < stream.units && text_matches_at(&stream.text, offset - stream.base, &text)
         }
     }
 
@@ -1461,32 +2159,56 @@ impl Streams {
     /// the queue is under half the cap, so a single large delta never resets a client that keeps
     /// up. Over half the cap it goes through the capped sender like any frame, and a client that
     /// stopped reading gets the normal reset (review round 4 P1: large deltas grew the queue
-    /// without bound).
+    /// without bound). A replace sends the item's tail, its first piece marked `replace`.
     fn flush(&mut self, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
         let mut burst = false;
         for item_id in std::mem::take(&mut self.pending) {
-            if let Some(stream) = self.texts.get_mut(&item_id)
-                && let Some((mut offset, text)) = stream.unsent.take()
-            {
-                // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
-                let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
-                burst |= large;
-                let out = if large { full } else { tx };
-                for piece in pieces(&text, FLUSH_PIECE_BYTES) {
-                    send(
-                        out,
-                        HostFrame::TextAppend {
-                            machine: None,
-                            sub_id: sub.into(),
-                            thread_id: id.clone(),
-                            item_id: item_id.clone(),
-                            offset,
-                            stream_kind: wire_kind(stream.kind),
-                            text: piece.to_owned(),
-                        },
-                    );
-                    offset += utf16_len(piece);
-                }
+            let Some(stream) = self.texts.get_mut(&item_id) else {
+                continue;
+            };
+            let (mut offset, text, mut replace) = if std::mem::take(&mut stream.replace) {
+                let (base, text) = stream.sendable();
+                (base, text.to_owned(), true)
+            } else if let Some((offset, text)) = stream.unsent.take() {
+                (offset, text, false)
+            } else {
+                continue;
+            };
+            // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
+            let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
+            burst |= large;
+            let out = if large { full } else { tx };
+            for piece in pieces(&text, FLUSH_PIECE_BYTES) {
+                send(
+                    out,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item_id.clone(),
+                        offset,
+                        stream_kind: wire_kind(stream.kind),
+                        text: piece.to_owned(),
+                        replace: std::mem::take(&mut replace),
+                    },
+                );
+                offset += utf16_len(piece);
+            }
+            if replace {
+                // An empty tail (the host dropped it): still tell the client where it starts.
+                send(
+                    out,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item_id.clone(),
+                        offset,
+                        stream_kind: wire_kind(stream.kind),
+                        text: String::new(),
+                        replace: true,
+                    },
+                );
             }
         }
         self.pending_bytes = 0;
@@ -1521,6 +2243,21 @@ fn pieces(text: &str, max: usize) -> Vec<&str> {
     out
 }
 
+/// `text` without its first `skip` UTF-16 units, if that falls between characters.
+fn utf16_suffix(text: &str, skip: u64) -> Option<&str> {
+    let mut units = 0u64;
+    for (at, c) in text.char_indices() {
+        if units == skip {
+            return Some(&text[at..]);
+        }
+        if units > skip {
+            return None;
+        }
+        units += c.len_utf16() as u64;
+    }
+    (units == skip).then_some("")
+}
+
 fn utf16_len(text: &str) -> u64 {
     text.encode_utf16().count() as u64
 }
@@ -1545,6 +2282,9 @@ fn text_matches_at(buffer: &str, offset: u64, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod remote_cards {
+        include!("remote_cards_tests.rs");
+    }
     use super::*;
 
     fn test_selection() -> goat2_contracts::ModelSelection {
@@ -1584,9 +2324,17 @@ mod tests {
         providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
         /// What [WsHost::running_items] answers, in order; [WsHost::item_is_running] checks it.
         running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
+        /// What [WsHost::remote_cards] answers (R-D).
+        remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
+        /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
+        inbox: tokio::sync::watch::Sender<crate::core::inbox_feed::InboxItems>,
+        serves_inbox: std::sync::atomic::AtomicBool,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
+            self.remote.lock().unwrap().clone()
+        }
         fn cards_caught_up(&self) {
             self.caught_up
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1635,6 +2383,7 @@ mod tests {
                 vec![StreamingItem {
                     item_id: ItemId::from("item"),
                     stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    base: 0,
                     text: "hello".into(),
                 }],
             )
@@ -1653,6 +2402,13 @@ mod tests {
         }
         fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
             self.providers.subscribe()
+        }
+        fn watch_inbox(
+            &self,
+        ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
+            self.serves_inbox
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| self.inbox.subscribe())
         }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
@@ -1684,6 +2440,11 @@ mod tests {
             project_id: None,
             bot_id: None,
             side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
             parent: None,
             engine: EngineConfig {
                 provider_instance_id: "codex".into(),
@@ -1717,6 +2478,9 @@ mod tests {
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
+            remote: Default::default(),
+            inbox: tokio::sync::watch::channel(Arc::default()).0,
+            serves_inbox: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -2632,6 +3396,9 @@ mod tests {
                 vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
                     input_id: goat2_contracts::InputId::new("in_large"),
                     from: goat2_contracts::InputSource::User,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
                     mode: goat2_contracts::InputMode::Followup,
                     text: "w".repeat(40 * 1024),
                     attachments: Vec::new(),
@@ -3190,12 +3957,12 @@ mod tests {
         assert_eq!(changed["directories"], json!([""]));
     }
 
-    /// Lane P3-F slice 3: a read answers afresh for a reused clientRequestId (never replayed) and
-    /// asset URLs are refused until the asset service lands (saves go through the host command
-    /// path, tested in tests/workspace_files.rs).
+    /// Lane P3-F slice 3: a read answers afresh for a reused clientRequestId (never replayed); a host
+    /// without an asset service refuses asset URLs (saves and minting through the real host:
+    /// tests/workspace_files.rs).
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn workspace_file_frames_read_afresh_and_refuse_assets_for_now() {
+    async fn workspace_file_frames_read_afresh_and_mint_asset_urls() {
         let work = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(work.path()).unwrap();
         std::fs::write(root.join("a.txt"), "one").unwrap();
@@ -3224,6 +3991,8 @@ mod tests {
             outside["error"]["reason"], "workspace_path_outside_root",
             "{outside}"
         );
+        // This test host has no asset service: refused, never replayed (the real host mints one,
+        // tests/workspace_files.rs).
         write(&mut ws, json!({"type":"workspace_asset_url","reqId":"u1","clientRequestId":"k5","cwd":cwd,"relativePath":"a.txt"})).await;
         let asset = read_ws_until(&mut ws, result("u1")).await;
         assert_eq!(asset["error"]["reason"], "not_available", "{asset}");
@@ -3693,6 +4462,9 @@ mod tests {
             caught_up_signal: tokio::sync::Notify::new(),
             providers: tokio::sync::watch::channel(None).0,
             running: Default::default(),
+            remote: Default::default(),
+            inbox: tokio::sync::watch::channel(Arc::default()).0,
+            serves_inbox: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -3746,6 +4518,123 @@ mod tests {
         }
         assert_eq!(text, "😀".repeat(100));
         assert!(frames <= 5, "{frames} frames for 100 deltas");
+    }
+
+    /// Item B (v1 CommandOutputHub.ts): the subscription snapshot is a replace append, and a
+    /// subscriber more than COMMAND_OUTPUT_BEHIND_UTF16 behind on a command's output gets the
+    /// command's tail (a replace from its base) instead of every append.
+    #[tokio::test]
+    async fn a_command_far_behind_gets_its_tail_as_a_replace() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                assert_eq!(
+                    (v["offset"].as_u64(), v["replace"].as_bool()),
+                    (Some(0), Some(true))
+                );
+                break;
+            }
+        }
+        let kind = goat2_contracts::ContentStreamKind::CommandOutput;
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 0,
+                text: "start\n".into(),
+            })
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["itemId"].as_str(), v["offset"].as_u64()),
+            (Some("cmd"), Some(0))
+        );
+        assert_eq!(v.get("replace"), None, "an ordinary append");
+        // One delta far larger than the far-behind threshold.
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 6,
+                text: "y".repeat(100_000),
+            })
+            .unwrap();
+        let tail = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
+        let base = 100_006 - tail;
+        let first = read(&mut ws).await;
+        assert_eq!(first["replace"], true);
+        assert_eq!(first["offset"].as_u64(), Some(base));
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        let mut next = base + text.encode_utf16().count() as u64;
+        while (text.len() as u64) < tail {
+            let v = read(&mut ws).await;
+            assert_eq!(v["type"], "text_append");
+            assert_eq!(v.get("replace"), None);
+            assert_eq!(v["offset"].as_u64(), Some(next));
+            let chunk = v["text"].as_str().unwrap();
+            next += chunk.encode_utf16().count() as u64;
+            text.push_str(chunk);
+        }
+        assert_eq!(text, "y".repeat(tail as usize), "exactly the tail");
+        // Appends continue from the whole stream's length.
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                offset: 100_006,
+                text: "end".into(),
+            })
+            .unwrap();
+        let v = read(&mut ws).await;
+        assert_eq!(
+            (v["offset"].as_u64(), v["text"].as_str()),
+            (Some(100_006), Some("end"))
+        );
+        assert_eq!(v.get("replace"), None);
+        // resync_item answers with the tail from its base (base > 0), sliced to the limit.
+        write(
+            &mut ws,
+            json!({"type":"resync_item","subId":"s","itemId":"cmd"}),
+        )
+        .await;
+        let resync_base = 100_009 - tail;
+        let first = read(&mut ws).await;
+        assert_eq!(first["replace"], true);
+        assert_eq!(first["offset"].as_u64(), Some(resync_base));
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        while (text.encode_utf16().count() as u64) < tail {
+            let v = read(&mut ws).await;
+            assert_eq!(v.get("replace"), None);
+            text.push_str(v["text"].as_str().unwrap());
+        }
+        assert!(text.ends_with("yend") && text.encode_utf16().count() as u64 == tail);
+        // A repeated old delta whose overlap with the kept tail differs is a divergence: the
+        // subscription resumes, which resends the host's snapshot as replace appends (this
+        // fake's snapshot holds only "item").
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("cmd"),
+                stream_kind: kind,
+                // Starts below the subscription's kept tail (cut at the large delta, base
+                // 100_006 - tail) and overlaps it by two units.
+                offset: 100_006 - tail - 2,
+                text: "zzzz".into(),
+            })
+            .unwrap();
+        let resumed = loop {
+            let v = read(&mut ws).await;
+            if v["type"] == "text_append" {
+                break v;
+            }
+        };
+        assert_eq!(resumed["replace"], true, "{resumed}");
     }
 
     #[tokio::test]
@@ -4120,6 +5009,11 @@ mod tests {
     /// cards_initial_live_and_epoch_reset, through the same cards_answer.)
     #[tokio::test]
     async fn an_overflowed_cards_client_catches_up_with_exactly_the_changed_cards() {
+        // Each store keeps up to 128 append handles open (StoreOptions::max_open_logs) besides its
+        // sqlite files: this store's parallel fixture writers next to the parallel ws:: suite's
+        // stores ran past a 256 soft limit (ssh and login shells on macOS) with EMFILE. The test
+        // raises it like a host start does.
+        crate::server::require_open_files(4096);
         // The fixture store skips fsync (10,000 synced creates take minutes on macOS).
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
@@ -4855,5 +5749,243 @@ mod tests {
         })
         .await;
         assert_eq!(opened["value"]["terminal"]["cwd"], folder, "{opened}");
+    }
+
+    fn decision(id: &str, context: &str) -> goat2_contracts::DecisionItem {
+        goat2_contracts::DecisionItem {
+            machine: None,
+            id: id.into(),
+            source: goat2_contracts::DecisionSource::Decision,
+            kind: Some(goat2_contracts::RequestKind::Decision),
+            bot_id: None,
+            counted: true,
+            dock: None,
+            from: goat2_contracts::DecisionFrom::default(),
+            title: format!("{id}?"),
+            context: context.into(),
+            options: Vec::new(),
+            recommended: None,
+            expires_at: None,
+            status: goat2_contracts::DecisionStatus::Open,
+            answer: None,
+            answered_by: None,
+            answered_by_label: None,
+            created_at: "2026-11-30T00:00:00Z".into(),
+            updated_at: "2026-11-30T00:00:00Z".into(),
+            human_required: false,
+            routed_to: Some(goat2_contracts::DecisionRoute::Person),
+            escalation: None,
+            pending: None,
+        }
+    }
+
+    fn inbox_ids(frame: &Value) -> Vec<String> {
+        frame["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Frames until the answer to a stop_thread sent now, after giving the inbox task time to
+    /// send anything it would: the inbox frames among them.
+    async fn inbox_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write(
+            ws,
+            json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
+        )
+        .await;
+        let mut inbox = Vec::new();
+        loop {
+            let v = read(ws).await;
+            if v["type"] == "command_result" && v["reqId"] == req {
+                return inbox;
+            }
+            if v["type"] == "inbox" {
+                inbox.push(v);
+            }
+        }
+    }
+
+    /// subscribe_inbox (structure/71 I-1): the current list at once, one frame per published
+    /// change, nothing for a list equal to the one sent, one subscription per subId (a repeat
+    /// replaces it) and nothing after unsubscribe.
+    #[tokio::test]
+    async fn inbox_sends_the_list_then_each_change_once_per_subscription() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        host.inbox.send_replace(Arc::new(vec![decision("d1", "")]));
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        let first = read(&mut ws).await;
+        assert_eq!(
+            (&first["type"], &first["subId"]),
+            (&json!("inbox"), &json!("in"))
+        );
+        assert_eq!(inbox_ids(&first), ["d1"]);
+        let parsed: HostFrame = serde_json::from_value(first.clone()).unwrap();
+        assert!(
+            matches!(parsed, HostFrame::Inbox { ref items, .. } if items.len() == 1),
+            "{first}"
+        );
+
+        host.inbox
+            .send_replace(Arc::new(vec![decision("d2", ""), decision("d1", "")]));
+        let changed = read(&mut ws).await;
+        assert_eq!(inbox_ids(&changed), ["d2", "d1"]);
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q1")
+                .await
+                .is_empty()
+        );
+
+        // An equal list (a new value with the same items) sends nothing.
+        host.inbox
+            .send_replace(Arc::new(vec![decision("d2", ""), decision("d1", "")]));
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q2")
+                .await
+                .is_empty(),
+            "an unchanged list was sent again"
+        );
+
+        // A second subscribe_inbox with the same subId replaces the first: one current list,
+        // then one frame per change.
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        let again = read(&mut ws).await;
+        assert_eq!(inbox_ids(&again), ["d2", "d1"]);
+        host.inbox.send_replace(Arc::new(vec![decision("d2", "")]));
+        let frames = inbox_frames_before_a_command(&mut ws, "q3").await;
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(inbox_ids(&frames[0]), ["d2"]);
+
+        write(&mut ws, json!({"type":"unsubscribe","subId":"in"})).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        host.inbox.send_replace(Arc::new(Vec::new()));
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "q4")
+                .await
+                .is_empty(),
+            "an inbox frame after unsubscribe"
+        );
+    }
+
+    /// A host that serves no inbox (watch_inbox None) refuses subscribe_inbox with its subId, as
+    /// before the feed; subscribe_attention stays refused (lane P2-E's slice 5).
+    #[tokio::test]
+    async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        for (frame, sub) in [
+            (json!({"type":"subscribe_inbox","subId":"in"}), "in"),
+            (json!({"type":"subscribe_attention","subId":"att"}), "att"),
+        ] {
+            write(&mut ws, frame).await;
+            let err = read(&mut ws).await;
+            assert_eq!(err["type"], "error", "{err}");
+            assert_eq!(err["code"], "not_available", "{err}");
+            assert_eq!(err["subId"], sub, "{err}");
+        }
+    }
+
+    /// A client that stops reading while the inbox changes 300 times gets the newest list once
+    /// it reads again, never the backlog: each frame is a whole list, so the feed waits for the
+    /// queue to drain and skips the lists published meanwhile.
+    #[tokio::test]
+    async fn a_slow_inbox_client_gets_the_latest_list_not_a_backlog() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect_slow_reader(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        assert!(inbox_ids(&read(&mut ws).await).is_empty());
+        // About 16 KB per list, 4.8 MB in all while the client does not read.
+        let pad = "x".repeat(16 * 1024);
+        const VERSIONS: usize = 300;
+        for v in 0..VERSIONS {
+            host.inbox
+                .send_replace(Arc::new(vec![decision(&format!("v{v:03}"), &pad)]));
+            // Time for the subscription task to see each list: without its drain wait it would
+            // queue every one.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let last = format!("v{:03}", VERSIONS - 1);
+        let mut seen = Vec::new();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .expect("the newest list never arrived")
+                .unwrap()
+                .unwrap();
+            let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            if frame["type"] != "inbox" {
+                continue;
+            }
+            let ids = inbox_ids(&frame);
+            assert_eq!(ids.len(), 1, "{ids:?}");
+            seen.push(ids[0].clone());
+            if ids[0] == last {
+                break;
+            }
+        }
+        assert!(
+            seen.windows(2).all(|w| w[0] < w[1]),
+            "lists out of order: {seen:?}"
+        );
+        assert!(
+            seen.len() < VERSIONS / 4,
+            "{} of {VERSIONS} lists were queued for a client that did not read",
+            seen.len()
+        );
+        assert!(inbox_frames_before_a_command(&mut ws, "q").await.is_empty());
+    }
+
+    /// Lane E decision (until lane C's chunked inbox contract): a list whose frame is larger than
+    /// a WebSocket message is never sent and never cut; the subscription is told once with
+    /// not_available, and the next list that fits goes out as usual.
+    #[tokio::test]
+    async fn an_inbox_too_large_for_one_frame_is_refused_not_sent() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+        assert!(inbox_ids(&read(&mut ws).await).is_empty());
+        // 600 items of 16 KB: about 9.6 MB, over the 8 MiB message cap.
+        let pad = "x".repeat(16 * 1024);
+        let huge: Vec<_> = (0..600).map(|n| decision(&format!("h{n}"), &pad)).collect();
+        host.inbox.send_replace(Arc::new(huge.clone()));
+        let refused = read(&mut ws).await;
+        assert_eq!(
+            refused["type"],
+            "error",
+            "{}",
+            &refused.to_string()[..200.min(refused.to_string().len())]
+        );
+        assert_eq!(refused["subId"], "in");
+        assert_eq!(refused["code"], "not_available");
+        assert_eq!(
+            refused["message"],
+            "the inbox is too large to send in one frame"
+        );
+        // Still too large (another change): no second refusal, no frame.
+        let mut bigger = huge;
+        bigger.push(decision("h600", &pad));
+        host.inbox.send_replace(Arc::new(bigger));
+        let frames = inbox_frames_before_a_command(&mut ws, "q1").await;
+        assert!(frames.is_empty(), "{} inbox frames", frames.len());
+        // A list that fits goes out again.
+        host.inbox
+            .send_replace(Arc::new(vec![decision("small", "")]));
+        let back = read(&mut ws).await;
+        assert_eq!(back["type"], "inbox");
+        assert_eq!(inbox_ids(&back), ["small"]);
     }
 }

@@ -32,7 +32,7 @@
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
@@ -83,7 +83,7 @@ const NO_PENDING: ReadonlySet<string> = new Set();
 /** Every v1 launcher surface except the pull request pair (see the header). */
 const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal">;
+type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
   files: "panel-files",
   file: "panel-files",
@@ -136,6 +136,9 @@ export interface V1ThreadRightPanelProps {
   readonly sideChatParent?: { readonly card: ThreadCard; readonly cards: Readonly<Record<string, ThreadCard>> } | null | undefined;
   /** Ask in a Browser tab: puts the page into this thread's composer. Absent when there is no composer (Ask hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
+  readonly agentsCount?: number | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
 }
 
 // The side chat tooltip's parent part (v1 sideChatParentStatus over the parent's shell, the same call V1SideChatSurface
@@ -173,7 +176,66 @@ export function useThreadRightPanel(threadId: string | null) {
     if (!open) return;
     useRightPanelStore.getState().setMaximized(ref, !maximized);
   });
-  return { ref, open, maximized, sheet, close, toggle, toggleMaximized };
+  const openAgents = useStableCallback((selectedAgentKey?: string) => {
+    if (threadId !== null) useRightPanelStore.getState().openAgents(ref, selectedAgentKey);
+  });
+  return { ref, open, maximized, sheet, close, toggle, toggleMaximized, openAgents };
+}
+
+/** Imperative right-panel toggles for app-level daily keyboard shortcuts (Cmd+Alt+B / Cmd+\, Cmd+D, Cmd+W). */
+export function toggleThreadRightPanel(threadId: string | null): void {
+  const ref = rightPanelThreadRef(threadId);
+  const store = useRightPanelStore.getState();
+  const state = selectThreadRightPanelState(store.byThreadKey, ref);
+  if (state.isOpen) {
+    store.setMaximized(ref, false);
+    store.close(ref);
+  } else {
+    store.toggleVisibility(ref);
+  }
+}
+
+export function toggleThreadDiffPanel(threadId: string | null): void {
+  useRightPanelStore.getState().toggle(rightPanelThreadRef(threadId), "diff");
+}
+
+type ThreadSurfaceCloser = (surface: RightPanelSurface) => void;
+const threadSurfaceClosers = new Map<string, ThreadSurfaceCloser>();
+
+/** Registers the mounted right panel's surface closer (terminalSurfaceCloses) for imperative Cmd+W closes. */
+export function registerThreadSurfaceCloser(ref: ScopedThreadRef, closer: ThreadSurfaceCloser): () => void {
+  const key = scopedThreadKey(ref);
+  threadSurfaceClosers.set(key, closer);
+  return () => {
+    if (threadSurfaceClosers.get(key) === closer) threadSurfaceClosers.delete(key);
+  };
+}
+
+/** Closes the active non-side-chat tab in the thread's right panel (or closes an empty open panel). Side-chat tabs
+ * return false so ThreadMode's sideChat close flow (with close confirmation + archive) handles them. Terminal tabs
+ * route through the registered terminalSurfaceCloses handler so close confirmation and host PTY termination run. */
+export function closeThreadRightPanelTab(threadId: string | null): boolean {
+  const ref = rightPanelThreadRef(threadId);
+  const store = useRightPanelStore.getState();
+  const state = selectThreadRightPanelState(store.byThreadKey, ref);
+  if (!state.isOpen) return false;
+  const active = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
+  if (active?.kind === "side-chat") return false;
+  if (active) {
+    const registered = threadSurfaceClosers.get(scopedThreadKey(ref));
+    if (registered) {
+      registered(active);
+      return true;
+    }
+    // Never drop a terminal tab directly without its terminalSurfaceCloses handler (which confirms and sends
+    // terminal_close to the host); still return true so Cmd+W prevents closing the app window.
+    if (active.kind === "terminal") return true;
+    store.closeSurface(ref, active.id);
+    return true;
+  }
+  store.setMaximized(ref, false);
+  store.close(ref);
+  return true;
 }
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
@@ -270,7 +332,9 @@ function PresentRightPanel(
   const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
   // v1's singleton side-chat surface never shows here: useSideChats reconciles it away (P3-T).
   // The terminal tab runs the drawer's atom commands (write, resize) in the app registry, as V1ThreadTerminal does.
-  const content = activeSurface === null ? null : activeSurface.kind === "side-chat" ? (
+  const content = activeSurface === null ? null : activeSurface.kind === "agents" ? (
+    open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision) ?? null : null
+  ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
       ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat(activeSideChat)}</div>
       : null
@@ -334,6 +398,12 @@ function PresentRightPanel(
     });
   };
   const closes = terminalSurfaceCloses(ref, terminals);
+  const closesRef = useRef(closes);
+  closesRef.current = closes;
+  useEffect(
+    () => registerThreadSurfaceCloser(ref, (surface) => closesRef.current.closeSurface(surface)),
+    [ref],
+  );
   const tabs = (mode: "inline" | "sheet") => (
     <RightPanelTabs
       mode={mode}
@@ -352,6 +422,7 @@ function PresentRightPanel(
       desktopByTabId={browser.desktopByTabId}
       previewRuntimeTabId={previewRuntimeTabId}
       terminalLabelsById={terminalLabels}
+      agentsCount={props.agentsCount ?? 0}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
       onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}

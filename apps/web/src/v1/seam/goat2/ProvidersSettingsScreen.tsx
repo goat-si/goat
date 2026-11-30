@@ -4,20 +4,18 @@
 // bar replaces (Paper board 1PBB-2), so the panel renders directly in the GOAT 2 frame's main area.
 import type { ProviderInstanceId } from "@goat/contracts";
 import { ProviderSettingsPanel } from "../../components/settings/ProviderSettingsPanel";
-import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
+import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 
 export function ProvidersSettingsScreen({ instanceId }: { instanceId?: string }) {
   return (
-    <ToastProvider>
-      <AnchoredToastProvider>
-        <ProviderSettingsPanel
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          {...(instanceId ? { instanceId: instanceId as ProviderInstanceId } : {})}
-          projectIds={[]}
-          scoped
-        />
-      </AnchoredToastProvider>
-    </ToastProvider>
+    <FallbackToastProviders>
+      <ProviderSettingsPanel
+        environmentId={GOAT2_ENVIRONMENT_ID}
+        {...(instanceId ? { instanceId: instanceId as ProviderInstanceId } : {})}
+        projectIds={[]}
+        scoped
+      />
+    </FallbackToastProviders>
   );
 }

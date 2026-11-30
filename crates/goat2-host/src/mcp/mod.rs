@@ -42,9 +42,13 @@ fn registry() -> &'static Vec<Value> {
     })
 }
 fn entry(name: &str) -> Option<&'static Value> {
-    registry()
-        .iter()
-        .find(|e| e["path"] == name || e["name"] == name)
+    registry().iter().find(|e| {
+        e["path"] == name
+            || e["name"] == name
+            || e["aliases"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == name))
+    })
 }
 fn version() -> String {
     let mut h = 0x811c9dc5u32;
@@ -95,9 +99,18 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
             {
                 continue;
             }
+            let aliases = e["aliases"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
             let text = format!(
-                "{} {} {} {}",
-                e["path"], e["name"], e["summary"], e["description"]
+                "{} {} {} {} {}",
+                e["path"], e["name"], aliases, e["summary"], e["description"]
             )
             .to_lowercase();
             let matched: Vec<_> = words
@@ -110,7 +123,12 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
                 .is_some_and(|p| p.eq_ignore_ascii_case(q))
                 || e["name"]
                     .as_str()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(q));
+                    .is_some_and(|p| p.eq_ignore_ascii_case(q))
+                || e["aliases"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .any(|p| p.eq_ignore_ascii_case(q))
+                });
             if exact || !matched.is_empty() {
                 let mut x = e.clone();
                 x["match"] = json!(if exact {
@@ -216,6 +234,7 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
 
 mod failure_classes;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
+pub(crate) mod key_domains;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
 use keys::{Keys, now_ms};
@@ -443,9 +462,40 @@ async fn dispatch(
             if a.kind == api::AskKind::Decision && a.options.is_empty() {
                 return invalid(e, "decision requires options".into());
             }
+            if let Err(message) = crate::bot::asks::check(&a) {
+                return invalid(e, message);
+            }
             host.request_ask(caller, a).await
         }
         "surface.describe" => describe(&args, screen_capable),
+        "decision.list" => {
+            host.decision_list(
+                caller,
+                decode!(args, e, crate::bot::decisions::DecisionListArgs),
+            )
+            .await
+        }
+        "decision.read" => {
+            host.decision_read(
+                caller,
+                decode!(args, e, crate::bot::decisions::DecisionReadArgs),
+            )
+            .await
+        }
+        "decision.answer" => {
+            host.decision_answer(
+                caller,
+                decode!(args, e, goat2_contracts::DecisionAnswerInput),
+            )
+            .await
+        }
+        "decision.escalate" => {
+            host.decision_escalate(
+                caller,
+                decode!(args, e, goat2_contracts::DecisionEscalateInput),
+            )
+            .await
+        }
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
@@ -456,6 +506,17 @@ async fn dispatch(
         }
         "bot.notes_change" => {
             host.bot_notes_change(caller, decode!(args, e, api::BotNotesChangeArgs))
+                .await
+        }
+        "handoff.create" => {
+            host.handoff_create(
+                caller,
+                decode!(args, e, goat2_contracts::RequestSecretInput),
+            )
+            .await
+        }
+        "handoff.withdraw" => {
+            host.handoff_withdraw(caller, decode!(args, e, api::HandoffWithdrawArgs))
                 .await
         }
         _ => SurfaceResult::err(
@@ -530,6 +591,13 @@ impl Service {
             }
             "html.render" => {
                 serde_json::from_value::<api::HtmlRenderArgs>(args.clone()).map(|_| ())
+            }
+            "handoff.create" => {
+                serde_json::from_value::<goat2_contracts::RequestSecretInput>(args.clone())
+                    .map(|_| ())
+            }
+            "handoff.withdraw" => {
+                serde_json::from_value::<api::HandoffWithdrawArgs>(args.clone()).map(|_| ())
             }
             _ => Ok(()),
         };

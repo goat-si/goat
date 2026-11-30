@@ -17,12 +17,29 @@
 // draft (ObservationDraftBuilder.ts), remembers the sensitive values and cookies in the thread's delivery session,
 // finalizes with lowered-only limits and admits the result (DeliverySession.ts). Agent tabs live in memory only, so
 // strict mode (tabs restored after a restart) never applies to them.
-// Not yet (refused method_not_allowed until their slices): logs (I3b), capture / fillSecret / requestHandoff (I4).
+// I3b: each agent tab collects its logs from its debugger (Runtime + Network enabled for agent tabs only) into a ring
+// of LOG_BUFFER entries: console text from primitive arguments (objects only as their CDP description), exception
+// text, failed requests and HTTP >= 400 responses with method / status / URL. logs(ref, since) finalizes (URLs
+// scrubbed, masked) and admits through the thread's delivery session.
+// Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
-import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots, type ObservationLimits } from "./Observation.ts";
+import {
+  DEFAULT_LOGS_LIMITS,
+  DEFAULT_OBSERVATION_LIMITS,
+  finalizeLogs,
+  MASK_LOOKAHEAD,
+  finalizeObservation,
+  HTTP_METHODS,
+  LOG_BUFFER,
+  logsSlots,
+  observationSlots,
+  type LogEntry,
+  type LogKind,
+  type ObservationLimits,
+} from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import {
   admitLeaseCall,
@@ -99,9 +116,53 @@ export function runtimeTabIdFor(threadKey: string, tabId: string): string | null
 export const MAX_AGENT_TABS_PER_THREAD = 6;
 export const MAX_AGENT_TABS = 24;
 
+/** Requests remembered per tab to name a failed one (url, method) (bounded). */
+const MAX_TRACKED_REQUESTS = 512;
+const CONSOLE_KINDS: Readonly<Record<string, LogKind>> = {
+  log: "console.log", info: "console.info", warning: "console.warn", warn: "console.warn", error: "console.error",
+  debug: "console.debug", assert: "console.error", trace: "console.debug",
+};
+
+/** One agent tab's logs: a ring of LOG_BUFFER entries fed by its debugger (I3b). */
+interface LogCollector {
+  readonly entries: LogEntry[];
+  dropped: number;
+  seq: number;
+  stop: () => void;
+}
+
+/**
+ * Text kept per entry: what finalizeLogs reads before masking (its cap plus the mask lookahead), so a cut here never
+ * splits a value the full text would have masked; a page cannot make the main process hold more (review P1 on
+ * a2706b1). URLs longer than the logs URL cap are not kept (scrubLogUrl would drop them anyway).
+ */
+const MAX_STORED_TEXT = DEFAULT_LOGS_LIMITS.maxEntryChars + MASK_LOOKAHEAD;
+const cut = (text: string) => (text.length > MAX_STORED_TEXT ? text.slice(0, MAX_STORED_TEXT) : text);
+
+/** Console arguments as text: primitives only (objects are their CDP description, never expanded), each cut. */
+function consoleText(params: unknown): string {
+  const args = (params as { args?: Array<{ type?: string; value?: unknown; description?: string }> })?.args ?? [];
+  return cut(
+    args
+      .slice(0, 16)
+      .map((arg) =>
+        cut(
+          arg.type === "string" || arg.type === "number" || arg.type === "boolean"
+            ? String(arg.value)
+            : typeof arg.description === "string"
+              ? arg.description
+              : (arg.type ?? ""),
+        ),
+      )
+      .join(" "),
+  );
+}
+
 interface AgentTab {
   readonly threadKey: string;
   readonly tabId: string;
+  logs?: LogCollector | undefined;
+  logsStarting?: boolean;
   /** The renderer created the desktop tab (any state seen). */
   seen: boolean;
   generation: number;
@@ -130,6 +191,77 @@ export function createAutomationPorts(deps: {
   const ledger = createReceiptLedger(epoch);
   /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+
+  /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
+  const startLogs = async (runtimeTabId: string, tab: AgentTab): Promise<true | "devtools_open" | "unavailable"> => {
+    if (tab.logs) return true;
+    const generation = tab.generation;
+    const webContentsId = tab.webContentsId;
+    const session = await deps.tabs.cdp(runtimeTabId);
+    if (session === "devtools_open") return "devtools_open";
+    // A guest replaced, the tab closed or the ports destroyed during the await: nothing is attached (review P2).
+    if (session === null || session === "unavailable" || tab.closed || destroyed || tab.generation !== generation || tab.webContentsId !== webContentsId)
+      return "unavailable";
+    if (tab.logs) return true;
+    const collector: LogCollector = { entries: [], dropped: 0, seq: 0, stop: () => undefined };
+    const requests = new Map<string, { url: string; method: string }>();
+    const add = (kind: LogKind, text: string, timestamp: number, network?: LogEntry["network"]) => {
+      collector.seq += 1;
+      collector.entries.push({ seq: collector.seq, timestamp, kind, text, ...(network ? { network } : {}) });
+      if (collector.entries.length > LOG_BUFFER) {
+        collector.entries.shift();
+        collector.dropped += 1;
+      }
+    };
+    const offEvent = session.onEvent((method, params) => {
+      const p = (params ?? {}) as Record<string, unknown>;
+      if (method === "Runtime.consoleAPICalled") add(CONSOLE_KINDS[String(p["type"])] ?? "console.log", consoleText(p), now());
+      else if (method === "Runtime.exceptionThrown") {
+        const details = (p["exceptionDetails"] ?? {}) as { text?: string; exception?: { description?: string } };
+        add("exception", cut([cut(details.text ?? ""), cut(details.exception?.description ?? "")].filter(Boolean).join(" ")), now());
+      } else if (method === "Network.requestWillBeSent") {
+        const request = (p["request"] ?? {}) as { url?: string; method?: string };
+        if (typeof p["requestId"] === "string" && typeof request.url === "string" && request.url.length <= DEFAULT_LOGS_LIMITS.maxUrlChars) {
+          requests.set(p["requestId"], { url: request.url, method: HTTP_METHODS.has((request.method ?? "GET").toUpperCase()) ? (request.method ?? "GET") : "OTHER" });
+          if (requests.size > MAX_TRACKED_REQUESTS) requests.delete(requests.keys().next().value as string);
+        }
+      } else if (method === "Network.responseReceived") {
+        const status = ((p["response"] ?? {}) as { status?: number }).status;
+        const request = requests.get(String(p["requestId"]));
+        if (request && typeof status === "number" && status >= 400) add("network_failed", `HTTP ${status}`, now(), { method: request.method, status, url: request.url });
+      } else if (method === "Network.loadingFailed") {
+        const request = requests.get(String(p["requestId"]));
+        requests.delete(String(p["requestId"]));
+        if (request && p["canceled"] !== true) add("network_failed", cut(String(p["errorText"] ?? "failed")), now(), { method: request.method, url: request.url });
+      } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
+    });
+    const offDetach = session.onDetach(() => {
+      // DevTools or a crash took the debugger: the next logs() starts a new collector; entries so far are kept.
+      offEvent();
+      offDetach();
+      tab.logs = undefined;
+      pendingLogs.set(runtimeTabId, collector);
+    });
+    collector.stop = () => {
+      offEvent();
+      offDetach();
+    };
+    // Resume an earlier collector's entries after a detach.
+    const earlier = pendingLogs.get(runtimeTabId);
+    if (earlier) {
+      pendingLogs.delete(runtimeTabId);
+      collector.entries.push(...earlier.entries);
+      collector.dropped = earlier.dropped;
+      collector.seq = earlier.seq;
+    }
+    tab.logs = collector;
+    void session.send("Runtime.enable", {}).catch(() => undefined);
+    // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
+    void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
+    return true;
+  };
+  /** Collectors whose debugger detached, kept until the next logs() resumes them. */
+  const pendingLogs = new Map<string, LogCollector>();
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
@@ -160,6 +292,9 @@ export function createAutomationPorts(deps: {
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
+      tab.logs?.stop();
+      tab.logs = undefined;
+      pendingLogs.delete(runtimeTabId);
       ledger.forThread(tab.threadKey).forgetTab(runtimeTabId);
       emit(runtimeTabId, tab, state, "closed");
       agentTabs.delete(runtimeTabId);
@@ -175,6 +310,10 @@ export function createAutomationPorts(deps: {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
         reset = "guest_replaced";
+        // A new guest: a new collector (the old one's entries belong to the old page).
+        tab.logs?.stop();
+        tab.logs = undefined;
+        pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
       tab.webContentsId = state.webContentsId;
       tab.surfaceGeneration += 1;
@@ -186,6 +325,12 @@ export function createAutomationPorts(deps: {
     }
     tab.url = url;
     emit(runtimeTabId, tab, state, reset);
+    // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
+    // reattach (DevTools closed, a recovered session) the next state event restarts it (review P2 on a2706b1).
+    if (tab.webContentsId !== null && tab.logs === undefined && !tab.logsStarting) {
+      tab.logsStarting = true;
+      void startLogs(runtimeTabId, tab).finally(() => (tab.logsStarting = false));
+    }
     if (tab.webContentsId !== null) {
       const settle = pendingOpens.get(runtimeTabId);
       if (settle) {
@@ -439,8 +584,21 @@ export function createAutomationPorts(deps: {
         if ("kind" in delivery) return delivery;
         return { ...observation, delivery };
       },
-      async logs() {
-        return notYet("logs()");
+      async logs(ref, since) {
+        const checked = live(ref);
+        if ("kind" in checked) return checked;
+        const started = await startLogs(ref.tabId, checked.tab);
+        if (started === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (started !== true) return refusal("unavailable", "The tab's logs could not be read; try again.");
+        const recheck = live(ref);
+        if ("kind" in recheck) return recheck;
+        const collector = recheck.tab.logs as LogCollector;
+        const masking = sessions.masking(threadKey);
+        if ("kind" in masking) return masking;
+        const logs = finalizeLogs({ ref, entries: collector.entries, dropped: collector.dropped, since: Number.isFinite(since) ? since : 0 }, masking);
+        const delivery = sessions.admit(threadKey, logsSlots(logs));
+        if ("kind" in delivery) return delivery;
+        return { ...logs, delivery };
       },
       async capture() {
         return { receipt: notYet("capture()") };
@@ -510,6 +668,11 @@ export function createAutomationPorts(deps: {
     destroy(): void {
       destroyed = true;
       for (const endLease of [...allLeases]) endLease("disconnected");
+      for (const tab of agentTabs.values()) {
+        tab.logs?.stop();
+        tab.logs = undefined;
+      }
+      pendingLogs.clear();
       offTabs();
       listeners.clear();
       for (const [runtimeTabId, settle] of [...pendingOpens]) {

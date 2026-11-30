@@ -21,10 +21,10 @@ use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
     DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
-    InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent,
-    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
-    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
-    TurnItemBody,
+    InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering, ItemCompleted,
+    LogEvent, MergeBackSource, QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome,
+    RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
+    ThreadCursor, ThreadId, TurnItemBody,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -113,6 +113,11 @@ pub struct NewInput {
     /// `None` = the thread's follow-up mode.
     pub mode: Option<InputMode>,
     pub client_request_id: String,
+    pub kind: Option<InputKind>,
+    pub source: Option<MergeBackSource>,
+    pub request_hash: Option<String>,
+    /// The durable lower boundary of the target incarnation for checked admission.
+    pub target_boundary: Option<ThreadCursor>,
 }
 
 /// Why an actor refused a request.
@@ -172,9 +177,20 @@ pub struct Resolution {
     pub option_id: Option<String>,
     pub text: Option<String>,
     pub answers: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Who answered, for an agent's own ask (None = the person in the app).
+    pub answered_by: Option<String>,
 }
 
 pub enum Msg {
+    AcquireForkHead {
+        id: String,
+        expected_engine_ref: goat2_contracts::EngineRef,
+        expected_seq: u64,
+        reply: Reply<()>,
+    },
+    ReleaseForkHead {
+        id: String,
+    },
     Input(NewInput, Reply<InputAck>),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -238,6 +254,14 @@ pub enum Msg {
         event: EngineEvent,
     },
     Tick,
+    /// The workspace preparation task finished (P5-W).
+    Prepared(
+        Result<crate::worktree::prepare::Prepared, crate::worktree::prepare::PreparationFailure>,
+    ),
+    /// The running preparation made its worktree (before the setup script): record it.
+    PreparationCreated(crate::worktree::prepare::CreatedCheckout),
+    /// `retry_thread`: prepare a failed workspace again, without a new message.
+    RetryPreparation(Reply<()>),
     IdleCheck(u64),
     /// [Host::restart_stale_sessions]: stop this thread's engine session if it is idle (no run,
     /// no start in flight) and runs a program that changed since it started, under the idle
@@ -256,6 +280,8 @@ pub enum Msg {
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Msg::AcquireForkHead { .. } => "acquire_fork_head",
+            Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) => "input",
             Msg::Wake(..) => "wake",
             Msg::OpenTui(..) => "open_tui",
@@ -274,12 +300,87 @@ impl std::fmt::Debug for Msg {
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
+            Msg::Prepared(_) => "prepared",
+            Msg::PreparationCreated(_) => "preparation_created",
+            Msg::RetryPreparation(_) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
     }
+}
+
+/// Keeps source admission paused until the native fork has finished or its caller is cancelled.
+pub(crate) struct ForkHeadGuard {
+    tx: mpsc::UnboundedSender<Msg>,
+    id: String,
+}
+
+impl Drop for ForkHeadGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::ReleaseForkHead {
+            id: self.id.clone(),
+        });
+    }
+}
+
+pub(crate) async fn acquire_fork_head(
+    tx: mpsc::UnboundedSender<Msg>,
+    expected_engine_ref: goat2_contracts::EngineRef,
+    expected_seq: u64,
+) -> Result<ForkHeadGuard, Refusal> {
+    let guard = ForkHeadGuard {
+        tx,
+        id: new_id("fork_hold"),
+    };
+    let (reply, received) = oneshot::channel();
+    guard
+        .tx
+        .send(Msg::AcquireForkHead {
+            id: guard.id.clone(),
+            expected_engine_ref,
+            expected_seq,
+            reply,
+        })
+        .map_err(|_| Refusal::new(Reason::NotAvailable, "source actor unavailable"))?;
+    received
+        .await
+        .map_err(|_| Refusal::new(Reason::NotAvailable, "source actor unavailable"))??;
+    Ok(guard)
+}
+
+fn portable_fork_input(
+    store: &dyn crate::store::ThreadStore,
+    target: &ThreadId,
+    lineage: &goat2_contracts::ForkedFrom,
+) -> Result<Option<crate::engine::EngineInput>, String> {
+    let target_lines =
+        super::fork::source::read_source_lines(store, target).map_err(|err| err.message.clone())?;
+    let created = target_lines
+        .first()
+        .filter(|line| line.seq == 1)
+        .and_then(|line| match &line.event {
+            LogEvent::ThreadCreated(created) => Some(created),
+            _ => None,
+        })
+        .ok_or_else(|| "cannot read fork target creation".to_string())?;
+    if created.engine_ref.is_some()
+        || target_lines
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::RunAccepted(_)))
+    {
+        return Ok(None);
+    }
+    let lines = super::fork::source::read_source_lines(store, &lineage.thread_id)
+        .map_err(|err| err.message.clone())?;
+    let text = super::fork::history::portable_context(store, lineage, &lines, None)
+        .map_err(|err| err.message.clone())?;
+    Ok(Some(crate::engine::EngineInput {
+        input_id: InputId::new(new_id("fork_context")),
+        text,
+        attachments: Vec::new(),
+    }))
 }
 
 enum Phase {
@@ -365,12 +466,16 @@ struct Actor {
     host: Host,
     id: ThreadId,
     parent: Option<ThreadId>,
+    /// A workspace preparation task is running (P5-W).
+    preparing: bool,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
     permit_wait: Option<tokio::task::AbortHandle>,
     pgen: u64,
     held: bool,
+    fork_holds: std::collections::HashSet<String>,
+    portable_delivered: bool,
     /// Inputs admitted to start (`input.accepted startsRun`) may still be waiting for their run;
     /// [Actor::withdraw_starts] reads the fold only while this is set.
     starts_admitted: bool,
@@ -443,11 +548,14 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         host,
         id: card.id.clone(),
         parent,
+        preparing: false,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
         pgen: 0,
         held: false,
+        fork_holds: std::collections::HashSet::new(),
+        portable_delivered: false,
         starts_admitted: false,
         start_admitted: false,
         pending_starts: 0,
@@ -474,6 +582,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         brief_due: None,
     };
     let task = tokio::spawn(async move {
+        actor.settle_interrupted_preparation();
         actor.close_stale_session_signins();
         actor.close_stale_session_work().await;
         while let Some(msg) = rx.recv().await {
@@ -547,6 +656,15 @@ pub(crate) const TUI_WAITS_FOR_WORK: &str = "Wait for the current run and queued
 /// given after something was done, so it is an unmarked [Refusal::new] and the command dedupe
 /// replays it.
 pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal UI.";
+
+/// Whose run waits for a slot: a person's input goes first, a child's result next, the rest last.
+fn priority_of(source: &InputSource) -> Priority {
+    match source {
+        InputSource::User => Priority::Human,
+        InputSource::Child { .. } => Priority::Child,
+        InputSource::System => Priority::Background,
+    }
+}
 
 fn input_mode_for(mode: FollowUpMode) -> InputMode {
     match mode {
@@ -633,9 +751,30 @@ impl Actor {
 
     /// Fence the thread: no further write or run until the host restarts. Shown to callers
     /// through the runtime snapshot; the actor loop stops the engine and settles the phase.
+    /// Every caller is a failed log write. Tripping writes nothing, so the card is republished
+    /// at the same cardSeq with `fenced` set (C5-3); the first trip's time and reason stay.
     fn trip_fence(&self) {
         self.fenced.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.host.runtime_update(&self.id, |rt| rt.fenced = true);
+        let mut first = false;
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.fenced.is_none() {
+                first = true;
+                rt.fenced = Some(goat2_contracts::ThreadFence {
+                    at: goat2_contracts::IsoDateTime(crate::util::now_rfc3339()),
+                    reason: goat2_contracts::FenceReason::LogWriteFailed,
+                });
+            }
+        });
+        // Read after the fence is recorded: a card published meanwhile is served with it too.
+        if first && let Some(card) = self.host.inner.store.card(&self.id) {
+            let _ = self
+                .host
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::Refreshed(Arc::new(
+                    self.host.with_fence(card),
+                )));
+        }
     }
 
     fn active_run_id(&self) -> Option<RunId> {
@@ -658,10 +797,11 @@ impl Actor {
     /// fence, with nothing older waiting, when no run is active (or the active one already has a
     /// Stop sent) and a new run would be admitted now. A child's result waits for its coalesce window, so it is queued.
     /// v1 decided the same from its run state (Orchestrator.ts:5680-5694 @916b5ccc1b2).
-    fn admits_start(&self, from: &InputSource, mode: &InputMode) -> bool {
+    fn admits_start(&self, from: &InputSource, mode: &InputMode, held: bool) -> bool {
         if !matches!(from, InputSource::User | InputSource::System)
             || matches!(mode, InputMode::Collect)
-            || self.held
+            || held
+            || !self.fork_holds.is_empty()
             || self.is_fenced()
             || self.not_before.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
@@ -679,9 +819,11 @@ impl Actor {
             return false;
         }
         match &self.phase {
-            // A thread without a live engine also needs a process-start slot now.
+            // A thread without a live engine also needs a process-start slot now. Under critical
+            // pressure a send heads the next run when the one critical slot is free for it, and
+            // otherwise waits queued (G15): its start is withdrawn, the input never cancelled.
             Phase::Idle => {
-                self.host.inner.sched.admits_new_run()
+                self.host.inner.sched.admits_new_run(priority_of(from))
                     && (self.session.is_some() || self.host.inner.sched.start_slot_free())
             }
             Phase::WaitingPermit => {
@@ -886,6 +1028,41 @@ impl Actor {
             }
             // Only sent after Msg::Delete (handled above for a deleted actor).
             Msg::Forget => {}
+            Msg::AcquireForkHead {
+                id,
+                expected_engine_ref,
+                expected_seq,
+                reply,
+            } => {
+                let valid = matches!(self.phase, Phase::Idle)
+                        && !self.held
+                        && !self.is_fenced()
+                        && !self.resend_blocked()
+                        && self.fork_holds.is_empty()
+                        // Queued input could otherwise advance the native head while it is held.
+                        && self.pending().is_empty()
+                        && self.host.inner.store.card(&self.id).is_some_and(|card| {
+                            card.engine_ref.as_ref() == Some(&expected_engine_ref)
+                        })
+                        && self.host.inner.store.last_seq(&self.id) == Some(expected_seq);
+                if valid {
+                    self.fork_holds.insert(id.clone());
+                    if reply.send(Ok(())).is_err() {
+                        self.fork_holds.remove(&id);
+                        self.maybe_start();
+                    }
+                } else {
+                    let _ = reply.send(Err(Refusal::new(
+                        Reason::NotAvailable,
+                        "source head is busy or changed",
+                    )));
+                }
+            }
+            Msg::ReleaseForkHead { id } => {
+                if self.fork_holds.remove(&id) {
+                    self.maybe_start();
+                }
+            }
             Msg::Input(input, reply) => {
                 let result = match self.check_tui_free().await {
                     Ok(()) => self.accept(input).await,
@@ -1021,6 +1198,12 @@ impl Actor {
                 if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
                     self.stop_session("settled").await;
                 }
+            }
+            Msg::Prepared(result) => self.on_prepared(result),
+            Msg::PreparationCreated(created) => self.on_preparation_created(&created),
+            Msg::RetryPreparation(reply) => {
+                let result = self.retry_preparation();
+                let _ = reply.send(result);
             }
             Msg::IdleCheck(gen_) => {
                 if gen_ == self.idle_gen
@@ -1210,6 +1393,71 @@ impl Actor {
         self.accept_with(input, Vec::new(), false).await
     }
 
+    /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
+    /// Done and (for a non-automatic input) the snooze, decided on the card the batch commits on
+    /// (the auto-settle sweep or a pin may write in between), and with `title_candidate` a person's
+    /// first message's title request, whose job starts once the append is on disk. The title
+    /// running set is held across the write, as a regeneration holds it, so the two never both
+    /// start.
+    fn write_accepted(
+        &self,
+        pre: &[LogEvent],
+        accepted: &InputAccepted,
+        automatic: bool,
+        title_candidate: bool,
+    ) -> Result<(), Refusal> {
+        let title_request = title_candidate.then(|| {
+            (
+                RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
+                crate::thread_actions::format_ms(crate::thread_actions::now_ms()),
+            )
+        });
+        let mut title_jobs = title_request
+            .as_ref()
+            .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
+            .filter(|running| !running.contains(&self.id));
+        let title_started: std::cell::RefCell<Option<String>> = Default::default();
+        let appended = self.write_on_card(|card| {
+            let mut events = pre.to_vec();
+            if let Some(change) = crate::thread_actions::on_input_accepted(
+                card,
+                automatic,
+                crate::thread_actions::now_ms(),
+            ) {
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events.push(LogEvent::InputAccepted(accepted.clone()));
+            *title_started.borrow_mut() = None;
+            if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                && let Some(change) = crate::thread_actions::title::initial_title_request(
+                    card,
+                    &accepted.text,
+                    request_id,
+                    now,
+                )
+            {
+                *title_started.borrow_mut() = Some(card.title.clone());
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events
+        })?;
+        if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
+            (title_jobs.take(), title_request, title_started.into_inner())
+        {
+            running.insert(self.id.clone());
+            drop(running);
+            let start_seq = appended.lines.last().map_or(0, |l| l.seq);
+            self.host.spawn_initial_title(
+                &self.id,
+                request_id,
+                start_title,
+                accepted.text.clone(),
+                start_seq,
+            );
+        }
+        Ok(())
+    }
+
     /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
     /// wake input land together, so a crash cannot keep one without the other).
     /// `automatic`: an engine continuation (set by the actor itself, never from a client's
@@ -1230,19 +1478,16 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let mode = input
-            .mode
+        let mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
-        if matches!(input.from, InputSource::User | InputSource::System)
+        let releases_hold = matches!(input.from, InputSource::User | InputSource::System)
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
-        {
-            self.held = false;
-        }
+            && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
-        let starts_run = self.admits_start(&input.from, &mode);
+        let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
         let accepted = InputAccepted {
             input_id: input_id.clone(),
             from: input.from.clone(),
@@ -1250,12 +1495,30 @@ impl Actor {
             text: input.text.clone(),
             attachments: input.attachments.clone(),
             client_request_id: input.client_request_id,
+            kind: input.kind,
+            source: input.source,
+            request_hash: input.request_hash,
             starts_run,
         };
+        if accepted.kind == Some(InputKind::MergeBack)
+            && (input.target_boundary.is_none()
+                || accepted.from != InputSource::System
+                || accepted.mode != InputMode::Followup
+                || accepted.source.is_none()
+                || accepted.request_hash.is_none()
+                || serde_json::to_value(&accepted)
+                    .and_then(serde_json::from_value::<InputAccepted>)
+                    .is_err())
+        {
+            return Err(Refusal::new(
+                Reason::UnknownOutcome,
+                "invalid checked merge input",
+            ));
+        }
         // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
         // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
         // write in between).
-        self.write_on_card(|card| {
+        let build = |card: &ThreadCard| {
             let mut events = pre.clone();
             if let Some(change) = crate::thread_actions::on_input_accepted(
                 card,
@@ -1266,8 +1529,74 @@ impl Actor {
             }
             events.push(LogEvent::InputAccepted(accepted.clone()));
             events
-        })?;
+        };
+        if let Some(boundary) = &input.target_boundary {
+            let order = self.host.publish_order(&self.id);
+            let _ordered = order.lock().expect("publish order");
+            let mut archived = false;
+            let appended = self
+                .host
+                .inner
+                .store
+                .append_recovery_decided(&self.id, boundary, &mut |card| {
+                    if accepted.kind == Some(InputKind::MergeBack) && card.archived_at.is_some() {
+                        archived = true;
+                        Vec::new()
+                    } else {
+                        build(card)
+                    }
+                })
+                .map_err(|err| {
+                    tracing::error!(thread = %self.id, %err, "checked admission failed");
+                    self.trip_fence();
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission has an unknown outcome",
+                    )
+                })?
+                .ok_or_else(|| {
+                    if archived {
+                        return Refusal::new(Reason::NotAllowed, "merge target is archived");
+                    }
+                    self.trip_fence();
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission returned no events",
+                    )
+                })?;
+            self.host.publish(&self.id, &appended);
+            if appended
+                .lines
+                .iter()
+                .filter(|line| matches!(&line.event, LogEvent::InputAccepted(a) if a == &accepted))
+                .count()
+                != 1
+            {
+                self.trip_fence();
+                return Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "checked input admission returned inconsistent metadata",
+                ));
+            }
+        } else {
+            if accepted.kind == Some(InputKind::MergeBack) {
+                return Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "merge input requires a checked target boundary",
+                ));
+            }
+            // Only a person's first message triggers an automatic title; merge-back is System.
+            let title_candidate = accepted.from == InputSource::User
+                && !automatic
+                && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
+                && crate::thread_actions::title::never_used(&card);
+            self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
+        }
+        if releases_hold {
+            self.held = false;
+        }
         self.starts_admitted |= starts_run;
+        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             input_id: input_id.clone(),
@@ -1343,6 +1672,9 @@ impl Actor {
             live_answers(host, parent)
         })
         .await;
+        // Bound before the engine can answer for it (the steer window).
+        let one = std::slice::from_ref(&q.input_id);
+        crate::bot::inputs_bound(&self.host, &run_id, one);
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
@@ -1356,11 +1688,14 @@ impl Actor {
                 Ok(Some(run_id))
             }
             SteerResult::Declined { .. } => {
+                // Queued again: its guard goes on as queued.
+                crate::bot::inputs_unbound(&self.host, &run_id, one);
                 // Back in the queue only once that is on disk.
                 self.write_durable(vec![delivered(DeliveryOutcome::Declined)])?;
                 Ok(None)
             }
             SteerResult::RefusedUnowned { reason } => {
+                crate::bot::inputs_dropped(&self.host, &run_id, one);
                 // Fails closed: the input leaves the queue and is never retried.
                 self.append(vec![delivered(DeliveryOutcome::Refused)]);
                 Err(Refusal::new(Reason::SteerRefused, reason))
@@ -1693,6 +2028,10 @@ impl Actor {
                     attachments: Vec::new(),
                     mode: Some(InputMode::Followup),
                     client_request_id: format!("{CONTINUATION_PREFIX}{key}"),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
                 },
                 Vec::new(),
                 true,
@@ -1706,9 +2045,283 @@ impl Actor {
         }
     }
 
+    /// Whether the workspace keeps the queue from starting: it is being prepared (a task is
+    /// started when none runs) or its preparation failed and waits for Retry.
+    fn preparation_blocks(&mut self) -> bool {
+        let Some(workspace) = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+        else {
+            return false;
+        };
+        match workspace.preparation {
+            Some(goat2_contracts::WorktreePreparation::Preparing) => {
+                if !self.preparing {
+                    self.start_preparation(&workspace);
+                }
+                true
+            }
+            Some(goat2_contracts::WorktreePreparation::Failed) => true,
+            _ => false,
+        }
+    }
+
+    fn on_prepared(
+        &mut self,
+        result: Result<
+            crate::worktree::prepare::Prepared,
+            crate::worktree::prepare::PreparationFailure,
+        >,
+    ) {
+        self.preparing = false;
+        self.host
+            .inner
+            .preparations
+            .lock()
+            .unwrap()
+            .remove(&self.id);
+        let ready = result.is_ok();
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            return;
+        };
+        let events = crate::worktree::wiring::prepared_events(&self.id, card.workspace, result);
+        // The saved launch goes only once the ready workspace is in the log.
+        if self.append(events).is_some() && ready {
+            crate::worktree::wiring::forget_launch(&self.host.inner.opts.data_dir, &self.id);
+        }
+        self.maybe_start();
+    }
+
+    /// Starts the preparation task. Admission and registration happen under the registry lock
+    /// that shutdown drains after it set `shutting_down`, so a task either is refused here or is
+    /// in the registry shutdown aborts and awaits.
+    fn start_preparation(&mut self, workspace: &goat2_contracts::ThreadWorkspace) {
+        let data_dir = self.host.inner.opts.data_dir.clone();
+        let saved = crate::worktree::wiring::load_launch(&data_dir, &self.id);
+        let strategy = self
+            .host
+            .inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .cloned();
+        let extras = self
+            .host
+            .inner
+            .workspace_extras
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .cloned();
+        let request = match &saved {
+            Err(detail) => Err(crate::worktree::prepare::PreparationFailure {
+                error: format!("This thread's saved worktree launch cannot be read: {detail}"),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::InvalidInput,
+                log: None,
+                created: None,
+            }),
+            Ok(saved) => {
+                let saved_ref = saved.as_ref();
+                let request = crate::worktree::wiring::request(
+                    &self.host.inner.opts,
+                    workspace,
+                    strategy.or_else(|| saved_ref.map(|s| s.strategy.clone())),
+                    extras
+                        .or_else(|| saved_ref.map(|s| s.extras.clone()))
+                        .unwrap_or_default(),
+                    saved_ref,
+                );
+                // A thread without a saved launch (started before launches were saved) gets one
+                // now, so this attempt can record its branch and checkout like any other.
+                match request {
+                    Ok(req) if saved.is_none() => crate::worktree::wiring::save_launch(
+                        &data_dir,
+                        &self.id,
+                        &crate::worktree::wiring::StoredLaunch {
+                            strategy: req.strategy.clone(),
+                            extras: req.extras.clone(),
+                            planned_branch: None,
+                            created: None,
+                        },
+                    )
+                    .map(|()| req)
+                    .map_err(|e| {
+                        crate::worktree::prepare::PreparationFailure {
+                            error: format!("Could not save this thread's worktree launch: {e}"),
+                            can_retry: true,
+                            reason: goat2_contracts::PreparationFailureReason::Add,
+                            log: None,
+                            created: None,
+                        }
+                    }),
+                    other => other,
+                }
+            }
+        };
+        let mut registry = self.host.inner.preparations.lock().unwrap();
+        if self.host.is_shutting_down() {
+            return;
+        }
+        self.preparing = true;
+        let tx = self.tx.clone();
+        let id = self.id.clone();
+        let task = tokio::spawn(async move {
+            let result = match request {
+                Ok(request) => {
+                    let created_tx = tx.clone();
+                    let on_progress = move |progress: crate::worktree::prepare::PrepareProgress| {
+                        crate::worktree::wiring::record_progress(&data_dir, &id, &progress)?;
+                        if let crate::worktree::prepare::PrepareProgress::Created(created) =
+                            progress
+                        {
+                            let _ = created_tx.send(Msg::PreparationCreated(created));
+                        }
+                        Ok(())
+                    };
+                    crate::worktree::prepare::prepare_with(
+                        &crate::worktree::git::Git::default(),
+                        &request,
+                        &on_progress,
+                    )
+                    .await
+                }
+                Err(failure) => Err(failure),
+            };
+            let _ = tx.send(Msg::Prepared(result));
+        });
+        registry.insert(self.id.clone(), task);
+    }
+
+    /// Keeps a worktree the running preparation made on the card (still `preparing`), so a
+    /// setup failure, a host stop or a Retry finds it instead of making another.
+    fn on_preparation_created(&mut self, created: &crate::worktree::prepare::CreatedCheckout) {
+        let Some(workspace) = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Preparing))
+        else {
+            return;
+        };
+        self.append(vec![crate::worktree::wiring::workspace_changed(
+            crate::worktree::wiring::with_created(workspace, created),
+        )]);
+    }
+
+    /// v1 `thread.retry` (`entries/thread.ts:391`): only a failed workspace preparation is
+    /// retried, without a new message; the queued inputs it held run once it is ready.
+    fn retry_preparation(&mut self) -> Result<(), Refusal> {
+        let workspace = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+            .filter(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+            .ok_or_else(|| {
+                Refusal::new(
+                    Reason::NotAllowed,
+                    "Only a failed workspace preparation can be retried; send a new message instead.",
+                )
+            })?;
+        let mut workspace = workspace;
+        workspace.preparation = Some(goat2_contracts::WorktreePreparation::Preparing);
+        // After a restart the launch comes from its saved file (every option as asked), else
+        // from the card. One guard: the map is never locked twice.
+        let known = self
+            .host
+            .inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .contains_key(&self.id);
+        if !known {
+            // The saved launch has every option as asked; the card stands in for a thread
+            // started before launches were saved. An unreadable launch is reported when the
+            // preparation starts.
+            let saved =
+                crate::worktree::wiring::load_launch(&self.host.inner.opts.data_dir, &self.id)
+                    .ok()
+                    .flatten();
+            let (strategy, extras) = match saved {
+                Some(launch) => (Some(launch.strategy), launch.extras),
+                None => (
+                    crate::worktree::prepare::strategy_of(&workspace),
+                    Default::default(),
+                ),
+            };
+            if extras != crate::worktree::prepare::PrepareExtras::default() {
+                self.host
+                    .inner
+                    .workspace_extras
+                    .lock()
+                    .unwrap()
+                    .insert(self.id.clone(), extras);
+            }
+            if let Some(strategy) = strategy {
+                self.host
+                    .inner
+                    .workspace_strategies
+                    .lock()
+                    .unwrap()
+                    .insert(self.id.clone(), strategy);
+            }
+        }
+        self.append(vec![crate::worktree::wiring::workspace_changed(workspace)]);
+        self.maybe_start();
+        Ok(())
+    }
+
+    /// A card left `preparing` by a host stop shows as a failed preparation with Retry (PRD
+    /// part5/worktree §3: nothing was sent, so it is "not sent yet", never "maybe sent").
+    fn settle_interrupted_preparation(&mut self) {
+        let Some(workspace) = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|c| c.workspace)
+        else {
+            return;
+        };
+        if workspace.preparation != Some(goat2_contracts::WorktreePreparation::Preparing)
+            || self
+                .host
+                .inner
+                .workspace_strategies
+                .lock()
+                .unwrap()
+                .contains_key(&self.id)
+        {
+            return;
+        }
+        let events = crate::worktree::wiring::prepared_events(
+            &self.id,
+            Some(workspace),
+            Err(crate::worktree::prepare::PreparationFailure {
+                error:
+                    "GOAT stopped while it was preparing this worktree. Retry prepares it again."
+                        .into(),
+                can_retry: true,
+                reason: goat2_contracts::PreparationFailureReason::Add,
+                log: None,
+                created: None,
+            }),
+        );
+        self.append(events);
+    }
+
     fn maybe_start(&mut self) {
         if !matches!(self.phase, Phase::Idle)
             || self.held
+            || !self.fork_holds.is_empty()
             || self.resend_blocked()
             || self.is_fenced()
         {
@@ -1718,17 +2331,19 @@ impl Actor {
         let Some(head) = pending.first() else {
             return;
         };
+        // A worktree is prepared before the first run asks for a permit (PRD part5/worktree §3):
+        // nothing is sent until it is ready, and a failed preparation holds the queue until
+        // Retry (never retried by itself).
+        if self.preparation_blocks() {
+            return;
+        }
         if let Some(at) = self.not_before {
             if Instant::now() < at {
                 return;
             }
             self.not_before = None;
         }
-        let priority = match head.source {
-            InputSource::User => Priority::Human,
-            InputSource::Child { .. } => Priority::Child,
-            InputSource::System => Priority::Background,
-        };
+        let priority = priority_of(&head.source);
         self.phase = Phase::WaitingPermit;
         let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
@@ -1819,7 +2434,7 @@ impl Actor {
         let pgen = self.pgen;
         let spec = SessionSpec {
             thread_id: self.id.clone(),
-            engine: card.engine.clone(),
+            engine: crate::worktree::wiring::engine_in_workspace(&card),
             resume: if rotate.is_some() {
                 None
             } else {
@@ -2123,20 +2738,52 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode.clone(),
         };
-        let mut inputs = {
-            let host = &self.host;
-            engine_inputs(
-                &host.inner.store,
-                card.side_chat_of.as_ref(),
-                &batch,
-                |parent| live_answers(host, parent),
-            )
-            .await
+        // A completed run proves the engine accepted this fork's context before this start.
+        // Other outcomes may be declines, so retain the log check for those cases.
+        let portable = if !self.portable_delivered
+            && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
+        {
+            self.portable_delivered = true;
+            Ok(None)
+        } else if !self.portable_delivered {
+            if let Some(lineage) = card.forked_from.clone() {
+                let store = self.host.inner.store.clone();
+                let target = self.id.clone();
+                match tokio::task::spawn_blocking(move || {
+                    portable_fork_input(store.as_ref(), &target, &lineage)
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(err) => Err(format!("cannot load fork history: {err}")),
+                }
+            } else {
+                self.portable_delivered = true;
+                Ok(None)
+            }
+        } else {
+            Ok(None)
         };
+        if matches!(portable, Ok(None)) {
+            self.portable_delivered = true;
+        }
+        let host = &self.host;
+        let mut inputs = engine_inputs(
+            &host.inner.store,
+            card.side_chat_of.as_ref(),
+            &batch,
+            |parent| live_answers(host, parent),
+        )
+        .await;
+        if let Ok(Some(input)) = &portable {
+            inputs.insert(0, input.clone());
+        }
         let brief = self.brief_due.take().and_then(|engine_ref| {
             crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
                 .map(|b| (engine_ref, b))
         });
+        // Bound before the engine can call goat_send_to_user for this run (the start window).
+        crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -2180,9 +2827,17 @@ impl Actor {
                 })
                 .collect::<Vec<_>>()
         };
-        let result = match &continuation {
-            Some(key) => session.start_continuation(key, inputs, &settings).await,
-            None => session.start_turn(inputs, &settings).await,
+        let portable_failed = portable.is_err();
+        if portable_failed && let Some(key) = &continuation {
+            self.continuations
+                .push((batch[0].input_id.clone(), key.clone()));
+        }
+        let result = match portable {
+            Err(reason) => TurnStartResult::Declined { reason },
+            Ok(_) => match &continuation {
+                Some(key) => session.start_continuation(key, inputs, &settings).await,
+                None => session.start_turn(inputs, &settings).await,
+            },
         };
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
@@ -2199,7 +2854,9 @@ impl Actor {
                     },
                 })];
                 events.extend(delivered(DeliveryOutcome::Accepted));
-                self.append(events);
+                if self.append(events).is_some() {
+                    self.portable_delivered = true;
+                }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                 if let Some((_, brief)) = brief {
@@ -2220,6 +2877,7 @@ impl Actor {
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
+                crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
@@ -2241,7 +2899,10 @@ impl Actor {
                     .await;
                 self.maybe_start();
             }
-            TurnStartResult::Declined { reason } if continuation.is_some() => {
+            TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 // The engine no longer holds the continuation: dropped, never sent as a fresh
                 // prompt, and the queue goes on (nothing to retry).
                 let run_id_for_report = run_id.clone();
@@ -2271,6 +2932,8 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
+                // Held behind a resend request the person answers: no guard line for them.
+                crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
@@ -2492,7 +3155,7 @@ impl Actor {
                         blob: None,
                     })));
                 }
-                events.push(LogEvent::RequestOpened(RequestOpened {
+                let opened = RequestOpened {
                     opened_at: None,
                     request_id,
                     run_id: Some(run_id),
@@ -2510,8 +3173,17 @@ impl Actor {
                     expires_at: None,
                     secret: None,
                     handoff: None,
-                }));
+                };
+                events.push(LogEvent::RequestOpened(opened.clone()));
                 self.append(events);
+                // A worker's question goes to the thread that started it first (O-1).
+                if self.parent.is_some() {
+                    tokio::spawn(crate::bot::routing::opened(
+                        self.host.clone(),
+                        self.id.clone(),
+                        opened,
+                    ));
+                }
             }
             EngineEvent::RequestClosed { key } => {
                 let mut request = match &mut self.phase {
@@ -2814,6 +3486,8 @@ impl Actor {
             }
             return;
         }
+        // Queued again for the next run: their guards go on there.
+        crate::bot::inputs_unbound(&self.host, &run_id, &requeue);
         self.sync_runtime();
         self.maybe_start();
     }
@@ -3105,6 +3779,18 @@ impl Actor {
                 .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
         self.append(events);
+        if let Some(rt) = self.host.runtime_of(&self.id)
+            && let Some(kind) = rt.kind
+        {
+            crate::bot::run_finished(
+                &self.host,
+                kind,
+                &self.id,
+                &run.run_id,
+                &outcome,
+                &rt.last_answer,
+            );
+        }
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
             rt.run_slot = None;
@@ -3377,6 +4063,13 @@ impl Actor {
             _ => false,
         };
         match &mut self.phase {
+            // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
+            // counts preparing): hold, so the input waits once the preparation ends instead of
+            // starting; the preparation itself finishes and records its outcome.
+            Phase::Idle if self.preparing => {
+                self.held = true;
+                None
+            }
             Phase::Idle => None,
             // Not running yet: do not start (v1 ChildNeedsStop.ts:10 counts queued, preparing and
             // starting work). Inputs stay queued under a hold; a late permit or process start is
@@ -3434,45 +4127,71 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
-        let allowed = match &request.kind {
-            RequestKind::Resend => {
-                matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
-            }
-            RequestKind::Decision => {
-                matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
-            }
-            RequestKind::Approval => matches!(
-                r.outcome,
-                RequestOutcome::Accept
-                    | RequestOutcome::AcceptForSession
-                    | RequestOutcome::Decline
-                    | RequestOutcome::Cancel
-            ),
-            RequestKind::Signin => matches!(
-                r.outcome,
-                RequestOutcome::Accept
-                    | RequestOutcome::AcceptForSession
-                    | RequestOutcome::AcceptAlways
-                    | RequestOutcome::Answered
-                    | RequestOutcome::Cancel
-                    | RequestOutcome::Decline
-            ),
-            RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
-            // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
-            // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
-            RequestKind::Handoff => {
-                matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
-            }
-            // A secret is answered through answer_secret_request, and a usage limit is closed by
-            // the host when it clears (step 3h-2); resolve_request takes neither.
-            RequestKind::Secret | RequestKind::UsageLimit => false,
-            RequestKind::Question => {
-                matches!(
+        // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
+        // "expires_at > now"): it closes as expired now, then the answer is refused.
+        if r.outcome != RequestOutcome::Expired
+            && crate::bot::asks::is_agent_ask(&request)
+            && crate::bot::asks::expired(&request)
+        {
+            let expire = Resolution {
+                request_id: r.request_id.clone(),
+                outcome: RequestOutcome::Expired,
+                option_id: None,
+                text: None,
+                answers: None,
+                answered_by: None,
+            };
+            Box::pin(self.resolve(expire)).await?;
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this ask expired before it was answered",
+            ));
+        }
+        // An agent's own ask closes `expired` only once its expiresAt passed (the host's
+        // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
+        let expiring = r.outcome == RequestOutcome::Expired
+            && crate::bot::asks::is_agent_ask(&request)
+            && crate::bot::asks::expired(&request);
+        let allowed = expiring
+            || match &request.kind {
+                RequestKind::Resend => {
+                    matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
+                }
+                RequestKind::Decision => {
+                    matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
+                }
+                RequestKind::Approval => matches!(
                     r.outcome,
-                    RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
-                )
-            }
-        };
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::Decline
+                        | RequestOutcome::Cancel
+                ),
+                RequestKind::Signin => matches!(
+                    r.outcome,
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::AcceptAlways
+                        | RequestOutcome::Answered
+                        | RequestOutcome::Cancel
+                        | RequestOutcome::Decline
+                ),
+                RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+                // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
+                // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
+                RequestKind::Handoff => {
+                    matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
+                }
+                // A secret is answered through answer_secret_request, and a usage limit is closed by
+                // the host when it clears (step 3h-2); resolve_request takes neither.
+                RequestKind::Secret | RequestKind::UsageLimit => false,
+                RequestKind::Question => {
+                    matches!(
+                        r.outcome,
+                        RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
+                    )
+                }
+            };
         if !allowed {
             return Err(Refusal::new(
                 Reason::InvalidRequest,
@@ -3573,6 +4292,7 @@ impl Actor {
             }
         } else if request.item_id.is_some()
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
+            && !crate::bot::asks::is_agent_ask(&request)
             && r.outcome != RequestOutcome::Cancel
         {
             return Err(Refusal::new(
@@ -3587,24 +4307,43 @@ impl Actor {
             text: r.text.clone(),
             answers: r.answers.clone(),
         };
-        // An agent's own question (MCP request.ask): the answer comes back as an input, written
-        // in the same append as the resolution (one write; lane A's tail repair can still keep a
+        // An agent's own ask (MCP request.ask / decision.request): the answer, or that it was
+        // withdrawn or expired, comes back as an input in v1's delivery format, written in the
+        // same append as the resolution (one write; lane A's tail repair can still keep a
         // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
-        let answer_input = if request.item_id.is_none()
-            && request.kind != RequestKind::Resend
-            && r.outcome != RequestOutcome::Cancel
+        let answer_input = if crate::bot::asks::is_agent_ask(&request)
+            && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
         {
-            let answer = match (&chosen, &r.text) {
-                (Some(option), _) => format!("chose \"{}\" ({})", option.label, option.id),
-                (None, Some(text)) => text.clone(),
-                (None, None) => format!("{:?}", r.outcome).to_lowercase(),
+            let questions = match &request.item_id {
+                Some(item) => crate::bot::asks::questions_of(&self.host, &self.id, item),
+                None => Vec::new(),
             };
+            let answer = (!matches!(r.outcome, RequestOutcome::Cancel | RequestOutcome::Expired))
+                .then(|| match (&chosen, &r.answers, &r.text) {
+                    (Some(option), _, _) => option.label.clone(),
+                    (None, Some(answers), _) if !questions.is_empty() => {
+                        crate::bot::asks::answers_text(&questions, answers, r.text.as_deref())
+                    }
+                    (None, _, Some(text)) => text.clone(),
+                    (None, _, None) => format!("{:?}", r.outcome).to_lowercase(),
+                });
+            let text = crate::bot::asks::delivery_text(
+                &request,
+                &self.id,
+                answer.as_deref(),
+                r.answered_by.as_deref(),
+                expiring,
+            );
             Some(NewInput {
                 from: InputSource::System,
-                text: format!("[answer to \"{}\"] {answer}", request.summary),
+                text,
                 attachments: Vec::new(),
                 mode: Some(InputMode::Followup),
                 client_request_id: format!("answer:{}", r.request_id),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
             })
         } else {
             None
@@ -4131,6 +4870,10 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
                 .as_ref()
                 .map_or("restart", |r| r.as_str())
         ),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
     }
 }
 
@@ -4203,4 +4946,311 @@ fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
         .take_while(|q| same(head, q))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod fork_guard_tests {
+    use super::*;
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let id = ThreadId::new("merge-back-actor");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &id,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "merge target".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let options = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        let host = Host::open(
+            options,
+            store.clone(),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let actor = host.actor(&id).unwrap();
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Stop {
+                hold: true,
+                reply: Some(reply),
+            })
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let source = MergeBackSource {
+            thread_id: ThreadId::new("merge-source"),
+            epoch: goat2_contracts::Epoch::new("123e4567-e89b-42d3-a456-426614174000"),
+            seq: 42,
+            run_id: None,
+        };
+        let hash = "a".repeat(64);
+        let boundary = store.recovery_boundary(&id).unwrap();
+        store
+            .append(
+                &id,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        archived_at: Some(Some("2026-11-29T00:00:00Z".into())),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .unwrap();
+        let before = store.read_after(&id, 0).unwrap().len();
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Input(
+                NewInput {
+                    from: InputSource::System,
+                    text: "merged result".into(),
+                    attachments: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: "archived-merge-input".into(),
+                    kind: Some(InputKind::MergeBack),
+                    source: Some(source.clone()),
+                    request_hash: Some(hash.clone()),
+                    target_boundary: Some(boundary.clone()),
+                },
+                reply,
+            ))
+            .unwrap();
+        assert!(received.await.unwrap().is_err());
+        assert_eq!(store.read_after(&id, 0).unwrap().len(), before);
+        store
+            .append(
+                &id,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        archived_at: Some(None),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .unwrap();
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Input(
+                NewInput {
+                    from: InputSource::System,
+                    text: "merged result".into(),
+                    attachments: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: "merge-input".into(),
+                    kind: Some(InputKind::MergeBack),
+                    source: Some(source.clone()),
+                    request_hash: Some(hash.clone()),
+                    target_boundary: Some(boundary),
+                },
+                reply,
+            ))
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let lines = store.read_after(&id, 0).unwrap();
+        let accepted = lines
+            .iter()
+            .find_map(|line| match &line.event {
+                LogEvent::InputAccepted(input) if input.client_request_id == "merge-input" => {
+                    Some(input)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(accepted.kind, Some(InputKind::MergeBack));
+        assert_eq!(accepted.source, Some(source));
+        assert_eq!(accepted.request_hash.as_deref(), Some(hash.as_str()));
+        assert_eq!(accepted.from, InputSource::System);
+        assert_eq!(accepted.mode, InputMode::Followup);
+        assert!(!accepted.starts_run);
+        assert_eq!(store.fold(&id).unwrap().queued_inputs.len(), 1);
+        assert!(fake.turn_attempts().is_empty());
+
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::Input(
+                NewInput {
+                    from: InputSource::System,
+                    text: "normal send".into(),
+                    attachments: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: "normal-input".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                reply,
+            ))
+            .unwrap();
+        received.await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fake.turn_attempts().iter().any(|(thread, _)| thread == &id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ordinary system input releases the Stop hold");
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fork_guard_cancellation_after_mailbox_insertion_releases_same_hold() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let source = goat2_contracts::EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "source".into(),
+        };
+        let task = tokio::spawn(acquire_fork_head(tx, source, 7));
+        let (id, reply) = match rx.recv().await.unwrap() {
+            Msg::AcquireForkHead {
+                id,
+                expected_seq,
+                reply,
+                ..
+            } => {
+                assert_eq!(expected_seq, 7);
+                (id, reply)
+            }
+            other => panic!("expected acquire, got {other:?}"),
+        };
+        let mut holds = std::collections::HashSet::new();
+        assert!(holds.insert(id.clone()));
+        task.abort();
+        assert!(task.await.err().unwrap().is_cancelled());
+        assert!(reply.send(Ok(())).is_err());
+        match rx.recv().await.unwrap() {
+            Msg::ReleaseForkHead { id: released } => {
+                assert_eq!(released, id);
+                assert!(holds.remove(&released));
+            }
+            other => panic!("expected release, got {other:?}"),
+        }
+        assert!(holds.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fork_head_failed_reply_releases_real_actor_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let source = ThreadId::new("fork-failed-reply-source");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let engine_ref = goat2_contracts::EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "fork-failed-reply-native".into(),
+        };
+        store
+            .create(
+                &source,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "source".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: Some(engine_ref),
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let options = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        let host = Host::open(
+            options,
+            store,
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let actor = host.actor(&source).unwrap();
+        let expected_engine_ref = host.store().card(&source).unwrap().engine_ref.unwrap();
+        let expected_seq = host.store().last_seq(&source).unwrap();
+
+        // Establish that these exact source values pass the actor's acquisition checks.
+        let (reply, received) = oneshot::channel();
+        actor
+            .send(Msg::AcquireForkHead {
+                id: "control-hold".into(),
+                expected_engine_ref: expected_engine_ref.clone(),
+                expected_seq,
+                reply,
+            })
+            .unwrap();
+        received.await.unwrap().unwrap();
+        actor
+            .send(Msg::ReleaseForkHead {
+                id: "control-hold".into(),
+            })
+            .unwrap();
+
+        let (reply, received) = oneshot::channel();
+        drop(received);
+        actor
+            .send(Msg::AcquireForkHead {
+                id: "failed-reply-hold".into(),
+                expected_engine_ref,
+                expected_seq,
+                reply,
+            })
+            .unwrap();
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            req_id: "fork-failed-reply-req".into(),
+            client_request_id: "fork-failed-reply-input".into(),
+            thread_id: source.clone(),
+            text: "start after failed reply".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fake.turn_attempts().iter().any(|(id, _)| id == &source) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("source must start after failed acquisition reply");
+        host.shutdown().await;
+    }
 }

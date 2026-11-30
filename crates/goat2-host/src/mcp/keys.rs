@@ -69,12 +69,18 @@ pub(crate) enum Found {
 pub(crate) trait KeyDomain: Sync {
     /// Its own tables (`CREATE TABLE IF NOT EXISTS ...`), run at every open.
     fn schema(&self) -> &'static str;
-    /// Drop its expired rows (never one whose outcome is still open); at open and hourly.
+    /// Drop its expired rows (never one whose outcome is still open); at open and hourly. An
+    /// error (a row that fails its own checks, say) is logged and skipped: the store still opens
+    /// and the other domains still prune, since a prune that did not run only keeps rows.
     fn prune(&self, db: &Connection, now_ms: i64) -> rusqlite::Result<usize>;
+    /// For the log line when its prune fails (never row content).
+    fn name(&self) -> &'static str {
+        "a key domain"
+    }
 }
 
 /// The domains sharing the file besides the MCP keys themselves: one line per domain.
-static DOMAINS: &[&dyn KeyDomain] = &[];
+static DOMAINS: &[&dyn KeyDomain] = &[&super::key_domains::merge_back::DOMAIN];
 
 /// The host's keyed-record store, opened once per host start ([open_handle]) and shared by the
 /// MCP router and the host's commands.
@@ -265,7 +271,14 @@ impl KeyStore {
             params![now_ms],
         )?;
         for domain in self.domains {
-            pruned += domain.prune(&db, now_ms)?;
+            // One domain's bad row must not shut every keyed call out of the store: a skipped
+            // prune only keeps rows. The error names the domain and the SQLite error, no row.
+            match domain.prune(&db, now_ms) {
+                Ok(n) => pruned += n,
+                Err(err) => {
+                    tracing::warn!(domain = domain.name(), %err, "key domain prune failed; its rows are kept")
+                }
+            }
         }
         Ok(pruned)
     }
@@ -632,6 +645,49 @@ mod tests {
     }
 
     static TEST_DOMAINS: &[&dyn KeyDomain] = &[&TestDomain];
+
+    /// A domain whose prune always fails (a row that fails its own checks).
+    struct BrokenDomain;
+
+    impl KeyDomain for BrokenDomain {
+        fn schema(&self) -> &'static str {
+            "CREATE TABLE IF NOT EXISTS broken_receipts (key TEXT PRIMARY KEY)"
+        }
+        fn prune(&self, _: &Connection, _: i64) -> rusqlite::Result<usize> {
+            Err(rusqlite::Error::InvalidQuery)
+        }
+        fn name(&self) -> &'static str {
+            "broken"
+        }
+    }
+
+    static WITH_BROKEN: &[&dyn KeyDomain] = &[&BrokenDomain, &TestDomain];
+
+    /// P5-K merge-back review: one domain's failing prune neither stops the store from opening
+    /// nor the MCP keys and the other domains from being pruned.
+    #[test]
+    fn a_failing_domain_prune_keeps_the_store_open_and_the_others_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open_with(dir.path(), 0, WITH_BROKEN).unwrap();
+        let payload = json!({"a": 1});
+        store
+            .with_db(|db| {
+                db.execute(
+                    "INSERT INTO test_receipts VALUES ('old', 'd', 'done', 10)",
+                    [],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+        store.reserve(&key("k"), &payload, 0).unwrap();
+        store
+            .complete(&key("k"), &SurfaceResult::ok(json!({})), 0)
+            .unwrap();
+        assert_eq!(store.prune(KEY_LIFETIME_MS + 1).unwrap(), 2);
+        drop(store);
+        let reopened = KeyStore::open_with(dir.path(), KEY_LIFETIME_MS + 1, WITH_BROKEN);
+        assert!(reopened.is_ok(), "the store still opens");
+    }
 
     /// A domain gets its table at open, shares the connection, the salt (digests survive a
     /// reopen) and the one prune pass, which keeps its open rows.

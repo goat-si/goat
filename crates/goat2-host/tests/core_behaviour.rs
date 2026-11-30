@@ -20,8 +20,28 @@ use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadStartArgs, UserSendA
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{ProgramStatus, SteerResult, TurnStartResult};
+use goat2_host::pressure::{Sample, Sampler};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+/// How long a test waits for something before it fails. Only a real failure waits this long; a
+/// loaded gate machine (eight fake runs behind the two-start cap at load ~26) took more than 5 s.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// A machine that always reads quiet, so admission never depends on the machine running the
+/// tests. Dynamic admission under pressure is tests/admission.rs.
+#[derive(Debug)]
+struct QuietMachine;
+
+impl Sampler for QuietMachine {
+    fn sample(&self) -> Sample {
+        Sample {
+            load_per_core: Some(0.2),
+            memory_free_ratio: Some(0.5),
+            ..Sample::default()
+        }
+    }
+}
 
 struct T {
     host: Host,
@@ -167,6 +187,7 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         // These tests pin the old fixed cap (the GOAT2_MAX_RUNS override); dynamic admission is
         // tests/admission.rs.
         max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
+        pressure_sampler: Some(Arc::new(QuietMachine)),
         ..HostOptions::new(
             dir.to_path_buf(),
             generation,
@@ -204,6 +225,508 @@ async fn setup(script: FakeScript) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     open_at(&path, Some(dir), FakeEngine::new(script), 1).await
+}
+
+#[tokio::test]
+async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
+    let t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-target-incomplete", None).await;
+    let card = t.host.store().card(&target).unwrap();
+    let source = ThreadId::new("merge-incomplete-source");
+    t.host
+        .store()
+        .create(
+            &source,
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::User,
+                title: "fork".into(),
+                project_id: card.project_id.clone(),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: Some(goat2_contracts::ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch.clone()),
+                    seq: card.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine.clone(),
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "failed".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: "failed".into(),
+                    outcome: RunOutcome::Failed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let frame = |key: &str, source: &ThreadId| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "merge_back", "reqId": "r", "clientRequestId": key,
+            "threadId": source, "targetThreadId": target, "runId": "failed"
+        }))
+        .unwrap()
+    };
+    let missing: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-missing-run",
+        "threadId": source, "targetThreadId": target, "runId": "missing"
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let error = t.host.command(missing.clone()).await.unwrap_err();
+        assert_eq!(
+            error.code,
+            goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+        );
+        assert_eq!(error.reason, "run_not_found");
+    }
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "old".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: "old".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "new".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let stale: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-stale-run",
+        "threadId": source, "targetThreadId": target, "runId": "old"
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let error = t.host.command(stale.clone()).await.unwrap_err();
+        assert_eq!(error.code, goat2_contracts::AgentSurfaceErrorCode::Conflict);
+        assert_eq!(error.reason, "stale_run");
+    }
+    let before = events(&t, &target);
+    for _ in 0..2 {
+        let error = t
+            .host
+            .command(frame("merge-incomplete", &source))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition
+        );
+        assert_eq!(error.reason, "run_not_completed");
+        assert!(!error.retryable);
+    }
+    assert_eq!(events(&t, &target).len(), before.len());
+    assert_eq!(
+        t.host
+            .command(frame("merge-invalid-lineage", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    assert_eq!(events(&t, &target).len(), before.len());
+}
+
+#[tokio::test]
+async fn merge_back_rejects_missing_source() {
+    let t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-target", None).await;
+    let before = t.host.store().card(&target).unwrap().applied_seq;
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-key",
+        "threadId": "fork", "targetThreadId": target
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        let error = t.host.command(frame.clone()).await.unwrap_err();
+        assert_eq!(error.reason, "thread_not_found");
+    }
+    // Simulate a settlement that could not be committed: the next call must observe
+    // the active durable row even though this host already answered the same key.
+    let db = rusqlite::Connection::open(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("mcp-keys/mcp-keys.sqlite"),
+    )
+    .unwrap();
+    let row: String = db
+        .query_row("SELECT row FROM merge_back_receipts", [], |r| r.get(0))
+        .unwrap();
+    let mut active: serde_json::Value = serde_json::from_str(&row).unwrap();
+    let epoch = t.host.store().card(&target).unwrap().epoch.to_string();
+    active["state"] = serde_json::json!({"state":"admitting", "boundary":{"epoch":epoch, "incarnation":epoch, "lower_seq":1}});
+    db.execute(
+        "UPDATE merge_back_receipts SET state='admitting', expires_at=NULL, row=?1",
+        [active.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        t.host.command(frame.clone()).await.unwrap_err().reason,
+        "unknown_outcome"
+    );
+    // Move the retained rejection past its seven-day expiry using a controlled row timestamp.
+    let mut expired: serde_json::Value = serde_json::from_str(&row).unwrap();
+    expired["state"]["expires_at"] = serde_json::json!(0);
+    db.execute(
+        "UPDATE merge_back_receipts SET state='rejected', expires_at=0, row=?1",
+        [expired.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        t.host.command(frame).await.unwrap_err().reason,
+        "thread_not_found"
+    );
+    let expiry: i64 = db
+        .query_row("SELECT expires_at FROM merge_back_receipts", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(expiry > 0);
+    assert_eq!(t.host.store().card(&target).unwrap().applied_seq, before);
+}
+
+#[tokio::test]
+async fn merge_back_durable_replay_and_busy_target() {
+    let mut t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-busy", Some("running")).await;
+    eventually("target running", || running(&t, &target)).await;
+    let card = t.host.store().card(&target).unwrap();
+    let source = ThreadId::new("merge-source");
+    t.host
+        .store()
+        .create(
+            &source,
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::User,
+                title: "fork".into(),
+                project_id: card.project_id.clone(),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: Some(goat2_contracts::ForkedFrom {
+                    thread_id: target.clone(),
+                    epoch: Some(card.epoch.clone()),
+                    seq: card.applied_seq,
+                    run_id: None,
+                }),
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine.clone(),
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: "finished".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: "finished".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let frame = |key: &str, source: &ThreadId| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "merge_back", "reqId": "r", "clientRequestId": key,
+            "threadId": source, "targetThreadId": target, "runId": "finished"
+        }))
+        .unwrap()
+    };
+    // A temporary source read failure occurs after reservation but before actor admission.
+    let log = t
+        ._dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("threads")
+        .join(source.as_str())
+        .join("goat.jsonl");
+    let held = log.with_extension("held");
+    std::fs::rename(&log, &held).unwrap();
+    let failed = t.host.command(frame("merge-durable", &source)).await;
+    let released = t.host.command(frame("merge-release", &source)).await;
+    std::fs::rename(&held, &log).unwrap();
+    assert_eq!(failed.unwrap_err().reason, "not_available");
+    assert_eq!(released.unwrap_err().reason, "not_available");
+    assert_eq!(
+        t.host
+            .command(frame("merge-release", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    let (first, retry) = tokio::join!(
+        t.host.command(frame("merge-durable", &source)),
+        t.host.command(frame("merge-durable", &source)),
+    );
+    let first = first.unwrap();
+    let retry = retry.unwrap();
+    assert_eq!(first.input_id, retry.input_id);
+    assert_eq!(retry.deduped, Some(true));
+    assert_eq!(
+        t.host
+            .command(frame("merge-durable", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    let accepted: Vec<_> = events(&t, &target)
+        .into_iter()
+        .filter_map(|event| match event {
+            LogEvent::InputAccepted(input)
+                if input.kind == Some(goat2_contracts::InputKind::MergeBack) =>
+            {
+                Some(input)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].from, InputSource::System);
+    assert_eq!(accepted[0].mode, InputMode::Followup);
+    assert_eq!(accepted[0].source.as_ref().unwrap().thread_id, source);
+    assert_eq!(
+        accepted[0].source.as_ref().unwrap().epoch,
+        t.host.store().card(&source).unwrap().epoch
+    );
+    // Expiry of the accepted receipt permits different arguments on the same host.
+    let db = rusqlite::Connection::open(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("mcp-keys/mcp-keys.sqlite"),
+    )
+    .unwrap();
+    let row: String = db
+        .query_row(
+            "SELECT row FROM merge_back_receipts WHERE state='accepted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut expired: serde_json::Value = serde_json::from_str(&row).unwrap();
+    expired["state"]["expires_at"] = serde_json::json!(0);
+    db.execute(
+        "UPDATE merge_back_receipts SET expires_at=0, row=?1 WHERE state='accepted'",
+        [expired.to_string()],
+    )
+    .unwrap();
+    // A different run selection is a fresh request, even though it selects the same run.
+    let changed: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-durable",
+        "threadId": source, "targetThreadId": target
+    }))
+    .unwrap();
+    let second = t.host.command(changed.clone()).await.unwrap();
+    assert_ne!(second.input_id, first.input_id);
+    assert_eq!(
+        t.host.command(changed).await.unwrap().input_id,
+        second.input_id
+    );
+    assert_eq!(events(&t, &target).iter().filter(|event| matches!(event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))).count(), 2);
+    assert_eq!(
+        t.host
+            .command(frame("merge-wrong-lineage", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+    let dir = t._dir.take().unwrap();
+    let path = dir.path().to_path_buf();
+    t.host.shutdown().await;
+    drop(t);
+    let reopened = open_at(&path, Some(dir), FakeEngine::new(manual()), 2).await;
+    let replay = reopened
+        .host
+        .command(serde_json::from_value(serde_json::json!({"type":"merge_back", "reqId":"r", "clientRequestId":"merge-durable", "threadId":source, "targetThreadId":target})).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(replay.input_id, second.input_id);
+    assert_eq!(replay.deduped, Some(true));
+    assert_eq!(events(&reopened, &target).iter().filter(|event| matches!(event, LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack))).count(), 2);
+}
+
+#[tokio::test]
+async fn merge_back_expired_key_accepts_different_source_and_target() {
+    let t = setup(manual()).await;
+    let target_a = start_user_thread(&t, "merge-expiry-target-a", None).await;
+    let target_b = start_user_thread(&t, "merge-expiry-target-b", None).await;
+    let source_a = ThreadId::new("merge-expiry-source-a");
+    let source_b = ThreadId::new("merge-expiry-source-b");
+    for (source, target) in [(&source_a, &target_a), (&source_b, &target_b)] {
+        let card = t.host.store().card(target).unwrap();
+        t.host
+            .store()
+            .create(
+                source,
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "fork".into(),
+                    project_id: card.project_id.clone(),
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: Some(goat2_contracts::ForkedFrom {
+                        thread_id: target.clone(),
+                        epoch: Some(card.epoch.clone()),
+                        seq: card.applied_seq,
+                        run_id: None,
+                    }),
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine.clone(),
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        t.host
+            .store()
+            .append(
+                source,
+                vec![
+                    LogEvent::RunStarted(goat2_contracts::RunStarted {
+                        run_id: "finished".into(),
+                        input_ids: vec![],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::RunFinished(goat2_contracts::RunFinished {
+                        run_id: "finished".into(),
+                        outcome: RunOutcome::Completed,
+                        stopped_by: None,
+                        reason: None,
+                        token_usage: None,
+                    }),
+                ],
+            )
+            .unwrap();
+    }
+    let frame = |source: &ThreadId, target: &ThreadId| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "merge_back", "reqId": "r", "clientRequestId": "merge-expiry-key",
+            "threadId": source, "targetThreadId": target, "runId": "finished"
+        }))
+        .unwrap()
+    };
+    let first = t.host.command(frame(&source_a, &target_a)).await.unwrap();
+    assert_eq!(
+        t.host
+            .command(frame(&source_b, &target_b))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    let count = |target: &ThreadId| {
+        events(&t, target).iter().filter(|event| matches!(event,
+        LogEvent::InputAccepted(input) if input.kind == Some(goat2_contracts::InputKind::MergeBack)
+    )).count()
+    };
+    assert_eq!((count(&target_a), count(&target_b)), (1, 0));
+    let db = rusqlite::Connection::open(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("mcp-keys/mcp-keys.sqlite"),
+    )
+    .unwrap();
+    let row: String = db
+        .query_row(
+            "SELECT row FROM merge_back_receipts WHERE state='accepted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut expired: serde_json::Value = serde_json::from_str(&row).unwrap();
+    expired["state"]["expires_at"] = serde_json::json!(0);
+    db.execute(
+        "UPDATE merge_back_receipts SET expires_at=0, row=?1 WHERE state='accepted'",
+        [expired.to_string()],
+    )
+    .unwrap();
+    let second = t.host.command(frame(&source_b, &target_b)).await.unwrap();
+    assert_ne!(first.input_id, second.input_id);
+    assert_ne!(second.deduped, Some(true));
+    let replay = t.host.command(frame(&source_b, &target_b)).await.unwrap();
+    assert_eq!(replay.input_id, second.input_id);
+    assert_eq!(replay.deduped, Some(true));
+    assert_eq!((count(&target_a), count(&target_b)), (1, 1));
+}
+
+#[tokio::test]
+async fn merge_back_conflicts_with_existing_command_key() {
+    let t = setup(manual()).await;
+    let target = start_user_thread(&t, "merge-key-owner", None).await;
+    let before = t.host.store().card(&target).unwrap().applied_seq;
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "merge_back", "reqId": "r", "clientRequestId": "merge-key-owner",
+        "threadId": "fork", "targetThreadId": target
+    }))
+    .unwrap();
+    assert_eq!(
+        t.host.command(frame).await.unwrap_err().reason,
+        "idempotency_conflict"
+    );
+    assert_eq!(t.host.store().card(&target).unwrap().applied_seq, before);
 }
 
 #[tokio::test]
@@ -289,10 +812,7 @@ fn manual() -> FakeScript {
 async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "timed out waiting for: {what}"
-        );
+        assert!(start.elapsed() < WAIT, "timed out waiting for: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -414,7 +934,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
     loop {
         match t.host.caller(&grant).await {
             Ok(caller) => return caller,
-            Err(err) if start.elapsed() < Duration::from_secs(5) => {
+            Err(err) if start.elapsed() < WAIT => {
                 let _ = err;
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -644,6 +1164,9 @@ async fn child_cap_depth_and_child_wake_order() {
 #[tokio::test]
 async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     let t = setup(manual()).await;
+    // The Part 1 queue rule on a bot thread (v1 queues behind a running turn); steering a
+    // person's message into a bot turn is covered in bot_runtime.rs.
+    t.fake.without_steering();
     let bot = main_bot(&t);
     send(&t, &bot, "s-1", "work", InputMode::Followup).await;
     eventually("bot running", || running(&t, &bot)).await;
@@ -909,7 +1432,7 @@ async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
 
     assert!(t.fake.finish_turn(&children[0], "done"));
     // Resent until the finished child no longer counts; every refusal meanwhile is the budget.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     let fifth = loop {
         match t.host.command(start("child-5")).await {
             Ok(value) => break value,
@@ -1067,6 +1590,9 @@ async fn restart_settles_runs_and_wakes_parents() {
                         text: "maybe sent".into(),
                         attachments: vec![],
                         client_request_id: "held-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
                         starts_run: false,
                     })],
                 )
@@ -1147,10 +1673,7 @@ async fn restart_settles_runs_and_wakes_parents() {
         {
             break;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "bot not woken: {bot_ev:?}"
-        );
+        assert!(start.elapsed() < WAIT, "bot not woken: {bot_ev:?}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     // Nothing is re-sent automatically for the unknown run; resend sends the same input.
@@ -1182,7 +1705,7 @@ async fn restart_settles_runs_and_wakes_parents() {
     .unwrap();
     let start = Instant::now();
     while !fake.calls().iter().any(|c| matches!(c, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &unknown_thread && input_ids == &vec![held_input.to_string()])) {
-        assert!(start.elapsed() < Duration::from_secs(5), "resend not sent");
+        assert!(start.elapsed() < WAIT, "resend not sent");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -1196,12 +1719,8 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
     send(&t, &bot, "pre-1", "work", InputMode::Followup).await;
     eventually("bot running", || running(&t, &bot)).await;
     let me = caller(&t, &bot).await;
-    // Child processes now take a while to start.
-    t.fake.set_script(FakeScript {
-        auto_finish: false,
-        start_ms: 300,
-        ..FakeScript::default()
-    });
+    // Child processes now stay starting until released.
+    t.fake.hold_starts(true);
     let host = t.host.clone();
     let call = tokio::spawn(async move {
         host.thread_start(
@@ -1230,6 +1749,10 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
         .find(|c| c.kind == ThreadKind::Worker)
         .unwrap()
         .id;
+    eventually("the child's engine is starting", || {
+        t.fake.starts_in_flight() == 1
+    })
+    .await;
     t.host
         .command(ClientFrame::StopThread {
             req_id: "r".into(),
@@ -1238,6 +1761,8 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
         })
         .await
         .unwrap();
+    // The Stop landed while the child's engine was starting; now the start finishes.
+    t.fake.hold_starts(false);
     let _ = call.await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
@@ -1599,6 +2124,11 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 project_id: None,
                 bot_id: parent_card.bot_id.clone(),
                 side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: bot.clone(),
                     by_item_id: "mcp:old:thread.start:half-key".into(),
@@ -1811,6 +2341,9 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             text: "second result".into(),
                             attachments: vec![],
                             client_request_id: format!("child:{child}:run_b"),
+                            kind: None,
+                            source: None,
+                            request_hash: None,
                             starts_run: false,
                         }),
                     ],
@@ -2184,6 +2717,9 @@ async fn part2_fields_carry_what_the_host_knows() {
                 summary: "Which branch?".into(),
                 detail: Some(long),
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -2364,6 +2900,13 @@ fn shut_down(t: &T, id: &ThreadId) -> bool {
         .calls()
         .iter()
         .any(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == id))
+}
+
+/// Polls `fut` once: everything it does before its first await has happened on return.
+async fn poll_once<F: std::future::Future + ?Sized>(
+    mut fut: std::pin::Pin<&mut F>,
+) -> std::task::Poll<F::Output> {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx))).await
 }
 
 fn item_run(t: &T, id: &ThreadId, item_id: &str) -> Option<goat2_contracts::RunId> {
@@ -3508,11 +4051,7 @@ async fn a_targeted_refresh_during_the_first_probes_still_yields_the_list() {
         if second.probe.version.as_deref() == Some("0.169.0") {
             break;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            second.probe
-        );
+        assert!(start.elapsed() < WAIT, "{:?}", second.probe);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -4169,7 +4708,7 @@ async fn usage_is_live_and_only_finished_snapshot_is_durable() {
             usage: usage(27_182_818),
         },
     );
-    let live = tokio::time::timeout(Duration::from_secs(5), async {
+    let live = tokio::time::timeout(WAIT, async {
         loop {
             if let goat2_host::api::ThreadLive::Usage { usage, updated_at } =
                 rx.recv().await.unwrap()
@@ -4947,21 +5486,19 @@ async fn a_steer_whose_outcome_cannot_be_saved_is_not_acknowledged() {
 
 #[tokio::test]
 async fn a_start_in_flight_does_not_cross_the_fence() {
-    let (t, fail, _fail_type) = flaky_setup(FakeScript {
-        auto_finish: false,
-        start_ms: 300,
-        ..FakeScript::default()
-    })
-    .await;
+    let (t, fail, _fail_type) = flaky_setup(manual()).await;
+    t.fake.hold_starts(true);
     let id = start_user_thread(&t, "wf-flight", Some("go")).await;
     // While the engine starts, a write fails and fences the thread.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    eventually("a start in flight", || t.fake.starts_in_flight() == 1).await;
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = t
         .host
         .command(send_frame(&id, "wf-flight-1", InputMode::Followup))
         .await;
     fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    // The start finishes only after the fence tripped.
+    t.fake.hold_starts(false);
     eventually("late start shut down", || shut_down(&t, &id)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(turns_of(&t, &id), 0, "no run after the fence");
@@ -5070,6 +5607,283 @@ async fn a_failed_log_write_fences_the_thread() {
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(turns(), before, "a fenced thread starts no run");
+}
+
+type CardsWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// The host's cards feed on a local port (the real ws router over this Host).
+async fn serve_cards(host: &Host) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::ws::router(Arc::new(host.clone()));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("ws://{addr}/ws?token=ui-token")
+}
+
+async fn next_frame(ws: &mut CardsWs) -> serde_json::Value {
+    use futures_util::StreamExt;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("frame in time")
+            .expect("open")
+            .expect("ok");
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+/// Subscribe to cards; returns the socket, the cards sent before `cards_caught_up` and its cursor.
+async fn subscribe_cards(
+    url: &str,
+    frame: serde_json::Value,
+) -> (CardsWs, Vec<serde_json::Value>, serde_json::Value) {
+    use futures_util::SinkExt;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        frame.to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut cards = Vec::new();
+    loop {
+        let f = next_frame(&mut ws).await;
+        match f["type"].as_str() {
+            Some("card_changed") => cards.push(f["card"].clone()),
+            Some("cards_caught_up") => return (ws, cards, f["cursor"].clone()),
+            _ => {}
+        }
+    }
+}
+
+/// C5-3: when a failed log write fences a thread, its card goes out again at the same cardSeq
+/// with `fenced` {log_write_failed}: live to a subscriber holding it, in a fresh snapshot and in
+/// a resumed one at that cardSeq. It is never stored, and a restart clears it.
+#[tokio::test]
+async fn a_fenced_thread_card_carries_the_fence_until_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let first = path.clone();
+    let id = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let path = first;
+            let fake = FakeEngine::new(manual());
+            let (inner, _) = LaneAStore::open(&path).unwrap();
+            let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let store = FlakyStore {
+                inner,
+                fail: fail.clone(),
+                fail_type: Arc::new(std::sync::Mutex::new(None)),
+                folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let stall = StallRecorder::open(&path).unwrap();
+            let host = Host::open(
+                opts(&path, 1),
+                Arc::new(store),
+                Arc::new(fake.clone()),
+                stall,
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let t = T {
+                host,
+                fake,
+                _dir: None,
+            };
+            let id = start_user_thread(&t, "fence-card", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            let url = serve_cards(&t.host).await;
+            let (mut live, _, _) = subscribe_cards(
+                &url,
+                serde_json::json!({"type":"subscribe_cards","subId":"c"}),
+            )
+            .await;
+            fail.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::RequestOpened {
+                    turn_id: t.fake.active_turn(&id).unwrap(),
+                    key: "key-fence-card".into(),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "Run the command?".into(),
+                    item: None,
+                },
+            );
+            let stored = loop {
+                let f = next_frame(&mut live).await;
+                if f["type"] == "card_changed"
+                    && f["card"]["id"] == id.to_string()
+                    && f["card"].get("fenced").is_some()
+                {
+                    break f["card"].clone();
+                }
+            };
+            let card_seq = t.host.store().card(&id).unwrap().card_seq;
+            assert_eq!(
+                stored["cardSeq"], card_seq,
+                "same cardSeq: tripping writes nothing"
+            );
+            assert_eq!(stored["fenced"]["reason"], "log_write_failed", "{stored}");
+            let at = stored["fenced"]["at"].as_str().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+
+            // A fresh subscription's snapshot carries the fence.
+            let (_fresh, cards, cursor) = subscribe_cards(
+                &url,
+                serde_json::json!({"type":"subscribe_cards","subId":"c2"}),
+            )
+            .await;
+            let mine = cards.iter().find(|c| c["id"] == id.to_string()).unwrap();
+            assert_eq!(mine["fenced"], stored["fenced"], "{mine}");
+            // So does one resumed at that cardSeq (no delta for the thread otherwise).
+            let (_resumed, cards, _) = subscribe_cards(
+                &url,
+                serde_json::json!({"type":"subscribe_cards","subId":"c3",
+                    "after":{"epoch":cursor["epoch"],"cardSeq":card_seq}}),
+            )
+            .await;
+            let mine = cards.iter().find(|c| c["id"] == id.to_string());
+            assert_eq!(
+                mine.map(|c| &c["fenced"]),
+                Some(&stored["fenced"]),
+                "{cards:?}"
+            );
+
+            // Never stored: not in the store's card, not in card.json.
+            assert!(t.host.store().card(&id).unwrap().fenced.is_none());
+            let file = std::fs::read_to_string(
+                path.join("threads").join(id.to_string()).join("card.json"),
+            )
+            .unwrap();
+            assert!(!file.contains("fenced"), "{file}");
+            id
+        })
+    })
+    .join()
+    .unwrap();
+
+    // A restart on the same data dir clears the fence (it lives in memory).
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let url = serve_cards(&t.host).await;
+    let (_ws, cards, _) = subscribe_cards(
+        &url,
+        serde_json::json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
+    let mine = cards.iter().find(|c| c["id"] == id.to_string()).unwrap();
+    assert!(mine.get("fenced").is_none(), "{mine}");
+    drop(keep);
+}
+
+/// C5-3 beyond the cards feed: a fenced child reads as fenced to its parent (thread_list and
+/// thread_read carry `fenced`) and leaves the fleet's work counters, though its stored card still
+/// says running.
+#[tokio::test]
+async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(manual());
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let fail_type = Arc::new(std::sync::Mutex::new(None));
+    let store = FlakyStore {
+        inner,
+        fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        fail_type: fail_type.clone(),
+        folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(
+        opts(&path, 4),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    let parent = start_user_thread(&t, "fence-parent", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let me = caller(&t, &parent).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "child work".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    eventually("child running", || running(&t, &child)).await;
+    let counted = |n: u32| t.host.fleet_work().is_some_and(|w| w.running == n);
+    eventually("both counted as running", || counted(2)).await;
+
+    // Only the child's request.opened fails to write: the child fences, the parent does not.
+    *fail_type.lock().unwrap() = Some("request.opened");
+    t.fake.emit(
+        &child,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: t.fake.active_turn(&child).unwrap(),
+            key: "key-fence-child".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run the command?".into(),
+            item: None,
+        },
+    );
+    eventually("engine stopped", || shut_down(&t, &child)).await;
+    *fail_type.lock().unwrap() = None;
+    eventually("the fenced child stops counting", || counted(1)).await;
+    assert_eq!(
+        t.host.store().card(&child).unwrap().status,
+        goat2_contracts::ThreadStatus::Running,
+        "the stored card keeps its last written status"
+    );
+
+    let SurfaceResult::Ok { value: list } = t
+        .host
+        .thread_list(&me, goat2_host::api::ThreadListArgs::default())
+        .await
+    else {
+        panic!("thread_list failed");
+    };
+    let row = list["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["threadId"] == child.to_string())
+        .unwrap()
+        .clone();
+    assert_eq!(row["fenced"]["reason"], "log_write_failed", "{row}");
+    let SurfaceResult::Ok { value: read } = t
+        .host
+        .thread_read(
+            &me,
+            goat2_host::api::ThreadReadArgs {
+                thread_id: child.clone(),
+                before: None,
+                limit: None,
+            },
+        )
+        .await
+    else {
+        panic!("thread_read failed");
+    };
+    assert_eq!(read["card"]["fenced"], row["fenced"], "{read}");
+    // The parent is not fenced: its own row in a list has no fence and it still runs.
+    assert!(running(&t, &parent));
+    assert!(t.host.store().card(&parent).unwrap().fenced.is_none());
 }
 
 #[tokio::test]
@@ -6486,20 +7300,17 @@ async fn a_start_failure_still_waits_for_the_person_after_a_restart() {
 #[tokio::test]
 async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
     let t = setup(FakeScript {
-        start_ms: 400,
         fail_start: Some("transport down".into()),
         ..manual()
     })
     .await;
+    t.fake.hold_starts(true);
     let id = start_user_thread(&t, "cancelled-start", Some("hi")).await;
     let input_id = t.host.store().fold(&id).unwrap().queued_inputs[0]
         .input_id
         .clone();
     // The person cancels the only input while the engine is still starting.
-    eventually("the engine is starting", || {
-        t.fake.max_concurrent_starts() >= 1
-    })
-    .await;
+    eventually("the engine is starting", || t.fake.starts_in_flight() == 1).await;
     t.host
         .command(ClientFrame::CancelQueued {
             req_id: "r".into(),
@@ -6510,6 +7321,7 @@ async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
         .await
         .unwrap();
     // The start then fails: no run with nothing to hold, no resend request.
+    t.fake.hold_starts(false);
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(count(&t, &id, "run.started"), 0);
     assert!(resend_open(&t, &id).is_none());
@@ -6927,20 +7739,32 @@ async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
 // launches, and shutdown returns within its budget.
 #[tokio::test]
 async fn shutdown_ends_starts_in_flight_and_those_waiting_for_a_slot() {
-    let t = setup_with(
-        FakeScript {
-            auto_finish: false,
-            start_ms: 400,
-            ..FakeScript::default()
-        },
-        |o| o.max_starts = 1,
-    )
-    .await;
+    let t = setup_with(manual(), |o| o.max_starts = 1).await;
+    // Starts stay inside the engine until released: the first one is in flight when shutdown
+    // begins, however loaded the machine is.
+    t.fake.hold_starts(true);
     let launching = start_user_thread(&t, "launching", Some("go")).await;
-    eventually("a start in flight", || t.fake.max_concurrent_starts() == 1).await;
+    eventually("a start in flight", || t.fake.starts_in_flight() == 1).await;
     let waiting = start_user_thread(&t, "waiting", Some("go")).await;
+    // The held start keeps the only slot: the second start is admitted (before the fence) and
+    // waits for that slot.
+    eventually("a start waiting for the slot", || {
+        t.host.admitted_starts() == 2
+    })
+    .await;
+    assert_eq!(t.fake.starts_in_flight(), 1, "only the held start launched");
     let started = std::time::Instant::now();
-    t.host.shutdown().await;
+    // Order: shutdown's first poll sets its fence (before its first await) and parks on the
+    // admitted starts; only then is the held start released. It finishes inside shutdown, sees
+    // the fence and shuts its engine down, and the slot it frees goes to a start that sees the
+    // fence too. Released before the fence, the waiting start would launch legitimately.
+    let mut shutdown = std::pin::pin!(t.host.shutdown());
+    assert!(
+        poll_once(shutdown.as_mut()).await.is_pending(),
+        "shutdown waits for the held start"
+    );
+    t.fake.hold_starts(false);
+    shutdown.await;
     assert!(
         started.elapsed() < goat2_host::core::ENGINE_SHUTDOWN_BUDGET,
         "shutdown waited for the in-flight start only, took {:?}",
@@ -6975,22 +7799,23 @@ async fn shutdown_ends_starts_in_flight_and_those_waiting_for_a_slot() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_engine_launched_during_shutdown_that_does_not_stop_is_killed() {
-    let t = setup_with(
-        FakeScript {
-            auto_finish: false,
-            start_ms: 300,
-            ..FakeScript::default()
-        },
-        |_| {},
-    )
-    .await;
+    let t = setup_with(manual(), |_| {}).await;
+    t.fake.hold_starts(true);
     let id = start_user_thread(&t, "launching", Some("go")).await;
     let group = engine_group();
     t.fake.set_pgid(&id, group);
     t.fake.hang_shutdown(&id);
-    eventually("a start in flight", || t.fake.max_concurrent_starts() == 1).await;
+    eventually("a start in flight", || t.fake.starts_in_flight() == 1).await;
     let started = std::time::Instant::now();
-    t.host.shutdown().await;
+    // Released only once shutdown's fence is set (its first poll): the engine launches during
+    // shutdown.
+    let mut shutdown = std::pin::pin!(t.host.shutdown());
+    assert!(
+        poll_once(shutdown.as_mut()).await.is_pending(),
+        "shutdown waits for the held start"
+    );
+    t.fake.hold_starts(false);
+    shutdown.await;
     let took = started.elapsed();
     assert!(
         took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
@@ -7183,6 +8008,9 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
                 summary: "Which branch?".into(),
                 detail: None,
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -7233,6 +8061,9 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
                 summary: "Which branch?".into(),
                 detail: None,
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -7285,6 +8116,9 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
                         summary: "Which branch?".into(),
                         detail: None,
                         options: Vec::new(),
+                        recommended: None,
+                        questions: Vec::new(),
+                        expires_at: None,
                         client_request_id: None,
                     },
                 )
@@ -8123,7 +8957,7 @@ async fn running_items_are_live_scoped_and_removed_on_completion_and_run_end() {
             item: Box::new(item.clone())
         }
     ));
-    let started = tokio::time::timeout(Duration::from_secs(5), async {
+    let started = tokio::time::timeout(WAIT, async {
         loop {
             if let ThreadLive::ItemStarted(item) = live.recv().await.unwrap() {
                 break item;

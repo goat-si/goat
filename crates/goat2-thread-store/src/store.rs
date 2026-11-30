@@ -2081,6 +2081,193 @@ impl Store {
         Ok(out)
     }
 
+    /// Verify a small, uncompacted history as a single snapshot. This deliberately refuses
+    /// larger or compacted logs: callers must treat an error as an unknown outcome.
+    /// It does not establish that a previous owner's tasks have stopped.
+    pub fn recovery_scan(
+        &self,
+        id: &ThreadId,
+        lower: &ThreadCursor,
+    ) -> Result<(ThreadCursor, Vec<Vec<u8>>)> {
+        let entry = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let mut slot = lock(&entry);
+        self.ensure_ready(&mut slot)?;
+        self.writer(&mut slot)?;
+        let lines = self.recovery_history(&slot)?;
+        let upper = ThreadCursor {
+            epoch: slot.card.epoch.clone(),
+            seq: slot.card.applied_seq,
+        };
+        if lower.epoch != upper.epoch || lower.seq == 0 || lower.seq > upper.seq {
+            return Err(StoreError::InvalidCursor(
+                "unverified recovery boundary".into(),
+            ));
+        }
+        Ok((upper, lines.into_iter().skip(lower.seq as usize).collect()))
+    }
+
+    /// Capture a checked epoch/head. A successful check does not fence prior owners.
+    pub fn recovery_boundary(&self, id: &ThreadId) -> Result<ThreadCursor> {
+        let entry = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let mut slot = lock(&entry);
+        self.ensure_ready(&mut slot)?;
+        self.writer(&mut slot)?;
+        self.check_fresh_boundary(&slot)?;
+        Ok(ThreadCursor {
+            epoch: slot.card.epoch.clone(),
+            seq: slot.card.applied_seq,
+        })
+    }
+
+    /// Append on the same checked incarnation, permitting intervening appends after the boundary.
+    /// An error from the write itself may mean the commit status is unknown.
+    pub fn append_recovery_checked(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> Result<Appended> {
+        self.append_recovery_decided(id, boundary, |_| events)?
+            .ok_or_else(|| StoreError::InvalidEvent("invalid checked append batch".into()))
+    }
+
+    /// Decide from the current card and append under the same checked slot lock.
+    /// Intervening appends are allowed; an empty decision writes nothing.
+    /// Errors from the write itself may leave the commit status unknown.
+    pub fn append_recovery_decided(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        build: impl FnOnce(&ThreadCard) -> Vec<LogEvent>,
+    ) -> Result<Option<Appended>> {
+        let entry = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let mut slot = lock(&entry);
+        self.ensure_ready(&mut slot)?;
+        // Compaction swaps the hot file under this lock and clears its writer.
+        self.writer(&mut slot)?;
+        self.check_fresh_boundary(&slot)?;
+        if boundary.epoch != slot.card.epoch
+            || boundary.seq == 0
+            || boundary.seq > slot.card.applied_seq
+        {
+            return Err(StoreError::InvalidCursor(
+                "unverified recovery boundary".into(),
+            ));
+        }
+        let events = build(&slot.card);
+        if events.is_empty() {
+            return Ok(None);
+        }
+        if events
+            .iter()
+            .any(|e| matches!(e, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)))
+        {
+            return Err(StoreError::InvalidEvent(
+                "invalid checked append batch".into(),
+            ));
+        }
+        let out = self.append_locked(&mut slot, events)?;
+        let plan = self.compaction_plan(&mut slot);
+        drop(slot);
+        if let Some(plan) = plan {
+            self.compact(&entry, plan);
+        }
+        Ok(Some(out))
+    }
+
+    // Preserve the stronger validation previously provided for small, uncompacted logs.
+    fn check_fresh_boundary(&self, slot: &Slot) -> Result<()> {
+        if !slot.compacting
+            && slot.card.applied_seq <= 512
+            && slot.len <= 16 * 1024 * 1024
+            && segment::list(&slot.dir, false)?.is_empty()
+        {
+            self.recovery_history(slot)?;
+        } else {
+            self.check_recovery_head(slot)?;
+        }
+        Ok(())
+    }
+
+    // Called with the slot lock held. Bound both memory and work; unsupported layouts fail closed.
+    fn recovery_history(&self, slot: &Slot) -> Result<Vec<Vec<u8>>> {
+        let corrupt = |detail: &str| StoreError::CorruptLog {
+            thread: slot.id.to_string(),
+            detail: detail.into(),
+        };
+        if slot.compacting || !segment::list(&slot.dir, false)?.is_empty() {
+            return Err(corrupt(
+                "recovery scan cannot verify compacted or compacting history",
+            ));
+        }
+        if slot.card.applied_seq > 512 || slot.len > 16 * 1024 * 1024 {
+            return Err(corrupt("recovery scan exceeds verification bound"));
+        }
+        let file = self.check_recovery_head(slot)?;
+        let metadata = file.metadata()?;
+        let start = slot.header_end;
+        let mut lines = Vec::new();
+        log::scan_forward(&file, start, metadata.len(), |_, raw| -> Result<bool> {
+            let parsed = line::decode(raw).map_err(|_| corrupt("malformed recovery line"))?;
+            if !matches!(&parsed, Parsed::Event(event) if crate::known::event(&event.event).is_none())
+                || parsed.seq() != lines.len() as u64 + 1
+            {
+                return Err(corrupt("unknown or noncontiguous recovery line"));
+            }
+            lines.push(raw.to_vec());
+            Ok(true)
+        })?;
+        if lines.len() as u64 != slot.card.applied_seq {
+            return Err(corrupt("recovery head mismatch"));
+        }
+        Ok(lines)
+    }
+
+    // The slot lock fences store writes and compaction swaps; this checks that the current
+    // writer still names the expected hot file without requiring its entire history.
+    #[cfg(unix)]
+    fn check_recovery_head(&self, slot: &Slot) -> Result<File> {
+        let corrupt = |detail: &str| StoreError::CorruptLog {
+            thread: slot.id.to_string(),
+            detail: detail.into(),
+        };
+        let file = self.open_log_read(&slot.log_path())?;
+        let metadata = file.metadata()?;
+        if metadata.len() != slot.len {
+            return Err(corrupt("recovery log length changed"));
+        }
+        if slot.log_file_id != file_id(&metadata) || slot.log_file_id.is_none() {
+            return Err(corrupt("recovery log identity changed"));
+        }
+        let (header, start) = log::read_header(&file, metadata.len())
+            .map_err(|_| corrupt("invalid recovery header"))?;
+        if header.epoch != slot.card.epoch || start != slot.header_end {
+            return Err(corrupt("recovery epoch changed"));
+        }
+        if metadata.len() > start {
+            let mut last = [0];
+            log::read_at(&file, &mut last, metadata.len() - 1)?;
+            if last[0] != b'\n' {
+                return Err(corrupt("unterminated recovery log"));
+            }
+        }
+        Ok(file)
+    }
+
+    #[cfg(not(unix))]
+    fn check_recovery_head(&self, slot: &Slot) -> Result<File> {
+        Err(StoreError::CorruptLog {
+            thread: slot.id.to_string(),
+            detail: "recovery log identity cannot be verified on this platform".into(),
+        })
+    }
+
     /// Compact when the hot file passed the threshold and this append wrote a checkpoint (one
     /// follows every run.finished, so no run is active and the checkpoint carries the whole fold).
     fn compaction_plan(&self, slot: &mut Slot) -> Option<CompactionPlan> {
@@ -3338,6 +3525,23 @@ impl Store {
             return Err(StoreError::ThreadMissing(id.to_string()));
         }
         blob::read_blob(&slot.dir, &blob.path)
+    }
+
+    /// Read a blob with a hard byte limit and validate its recorded length.
+    pub fn read_blob_bounded(
+        &self,
+        id: &ThreadId,
+        blob: &BlobRef,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
+        let slot = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let slot = lock(&slot);
+        if slot.is_deleted() {
+            return Err(StoreError::ThreadMissing(id.to_string()));
+        }
+        blob::read_blob_bounded(&slot.dir, blob, max_bytes)
     }
 
     /// Delete a thread: its folder goes to trash, then its row is removed.

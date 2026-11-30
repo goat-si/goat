@@ -37,6 +37,11 @@ fn created() -> ThreadCreated {
         project_id: None,
         bot_id: None,
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),
@@ -64,6 +69,9 @@ fn start_run(store: &Store, t: &ThreadId) {
                     text: "go".into(),
                     attachments: Vec::new(),
                     client_request_id: "cr-i1".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
                     starts_run: false,
                 }),
                 LogEvent::RunStarted(RunStarted {

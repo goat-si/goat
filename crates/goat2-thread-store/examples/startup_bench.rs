@@ -59,6 +59,11 @@ fn created(i: usize) -> ThreadCreated {
         project_id: Some(ProjectId::new(format!("proj-{}", i % 7))),
         bot_id: None,
         side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),
@@ -97,6 +102,9 @@ fn input(id: &str) -> LogEvent {
         text: "Please look at the failing test and fix it; explain what changed.".into(),
         attachments: Vec::new(),
         client_request_id: format!("cr-{id}"),
+        kind: None,
+        source: None,
+        request_hash: None,
         starts_run: false,
     })
 }

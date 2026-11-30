@@ -13,23 +13,28 @@
 //! browser helper and a loopback redirect in v1; that path is not carried (a thread's session still
 //! shows its sign-in link).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthResponse, ProviderAuthState,
-    ProviderSetup,
+    CredentialOwner, ProviderAuthMethod, ProviderAuthMethodType, ProviderAuthPhase,
+    ProviderAuthResponse, ProviderAuthState, ProviderSetup,
 };
 use goat2_engine_api::{EngineError, ProviderTarget};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::antigravity::AntigravityInstallation;
-use super::antigravity_auth::{AuthorizationUrlKind, login_response, parse_authorization_url};
+use super::antigravity_auth::{
+    AntigravityAuthConfig, AntigravityAuthMethod, AuthorizationUrlKind, login_response,
+    parse_authorization_url,
+};
 use crate::engine::AcpEngineFactory;
 use crate::flavor::ObservedAccount;
 use crate::probe::antigravity::{
     RuntimeError, catalog_check, hold_catalog, instance_of, runtime_and_command,
 };
+use crate::sign_in::{SIGN_OUT_TIMEOUT, SignInAction, SignInOutcome, SignInRun, run_on_agent};
 
 /// v1 AntigravityAuth.ts:49.
 pub const LOGIN_CODE_FIELD: &str = "code";
@@ -43,6 +48,11 @@ const START_FAILED: &str = "Could not start Antigravity sign-in.";
 const NOT_FINISHED: &str = "Antigravity could not finish Google sign-in. Start sign-in again.";
 const FAILED: &str = "Google sign-in failed. Start sign-in again.";
 const NO_CODE_LOGIN: &str = "This Antigravity runtime signs in from a thread: start a thread with Antigravity and open its sign-in link. Sign-in from settings needs the agy CLI.";
+const LOGOUT_UNSUPPORTED: &str =
+    "This Antigravity version does not support sign-out. Update the provider.";
+const LOGOUT_TIMED_OUT: &str = "Antigravity sign-out timed out.";
+const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
+const SIGNED_OUT: &str = "Signed out of Google.";
 /// The longest stdout line read while waiting for the link (v1 16384 per line).
 const MAX_LINE: usize = 16_384;
 
@@ -55,16 +65,39 @@ pub fn setup() -> ProviderSetup {
     }
 }
 
-/// v1 `authMethods` (AntigravityDriver.ts:721): one Google sign-in.
+/// v1 `authMethods` (AntigravityDriver.ts:721): default Google sign-in.
 pub fn methods() -> Vec<ProviderAuthMethod> {
+    methods_for(&AntigravityAuthConfig::default())
+}
+
+/// Sign-in method matching the instance's configured Antigravity auth mode.
+pub fn methods_for(auth: &AntigravityAuthConfig) -> Vec<ProviderAuthMethod> {
+    let name = match auth.auth_method {
+        AntigravityAuthMethod::OauthPersonal => "Log in with Google",
+        AntigravityAuthMethod::OauthBusiness => "Log in with Gemini Enterprise",
+        AntigravityAuthMethod::GeminiApiKey => "Connect with Gemini API key",
+        AntigravityAuthMethod::AgentPlatform => "Connect with Agent Platform",
+    };
     vec![ProviderAuthMethod {
-        id: "oauth-personal".into(),
+        id: auth.auth_method.id().into(),
         account_email: None,
         can_remove: None,
-        name: "Log in with Google".into(),
+        name: name.into(),
         description: None,
         r#type: ProviderAuthMethodType::Agent,
     }]
+}
+
+pub fn methods_for_target(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+) -> Result<Vec<ProviderAuthMethod>, EngineError> {
+    let factory = crate::probe::instance_factory(factory, target)?;
+    let auth = factory
+        .flavor()
+        .antigravity_auth_config()
+        .unwrap_or_default();
+    Ok(methods_for(&auth))
 }
 
 /// Start the sign-in flow for `target` (a running one is replaced, as in v1).
@@ -77,6 +110,13 @@ pub fn start(
     let Some(accounts) = factory.flavor().antigravity_accounts() else {
         return Err(EngineError::Unsupported("auth_start".into()));
     };
+    let auth = factory
+        .flavor()
+        .antigravity_auth_config()
+        .unwrap_or_default();
+    if let Some(issue) = auth.issue() {
+        return Err(EngineError::Unavailable(issue.to_owned()));
+    }
     let config = factory.probe_config().clone();
     let (runtime, command) = match runtime_and_command(&factory, &config) {
         Ok(found) => found,
@@ -85,20 +125,25 @@ pub fn start(
             return Err(EngineError::Unavailable(detail.to_owned()));
         }
     };
-    if AntigravityInstallation::external(runtime.executable.clone())
-        .harness_path
-        .is_some()
+    let uses_browser = auth.auth_method.uses_browser();
+    if uses_browser
+        && AntigravityInstallation::external(runtime.executable.clone())
+            .harness_path
+            .is_some()
     {
         return Err(EngineError::Unavailable(NO_CODE_LOGIN.to_owned()));
     }
     let flows = accounts.sign_ins();
-    Ok(flows.start(
+    Ok(flows.start_with_owner(
         &target.instance_id,
-        methods(),
+        methods_for(&auth),
+        Some(CredentialOwner::Provider),
         updates,
         move |flow| async move {
             let profile = factory.flavor().account_profile();
-            code_login(&flow, &runtime.executable, &command, &profile).await?;
+            if uses_browser {
+                code_login(&flow, &runtime.executable, &command, &profile).await?;
+            }
             // v1 onAuthenticated -> publishCatalog: a session confirms the account and its models.
             flow.verifying_with(CHECKING);
             // Takes the profile's check over: a background check still running ends without effect.
@@ -128,6 +173,72 @@ pub fn start(
             }
         },
     ))
+}
+
+/// v1 `AntigravityAuth.logout` (`AntigravityAuth.ts:592-668`): cancel any running sign-in flow,
+/// start a disposable runtime, check `agentCapabilities.auth.logout`, call ACP `logout`, and
+/// mark the profile signed out.
+pub async fn logout(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+) -> Result<ProviderAuthState, EngineError> {
+    let factory = crate::probe::instance_factory(factory, target)?;
+    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+        return Err(EngineError::Unsupported("auth_logout".into()));
+    };
+    accounts.sign_ins().end(target.instance_id.as_str());
+    let auth = factory
+        .flavor()
+        .antigravity_auth_config()
+        .unwrap_or_default();
+    let config = factory.probe_config().clone();
+    let (runtime, _command) = match runtime_and_command(&factory, &config) {
+        Ok(found) => found,
+        Err(RuntimeError::Launch(error)) => return Err(error),
+        Err(RuntimeError::Resolve(detail)) => {
+            return Err(EngineError::Unavailable(detail.to_owned()));
+        }
+    };
+    let profile = factory.flavor().account_profile();
+    let cwd = if profile.as_os_str().is_empty() {
+        crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        let dir = profile.join("antigravity-acp").join("catalog-check");
+        std::fs::create_dir_all(&dir)
+            .map_err(|_| EngineError::Unavailable(LOGOUT_FAILED.to_owned()))?;
+        dir
+    };
+    let mut logout_target = target.clone();
+    let launch = logout_target.launch.get_or_insert_with(Default::default);
+    launch.binary = Some(runtime.executable);
+    let run = std::sync::Arc::new(SignInRun::new(SignInAction::Logout));
+    let outcome = tokio::time::timeout(
+        SIGN_OUT_TIMEOUT,
+        run_on_agent(&factory, &logout_target, &cwd, &BTreeMap::new(), run, None),
+    )
+    .await
+    .map_err(|_| EngineError::Unavailable(LOGOUT_TIMED_OUT.to_owned()))?;
+    match outcome {
+        Ok(Some(SignInOutcome::SignedOut)) => {
+            accounts.sign_in_required(&profile);
+            accounts.notify(&instance_of(&factory, &config));
+            Ok(ProviderAuthState {
+                instance_id: target.instance_id.clone(),
+                phase: ProviderAuthPhase::Idle,
+                flow_id: None,
+                authorization_url: None,
+                expires_at: None,
+                message: Some(SIGNED_OUT.to_owned()),
+                methods: Some(methods_for(&auth)),
+                interaction: None,
+                credential_owner: Some(CredentialOwner::Provider),
+            })
+        }
+        Ok(Some(SignInOutcome::LogoutUnsupported)) => {
+            Err(EngineError::Unavailable(LOGOUT_UNSUPPORTED.to_owned()))
+        }
+        Ok(_) | Err(_) => Err(EngineError::Unavailable(LOGOUT_FAILED.to_owned())),
+    }
 }
 
 pub fn respond(

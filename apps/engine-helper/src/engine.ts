@@ -1,5 +1,9 @@
 // The seam every SDK engine implements inside the helper.
+import type { ProviderAuthMethod, ProviderAuthState } from "@goat2/contracts-rs";
 import type {
+  AuthCancelParams,
+  AuthStartParams,
+  AuthTargetParams,
   EngineEvent,
   EngineInput,
   InitializeParams,
@@ -57,4 +61,12 @@ export interface EngineModule {
   start(params: InitializeParams, host: EngineHost): Promise<EngineSession>;
   /** Install, version, sign-in and models without starting a session (v1 provider status probe). */
   probe?(params: ProbeParams, host: EngineHost): Promise<ProbeResult>;
+  /** Sign-in methods advertised by this engine (v1 providerAuth.*). */
+  authMethods?(params: AuthTargetParams, host: EngineHost): Promise<ReadonlyArray<ProviderAuthMethod>>;
+  /** Start a sign-in flow; later phases stream as `auth_state` events. */
+  authStart?(params: AuthStartParams, host: EngineHost): Promise<ProviderAuthState>;
+  /** Cancel an in-flight sign-in flow. */
+  authCancel?(params: AuthCancelParams, host: EngineHost): Promise<ProviderAuthState>;
+  /** Clear stored sign-in credentials for an instance. */
+  authLogout?(params: AuthTargetParams, host: EngineHost): Promise<ProviderAuthState>;
 }

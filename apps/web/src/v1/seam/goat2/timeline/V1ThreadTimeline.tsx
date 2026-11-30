@@ -6,7 +6,7 @@
 // Features GOAT 2 does not have yet (checkpoints, revert, attachments, images, turn diffs, find, citations, worktree
 // setup, cloud runs) get v1's "absent" values, so v1 hides their controls. Items v1 cannot decode are logged once each
 // and shown as a visible line in the list footer.
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { MessageId, RunId, ThreadId, type OrchestrationV2RunStatus } from "@goat/contracts";
 import type { ChatMessage } from "../../../types.ts";
@@ -14,8 +14,10 @@ import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environmen
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import { toastManager } from "../../../components/ui/toast.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import { TimelineThreadContext } from "./threadContext.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
@@ -41,6 +43,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly stopped?: boolean;
   /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
+  /** Runs a fenced shell code block in the thread's drawer terminal (v1 useChatTerminalActions.ts:308-315). */
+  readonly onRunShellCommand?: ((command: string) => void) | undefined;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -67,12 +71,36 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, running, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation, rowsFilter } = props;
+  const { threadId, lines, streaming, streamKinds, running, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation, onRunShellCommand, rowsFilter } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // The expanded inspector reads items through this host (get_turn_item, P3-R 2b).
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
+  // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
+  const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
+  const runShellCommand = useCallback(
+    (command: string) => {
+      if (onRunShellCommand) {
+        onRunShellCommand(command);
+        return;
+      }
+      if (!client || !cwd) return;
+      setProjectScriptRunError(threadId, null);
+      void runProjectScriptInDrawer({
+        client,
+        threadId,
+        cwd,
+        script: { name: "Chat code block", command },
+      }).then((error) => {
+        if (error !== null) {
+          setProjectScriptRunError(threadId, error);
+          toastManager.add({ type: "error", title: "Could not run command", description: error });
+        }
+      });
+    },
+    [client, cwd, onRunShellCommand, threadId],
+  );
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
@@ -122,6 +150,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       runs={[]}
       retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
       {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
+      {...(canRunShell ? { onRunShellCommand: runShellCommand } : {})}
       routeThreadKey={threadKey}
       onOpenThread={(id) => onOpenThread(id)}
       onRollbackCheckpoint={noop}

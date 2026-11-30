@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CLIENT_FRAME_ID_MAX_UTF16 } from "@goat2/contracts-rs";
 import { FakeHost } from "./fakeHost.ts";
 import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
@@ -17,12 +17,33 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("starts a thread in a new worktree, on a recorded branch or in an existing worktree, as P5-W's host does", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const start = async (workspaceStrategy: Record<string, unknown>) => {
+      const r = await client.command({ type: "start_thread", kind: "user", cwd: "/Users/you/api-server", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy } as CommandBody);
+      expect(r.ok).toBe(true);
+      return fake.world.threads[(r as { value: { threadId: string } }).value.threadId]!.card;
+    };
+    const wt = await start({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
+    expect(wt.workspace).toMatchObject({ mode: "worktree", root: "/Users/you/api-server", baseRef: "HEAD", managed: true, preparation: "ready" });
+    expect(wt.workspace!.branch).toMatch(/^goat[/][0-9a-f]{8}$/);
+    expect(wt.engine.cwd).toBe(wt.workspace!.worktreePath);
+    expect(await start({ type: "worktree", baseRef: "main", branch: "feature/x" })).toMatchObject({ workspace: { branch: "feature/x", baseRef: "main" } });
+    const root = await start({ type: "root", branch: "release" });
+    expect(root.workspace).toMatchObject({ mode: "local", worktreePath: null, branch: "release", managed: false });
+    expect(root.engine.cwd).toBe("/Users/you/api-server");
+    const existing = await start({ type: "existing_worktree", worktreePath: "/Users/you/wt/a", branch: "a" });
+    expect(existing.workspace).toMatchObject({ mode: "worktree", worktreePath: "/Users/you/wt/a", managed: false });
+    expect(existing.engine.cwd).toBe("/Users/you/wt/a");
+    // A strategy needs the project folder.
+    expect(await client.command({ type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy: { type: "root" } } as CommandBody)).toMatchObject({ ok: false, error: { reason: "invalid_request" } });
+  });
   it("refuses unavailable workspace commands without changing the world", async () => {
     const { client, fake } = setup();
     await tick(5);
     const before = JSON.stringify(fake.world);
     const requests = [
-      { type: "start_thread", kind: "user", workspaceStrategy: { type: "root" } },
       { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
       { type: "retry_thread", threadId: "t-main" },
       { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
@@ -113,6 +134,38 @@ describe("client + fake host", () => {
     // Same lines: the finished entries are the same objects (no refold), only the live entry is new.
     expect(second.entries.slice(0, -1)).toEqual(before.entries);
     expect(second.entries[0]).toBe(before.entries[0]);
+    stop();
+  });
+  it("an idle card clears an open thread's live text only once it has applied that run's start (lane E's G12 review P1-2, client card path)", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const f = fake as unknown as { threadSubs: Map<string, string>; cardSubs: Set<string>; emit: (f: unknown) => void };
+    const subId = [...f.threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    f.emit({ type: "thread_event", subId, threadId: "t-reviewer", line: { v: 1, seq: 1_000_000, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
+    f.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset: 0, text: "1 … 87" });
+    await tick(1);
+    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    expect(view().streaming).toEqual({ "it-live": "1 … 87" });
+    const idle = (cardSeq: number, appliedSeq: number) => {
+      const card = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "idle", cardSeq, appliedSeq };
+      for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card });
+    };
+    // A running card first, so the idle ones below are an end (running -> idle).
+    const running = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "running", cardSeq: 899_999 };
+    for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: running });
+    await tick(1);
+    // An idle card from before the run started (cards and lines travel apart) leaves the text live.
+    idle(900_000, 999_999);
+    await tick(1);
+    expect(view().streaming).toEqual({ "it-live": "1 … 87" });
+    // Running again, then the idle card that has applied the run's start ends it.
+    for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: { ...running, cardSeq: 900_001 } });
+    await tick(1);
+    idle(900_002, 1_000_000);
+    await tick(1);
+    expect(view().streaming).toEqual({});
     stop();
   });
   it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
@@ -279,6 +332,100 @@ describe("cold start from the cache against the real host", () => {
     emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
     close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
+
+  it("keeps detached history replies, errors and late cancellations out of the transcript", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const stop = client.watchThread("t");
+    const before = client.getSnapshot().state.threads.t;
+    let notifications = 0;
+    const unsubscribe = client.subscribe(() => { notifications++; });
+    const request = client.readAgentHistoryPage("t", 500);
+    const frame = transport.sent.at(-1)!;
+    if (frame.type !== "read_page") throw new Error("expected read_page");
+    transport.emit({ type: "page", reqId: frame.reqId, threadId: "t", lines: [], hasMore: true });
+    expect((await request.promise).hasMore).toBe(true);
+    expect(client.getSnapshot().state.threads.t).toBe(before);
+    expect(notifications).toBe(0);
+    const cancelled = client.readAgentHistoryPage("t", 200);
+    const late = transport.sent.at(-1)!;
+    if (late.type !== "read_page") throw new Error("expected read_page");
+    cancelled.cancel();
+    await expect(cancelled.promise).rejects.toThrow("cancelled");
+    transport.emit({ type: "page", reqId: late.reqId, threadId: "t", lines: [], hasMore: false });
+    const failed = client.readAgentHistoryPage("t", 100);
+    const errorRequest = transport.sent.at(-1)!;
+    if (errorRequest.type !== "read_page") throw new Error("expected read_page");
+    transport.emit({ type: "error", reqId: errorRequest.reqId, code: "not_available", message: "unavailable" });
+    await expect(failed.promise).rejects.toThrow("unavailable");
+    expect(client.getSnapshot().state.threads.t).toBe(before);
+    expect(notifications).toBe(0);
+    const disconnected = client.readAgentHistoryPage("t", 100);
+    transport.close();
+    await expect(disconnected.promise).rejects.toThrow("Lost the connection");
+    unsubscribe(); stop();
+  });
+
+  it("expires cancelled detached requests and ignores late pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      client.commandTimeoutMs = 100;
+      transport.open();
+      const stop = client.watchThread("t");
+      const before = client.getSnapshot().state.threads.t;
+      let notifications = 0;
+      const off = client.subscribe(() => { notifications++; });
+      const registry = (client as unknown as { agentPages: Map<string, unknown> }).agentPages;
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        const request = client.readAgentHistoryPage("t", 100);
+        const frame = transport.sent.at(-1)!;
+        if (frame.type !== "read_page") throw new Error("expected read_page");
+        ids.push(frame.reqId);
+        request.cancel();
+        await expect(request.promise).rejects.toThrow("cancelled");
+      }
+      expect(new Set(ids).size).toBe(5);
+      expect(registry.size).toBe(5);
+      transport.emit({ type: "page", reqId: ids[0]!, threadId: "t", lines: [], hasMore: false });
+      expect(registry.size).toBe(4);
+      vi.advanceTimersByTime(100);
+      expect(registry.size).toBe(0);
+      transport.emit({ type: "page", reqId: ids[1]!, threadId: "t", lines: [], hasMore: false });
+      expect(client.getSnapshot().state.threads.t).toBe(before);
+      expect(notifications).toBe(0);
+      off(); stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("merges and notifies ordinary scrollback while a detached request is pending", async () => {
+    const transport = new ScriptedTransport();
+    const card = demoWorld().threads["t-main"]!.card;
+    const line = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: `r${seq}`, outcome: "completed" as const });
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [line(10)] } }), save: () => {} }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    let notifications = 0;
+    const off = client.subscribe(() => { notifications++; });
+    const detached = client.readAgentHistoryPage("t-main", 10);
+    const detachedFrame = transport.sent.at(-1)!;
+    if (detachedFrame.type !== "read_page") throw new Error("expected read_page");
+    client.readOlder("t-main");
+    const ordinary = transport.sent.at(-1)!;
+    if (ordinary.type !== "read_page") throw new Error("expected read_page");
+    const beforeReply = notifications;
+    transport.emit({ type: "page", reqId: detachedFrame.reqId, threadId: "t-main", lines: [line(2)], hasMore: false });
+    await detached.promise;
+    expect(notifications).toBe(beforeReply);
+    expect(client.getSnapshot().state.threads["t-main"]!.lines.map(l => l.seq)).toEqual([10]);
+    transport.emit({ type: "page", reqId: ordinary.reqId, threadId: "t-main", lines: [line(5)], hasMore: true });
+    expect(client.getSnapshot().state.threads["t-main"]!.lines.map(l => l.seq)).toEqual([5, 10]);
+    expect(notifications).toBeGreaterThan(beforeReply);
+    off(); stop();
+  });
 
   it("keeps thread subscription ids within the contract for long thread ids on watch and reconnect", () => {
     const transport = new ScriptedTransport();
@@ -532,5 +679,193 @@ describe("fleet feed (subscribe_fleet, lane R-E)", () => {
     expect((seen.at(-1) as { snapshot: unknown }).snapshot).not.toBeNull();
     stopLate(); stopOther(); stop();
     expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: renewed });
+  });
+});
+describe("providers feed state (P3-A usage ring)", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+    providersSub() { const f = this.sent.filter((x) => x.type === "subscribe_providers").at(-1); if (!f || f.type !== "subscribe_providers") throw new Error("no subscription"); return f.subId; }
+  }
+  const list = (n: string) => [{ instanceId: n }] as unknown as Extract<HostFrame, { type: "providers" }>["providers"];
+  const make = () => { const t = new Scripted(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); return { t, client }; };
+
+  it("moves through connecting, live, refused, recovery and disconnect with one snapshot per transition", () => {
+    const { t, client } = make();
+    t.open();
+    const seen: string[] = [];
+    const stop = client.watchProviderState((s) => seen.push(`${s.status}:${s.providers?.[0]?.instanceId ?? "-"}:${s.refusal ?? "-"}`));
+    const first = t.providersSub();
+    t.emit({ type: "providers", subId: first, providers: list("a") });
+    t.emit({ type: "error", subId: first, code: "not_available", message: "no module" });
+    t.emit({ type: "providers", subId: first, providers: list("b") });
+    t.close();
+    expect(seen).toEqual(["connecting:-:-", "live:a:-", "refused:a:no module", "live:b:-", "disconnected:b:-"]);
+    stop();
+  });
+
+  it("ignores an old subscription's frames after reconnect and keeps the list as history until the new one answers", () => {
+    const { t, client } = make();
+    t.open();
+    const states: { status: string; generation: number; providers: unknown }[] = [];
+    const stop = client.watchProviderState((s) => states.push(s));
+    const old = t.providersSub();
+    t.emit({ type: "providers", subId: old, providers: list("a") });
+    t.close();
+    t.open();
+    const renewed = t.providersSub();
+    expect(renewed).not.toBe(old);
+    t.emit({ type: "providers", subId: old, providers: list("stale") });
+    t.emit({ type: "error", subId: old, code: "not_available", message: "stale refusal" });
+    expect(states.at(-1)).toMatchObject({ status: "connecting", providers: list("a"), refusal: null });
+    t.emit({ type: "providers", subId: renewed, providers: list("c") });
+    expect(states.at(-1)).toMatchObject({ status: "live", providers: list("c") });
+    const generations = states.map((s) => s.generation);
+    expect(new Set(generations).size).toBeGreaterThan(2);
+    stop();
+  });
+
+  it("shares one wire subscription with watchProviders, gives a late watcher the current state, and releases once", () => {
+    const { t, client } = make();
+    t.open();
+    const lists: unknown[] = [];
+    const stopList = client.watchProviders((l) => lists.push(l));
+    const stopFeed = client.watchProviderState(() => {});
+    expect(t.sent.filter((f) => f.type === "subscribe_providers")).toHaveLength(1);
+    const sub = t.providersSub();
+    t.emit({ type: "error", subId: sub, code: "not_available", message: "no module" });
+    let late: unknown = null;
+    const stopLate = client.watchProviderState((s) => { late = s; });
+    expect(late).toMatchObject({ status: "refused", refusal: "no module" });
+    t.emit({ type: "providers", subId: sub, providers: list("a") });
+    expect(late).toMatchObject({ status: "live", refusal: null });
+    expect(lists).toEqual([list("a")]);
+    stopFeed(); stopLate();
+    expect(t.sent.filter((f) => f.type === "unsubscribe")).toHaveLength(0);
+    stopList();
+    expect(t.sent.filter((f) => f.type === "unsubscribe")).toEqual([{ type: "unsubscribe", subId: sub }]);
+    stopList();
+    expect(t.sent.filter((f) => f.type === "unsubscribe")).toHaveLength(1);
+  });
+
+  it("reports disconnected to a watcher that starts while offline, then subscribes on open", () => {
+    const { t, client } = make();
+    const seen: string[] = [];
+    const stop = client.watchProviderState((s) => seen.push(s.status));
+    expect(seen).toEqual(["disconnected"]);
+    t.open();
+    expect(seen.at(-1)).toBe("connecting");
+    expect(t.sent.some((f) => f.type === "subscribe_providers")).toBe(true);
+    stop();
+  });
+});
+describe("providers feed state: reentrancy and ports (review on 766a0529)", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  }
+  it("a transition caused by one watcher reaches every watcher after the one in progress, in order", () => {
+    const t = new Scripted();
+    const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+    t.open();
+    const first: string[] = [];
+    const second: string[] = [];
+    const stopA = client.watchProviderState((s) => { first.push(s.status); if (s.status === "live") t.close(); });
+    const stopB = client.watchProviderState((s) => second.push(s.status));
+    const sub = t.sent.find((f) => f.type === "subscribe_providers");
+    if (!sub || sub.type !== "subscribe_providers") throw new Error("no subscription");
+    t.emit({ type: "providers", subId: sub.subId, providers: [] });
+    expect(first).toEqual(["connecting", "live", "disconnected"]);
+    expect(second).toEqual(["connecting", "live", "disconnected"]);
+    stopA(); stopB();
+  });
+});
+
+describe("buffered cardDraft clear ordering (P2-7)", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  }
+  it("flushes a buffered ended card_changed for the same thread before applying live text_append", () => {
+    vi.useFakeTimers();
+    try {
+      const baseCard = demoWorld().threads["t-main"]!.card;
+      const t = new Scripted();
+      const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+      t.open();
+      const cardSub = t.sent.find((f) => f.type === "subscribe_cards");
+      if (!cardSub || cardSub.type !== "subscribe_cards") throw new Error("no subscribe_cards");
+
+      const unwatch = client.watchThread(baseCard.id);
+      const threadSub = t.sent.find((f) => f.type === "subscribe_thread" && f.threadId === baseCard.id);
+      if (!threadSub || threadSub.type !== "subscribe_thread") throw new Error("no subscribe_thread");
+
+      // Initial running card + active streaming text from run 1
+      t.emit({
+        type: "card_changed",
+        subId: cardSub.subId,
+        card: { ...baseCard, status: "running", cardSeq: 1 },
+      });
+      vi.advanceTimersByTime(50);
+      t.emit({
+        type: "text_append",
+        subId: threadSub.subId,
+        threadId: baseCard.id,
+        itemId: "item-old",
+        offset: 0,
+        text: "stale run 1 text",
+      });
+      expect(client.getSnapshot().state.threads[baseCard.id]?.streaming["item-old"]).toBe("stale run 1 text");
+
+      // Host emits card_changed(idle) for run 1 (buffered in cardDraft), then immediately starts
+      // streaming run 2 text_append before CARD_PUBLISH_MS fires.
+      t.emit({
+        type: "card_changed",
+        subId: cardSub.subId,
+        card: { ...baseCard, status: "idle", cardSeq: 2 },
+      });
+      t.emit({
+        type: "text_append",
+        subId: threadSub.subId,
+        threadId: baseCard.id,
+        itemId: "item-new",
+        offset: 0,
+        text: "fresh run 2 text",
+      });
+
+      // Advance past CARD_PUBLISH_MS so any delayed cardDraft publish would have fired.
+      vi.advanceTimersByTime(50);
+
+      const view = client.getSnapshot().state.threads[baseCard.id];
+      expect(view?.streaming["item-old"]).toBeUndefined();
+      expect(view?.streaming["item-new"]).toBe("fresh run 2 text");
+      unwatch();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

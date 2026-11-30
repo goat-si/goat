@@ -216,18 +216,19 @@ test("shutdown waits for a starting turn and cancels the run it started before t
   } finally { h.child.kill(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test("Cursor probe distinguishes invalid keys from an unknown sign-in", async () => {
+test("Cursor probe distinguishes invalid keys from a missing sign-in", async () => {
   const server = createServer((_req, res) => { res.statusCode = 401; res.end(); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const backend = `http://127.0.0.1:${address.port}`;
   try {
-  for (const [key, status] of [["bad-key", "unauthenticated"], ["", "unknown"]]) {
-    const h = helper({ CURSOR_API_KEY: key! });
+  for (const [key, expectedMessage] of [["bad-key", /authentication failed/i], ["", /Sign in with Cursor/i]] as const) {
+    const h = helper({ CURSOR_API_KEY: key });
     try {
       const reply = await h.request("probe", { protocol: 1, engine: "cursor", cwd: null, launch: { env: { CURSOR_BACKEND_URL: backend, CURSOR_API_KEY: key } } });
-      assert.equal(reply.result.auth.status, status);
+      assert.equal(reply.result.auth.status, "unauthenticated");
+      assert.match(reply.result.message, expectedMessage);
       assert.ok(!JSON.stringify(h.lines).includes("bad-key"));
     } finally { h.child.kill(); }
   }
@@ -242,7 +243,7 @@ test("Cursor probe never sends an inherited key to a different backend", async (
   const h = helper({ GOAT_TEST_SIGNED_IN: "1" });
   try {
     const reply = await h.request("probe", { protocol: 1, engine: "cursor", cwd: null, launch: { env: { CURSOR_BACKEND_URL: `http://127.0.0.1:${address.port}` } } });
-    assert.equal(reply.result.auth.status, "unknown");
+    assert.equal(reply.result.auth.status, "unauthenticated");
     assert.equal(calls, 0);
   } finally { h.child.kill(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
@@ -483,7 +484,7 @@ test("Cursor SDK loaded for one backend refuses another backend before opening a
   const h = helper({ GOAT2_ENGINE_HELPER_SDK_CURSOR: "", CURSOR_API_KEY: "" });
   try {
     const first = await h.request("probe", { protocol: 1, engine: "cursor", cwd: null, launch: { env: { CURSOR_BACKEND_URL: "http://127.0.0.1:1" } } });
-    assert.equal(first.result?.auth.status, "unknown");
+    assert.equal(first.result?.auth.status, "unauthenticated");
     const next = await h.request("initialize", { ...init, launch: { env: { CURSOR_BACKEND_URL: "http://127.0.0.1:2", CURSOR_API_KEY: "synthetic-key" } } });
     assert.equal(next.error?.code, "unavailable");
     assert.match(next.error.message, /another backend/);

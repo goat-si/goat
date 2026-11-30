@@ -148,6 +148,191 @@
       ],
       "type": "object"
     },
+    "ClosedModelSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ClosedProviderOptionSelection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ClosedOptionValue": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "ClosedProjectIcon": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "lucide",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "emoji": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "emoji",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "monogram",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "color"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ClosedProjectScript": {
+      "additionalProperties": false,
+      "properties": {
+        "async": {
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "description": "Lets the check also run for threads in the shared checkout.",
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command",
+        "icon",
+        "runOnWorktreeCreate"
+      ],
+      "type": "object"
+    },
+    "ClosedProviderOptionSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ClosedOptionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -219,6 +404,18 @@
         "collect"
       ],
       "type": "string"
+    },
+    "ForkWorktreeOptions": {
+      "additionalProperties": false,
+      "description": "Worktree contents to carry into a fork. Omission includes uncommitted changes.",
+      "properties": {
+        "includeUncommitted": {
+          "default": true,
+          "description": "Whether uncommitted files are carried. Defaults to true.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "GitRefName": {
       "minLength": 1,
@@ -385,6 +582,58 @@
         "model"
       ],
       "type": "object"
+    },
+    "ProjectIconColor": {
+      "anyOf": [
+        {
+          "enum": [
+            "gray",
+            "red",
+            "orange",
+            "amber",
+            "yellow",
+            "lime",
+            "green",
+            "emerald",
+            "teal",
+            "cyan",
+            "sky",
+            "blue",
+            "indigo",
+            "violet",
+            "purple",
+            "fuchsia",
+            "pink",
+            "rose"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ProjectScriptIcon": {
+      "anyOf": [
+        {
+          "enum": [
+            "play",
+            "test",
+            "lint",
+            "configure",
+            "build",
+            "debug"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderAuthBrowserAction": {
       "enum": [
@@ -857,6 +1106,13 @@
       ],
       "type": "object"
     },
+    "ThreadEnvModeKnown": {
+      "enum": [
+        "local",
+        "worktree"
+      ],
+      "type": "string"
+    },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
@@ -1220,6 +1476,224 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Create a project (the UI's add project; C5-15). The fields and rules of\n[crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,\n`ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the\nframe, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`\nabsent or null for none, the other optional fields absent-only (the real host refuses a\nnon-null `defaultModelSelection` here with `invalid_request` / `project_invalid`, as v1\nrecords none at create: set it with `update_project`). The input's own retry key is\nthis frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the\ntitle in its own projects folder; a folder that another live project has is refused.\n\nAnswered by `command_result` with `value.projectCreated`; the new project then arrives on\n`subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags\n(`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /\n`project_conflict` (another live project has the folder), `failed_precondition` /\n`project_not_empty` (`delete_project` of a project with threads, without `force`),\n`invalid_request` / `project_invalid`, and `unavailable` / `project_operation` (v1\n`ProjectOperationError`, mapped to unavailable: a missing or non-directory folder, or the\nprojects store could not be read or written). The codes are GOAT 2's choice; v1's MCP layer\nmaps `ProjectOperationError` to `unavailable` and the other four to `invalid_request` (`apps/server/src/mcp/toolkits/project/handlers.ts:23-34`).\nThe real host serves all four (P5-P, goat2 0b589a78fec). Two cases still answer\n`unavailable` / `not_available` through normal deduplication until P5-P's next slices: a\n`create_project` without `workspaceRoot` (v1 starts a title-only project in its managed\nprojects folder) and a forced `delete_project` of a project that still has threads (the\ncascade through thread delete).\nA host whose `projects.json` could not be opened at start answers every project frame\n`unavailable` / `not_available` until it restarts; `project_operation` is a store failure\nafter the store opened.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "createWorkspaceRootIfMissing": {
+          "type": "boolean"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent or null: no default model."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ClosedProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "create_project",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "title"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Change a project (project settings; C5-15). The fields of [crate::ProjectUpdateInput] (v1\n`project.update`, tools.ts:108, `ProjectUpdatePayload` project.ts:203-222) laid flat and decoded by\nits decoder, with its nullability: an absent field stays as it is; `defaultModelSelection`,\n`projectIcon`, `faviconPath` and `defaultThreadEnvMode` take null to clear; the others are\nabsent-only. `archived: false` brings an archived project back. Answered by `value.project`, the\nupdated project, which then arrives on `subscribe_projects`. Refusals as `create_project`.",
+      "properties": {
+        "archived": {
+          "description": "Archived projects leave pickers; threads and files are kept.",
+          "type": "boolean"
+        },
+        "autoPull": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadEnvModeKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "description": "Pinned projects lead project pickers.",
+          "type": "boolean"
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClosedProjectIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the known icon kinds (v1 `ProjectIconOverride`)."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ClosedProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "update_project",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Delete a project (C5-15) with the rules of [crate::ProjectDeleteInput] (v1 `project.delete`,\ntools.ts:113-117): a project with threads needs `force: true`, which deletes its threads first\n(card subscribers receive `card_removed` for each); the repository directory stays. Answered by\n`value.project`, the deleted project (`deletedAt` set); `subscribe_projects` then no longer lists\nit. Refusals as `create_project`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open a folder as a project (a folder dropped on the sidebar, `goat <dir>`; C5-15): GOAT 2's host\nstep for v1's `open-workspace` activation (v1 `apps/web/src/components/sidebar/SidebarFolderDrop.tsx:60-86`\n-> `apps/web/src/hooks/useOpenLocalWorkspace.ts:25` -> `apps/web/src/desktopAppActivation.ts:57-91`;\n`goat <dir>` builds the same request in `apps/server/src/cli/app.ts:253-258` @ 916b5ccc1b2).\n\nv1's client looks the folder up among its projects (`findProjectByPath`,\n`packages/client-runtime/src/state/projects.ts:124-136`: whitespace and trailing separators\ntrimmed, Windows drive and UNC paths compared without case) and creates a project when none has\nit. GOAT 2's host does it in one step, as v1's server `ProjectService.bootstrap` does\n(`ProjectService.ts:531-537`): the folder is normalized as `create_project` normalizes a root\n(`getByWorkspaceRoot`, `ProjectService.ts:392-410`: trimmed, a leading `~` expanded, made absolute,\nit must exist, symlinks resolved) and a project that is not deleted and names the same folder is\nanswered with `created: false`. An archived one is unarchived first, as v1's open does\n(`useOpenLocalWorkspace.ts:80-86`). Otherwise a project is created with v1's values\n(`useOpenLocalWorkspace.ts:55-64`): the title is the folder's last path segment after trimming\nwhitespace and trailing separators (`inferProjectTitleFromPath`, `projects.ts:149-157`; the\nwhole path when it has none, as `/`), `createWorkspaceRootIfMissing` false, no default model,\nno scripts; it is answered with `created: true`. A missing folder is refused as `create_project`\nrefuses it. Opening a thread in the project is the client's next step (v1\n`desktopAppActivation.ts:93-111`).\n\nAnswered by `value.projectOpened`; a created or unarchived project then arrives on\n`subscribe_projects`. Refusals as `create_project`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "open_project_folder",
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "workspaceRoot"
       ],
       "type": "object"
     },
@@ -2638,7 +3112,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`\nproject.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at\nmost [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`\nthe host saves only if the file still has that version, else refuses with\n`changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and\nline endings the file was read with; a `textFormat` the host cannot write back (encoding\n`unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.\n`expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes\n(serde is authoritative; the schema counts code points). Answer: `command_result` with\n`workspaceFileWritten`.\nResidual, as v1 (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked,\nthen published by name with one rename, so a folder swapped for a link in between can move\nthe save elsewhere. It needs write access inside the workspace and only redirects the\nperson's own save; descriptor-relative writes (`openat`/`renameat`) are a follow-up.",
+      "description": "Save a file of a workspace (lane P3-F; v1 `projects.writeFile`, `ProjectWriteFileInput`\nproject.ts:542-549). `relativePath` must be inside `cwd` (no absolute path). `contents` is at\nmost [crate::limits::WORKSPACE_FILE_CONTENTS_MAX_BYTES] UTF-8 bytes. With `expectedVersion`\nthe host saves only if the file still has that version, else refuses with\n`changed_on_disk` (or `deleted_on_disk`) and writes nothing. `textFormat` keeps the BOM and\nline endings the file was read with; a `textFormat` the host cannot write back (encoding\n`unsupported`, or `mixed` line endings) is refused with `unsupported_text_format`, as v1.\n`expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes\n(serde is authoritative; the schema counts code points). Answer: `command_result` with\n`workspaceFileWritten`.\nOn Unix the host walks from `/` to the parent folder without following links and makes\nfolders, stages and publishes relative to it (`openat`/`linkat`/`renameat`), so a folder\nswapped for a link cannot redirect the save. The folder is checked to still be in place just\nbefore and after publishing: if it moved out, a save over a file is undone by an atomic\nexchange (the old bytes return; filesystems that cannot exchange keep the new bytes) and a\nnew file is removed while it is still the host's. Residual on Windows, as v1\n(atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked, then published\nby name, so a folder swapped for a link in between can move the person's own save elsewhere.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -2689,7 +3163,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url`. A read: answered afresh,\nnever replayed. The host refuses it with `not_available` until its asset service lands\n(lane P3-F, shared with P3-R's `create_asset_url`).",
+      "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,\nshared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1\n`ProjectFileFailure` reason; a host without an asset service answers `not_available`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -2818,6 +3292,90 @@
         "threadId",
         "text",
         "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "description": "At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "type": {
+          "const": "fork_thread",
+          "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/$defs/ForkWorktreeOptions"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Submit a fork's selected completed run to its direct origin as a system followup.\nAn absent runId selects the latest stable run. Retries use clientRequestId;\nchanging source, target or requested run with the same key conflicts.\nA clientRequestId is honoured for 7 days; after that it is a new request.\nRefusals include `not_allowed` for a source that is not a direct fork, a missing or\nmismatched origin epoch, different projects when both have one, or an archived target.\nOlder forks without an epoch in `ForkedFrom` cannot merge back. A selected source run\nthat is not completed yields `failed_precondition` / `run_not_completed`; a missing\nrequested run yields `failed_precondition` / `run_not_found`, and a source that moved past\nthe selection yields `conflict` / `stale_run`. Other reasons include `thread_not_found`,\n`idempotency_conflict`, `unknown_outcome` when durable keys or reservation fail, and\n`not_available` for a transient preparation failure after its reservation is released.\nStored rejections (missing source or target, lineage, archived target, invalid run) replay\nfor seven days with the same `clientRequestId`; after fixing the cause, such as unarchiving\nthe target, use a fresh ID. Pass-through refusals (`run_not_completed`, `not_found`,\n`invalid_request`, `permission_denied`) are not stored and re-evaluate on retry.\nThe summary can also yield `payload_too_large` or `invalid_request`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetThreadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "merge_back",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targetThreadId"
       ],
       "type": "object"
     },

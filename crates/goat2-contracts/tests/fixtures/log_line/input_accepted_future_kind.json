@@ -1,0 +1,21 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "clientRequestId": "example",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "mode": "steer",
+  "seq": 1,
+  "text": "example",
+  "type": "input.accepted",
+  "v": 1,
+  "kind": "future_kind",
+  "source": {
+    "threadId": "fork",
+    "epoch": "epoch",
+    "seq": 3,
+    "runId": "run"
+  },
+  "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

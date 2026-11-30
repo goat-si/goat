@@ -78,7 +78,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
         .unwrap()
         .thread_id
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while fake.active_turn(&thread).is_none() {
         assert!(Instant::now() < deadline, "the engine never ran");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -91,7 +91,7 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     assert_eq!(body["busyThreads"], 1);
 
     assert!(fake.finish_turn(&thread, "done"));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while running.host.busy_threads() > 0 {
         assert!(Instant::now() < deadline, "the run never finished");
         tokio::time::sleep(Duration::from_millis(10)).await;

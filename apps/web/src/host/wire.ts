@@ -2,7 +2,7 @@
 // crates/goat2-contracts, structure/30_wire.md); this file only narrows the unions for local use.
 export type {
   BotFace, BotProfile, CardCursor, ChatAttachment, ClientFrame, CommandError, CommandValue, DecisionOption,
-  Fold, ModelSelection, HostFrame, InputId, InputMode, InputModeKnown, ItemId, LogLine, QueuedInput, RequestId, RequestKind,
+  Fold, NativeAgentSummary, ModelSelection, HostFrame, InputId, InputMode, InputModeKnown, ItemId, LogLine, QueuedInput, RequestId, RequestKind,
   RequestOpened, RequestOutcome, RequestOutcomeKnown, RunOutcome, ThreadCard, ThreadCursor, ThreadId, ThreadStatus, TurnItem,
   ContentStreamKind, ThreadTokenUsageSnapshot, HostSettings, HostPressureLevel, HostPressureSignal, HostPressureReasonLevel, HostPressure, HostPressureReason, HostDiskPressure, HostAdmission, TerminalCursor, TerminalSummary,
   WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing,

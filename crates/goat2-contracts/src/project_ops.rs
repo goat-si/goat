@@ -25,22 +25,23 @@ use crate::project::{
     ProjectEmoji, ProjectIconColor, ProjectLucideIconName, ProjectMonogramText, ProjectScriptIcon,
 };
 
-// Input-only schema companions: persisted project records remain forward compatible.
+// Input-only schema companions: persisted project records remain forward compatible. The UI's project
+// frames (ClientFrame create_project / update_project, C5-15) use the same ones.
 #[derive(Deserialize, JsonSchema, TS)]
 #[serde(untagged)]
-enum ClosedOptionValue {
+pub(crate) enum ClosedOptionValue {
     Text(ProjectText),
     Flag(bool),
 }
 #[derive(Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClosedProviderOptionSelection {
+pub(crate) struct ClosedProviderOptionSelection {
     pub id: ProjectText,
     pub value: ClosedOptionValue,
 }
 #[derive(Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClosedModelSelection {
+pub(crate) struct ClosedModelSelection {
     pub instance_id: ProviderInstanceId,
     pub model: ProjectText,
     #[serde(
@@ -79,7 +80,7 @@ impl From<ClosedModelSelection> for ModelSelection {
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClosedProjectScript {
+pub(crate) struct ClosedProjectScript {
     pub id: ProjectText,
     pub name: ProjectText,
     pub command: ProjectText,
@@ -140,7 +141,7 @@ struct ClosedProjectScript {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum ClosedProjectIcon {
+pub(crate) enum ClosedProjectIcon {
     Lucide {
         name: ProjectLucideIconName,
         color: ProjectIconColor,
@@ -448,6 +449,17 @@ pub struct ProjectDeleteInput {
     #[ts(optional)]
     #[schemars(with = "KeyedClientRequestId")]
     pub client_request_id: Option<KeyedClientRequestId>,
+}
+
+/// `open_project_folder` success (C5-15; v1 `ProjectService.bootstrap`'s result,
+/// `apps/server/src/project/ProjectService.ts:531-537` @ 916b5ccc1b2): the project the folder belongs
+/// to, and whether this command created it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectOpened {
+    pub project: Project,
+    /// True when no live project had the folder and this command added one.
+    pub created: bool,
 }
 
 /// v1 `SourceControlCloneProtocol` (sourceControl.ts:51), a tool input, so closed.

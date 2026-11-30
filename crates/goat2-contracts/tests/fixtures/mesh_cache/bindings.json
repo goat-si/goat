@@ -1,0 +1,16 @@
+{
+  "bindings": [
+    {
+      "deviceId": "device-a",
+      "firstSeenAt": "2026-11-30T00:00:00Z",
+      "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "deviceId": "device-b",
+      "firstSeenAt": "2026-11-30T01:00:00Z",
+      "future": 1,
+      "penNodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "machines": []
+}

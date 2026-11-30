@@ -39,6 +39,15 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const shell = cardShell(stale, { ...all, [stale.id]: stale })!;
     expect(resolveThreadListStatus(shell)).toBe("failed");
   });
+  it("shows a thread whose workspace preparation failed as failed, not live, while its input waits (P5-W S7)", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const waiting = { ...base, id: "x-prep", status: "queued", needsYou: null, workspace: { preparation: "failed" } };
+    expect(resolveThreadListStatus(cardShell(waiting, { ...all, [waiting.id]: waiting })!)).toBe("failed");
+    // Preparing (the worktree is still being made) is the queued input it is.
+    const preparing = { ...waiting, id: "x-preparing", workspace: { preparation: "preparing" } };
+    expect(resolveThreadListStatus(cardShell(preparing, { ...all, [preparing.id]: preparing })!)).not.toBe("failed");
+  });
   it("marks a side chat, so v1's isSideChatThread keeps it out of the thread list (P3-T wp5b)", () => {
     const all = cards();
     const main = Object.values(all)[0]!;
@@ -75,5 +84,29 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     // It arrives: same child and parent objects, same parent title, a new root.
     const grand = { ...base, id: "x-grand", parent: null, pinnedAt: undefined };
     expect(cardShell(child, { ...all, [grand.id]: grand, [parent.id]: parent, [child.id]: child })!.lineage.rootThreadId).toBe("x-grand");
+  });
+  it("preserves settledOverride, snoozedUntil, and autoSettleDisabledAt through the card shell projection", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const wakeAt = "2026-12-01T12:00:00.000Z";
+    const settledAt = "2026-11-30T01:00:00.000Z";
+    const settled = {
+      ...base,
+      id: "x-settled",
+      settledOverride: "settled",
+      settledAt,
+      snoozedUntil: wakeAt,
+      autoSettleDisabledAt: settledAt,
+    };
+    const shell = cardShell(settled, { ...all, [settled.id]: settled })!;
+    expect(shell.settledOverride).toBe("settled");
+    expect(shell.settledAt).toBe(settledAt);
+    expect(shell.snoozedUntil).toBe(wakeAt);
+    expect(shell.autoSettleDisabledAt).toBe(settledAt);
+
+    const active = { ...base, id: "x-active", settledOverride: "active", snoozedUntil: null };
+    const activeShell = cardShell(active, { ...all, [active.id]: active })!;
+    expect(activeShell.settledOverride).toBe("active");
+    expect(activeShell.snoozedUntil).toBeNull();
   });
 });

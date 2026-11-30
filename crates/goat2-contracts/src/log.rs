@@ -174,8 +174,66 @@ pub struct ThreadCreated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub side_chat_of: Option<ThreadId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ForkedFrom")]
+    pub forked_from: Option<crate::ForkedFrom>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::EngineRef")]
+    pub engine_ref: Option<crate::EngineRef>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ThreadWorkspace")]
+    pub workspace: Option<crate::ThreadWorkspace>,
+    /// Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::subscribe::present_client_frame_id"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub client_request_id: Option<String>,
+    /// Keyed SHA-256 using the private persisted key over canonical source/run/title/worktree
+    /// arguments; no raw arguments are stored. An unavailable key store returns not_available;
+    /// a restored different key makes the saved replay hash mismatch with idempotency_conflict.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_request_hash"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub request_hash: Option<String>,
     pub engine: EngineConfig,
     pub follow_up_mode: FollowUpMode,
+}
+
+fn present_request_hash<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(serde::de::Error::custom("invalid request hash"));
+    }
+    Ok(Some(value))
 }
 
 /// `thread.changed`: only the fields that changed are present.
@@ -342,6 +400,13 @@ pub enum InputSource {
 }
 
 crate::open_enum! {
+    /// Optional provenance of a system input, tolerant of future kinds.
+    pub enum InputKind => InputKindKnown {
+    MergeBack => "merge_back",
+    }
+}
+
+crate::open_enum! {
     /// How an input is admitted while a run may be active.
     pub enum InputMode => InputModeKnown {
     Steer => "steer",
@@ -366,6 +431,32 @@ pub struct InputAccepted {
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "InputKind")]
+    pub kind: Option<InputKind>,
+    /// Selected source fork and stable run boundary.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MergeBackSource")]
+    pub source: Option<crate::MergeBackSource>,
+    /// Keyed digest of canonical source, target and requested run arguments.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_request_hash"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub request_hash: Option<String>,
     /// The host admitted this input to start the thread's next run right away: no active run
     /// (or the active run already has a Stop sent and only waits for the engine's answer), no
     /// Stop hold, no resend hold, no collect window, and run admission open. A UI shows it as
