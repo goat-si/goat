@@ -239,7 +239,13 @@ export class FakeHost implements Transport {
       pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
       disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
-      ...(this.phonesServed ? { phones: { max: 8 } } : {}) });
+      ...(this.phonesServed ? { phones: { max: 8 } } : {}),
+      ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}) });
+  }
+  private keepAwakeSupported = false;
+  setKeepAwakeSupported(supported: boolean) {
+    this.keepAwakeSupported = supported;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   raiseIdentityAlerts() {
     this.fleetAlerts = true;

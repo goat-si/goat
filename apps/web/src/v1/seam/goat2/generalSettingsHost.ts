@@ -46,6 +46,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
 
 export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
+  | "keepAwakeWhileAgentsWork"
   | "textGenerationModelSelection"
   | "threadTitleInstructions";
 
@@ -188,6 +189,9 @@ export function useHostGeneralSettings(): HostGeneralSettingsState {
           const base = prev ?? DEFAULT_HOST_SETTINGS;
           return {
             ...base,
+            ...(patch.keepAwakeWhileAgentsWork !== undefined
+              ? { keepAwakeWhileAgentsWork: patch.keepAwakeWhileAgentsWork }
+              : {}),
             ...(patch.newWorktreesStartFromOrigin !== undefined
               ? { newWorktreesStartFromOrigin: patch.newWorktreesStartFromOrigin }
               : {}),

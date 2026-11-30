@@ -390,6 +390,71 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn host_settings_control_the_inhibitor() {
+        let base = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/desktop-keepawake");
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = tempfile::tempdir_in(base).unwrap();
+        let store = crate::settings::SettingsStore::open(dir.path());
+        store
+            .update(|s| s.keep_awake_while_agents_work = false)
+            .unwrap();
+        let (mut enabled, bridge) = crate::server::keep_awake_setting_watch(store.watch(), true);
+        let (mut embedded, embedded_bridge) =
+            crate::server::keep_awake_setting_watch(store.watch(), false);
+        assert!(!*enabled.borrow());
+        let ready = dir.path().join("ready");
+        let arg = ready.to_string_lossy().into_owned();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let task_attempts = attempts.clone();
+        let (_active_tx, mut active) = watch::channel(true);
+        let (_display_tx, mut display) = watch::channel(false);
+        let (shutdown_tx, mut shutdown) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            run_with(
+                &mut enabled,
+                &mut active,
+                &mut display,
+                &mut shutdown,
+                |_| {
+                    task_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        "sh".into(),
+                        vec![
+                            "-c".into(),
+                            "echo $$ > \"$1\"; exec sleep 300".into(),
+                            "test".into(),
+                            arg.clone(),
+                        ],
+                    )
+                },
+                Duration::from_secs(60),
+                Duration::from_millis(50),
+            )
+            .await;
+        });
+        assert!(!ready.exists());
+        store
+            .update(|s| s.keep_awake_while_agents_work = true)
+            .unwrap();
+        embedded.changed().await.unwrap();
+        assert!(!*embedded.borrow_and_update());
+        let pid = started(&ready, 0).await;
+        store
+            .update(|s| s.keep_awake_while_agents_work = false)
+            .unwrap();
+        reaped(pid).await;
+        shutdown_tx.send_replace(true);
+        task.await.unwrap();
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        bridge.abort();
+        embedded_bridge.abort();
+        let _ = bridge.await;
+        let _ = embedded_bridge.await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn grace_disable_and_shutdown_reap_the_inhibitor() {
         let base = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".cache/goat2/scratch/desktop-keepawake");

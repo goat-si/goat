@@ -674,6 +674,20 @@ describe("generalSnoozePrefs persistence and preset helpers", () => {
 });
 
 describe("GeneralSettingsScreen component integration", () => {
+  it("shows keep awake only when supported and sends the host setting", async () => {
+    const { fake, client } = await createConnectedHost();
+    const container = mountScreen(client);
+    await flushMacrotasks();
+    expect(container.querySelector('[aria-label="Keep awake while agents work"]')).toBeNull();
+    await act(async () => fake.setKeepAwakeSupported(true));
+    const toggle = container.querySelector<HTMLElement>('[role="switch"][aria-label="Keep awake while agents work"]');
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle!.click());
+    await flushMacrotasks();
+    expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", keepAwakeWhileAgentsWork: false }));
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    client.close();
+  });
   it("renders all sections and honest local-only disclosures for unwired client preferences", async () => {
     const { client } = await createConnectedHost();
     const container = mountScreen(client);

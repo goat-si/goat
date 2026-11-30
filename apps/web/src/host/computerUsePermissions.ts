@@ -31,7 +31,8 @@ export class PermissionsCapabilityFeed {
   private enabled = false;
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextId: () => string;
-  constructor(send: (frame: ClientFrame) => void, nextId: () => string) { this.send = send; this.nextId = nextId; }
+  private readonly field: "computerUsePermissions" | "keepAwakeWhileAgentsWork";
+  constructor(send: (frame: ClientFrame) => void, nextId: () => string, field: "computerUsePermissions" | "keepAwakeWhileAgentsWork" = "computerUsePermissions") { this.send = send; this.nextId = nextId; this.field = field; }
   watch(cb: (enabled: boolean) => void): () => void {
     this.watchers.add(cb);
     cb(this.enabled);
@@ -49,7 +50,7 @@ export class PermissionsCapabilityFeed {
   onClosed() { this.open = false; this.subId = null; this.set(false); }
   onFrame(frame: HostFrame): boolean {
     if (!this.subId || !("subId" in frame) || frame.subId !== this.subId) return false;
-    if (frame.type === "host_status") this.set((frame as typeof frame & { computerUsePermissions?: boolean }).computerUsePermissions === true);
+    if (frame.type === "host_status") this.set((frame as typeof frame & { computerUsePermissions?: boolean; keepAwakeWhileAgentsWork?: boolean })[this.field] === true);
     else if (frame.type === "error") this.set(false);
     return true;
   }

@@ -577,6 +577,11 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     assert!(status["disk"]["totalBytes"].as_u64().is_some(), "{status}");
     assert!(status["admission"]["maxRuns"].is_null(), "{status}");
     assert_eq!(status["admission"]["running"], 0, "{status}");
+    if goat2_host::keep_awake::supports_keep_awake(std::env::consts::OS) {
+        assert_eq!(status["keepAwakeWhileAgentsWork"], true, "{status}");
+    } else {
+        assert!(status.get("keepAwakeWhileAgentsWork").is_none(), "{status}");
+    }
 
     // Host settings are served (lane E): the default at once, a change pushed after it.
     ws.send(Message::text(

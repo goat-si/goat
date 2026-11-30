@@ -841,13 +841,9 @@ pub async fn start(cfg: HostConfig) -> Result<Running, StartError> {
     start_with_engine(cfg, None).await
 }
 
-/// Production passes false until the contract field lands; then enabled follows
-/// HostSettings.keep_awake_while_agents_work, default true as in v1 settings.ts:1217.
-pub async fn start_with_keep_awake(
-    cfg: HostConfig,
-    keep_awake_enabled: bool,
-) -> Result<Running, StartError> {
-    start_inner(cfg, None, keep_awake_enabled).await
+/// Production follows v1 settings.ts:1217 and KeepAwake.ts:189-199.
+pub async fn start_with_keep_awake(cfg: HostConfig) -> Result<Running, StartError> {
+    start_inner(cfg, None, true).await
 }
 
 /// Like [start] with an explicit engine factory (tests).
@@ -858,10 +854,30 @@ pub async fn start_with_engine(
     start_inner(cfg, engine, false).await
 }
 
+// v1 KeepAwake.ts:189-199: settings changes take effect during a run.
+pub(crate) fn keep_awake_setting_watch(
+    mut settings: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
+    production: bool,
+) -> (
+    tokio::sync::watch::Receiver<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (tx, rx) =
+        tokio::sync::watch::channel(production && settings.borrow().keep_awake_while_agents_work);
+    let task = tokio::spawn(async move {
+        while settings.changed().await.is_ok() {
+            tx.send_replace(
+                production && settings.borrow_and_update().keep_awake_while_agents_work,
+            );
+        }
+    });
+    (rx, task)
+}
+
 async fn start_inner(
     cfg: HostConfig,
     engine: Option<Arc<dyn EngineFactory>>,
-    keep_awake_enabled: bool,
+    use_keep_awake_setting: bool,
 ) -> Result<Running, StartError> {
     // Before the store opens: it keeps a file open per thread it appends to.
     static RAISED: std::sync::Once = std::sync::Once::new();
@@ -1111,7 +1127,8 @@ async fn start_inner(
     });
     let mut runs = host.watch_active_runs();
     let (activity_tx, activity_rx) = tokio::sync::watch::channel(*runs.borrow() > 0);
-    let (enabled_tx, enabled_rx) = tokio::sync::watch::channel(keep_awake_enabled);
+    let (enabled_rx, settings_bridge) =
+        keep_awake_setting_watch(host.inner.settings.watch(), use_keep_awake_setting);
     let (keep_awake_stop, stop_rx) = tokio::sync::watch::channel(false);
     let keep_awake = tokio::spawn(async move {
         let bridge = tokio::spawn(async move {
@@ -1128,7 +1145,8 @@ async fn start_inner(
             }
         });
         crate::keep_awake::run(enabled_rx, activity_rx, stop_rx).await;
-        drop(enabled_tx);
+        settings_bridge.abort();
+        let _ = settings_bridge.await;
         bridge.abort();
         let _ = bridge.await;
     });

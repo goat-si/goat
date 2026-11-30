@@ -170,6 +170,8 @@ export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.v
 // Live GOAT 2 settings pages indexed for CommandPalette settings search (G20).
 export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
   ...PROVIDER_SEARCH_ITEMS,
+  // v1 settingsSearchUpdatesItems.ts:29 @ 916b5ccc1b2.
+  { id: "keep-awake-while-agents-work", title: "Keep awake while agents work", to: "/settings/general", targetId: "keep-awake-while-agents-work", searchTerms: ["sleep", "inhibit"] },
   {
     id: "general",
     title: "General",

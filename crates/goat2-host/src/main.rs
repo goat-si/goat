@@ -125,7 +125,7 @@ fn main() {
         let mut waiting = false;
         let running = loop {
             // Keep disabled until the setting and its person-facing switch land.
-            match goat2_host::server::start_with_keep_awake(cfg.clone(), false).await {
+            match goat2_host::server::start_with_keep_awake(cfg.clone()).await {
                 Ok(running) => break running,
                 Err(err @ StartError::AlreadyRunning { .. }) if wait => {
                     // A service waits for the app-owned host to leave (no restart loop).

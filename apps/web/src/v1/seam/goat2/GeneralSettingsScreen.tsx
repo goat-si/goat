@@ -17,7 +17,8 @@ import {
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@goat/client-runtime/locales";
 import { T, useGT } from "gt-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -145,7 +146,7 @@ export function GeneralSettingsScreen({ renderModelPicker }: GeneralSettingsScre
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
-        <GeneralDisplaySection />
+        <GeneralDisplaySection host={host} />
         <ComposerSettingsSection />
         <SnoozeSettingsSections />
         <ProjectsAndWorktreesSection host={host} />
@@ -156,12 +157,31 @@ export function GeneralSettingsScreen({ renderModelPicker }: GeneralSettingsScre
   );
 }
 
-function GeneralDisplaySection() {
+function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsState }) {
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const client = useOptionalHostClient();
+  const [keepAwakeSupported, setKeepAwakeSupported] = useState(false);
+  useEffect(() => {
+    setKeepAwakeSupported(false);
+    return client?.watchKeepAwakeCapability(setKeepAwakeSupported);
+  }, [client]);
   return (
     <SettingsSection id="general" title="General">
       <ToolCallVisibilityRow />
       <LanguageRow />
+      {/* v1 KeepAwakeSetting.tsx:9-38 @ 916b5ccc1b2 */}
+      {keepAwakeSupported && <SettingsRow
+        id="keep-awake-while-agents-work"
+        title="Keep awake while agents work"
+        description="Prevent idle sleep during active runs on the selected servers. Closing a laptop lid can still put it to sleep."
+        status={host.errors.keepAwakeWhileAgentsWork}
+        control={<Switch
+          aria-label="Keep awake while agents work"
+          checked={host.settings.keepAwakeWhileAgentsWork}
+          disabled={host.status !== "live" || host.saving.keepAwakeWhileAgentsWork}
+          onCheckedChange={(checked) => void host.save("keepAwakeWhileAgentsWork", { keepAwakeWhileAgentsWork: Boolean(checked) })}
+        />}
+      />}
       <SettingsRow
         id="time-format"
         title="Time format"

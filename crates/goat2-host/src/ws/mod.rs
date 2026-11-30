@@ -1564,9 +1564,10 @@ async fn host_status(
                     admission: value.admission.clone(),
                     // R-D phones: set once this host serves phones (slices 3-4); until then R-E's controls stay Planned
                     phones: None,
-                    // C5-35: set by the keep-awake slice (G6 S5) where the host can hold the machine
-                    // awake; until then the UI hides the setting.
-                    keep_awake_while_agents_work: false,
+                    // v1 KeepAwake.ts:27: capability depends on the host platform.
+                    keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
+                        std::env::consts::OS,
+                    ),
                 },
             );
             last = Some(value);
