@@ -514,6 +514,23 @@ export function scrubLogUrl(raw: string, maxChars: number = DEFAULT_LOGS_LIMITS.
   }
 }
 
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s()<>"'`]+/gi;
+const LINE_COL = /(:\d+){1,2}$/;
+
+/**
+ * Every URL inside log text (stack traces, console strings) scrubbed like a network URL: no credentials, query values
+ * or fragment (review P1 on a2706b1: presigned signatures in stack URLs); a trailing :line:col is kept. A URL too long
+ * to show becomes "[url]".
+ */
+export function scrubUrlsInText(text: string, maxUrlChars: number = DEFAULT_LOGS_LIMITS.maxUrlChars): string {
+  return text.replace(URL_IN_TEXT, (found) => {
+    const location = LINE_COL.exec(found)?.[0] ?? "";
+    const base = location ? found.slice(0, -location.length) : found;
+    const scrubbed = scrubLogUrl(base, maxUrlChars);
+    return (scrubbed === "" ? "[url]" : scrubbed) + location;
+  });
+}
+
 /** The entries after since, oldest first, limited, scrubbed, masked as one stream and capped. */
 export function finalizeLogs(
   input: { readonly ref: AgentTabRef; readonly entries: ReadonlyArray<LogEntry>; readonly dropped: number; readonly since: number },
@@ -527,7 +544,7 @@ export function finalizeLogs(
   let omitted = fresh.length - picked.length;
   type Mutable = { seq: number; timestamp: number; kind: LogKind; text: string; network?: { method: string; status?: number; url: string } };
   const entries: Mutable[] = picked.map((entry) => {
-    const out: Mutable = { seq: entry.seq, timestamp: entry.timestamp, kind: LOG_KIND_SET.has(entry.kind) ? entry.kind : "console.log", text: entry.text };
+    const out: Mutable = { seq: entry.seq, timestamp: entry.timestamp, kind: LOG_KIND_SET.has(entry.kind) ? entry.kind : "console.log", text: scrubUrlsInText(entry.text, limits.maxUrlChars) };
     if (entry.network) {
       const method = entry.network.method.toUpperCase();
       out.network = { method: HTTP_METHODS.has(method) ? method : "OTHER", url: scrubLogUrl(entry.network.url, limits.maxUrlChars) };

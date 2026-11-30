@@ -372,20 +372,23 @@ test("I2 fix-forward: one lease per tab and port, listeners always removed, ever
   const { ref, runtime } = await openTab(h, port);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
+  await flush();
+  // The tab's log collector holds its own two listeners (I3b); leases are counted on top.
+  const base = h.listenerCount();
   const first = (await port.cdp(ref)) as CdpLease;
   for (let i = 0; i < 20; i++) await port.cdp(ref);
-  assert.equal(h.listenerCount(), 2);
+  assert.equal(h.listenerCount(), base + 2);
   assert.equal(((await first.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "lease_lost");
   // end()
   const byEnd = (await port.cdp(ref)) as CdpLease;
   byEnd.end();
-  assert.equal(h.listenerCount(), 0);
+  assert.equal(h.listenerCount(), base);
   // a failed read ends the lease
   const failing = (await port.cdp(ref)) as CdpLease;
   h.setSendFails(true);
   assert.equal(((await failing.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "lease_lost");
   h.setSendFails(false);
-  assert.equal(h.listenerCount(), 0);
+  assert.equal(h.listenerCount(), base);
   // DevTools opening refuses sends on a live lease
   const devtoolsLease = (await port.cdp(ref)) as CdpLease;
   h.setDevtools(true);
@@ -404,8 +407,9 @@ test("I2 fix-forward: destroy ends every live lease", async () => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const { ref } = await openTab(h, port);
+  await flush();
   await port.cdp(ref);
-  assert.equal(h.listenerCount(), 2);
+  assert.equal(h.listenerCount(), 4);
   h.ports.destroy();
   assert.equal(h.listenerCount(), 0);
 });
@@ -462,4 +466,75 @@ test("I3a observe: Chromium snapshots -> masked, delivered observation; field va
   assert.equal(((await other.observe(ref)) as { reason?: string }).reason, "not_owner");
   h.setDevtools(true);
   assert.equal(((await port.observe(ref)) as { reason?: string }).reason, "devtools_open");
+});
+
+test("I3b logs: console, exceptions and failed requests, masked and scrubbed, paged by since; collector ends with the tab", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  await flush();
+  h.sent.length = 0;
+  h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "hello" }, { type: "number", value: 42 }, { type: "object", description: "Object" }] });
+  h.cdpEvent("Runtime.exceptionThrown", { exceptionDetails: { text: "Uncaught", exception: { description: "TypeError: x is undefined" } } });
+  h.cdpEvent("Network.requestWillBeSent", { requestId: "r1", request: { url: "https://api.example/v1?token=abc#f", method: "POST" } });
+  h.cdpEvent("Network.responseReceived", { requestId: "r1", response: { status: 500 } });
+  h.cdpEvent("Network.requestWillBeSent", { requestId: "r2", request: { url: "https://cdn.example/a.js", method: "GET" } });
+  h.cdpEvent("Network.loadingFailed", { requestId: "r2", errorText: "net::ERR_BLOCKED" });
+  h.cdpEvent("Runtime.consoleAPICalled", { type: "error", args: [{ type: "string", value: "user typed Zq8Wn4Tr6Yp" }] });
+  // The thread's delivery session knows the typed secret (observe() remembered it).
+  h.setSources(echoPage("Zq8Wn4Tr6Yp"));
+  await port.observe(ref);
+  const logs = await port.logs(ref, 0);
+  assert.ok(!("kind" in logs), JSON.stringify(logs));
+  assert.deepEqual(logs.entries.map((entry) => entry.kind), ["console.log", "exception", "network_failed", "network_failed", "console.error"]);
+  assert.equal(logs.entries[0]?.text, "hello 42 Object");
+  assert.deepEqual(logs.entries[2]?.network, { method: "POST", status: 500, url: "https://api.example/v1?token=" });
+  assert.ok(!JSON.stringify(logs).includes("Zq8Wn4Tr6Yp"));
+  assert.equal(logs.delivery.recipient, THREAD);
+  const later = await port.logs(ref, logs.next);
+  assert.ok(!("kind" in later) && later.entries.length === 0);
+  h.remove(runtime);
+  await flush();
+  assert.equal(h.listenerCount(), 0);
+});
+
+test("I3b: page strings are cut at insertion; oversized request URLs are not kept (review P1 on a2706b1)", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  await flush();
+  h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: Array.from({ length: 16 }, () => ({ type: "string", value: "y".repeat(1_000_000) })) });
+  h.cdpEvent("Network.requestWillBeSent", { requestId: "big", request: { url: "data:text/plain," + "z".repeat(1_000_000), method: "GET" } });
+  h.cdpEvent("Network.loadingFailed", { requestId: "big", errorText: "x" });
+  const logs = await port.logs(ref, 0);
+  assert.ok(!("kind" in logs));
+  assert.equal(logs.entries.length, 1);
+  assert.ok(JSON.stringify(logs).length < 20_000);
+});
+
+test("I3b: a guest replaced during a pending start attaches nothing to the old guest; detach then restart keeps entries; DevTools is devtools_open", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  await flush();
+  h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "before detach" }] });
+  // The debugger detaches (DevTools): the collector stops; the next state event restarts it and keeps the entries.
+  h.detach();
+  assert.equal(h.listenerCount(), 0);
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), canGoBack: true });
+  await flush();
+  assert.equal(h.listenerCount(), 2);
+  h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "after reattach" }] });
+  const logs = await port.logs(ref, 0);
+  assert.ok(!("kind" in logs));
+  assert.deepEqual(logs.entries.map((entry) => entry.text), ["before detach", "after reattach"]);
+  // A replaced guest: one collector for the new guest only.
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), webContentsId: 77 });
+  await flush();
+  assert.equal(h.listenerCount(), 2);
+  const fresh = await port.logs({ ...ref, generation: 2 }, 0);
+  assert.ok(!("kind" in fresh) && fresh.entries.length === 0);
+  h.detach();
+  h.setDevtools(true);
+  assert.equal(((await port.logs({ ...ref, generation: 2 }, 0)) as { reason?: string }).reason, "devtools_open");
 });

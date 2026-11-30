@@ -10,6 +10,7 @@ import {
   MASK_LOOKAHEAD,
   OBSERVATION_VERSION,
   scrubLogUrl,
+  scrubUrlsInText,
   TRUNCATION_MARKER,
   type LogEntry,
   type ObservationDraft,
@@ -288,4 +289,14 @@ test("a draft of rejected elements is read only up to a bound (review P2-1 on 01
   assert.equal(out.omitted.byReason.unresolved, 40);
   assert.equal(out.omitted.byReason.cap, 100_000 - 40);
   assert.equal(out.truncated, true);
+});
+
+test("URLs inside log text are scrubbed like network URLs, :line:col kept (review P1 on a2706b1)", () => {
+  const text = "TypeError at https://cdn.example/app.js?sig=Zk3pQ9vLmN2xR7tY&X-Amz-Signature=abc:12:34 and https://u:p4ssw0rd@host.example/x#access_token=ya29xyz";
+  const out = scrubUrlsInText(text);
+  for (const leak of ["Zk3pQ9vLmN2xR7tY", "X-Amz-Signature=abc", "p4ssw0rd", "ya29xyz"]) assert.ok(!out.includes(leak), out);
+  assert.ok(out.includes("https://cdn.example/app.js?sig=&X-Amz-Signature=:12:34"), out);
+  const logs = finalizeLogs({ ref, entries: [{ seq: 1, timestamp: 1, kind: "exception", text }], dropped: 0, since: 0 }, masking);
+  assert.ok(!JSON.stringify(logs).includes("Zk3pQ9vLmN2xR7tY"));
+  assert.ok(scrubUrlsInText("see https://a.example/" + "x".repeat(10_000)).includes("[url]"));
 });
