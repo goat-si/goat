@@ -15,8 +15,8 @@ import type { CommandResult } from "../host/wire.ts";
 
 export const SECURITY_RED = "#DC2626";
 const FONT = '"SF Pro", system-ui, sans-serif';
-const INK = "#0D0D0D";
-const MUTED = "#5D5D5D";
+const INK = "var(--goat2-ink, #0D0D0D)";
+const MUTED = "var(--goat2-muted, #5D5D5D)";
 const t = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
   boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
@@ -126,7 +126,7 @@ export function useMachineActions(): MachineActions {
 }
 
 const BUTTON: CSSProperties = {
-  all: "unset", alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset",
+  all: "unset", alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
   boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 28, paddingInline: 10, ...t(12, 16, INK, 500),
 };
 
@@ -143,7 +143,7 @@ export function IdentityAlertCard(props: {
   const error = actions.errors.get(alert.key);
   return (
     <div data-identity-alert={alert.key} role="group" aria-label={`${alert.label}: ${alert.detail}`}
-      style={{ alignItems: "start", backgroundColor: "#FFFFFF", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14 }}>
+      style={{ alignItems: "start", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14 }}>
       <div aria-hidden style={{ backgroundColor: SECURITY_RED, borderRadius: 999, flexShrink: 0, height: 7, marginTop: 6, width: 7 }} />
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
         <div style={t(13, 18, INK, 500)}>{alert.label}</div>

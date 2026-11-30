@@ -46,7 +46,7 @@ export function ArchivedThreadsMain() {
     });
   };
   return (
-    <div data-settings-page="archived" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="archived" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
         <h1 style={{ margin: 0, ...text(20, INK, 600) }}>Archived threads</h1>
         {error && <div role="alert" style={text(13, MUTED)}>{error}</div>}
@@ -59,13 +59,13 @@ export function ArchivedThreadsMain() {
           <section key={key} aria-label={label || "No project"} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <h2 style={{ margin: 0, ...text(12, FAINT, 500) }}>{label || "No project"}</h2>
             {threads.map((c) => (
-              <div key={c.id} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 12, paddingBlock: 8 }}>
+              <div key={c.id} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 8 }}>
                 <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0 }}>
                   <div style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</div>
                   <div style={text(12, MUTED)}>Archived {new Date(c.archivedAt!).toLocaleString()}</div>
                 </div>
                 <button type="button" onClick={() => unarchive(c.id)} aria-label={`Unarchive ${c.title}`}
-                  style={{ border: "1px solid #DADADA", borderRadius: 6, background: "#FFFFFF", cursor: "pointer", flexShrink: 0, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
+                  style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: "pointer", flexShrink: 0, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
                   Unarchive
                 </button>
               </div>

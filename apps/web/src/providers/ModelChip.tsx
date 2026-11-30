@@ -195,7 +195,9 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const tierChoice = speed && tier > 0 ? speed.choices[tier] : undefined;
   const driver = entry?.driver ?? (selection.instanceId.split("-")[0] ?? "codex");
   const composer = variant === "composer";
-  const bg = composer ? (open ? "#E8E8E8" : "#F3F3F3") : "#FFFFFF";
+  const bg = composer
+    ? (open ? "var(--goat2-selected-strong, #E8E8E8)" : "var(--goat2-surface-muted, #F3F3F3)")
+    : "var(--goat2-surface, #FFFFFF)";
   const logo = (
     <span style={{ display: "flex", flexShrink: 0, height: 16, position: "relative", width: 16 }}>
       <Logo icon={entry ? iconOf(entry) : { driver }} />
@@ -214,7 +216,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const shown = [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(effort ? [effort] : [])].join(" \u00b7 ");
   const frame = composer
     ? { alignItems: "center", backgroundColor: bg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 } as const
-    : { alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+    : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
       <button type="button" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={open} disabled={off}
@@ -259,15 +261,15 @@ function EffortColumn({ selection, model, onPick }: { selection: Selection; mode
         onValueChange={(value) => { const option = steps[value as number]; if (option && value !== index) onPick(withOption(sel, reasoning.id, option.id)); }}
         style={{ height: 166, marginTop: 6 }}>
         <SliderPrimitive.Control style={{ cursor: "pointer", display: "flex", height: "100%", justifyContent: "center", position: "relative", touchAction: "none", userSelect: "none", width: EFFORT }}>
-          <SliderPrimitive.Track style={{ backgroundColor: "#0D0D0D14", borderRadius: 99, height: "100%", overflow: "hidden", position: "relative", width: EFFORT }}>
-            <span aria-hidden="true" style={{ backgroundColor: INK, borderRadius: 99, bottom: 0, left: 0, position: "absolute", right: 0,
+          <SliderPrimitive.Track style={{ backgroundColor: "var(--goat2-effort-track, #0D0D0D14)", borderRadius: 99, height: "100%", overflow: "hidden", position: "relative", width: EFFORT }}>
+            <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-effort-fill, #0D0D0D)", borderRadius: 99, bottom: 0, left: 0, position: "absolute", right: 0,
               height: `calc(${EFFORT}px + (100% - ${EFFORT}px) * ${effortStepFraction(index, steps.length)})` }} />
             {steps.map((option, i) => (
-              <span key={option.id} aria-hidden="true" style={{ backgroundColor: i < index ? "#FFFFFFB3" : "#5D5D5D80", borderRadius: 99, bottom: stopPosition(i, steps.length), height: 4,
+              <span key={option.id} aria-hidden="true" style={{ backgroundColor: i < index ? "var(--goat2-effort-dot-active, #FFFFFFB3)" : "var(--goat2-effort-dot-idle, #5D5D5D80)", borderRadius: 99, bottom: stopPosition(i, steps.length), height: 4,
                 left: "50%", position: "absolute", transform: "translate(-50%, 50%)", width: 4 }} />
             ))}
             <SliderPrimitive.Thumb getAriaLabel={() => "Effort"} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
-              style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px", height: EFFORT, width: EFFORT }} />
+              style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px", height: EFFORT, width: EFFORT }} />
           </SliderPrimitive.Track>
         </SliderPrimitive.Control>
       </SliderPrimitive.Root>
@@ -288,13 +290,13 @@ function SpeedRow({ selection, model, onPick }: { selection: Selection; model: S
   return (
     <div data-speed-row="" style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, height: 42, justifyContent: "space-between", paddingLeft: 12, paddingRight: 6 }}>
       <span style={text(12, FAINT)}>Speed</span>
-      <div role="group" aria-label="Speed" style={{ backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", gap: 2, padding: 1 }}>
+      <div role="group" aria-label="Speed" style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 6, display: "flex", gap: 2, padding: 1 }}>
         {speed.choices.map((c, i) => {
           const on = i === index;
           return (
             <button key={c.key} type="button" aria-pressed={on} title={c.description} onClick={() => { if (!on) onPick(withOption(sel, speed.id, c.value)); }}
               style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", gap: 3, height: 20, paddingInline: 8,
-                ...(on ? { backgroundColor: "#FFFFFF", boxShadow: "#0000001F 0px 1px 2px" } : {}) }}>
+                ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
               {i > 0 ? <Bolt ultra={c.key === "ultrafast"} size={12} color={on ? INK : MUTED} /> : null}
               <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{c.label}</span>
             </button>
@@ -326,12 +328,12 @@ function OptionRows({ selection, model, onPick }: { selection: Selection; model:
         <div key={d.id} data-option-row={d.id} style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, minHeight: 42, justifyContent: "space-between", paddingBlock: 6, paddingLeft: 12, paddingRight: 6 }}>
           <span style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>{d.label}</span>
           {d.type === "select" ? (
-            <div role="group" aria-label={d.label} style={{ backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexWrap: "wrap", gap: 2, justifyContent: "flex-end", padding: 1 }}>
+            <div role="group" aria-label={d.label} style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 6, display: "flex", flexWrap: "wrap", gap: 2, justifyContent: "flex-end", padding: 1 }}>
               {selectableProviderOptionChoices(d).map((o) => {
                 const on = o.id === optionValue(sel, d);
                 return (
                   <button key={o.id} type="button" aria-pressed={on} title={o.description} onClick={() => { if (!on) onPick(withOption(sel, d.id, o.id)); }}
-                    style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", height: 20, paddingInline: 8, ...(on ? { backgroundColor: "#FFFFFF", boxShadow: "#0000001F 0px 1px 2px" } : {}) }}>
+                    style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", height: 20, paddingInline: 8, ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
                     <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{o.label}</span>
                   </button>
                 );
@@ -353,9 +355,9 @@ function OptionRows({ selection, model, onPick }: { selection: Selection; model:
 function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "#DFDFDF", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
+      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "var(--goat2-toggle-off, #DFDFDF)", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
         display: "inline-flex", flexShrink: 0, height: 16, padding: 2, transition: "background-color 200ms", width: 26 }}>
-      <span aria-hidden="true" style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000000D 0px 1px 2px", display: "block", height: 12,
+      <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, boxShadow: "#0000000D 0px 1px 2px", display: "block", height: 12,
         transform: on ? "translateX(10px)" : "none", transition: "transform 150ms", width: 12 }} />
     </button>
   );
@@ -445,10 +447,10 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
   };
   const headerStyle = { ...text(11, FAINT, 500), letterSpacing: "0.04em", lineHeight: "15px", textTransform: "uppercase" } as const;
   return (
-    <div role="dialog" aria-label="Choose a model" data-model-panel="" style={{ backgroundColor: "#FFFFFF", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", display: "flex", height: 360, overflow: "clip", width }}>
+    <div role="dialog" aria-label="Choose a model" data-model-panel="" style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", display: "flex", height: 360, overflow: "clip", width }}>
       <div role="group" aria-label="Providers" style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 6, width: 40 }}>
         <RailButton label="Favorites" active={active === "favorites"} onClick={() => jump("favorites")}><Star filled size={12} /></RailButton>
-        <div style={{ backgroundColor: "#ECECEC", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
+        <div style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
           <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p)}
@@ -466,7 +468,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
         <div style={{ display: "flex", flex: "1 1 0%", minHeight: 0 }}>
           <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 0 }}>
-            <label style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
+            <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
               <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
               <input autoFocus aria-label="Search models" placeholder="Search models" value={query} onKeyDown={onKeyDown}
                 onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
@@ -486,7 +488,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
                       const blocked = lockedOut || needsYou(entry) !== null;
                       return (
                         <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
-                          style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "#F3F3F3" } : {}), opacity: blocked ? 0.5 : 1 }}>
+                          style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-row-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
                           <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry) : blocked ? `${title(entry)} needs you first.` : undefined}
                             style={{ all: "unset", flex: "1 1 0%", minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
@@ -556,11 +558,11 @@ function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; ne
           {can ? (
             <button type="button" disabled={busy} onClick={() => void go()}
               style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: 8, cursor: busy ? "default" : "pointer", display: "flex", height: 28, paddingInline: 12, opacity: busy ? 0.6 : 1 }}>
-              <span style={text(12, "#FFFFFF", 600)}>{action}</span>
+              <span style={text(12, "var(--goat2-primary-ink, #FFFFFF)", 600)}>{action}</span>
             </button>
           ) : null}
           <button type="button" onClick={() => { onDone(); openProviders({ instanceId: entry.instanceId }); }}
-            style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
+            style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
             <span style={text(12, INK, 500)}>Open Providers</span>
           </button>
         </div>
@@ -574,7 +576,7 @@ function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; ne
 function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill={filled ? INK : "none"} stroke={filled ? INK : "#BDBDBD"} strokeWidth="1.8" strokeLinejoin="round" />
+      <path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill={filled ? INK : "none"} stroke={filled ? INK : "var(--goat2-disabled-icon, #BDBDBD)"} strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -585,7 +587,7 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
  * unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30).
  */
 function RailButton({ children, label, active, needs, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
-  const bg = active ? "#EDEDED" : "#FFFFFF";
+  const bg = active ? "var(--goat2-row-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
   const off = lockedOut && !needs;
   return (
     <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}

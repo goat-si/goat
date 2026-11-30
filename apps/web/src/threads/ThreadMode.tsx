@@ -421,7 +421,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
-        {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
+        {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
       search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
         {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
@@ -481,13 +481,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
         agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={selected.title} /> : null}
-      main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+      main={<div data-chat-column="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
         {nativeAgent && nativeAgent.parentThreadId === ui.threadId
           ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setNativeAgent(null)} />
           : opening
-          ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "#8F8F8F", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
+          ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
           : selected === null
@@ -856,14 +856,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const toMain = sideChatOf ? (
     // An icon button beside send (the side panel's composer is narrow); the name is in its label and tooltip.
     <div {...(btn("Send to main thread", () => void sendToMain(), { "aria-disabled": !canSendToMain, title: toMainBlocked ?? "Send to main thread" }) as object)} data-send-to-main=""
-      style={{ alignItems: "center", border: "0.5px solid #E2E2E2", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, width: 28 }}>
-      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      style={{ alignItems: "center", border: "0.5px solid var(--goat2-card-border, #E2E2E2)", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, width: 28 }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   ) : null;
   const send = (
     <div {...(btn(editing ? "Save queued message" : runningPrimary ? "Send (queues behind the running turn)" : "Send", () => void submit(), { "aria-disabled": !canSend }) as object)} data-send=""
-      style={{ alignItems: "center", backgroundColor: canSend ? "#0D0D0D" : "#0D0D0D33", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}>
-      <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      style={{ alignItems: "center", backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}>
+      <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
@@ -915,11 +915,11 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
       )}
       <>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline={48} />
-        {notice && <div role="alert" data-side-chat-notice="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {notice && <div role="alert" data-side-chat-notice="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
         </div>}
-        {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
-        {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
+        {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
         <V1ThreadComposer banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => { setExpandedThread(card.id); agentSectionRef.current?.scrollIntoView({ block: "nearest" }); }} />}</>} drawer={dock.drawer}

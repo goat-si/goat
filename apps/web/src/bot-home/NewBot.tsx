@@ -10,7 +10,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
 
-const input = { all: "unset", display: "block", width: "100%", color: "#111113", fontFamily: '"Inter", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" } as const;
+const input = { all: "unset", display: "block", width: "100%", color: "var(--goat2-ink, #111113)", fontFamily: '"Inter", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" } as const;
 const btn = (label: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } });
 
 export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (botId: string) => void; initial?: Partial<{ name: string; purpose: string; face: Face }> | undefined }) {
@@ -56,7 +56,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
             return face.color === c ? <P.ColorOptionSelected key={c} swatch={swatch} root={root} /> : <P.ColorOption key={c} swatch={swatch} root={root} />;
           })}</P.ColorRow>}
           cancel={btn("Cancel", onClose)} create={{ ...btn("Create bot", () => void create()), "aria-busy": busy }}
-          error={error ? <div role="alert" style={{ marginRight: "auto", alignSelf: "center", color: "#5D5D5D", fontFamily: '"Inter", system-ui, sans-serif', fontSize: 13 }}>{error}</div> : null}
+          error={error ? <div role="alert" style={{ marginRight: "auto", alignSelf: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"Inter", system-ui, sans-serif', fontSize: 13 }}>{error}</div> : null}
         />
       </P.NewBotBackdrop>
     </div>

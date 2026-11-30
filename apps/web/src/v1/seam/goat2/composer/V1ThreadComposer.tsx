@@ -39,7 +39,7 @@ export function V1ThreadComposer(props: {
   const { options } = resolveCompatibleRuntimeMode(props.runtimeMode as RuntimeMode, undefined);
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
   return (
-    <V1Boundary data-goat2-composer="" style={{ boxSizing: "border-box", paddingInline: 48, paddingTop: 8, paddingBottom: 20 }}>
+    <V1Boundary data-goat2-composer="" style={{ backgroundColor: "var(--background)", boxSizing: "border-box", paddingInline: 48, paddingTop: 8, paddingBottom: 20 }}>
       <div data-chat-composer-stack="true" className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)">
         {props.stashBadge ? (
           <div className="mb-1 flex items-center justify-end">{props.stashBadge}</div>

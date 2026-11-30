@@ -10,12 +10,12 @@ export type El = DOMAttributes<Element> & AriaAttributes & { title?: string; rol
 /** 2R-1 0 */
 export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode }) {
   return (
-    <div data-frame="" style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
-      <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, height: '900px', minHeight: '0px', overflow: 'clip', width: '1440px' }}>
+    <div data-frame="" style={{ backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
+      <div style={{ backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, height: '900px', minHeight: '0px', overflow: 'clip', width: '1440px' }}>
         {top}
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minHeight: '0px' }}>
           {rail}
-          <div data-card="" style={{ backgroundColor: '#FFFFFF', borderBottomLeftRadius: '14px', borderLeftColor: '#E2E2E2', borderLeftStyle: 'solid', borderLeftWidth: '0.5px', borderTopColor: '#E2E2E2', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '0.5px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
+          <div data-card="" style={{ backgroundColor: 'var(--goat2-canvas, #FFFFFF)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--goat2-card-border, #E2E2E2)', borderLeftStyle: 'solid', borderLeftWidth: '0.5px', borderTopColor: 'var(--goat2-card-border, #E2E2E2)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '0.5px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
             {sidebar}
             {main}
           </div>
@@ -37,7 +37,7 @@ export function TopBar({ children }: { children: ReactNode }) {
 /** 2R-1 0.0.1.1.1 */
 export function Main({ chat, panel }: { chat: ReactNode; panel: ReactNode }) {
   return (
-    <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', minWidth: '0px' }}>
+    <div style={{ backgroundColor: 'var(--goat2-canvas, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', minWidth: '0px' }}>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minHeight: '0px' }}>
         {chat}
         {panel}
@@ -75,19 +75,19 @@ export function NavButtons({ toggle, back, forward }: { toggle: El; back: El; fo
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', marginLeft: '8px' }}>
       <div {...toggle} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M22 11C22 7.229 22 5.343 20.828 4.172C19.657 3 17.771 3 14 3H10C6.229 3 4.343 3 3.172 4.172C2 5.343 2 7.229 2 11V13C2 16.771 2 18.657 3.172 19.828C4.343 21 6.229 21 10 21H14C17.771 21 19.657 21 20.828 19.828C22 18.657 22 16.771 22 13V11Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M9 21L9 3" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M16.783 9L14.211 12L16.783 15" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M22 11C22 7.229 22 5.343 20.828 4.172C19.657 3 17.771 3 14 3H10C6.229 3 4.343 3 3.172 4.172C2 5.343 2 7.229 2 11V13C2 16.771 2 18.657 3.172 19.828C4.343 21 6.229 21 10 21H14C17.771 21 19.657 21 20.828 19.828C22 18.657 22 16.771 22 13V11Z" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M9 21L9 3" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M16.783 9L14.211 12L16.783 15" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
       <div {...back} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M20 12H4M10 18L4 12L10 6" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M20 12H4M10 18L4 12L10 6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
       <div {...forward} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M4 12H20M14 18L20 12L14 6" fill="none" stroke="#BDBDBD" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4 12H20M14 18L20 12L14 6" fill="none" stroke="var(--goat2-disabled-icon, #BDBDBD)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
     </div>
@@ -100,11 +100,11 @@ export function Bell({ button, count }: { button: El; count: ReactNode }) {
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
       <div {...button} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M18.749 9.71V9.005C18.749 5.136 15.727 2 12 2C8.273 2 5.251 5.136 5.251 9.005V9.71C5.251 10.555 5.01 11.382 4.558 12.085L3.45 13.809C2.439 15.384 3.211 17.525 4.97 18.023C9.573 19.326 14.427 19.326 19.03 18.023C20.789 17.525 21.561 15.384 20.55 13.809L19.442 12.085C18.99 11.382 18.749 10.555 18.749 9.71Z" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M7.5 19C8.155 20.748 9.922 22 12 22C14.078 22 15.845 20.748 16.5 19" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M18.749 9.71V9.005C18.749 5.136 15.727 2 12 2C8.273 2 5.251 5.136 5.251 9.005V9.71C5.251 10.555 5.01 11.382 4.558 12.085L3.45 13.809C2.439 15.384 3.211 17.525 4.97 18.023C9.573 19.326 14.427 19.326 19.03 18.023C20.789 17.525 21.561 15.384 20.55 13.809L19.442 12.085C18.99 11.382 18.749 10.555 18.749 9.71Z" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M7.5 19C8.155 20.748 9.922 22 12 22C14.078 22 15.845 20.748 16.5 19" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
         </svg>
       </div>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '16px', textAlign: 'center' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '16px', textAlign: 'center' }}>
         {count}
       </div>
     </div>
@@ -118,11 +118,11 @@ export function TopTitle({ face, name, button }: { face: ReactNode; name: ReactN
       <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '20px', width: '20px' }}>
         {face}
       </div>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px' }}>
         {name}
       </div>
       <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="m6 9 6 6 6-6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="m6 9 6 6 6-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -135,21 +135,21 @@ export function TopActions({ split, share, panel, stamp }: { split: El; share: E
       {stamp}
       <div {...split} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M12 3v18" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 3v18" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
       <div {...share} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M12 2v13" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="m16 6-4-4-4 4" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 2v13" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m16 6-4-4-4 4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
-      <div {...panel} style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
+      <div {...panel} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M15 3v18" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M15 3v18" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
     </div>
@@ -168,11 +168,11 @@ export function TopRight({ children }: { children: ReactNode }) {
 /** 2R-1 0.0.1.0 */
 export function Rail({ main, extra, home, more, nav, bottom }: { main: ReactNode; extra: ReactNode; home: ReactNode; more: ReactNode; nav: ReactNode; bottom: ReactNode }) {
   return (
-    <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '4px', overflow: 'visible', paddingBottom: '10px', paddingTop: '6px', width: '44px', zIndex: '3' }}>
+    <div style={{ alignItems: 'center', backgroundColor: 'var(--goat2-rail, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '4px', overflow: 'visible', paddingBottom: '10px', paddingTop: '6px', width: '44px', zIndex: '3' }}>
       {main}{extra}
       {home}
       {more}
-      <div style={{ backgroundColor: '#ECECEC', boxSizing: 'border-box', flexShrink: 0, height: '1px', marginBottom: '6px', marginTop: '6px', width: '18px' }} />
+      <div style={{ backgroundColor: 'var(--goat2-border, #ECECEC)', boxSizing: 'border-box', flexShrink: 0, height: '1px', marginBottom: '6px', marginTop: '6px', width: '18px' }} />
       {nav}
       <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1' }} />
       {bottom}
@@ -183,7 +183,7 @@ export function Rail({ main, extra, home, more, nav, bottom }: { main: ReactNode
 /** 2R-1 0.0.1.0.0 */
 export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: ReactNode; button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
       <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '17px', width: '17px' }}>
         {face}
       </div>
@@ -195,8 +195,8 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
 /** 2R-1 0.0.1.0.0.1 */
 export function RailBadge({ count }: { count: ReactNode }) {
   return (
-    <div style={{ backgroundColor: '#0D0D0D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#FFFFFF', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
+    <div style={{ backgroundColor: 'var(--goat2-ink, #0D0D0D)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
         {count}
       </div>
     </div>
@@ -206,10 +206,10 @@ export function RailBadge({ count }: { count: ReactNode }) {
 /** 2R-1 0.0.1.0.1 */
 export function RailHome({ button }: { button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -220,9 +220,9 @@ export function RailMore({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-        <circle cx="12" cy="12" r="1" fill="none" stroke="#5D5D5D" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="19" cy="12" r="1" fill="none" stroke="#5D5D5D" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="5" cy="12" r="1" fill="none" stroke="#5D5D5D" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="12" cy="12" r="1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="19" cy="12" r="1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="5" cy="12" r="1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -233,7 +233,7 @@ export function RailActivity({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -244,8 +244,8 @@ export function RailInbox({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -256,9 +256,9 @@ export function RailUsage({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M5 21v-6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M12 21V3" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M19 21V9" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5 21v-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M12 21V3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M19 21V9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -269,10 +269,10 @@ export function RailPulls({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <circle cx="18" cy="18" r="3" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="6" cy="6" r="3" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M13 6h3a2 2 0 0 1 2 2v7" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <line x1="6" x2="6" y1="9" y2="21" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="18" cy="18" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="6" cy="6" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M13 6h3a2 2 0 0 1 2 2v7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="6" x2="6" y1="9" y2="21" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -283,14 +283,14 @@ export function RailMemory({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M12 18V5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M17.997 5.125a4 4 0 0 1 2.526 5.77" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M6 18a4 4 0 0 1-2-7.464" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M6.003 5.125a4 4 0 0 0-2.526 5.77" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M12 18V5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M17.997 5.125a4 4 0 0 1 2.526 5.77" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M6 18a4 4 0 0 1-2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M6.003 5.125a4 4 0 0 0-2.526 5.77" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -301,12 +301,12 @@ export function RailRoutines({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M16 14v2.2l1.6 1" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M16 2v4" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M3 10h5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M8 2v4" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="16" cy="16" r="6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M16 14v2.2l1.6 1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M16 2v4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M3 10h5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M8 2v4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="16" cy="16" r="6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -317,10 +317,10 @@ export function RailMachines({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <line x1="6" x2="6.01" y1="6" y2="6" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <line x1="6" x2="6.01" y1="18" y2="18" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="6" x2="6.01" y1="6" y2="6" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="6" x2="6.01" y1="18" y2="18" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -331,8 +331,8 @@ export function RailSearch({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="m21 21-4.34-4.34" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="11" cy="11" r="8" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="m21 21-4.34-4.34" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="11" cy="11" r="8" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -343,8 +343,8 @@ export function RailSettings({ button }: { button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="12" cy="12" r="3" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="12" cy="12" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -353,7 +353,7 @@ export function RailSettings({ button }: { button: El }) {
 /** 2R-1 0.0.1.1.0 */
 export function Sidebar({ children }: { children: ReactNode }) {
   return (
-    <div data-sidebar="" style={{ backgroundColor: '#F7F7F7', borderRightColor: '#ECECEC', borderRightStyle: 'solid', borderRightWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', minWidth: '0px', overflow: 'clip', paddingInline: '8px', paddingTop: '6px', width: '256px' }}>
+    <div data-sidebar="" style={{ backgroundColor: 'var(--goat2-sidebar, #F7F7F7)', borderRightColor: 'var(--goat2-border, #ECECEC)', borderRightStyle: 'solid', borderRightWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', minWidth: '0px', overflow: 'clip', paddingInline: '8px', paddingTop: '6px', width: '256px' }}>
       {children}
     </div>
   );
@@ -363,19 +363,19 @@ export function Sidebar({ children }: { children: ReactNode }) {
 export function SidebarSearch({ search, compose }: { search: El; compose: El }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', paddingBottom: '6px' }}>
-      <div {...search} style={{ alignItems: 'center', backgroundColor: '#EDEDED', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '30px', paddingInline: '10px' }}>
+      <div {...search} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-input-bg, #EDEDED)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '30px', paddingInline: '10px' }}>
         <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M18.217 18.218L22 22" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+          <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M18.217 18.218L22 22" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
         </svg>
-        <div style={{ boxSizing: 'border-box', color: '#8F8F8F', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-faint, #8F8F8F)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
           Search
         </div>
       </div>
       <div {...compose} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M16.652 3.455L17.301 2.806C18.376 1.731 20.119 1.731 21.194 2.806C22.269 3.881 22.269 5.624 21.194 6.699L20.545 7.348M16.652 3.455C16.652 3.455 16.733 4.834 17.95 6.05C19.166 7.267 20.545 7.348 20.545 7.348M16.652 3.455L10.687 9.42C10.283 9.824 10.081 10.026 9.907 10.249C9.702 10.511 9.527 10.796 9.383 11.097C9.262 11.351 9.172 11.623 8.991 12.165L8.412 13.9M8.412 13.9L8.038 15.023C7.949 15.29 8.019 15.584 8.217 15.783C8.416 15.981 8.71 16.051 8.977 15.962L10.1 15.588L11.835 15.009C12.377 14.828 12.649 14.738 12.903 14.617C13.204 14.473 13.489 14.297 13.751 14.093C13.974 13.919 14.176 13.717 14.58 13.313L20.545 7.348M10.1 15.588L8.412 13.9" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M16.652 3.455L17.301 2.806C18.376 1.731 20.119 1.731 21.194 2.806C22.269 3.881 22.269 5.624 21.194 6.699L20.545 7.348M16.652 3.455C16.652 3.455 16.733 4.834 17.95 6.05C19.166 7.267 20.545 7.348 20.545 7.348M16.652 3.455L10.687 9.42C10.283 9.824 10.081 10.026 9.907 10.249C9.702 10.511 9.527 10.796 9.383 11.097C9.262 11.351 9.172 11.623 8.991 12.165L8.412 13.9M8.412 13.9L8.038 15.023C7.949 15.29 8.019 15.584 8.217 15.783C8.416 15.981 8.71 16.051 8.977 15.962L10.1 15.588L11.835 15.009C12.377 14.828 12.649 14.738 12.903 14.617C13.204 14.473 13.489 14.297 13.751 14.093C13.974 13.919 14.176 13.717 14.58 13.313L20.545 7.348M10.1 15.588L8.412 13.9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" />
         </svg>
       </div>
     </div>
@@ -401,7 +401,7 @@ export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: Re
         </div>
         {dot}
       </div>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', lineHeight: '14px', whiteSpace: 'pre' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11px', lineHeight: '14px', whiteSpace: 'pre' }}>
         {name}
       </div>
     </div>
@@ -411,7 +411,7 @@ export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: Re
 /** 2R-1 0.0.1.1.0.1.0.0.1 */
 export function TileDot() {
   return (
-    <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxShadow: '#F7F7F7 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -419,15 +419,15 @@ export function TileDot() {
 export function SectionHeaderCount({ label, count, root }: { label: ReactNode; count: ReactNode; root: El }) {
   return (
     <div {...root} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '32px', justifyContent: 'space-between', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
         {label}
       </div>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
           {count}
         </div>
         <svg width="12" height="12" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="m6 9 6 6 6-6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m6 9 6 6 6-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
     </div>
@@ -438,7 +438,7 @@ export function SectionHeaderCount({ label, count, root }: { label: ReactNode; c
 export function SectionHeader({ label }: { label: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '32px', justifyContent: 'space-between', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
         {label}
       </div>
     </div>
@@ -455,10 +455,10 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
           {dot}
         </div>
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '2px', minWidth: '0px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
             {name}
           </div>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
             {line}
           </div>
         </div>
@@ -471,16 +471,16 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
 export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', backgroundColor: '#E8E8E8', borderRadius: '6px', boxShadow: '#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: '6px', boxShadow: 'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}
         </div>
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '2px', minWidth: '0px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px' }}>
             {name}
           </div>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
             {line}
           </div>
         </div>
@@ -498,14 +498,14 @@ export function BotRow({ face, name, line, time, root }: { face: ReactNode; name
           {face}
         </div>
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '2px', minWidth: '0px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
             {name}
           </div>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
             {line}
           </div>
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
           {time}
         </div>
       </div>
@@ -516,14 +516,14 @@ export function BotRow({ face, name, line, time, root }: { face: ReactNode; name
 /** 2R-1 0.0.1.1.0.4.0.0.1 */
 export function RowDot() {
   return (
-    <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxShadow: '#F7F7F7 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 
 /** 2R-1 0.0.1.1.0.3.0.0.1 */
 export function RowDotSelected() {
   return (
-    <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxShadow: '#E8E8E8 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-selected-strong, #E8E8E8) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -550,7 +550,7 @@ export function Transcript({ children, root }: { children: ReactNode; root: El }
 /** 2R-1 0.0.1.1.1.0.0.0.0 */
 export function RoutineLine({ text }: { text: ReactNode }) {
   return (
-    <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
+    <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', textAlign: 'center' }}>
       {text}
     </div>
   );
@@ -559,8 +559,8 @@ export function RoutineLine({ text }: { text: ReactNode }) {
 /** 2R-1 0.0.1.1.1.0.0.0.1 */
 export function BotMessage({ text }: { text: ReactNode }) {
   return (
-    <div style={{ alignSelf: 'start', backgroundColor: '#F0F0F0', borderRadius: '18px', boxSizing: 'border-box', maxWidth: '560px', paddingBlock: '9px', paddingInline: '14px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '15px', lineHeight: '23px' }}>
+    <div style={{ alignSelf: 'start', backgroundColor: 'var(--goat2-message-bot, #F0F0F0)', borderRadius: '18px', boxSizing: 'border-box', maxWidth: '560px', paddingBlock: '9px', paddingInline: '14px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '15px', lineHeight: '23px' }}>
         {text}
       </div>
     </div>
@@ -573,9 +573,9 @@ export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
       <div {...root} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '6px', height: '24px', justifyContent: 'center', paddingInline: '4px' }}>
         <svg width="12" height="12" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="m9 18 6-6-6-6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m9 18 6-6-6-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
           {text}
         </div>
       </div>
@@ -587,10 +587,10 @@ export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
 export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '6px', height: '24px', justifyContent: 'center', width: '100%' }}>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
         {text}
       </div>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
         {state}
       </div>
     </div>
@@ -601,7 +601,7 @@ export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }
 export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactNode; input: ReactNode; plus: El; picker: ReactNode; send: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '700px', paddingBottom: '18px', paddingInline: '24px', paddingTop: '12px', width: '100%' }}>
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', width: '100%' }}>
+      <div style={{ backgroundColor: 'var(--goat2-composer, #FFFFFF)', borderRadius: '20px', boxShadow: 'var(--goat2-composer-shadow, #00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', width: '100%' }}>
         {drawer}
         {drawer ? <ComposerDockLine /> : null}
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', minHeight: '48px', padding: '4px', width: '100%' }}>
@@ -610,8 +610,8 @@ export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactN
           </div>
           <div {...plus} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
             <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-              <path d="M5 12h14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M12 5v14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M5 12h14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M12 5v14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
           {picker}
@@ -625,7 +625,7 @@ export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactN
 /** 2R-1 0.0.1.1.1.0.0.1.0.1 */
 export function ComposerDockLine() {
   return (
-    <div style={{ backgroundColor: '#ECECEC', boxSizing: 'border-box', flexShrink: '0', height: '1px', width: '100%' }} />
+    <div style={{ backgroundColor: 'var(--goat2-border, #ECECEC)', boxSizing: 'border-box', flexShrink: '0', height: '1px', width: '100%' }} />
   );
 }
 
@@ -634,11 +634,11 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
       {glyph}
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0DCC', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px', whiteSpace: 'pre' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-soft, #0D0D0DCC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px', whiteSpace: 'pre' }}>
         {model}
       </div>
       <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="m6 9 6 6 6-6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="m6 9 6 6 6-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -647,10 +647,10 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
 /** 2TLS-3 0.0.1.1.2.1.2.3 */
 export function ComposerSend({ button }: { button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-ink, #0D0D0D)', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
       <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-        <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
-        <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M12 19V5" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2.4" strokeLinecap="round" />
+        <path d="m5 12 7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -659,7 +659,7 @@ export function ComposerSend({ button }: { button: El }) {
 /** 2R-1 0.0.1.1.1.0.1 */
 export function Panel({ children }: { children: ReactNode }) {
   return (
-    <div style={{ borderLeftColor: '#ECECEC', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: '320px' }}>
+    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: '320px' }}>
       {children}
     </div>
   );
@@ -673,10 +673,10 @@ export function PanelHeader({ face, name, purpose, edit, editIcon }: { face: Rea
         {face}
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '2px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '15px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '18px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '15px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '18px' }}>
           {name}
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
           {purpose}
         </div>
       </div>
@@ -689,8 +689,8 @@ export function PanelHeader({ face, name, purpose, edit, editIcon }: { face: Rea
 export function PanelEditIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-      <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -698,14 +698,14 @@ export function PanelEditIcon() {
 /** 2R-1 0.0.1.1.1.0.1.1 */
 export function PanelTabs({ home, library }: { home: El; library: El }) {
   return (
-    <div style={{ borderBottomColor: '#ECECEC', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '18px' }}>
-      <div {...home} style={{ boxShadow: '#0D0D0D 0px -2px 0px inset', boxSizing: 'border-box', paddingBottom: '8px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+    <div style={{ borderBottomColor: 'var(--goat2-border, #ECECEC)', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '18px' }}>
+      <div {...home} style={{ boxShadow: 'var(--goat2-ink, #0D0D0D) 0px -2px 0px inset', boxSizing: 'border-box', paddingBottom: '8px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           Home
         </div>
       </div>
       <div {...library} style={{ boxSizing: 'border-box', paddingBottom: '8px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           Library
         </div>
       </div>
@@ -718,7 +718,7 @@ export function PanelSection({ label, extra, children }: { label: ReactNode; ext
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '24px', justifyContent: 'space-between' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           {label}
         </div>
         {extra}
@@ -733,10 +733,10 @@ export function PanelSectionCount({ label, count, children }: { label: ReactNode
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '24px', justifyContent: 'space-between' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           {label}
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
           {count}
         </div>
       </div>
@@ -751,10 +751,10 @@ export function TaskRow({ icon, title, meta, root }: { icon: ReactNode; title: R
     <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '10px', height: '44px', paddingInline: '8px' }}>
       {icon}
       <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', minWidth: '0px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
           {title}
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
           {meta}
         </div>
       </div>
@@ -766,7 +766,7 @@ export function TaskRow({ icon, title, meta, root }: { icon: ReactNode; title: R
 export function TaskDoneIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-      <path d="M20 6 9 17l-5-5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M20 6 9 17l-5-5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -775,8 +775,8 @@ export function TaskDoneIcon() {
 export function TaskRunningIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0', display: 'inline-block' }}>
-      <circle cx="8" cy="8" r="6" fill="none" stroke="#5D5D5D" strokeWidth="2" style={{ opacity: '0.25' }} />
-      <path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="8" cy="8" r="6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" style={{ opacity: '0.25' }} />
+      <path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -786,13 +786,13 @@ export function RoutinesSection({ extra }: { extra: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '24px', justifyContent: 'space-between' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           Routines
         </div>
         {extra}
         <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="M5 12h14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M12 5v14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M5 12h14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 5v14" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
     </div>
@@ -814,16 +814,16 @@ export function NavButtonsCollapsed({ toggle, back, forward }: { toggle: El; bac
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
       <svg {...toggle} width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M9 3v18" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M9 3v18" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
       <svg {...back} width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="m12 19-7-7 7-7" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M19 12H5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="m12 19-7-7 7-7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M19 12H5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
       <svg {...forward} width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M5 12h14" fill="none" stroke="#BDBDBD" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="m12 5 7 7-7 7" fill="none" stroke="#BDBDBD" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5 12h14" fill="none" stroke="var(--goat2-disabled-icon, #BDBDBD)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="m12 5 7 7-7 7" fill="none" stroke="var(--goat2-disabled-icon, #BDBDBD)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -834,14 +834,14 @@ export function SentMessage({ text, face, status, actions }: { text: ReactNode; 
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
       <div style={{ alignItems: 'end', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <div style={{ backgroundColor: '#0D0D0D', borderRadius: '20px', boxSizing: 'border-box', maxWidth: '80%', paddingBlock: '9px', paddingInline: '16px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#FFFFFF', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '16px', lineHeight: '22px' }}>
+        <div style={{ backgroundColor: 'var(--goat2-message-user, #0D0D0D)', borderRadius: '20px', boxSizing: 'border-box', maxWidth: '80%', paddingBlock: '9px', paddingInline: '16px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-message-user-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '16px', lineHeight: '22px' }}>
             {text}
           </div>
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', paddingRight: '4px' }}>
           {face}
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
             {status}
           </div>
           {actions}
@@ -854,18 +854,18 @@ export function SentMessage({ text, face, status, actions }: { text: ReactNode; 
 /** U8-1 0.0.1.1.1.0.1.2 */
 export function AsleepCard({ wake, other }: { wake: El; other: El }) {
   return (
-    <div style={{ backgroundColor: '#F7F7F7', borderRadius: '10px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', padding: '12px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '19px' }}>
-        <span style={{ fontVariationSettings: '"wght" 500', fontWeight: 500 }}>Wicked is asleep.</span> <span style={{ color: '#5D5D5D' }}>New work waits until it wakes.</span>
+    <div style={{ backgroundColor: 'var(--goat2-surface-subtle, #F7F7F7)', borderRadius: '10px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', padding: '12px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '19px' }}>
+        <span style={{ fontVariationSettings: '"wght" 500', fontWeight: 500 }}>Wicked is asleep.</span> <span style={{ color: 'var(--goat2-muted, #5D5D5D)' }}>New work waits until it wakes.</span>
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', gap: '6px' }}>
-        <div {...wake} style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '28px', paddingInline: '10px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#FFFFFF', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+        <div {...wake} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-ink, #0D0D0D)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '28px', paddingInline: '10px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
             Wake Wicked
           </div>
         </div>
-        <div {...other} style={{ alignItems: 'center', borderRadius: '8px', boxShadow: '#DFDFDF 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', height: '28px', paddingInline: '10px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+        <div {...other} style={{ alignItems: 'center', borderRadius: '8px', boxShadow: 'var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', height: '28px', paddingInline: '10px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
             Use cc-02
           </div>
         </div>
@@ -877,7 +877,7 @@ export function AsleepCard({ wake, other }: { wake: El; other: El }) {
 /** 2PU-1 0.0 */
 export function NewBotBackdrop({ children, root }: { children: ReactNode; root: El }) {
   return (
-    <div {...root} style={{ alignItems: 'center', backgroundColor: '#F2F2F3', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '900px', justifyContent: 'center', width: '1440px' }}>
+    <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-backdrop, #F2F2F3)', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '900px', justifyContent: 'center', width: '1440px' }}>
       {children}
     </div>
   );
@@ -886,30 +886,30 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
 /** 2PU-1 0.0.0 */
 export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
-    <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', boxShadow: '#00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
+    <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: 'var(--goat2-popover, #FFFFFF)', borderRadius: '16px', boxShadow: 'var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', paddingBottom: '4px', paddingInline: '24px', paddingTop: '20px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#0B0B0C', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '16px', fontWeight: 600, lineHeight: '20px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0B0B0C)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '16px', fontWeight: 600, lineHeight: '20px' }}>
           New bot
         </div>
         <div {...close} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#8A8A90', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '18px', lineHeight: '22px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-faint, #8A8A90)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '18px', lineHeight: '22px' }}>
             ×
           </div>
         </div>
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', gap: '28px', paddingBlock: '20px', paddingInline: '24px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, gap: '12px', width: '168px' }}>
-          <div style={{ alignItems: 'center', backgroundColor: '#F7F7F8', borderRadius: '16px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '168px', justifyContent: 'center', width: '168px' }}>
+          <div style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-subtle, #F7F7F8)', borderRadius: '16px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '168px', justifyContent: 'center', width: '168px' }}>
             {preview}
           </div>
           <div style={{ boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-            <div {...shuffle} style={{ alignItems: 'center', borderColor: '#ECECEE', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#111113', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
+            <div {...shuffle} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
+              <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #111113)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
                 Shuffle
               </div>
             </div>
-            <div {...upload} style={{ alignItems: 'center', borderColor: '#ECECEE', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#111113', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
+            <div {...upload} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '30px', paddingInline: '12px' }}>
+              <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #111113)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '13px', lineHeight: '16px' }}>
                 Upload
               </div>
             </div>
@@ -917,44 +917,44 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
         </div>
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '16px' }}>
           <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#5E5E64', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
               Name
             </div>
-            <div style={{ borderColor: '#ECECEE', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '40px', paddingBlock: '10px', paddingInline: '12px' }}>
+            <div style={{ borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '40px', paddingBlock: '10px', paddingInline: '12px' }}>
               {nameInput}
             </div>
           </div>
           <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#5E5E64', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
               What it does
             </div>
-            <div style={{ borderColor: '#ECECEE', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '60px', paddingBlock: '10px', paddingInline: '12px' }}>
+            <div style={{ borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', flexShrink: 0, height: '60px', paddingBlock: '10px', paddingInline: '12px' }}>
               {purposeInput}
             </div>
           </div>
         </div>
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '16px', paddingInline: '24px', paddingTop: '4px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#5E5E64', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
           Shape
         </div>
         {shapes}
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '24px', paddingInline: '24px', paddingTop: '4px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#5E5E64', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
           Color
         </div>
         {colors}
       </div>
-      <div style={{ borderTopColor: '#ECECEE', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '8px', justifyContent: 'end', paddingBlock: '16px', paddingInline: '24px' }}>
+      <div style={{ borderTopColor: 'var(--goat2-border, #ECECEE)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', gap: '8px', justifyContent: 'end', paddingBlock: '16px', paddingInline: '24px' }}>
         {error}
-        <div {...cancel} style={{ alignItems: 'center', borderColor: '#ECECEE', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#111113', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '18px' }}>
+        <div {...cancel} style={{ alignItems: 'center', borderColor: 'var(--goat2-border, #ECECEE)', borderRadius: '8px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #111113)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', lineHeight: '18px' }}>
             Cancel
           </div>
         </div>
-        <div {...create} style={{ alignItems: 'center', backgroundColor: '#111113', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#FFFFFF', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '18px' }}>
+        <div {...create} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-ink, #111113)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '36px', paddingInline: '14px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '18px' }}>
             Create bot
           </div>
         </div>
@@ -975,7 +975,7 @@ export function ShapeGrid({ children }: { children: ReactNode }) {
 /** 2PU-1 0.0.0.3.1.0 */
 export function ShapeOption({ face, root }: { face: ReactNode; root: El }) {
   return (
-    <div {...root} style={{ alignItems: 'center', backgroundColor: '#F7F7F8', borderRadius: '10px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '45px', justifyContent: 'center', width: '45px' }}>
+    <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-subtle, #F7F7F8)', borderRadius: '10px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '45px', justifyContent: 'center', width: '45px' }}>
       {face}
     </div>
   );
@@ -984,7 +984,7 @@ export function ShapeOption({ face, root }: { face: ReactNode; root: El }) {
 /** 2PU-1 0.0.0.3.1.1 */
 export function ShapeOptionSelected({ face, root }: { face: ReactNode; root: El }) {
   return (
-    <div {...root} style={{ alignItems: 'center', backgroundColor: '#E9E9EC', borderRadius: '10px', boxShadow: '#111113 0px 0px 0px 1.5px inset', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '45px', justifyContent: 'center', width: '45px' }}>
+    <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-selected-strong, #E9E9EC)', borderRadius: '10px', boxShadow: 'var(--goat2-ink, #111113) 0px 0px 0px 1.5px inset', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '45px', justifyContent: 'center', width: '45px' }}>
       {face}
     </div>
   );
@@ -1011,7 +1011,7 @@ export function ColorOption({ swatch, root }: { swatch: ReactNode; root: El }) {
 /** 2PU-1 0.0.0.4.1.8 */
 export function ColorOptionSelected({ swatch, root }: { swatch: ReactNode; root: El }) {
   return (
-    <div {...root} style={{ alignItems: 'center', borderRadius: 'calc(infinity * 1px)', boxShadow: '#FFFFFF 0px 0px 0px 2px, #111113 0px 0px 0px 3.5px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...root} style={{ alignItems: 'center', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-popover, #FFFFFF) 0px 0px 0px 2px, var(--goat2-ink, #111113) 0px 0px 0px 3.5px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '30px', justifyContent: 'center', width: '30px' }}>
       {swatch}
     </div>
   );
@@ -1020,39 +1020,39 @@ export function ColorOptionSelected({ swatch, root }: { swatch: ReactNode; root:
 /** 25D-0 0.0.1.1.1.0.1 */
 export function ThreadPanel({ back, open, close, title, meta, body, openTag }: { back: El; open: El; close: El; title: ReactNode; meta: ReactNode; body: ReactNode; openTag: ReactNode }) {
   return (
-    <div style={{ borderLeftColor: '#ECECEC', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: '320px' }}>
+    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: '320px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between' }}>
         <svg {...back} width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <path d="m12 19-7-7 7-7" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="M19 12H5" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m12 19-7-7 7-7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M19 12H5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
         <div style={{ boxSizing: 'border-box', display: 'flex', gap: '2px' }}>
           {openTag}
-          <div {...open} style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', position: 'relative', width: '32px' }}>
+          <div {...open} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', position: 'relative', width: '32px' }}>
             <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-              <path d="M15 3h6v6" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m21 3-7 7" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m3 21 7-7" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M9 21H3v-6" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M15 3h6v6" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="m21 3-7 7" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="m3 21 7-7" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M9 21H3v-6" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
           <div {...close} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'center', width: '32px' }}>
             <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-              <path d="M18 6 6 18" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m6 6 12 12" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M18 6 6 18" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="m6 6 12 12" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
         </div>
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <div data-panel-title="" style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '16px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '20px' }}>
+        <div data-panel-title="" style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '16px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '20px' }}>
           {title}
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
           {meta}
         </div>
       </div>
-      <div style={{ backgroundColor: '#ECECEC', boxSizing: 'border-box', flexShrink: 0, height: '1px' }} />
+      <div style={{ backgroundColor: 'var(--goat2-border, #ECECEC)', boxSizing: 'border-box', flexShrink: 0, height: '1px' }} />
       {body}
     </div>
   );
@@ -1062,8 +1062,8 @@ export function ThreadPanel({ back, open, close, title, meta, body, openTag }: {
 export function PanelUserBubble({ text }: { text: ReactNode }) {
   return (
     <div style={{ alignItems: 'end', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-      <div style={{ backgroundColor: '#0D0D0D', borderRadius: '20px', boxSizing: 'border-box', maxWidth: '80%', paddingBlock: '7px', paddingInline: '13px' }}>
-        <div style={{ boxSizing: 'border-box', color: '#FFFFFF', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13.5px', lineHeight: '19px' }}>
+      <div style={{ backgroundColor: 'var(--goat2-message-user, #0D0D0D)', borderRadius: '20px', boxSizing: 'border-box', maxWidth: '80%', paddingBlock: '7px', paddingInline: '13px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-message-user-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13.5px', lineHeight: '19px' }}>
           {text}
         </div>
       </div>
@@ -1075,7 +1075,7 @@ export function PanelUserBubble({ text }: { text: ReactNode }) {
 export function PanelAnswer({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', maxWidth: '680px', paddingBlock: '2px', paddingInline: '4px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13.5px', lineHeight: '21px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13.5px', lineHeight: '21px' }}>
         {text}
       </div>
     </div>
@@ -1096,7 +1096,7 @@ export function ThreadTrafficLights() {
 /** 1NEM-1 0.0.1.0 */
 export function ThreadMain({ timeline, composer }: { timeline: ReactNode; composer: ReactNode }) {
   return (
-    <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', minHeight: '0px', overflow: 'clip', width: '100%' }}>
+    <div style={{ backgroundColor: 'var(--goat2-canvas, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', minHeight: '0px', overflow: 'clip', width: '100%' }}>
       <div style={{ boxSizing: 'border-box', paddingInline: '48px' }}>
         {timeline}
       </div>
@@ -1121,9 +1121,9 @@ export function TlUser({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '16px' }}>
       <div style={{ alignItems: 'end', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <div style={{ backgroundColor: '#F3F3F3', borderRadius: '16px', boxSizing: 'border-box', maxWidth: '70%', paddingBlock: '10px', paddingInline: '16px' }}>
+        <div style={{ backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '16px', boxSizing: 'border-box', maxWidth: '70%', paddingBlock: '10px', paddingInline: '16px' }}>
           <div style={{ boxSizing: 'border-box' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '22.75px', overflowWrap: 'anywhere' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '22.75px', overflowWrap: 'anywhere' }}>
               {text}
             </div>
           </div>
@@ -1138,14 +1138,14 @@ export function TlUser({ text }: { text: ReactNode }) {
 export function TlFold({ label, root, open }: { label: ReactNode; root: El; open: boolean }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '6px' }}>
-      <div style={{ borderBottomColor: '#ECECEC99', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', paddingBottom: '8px', paddingRight: '2px', paddingTop: '4px' }}>
+      <div style={{ borderBottomColor: 'var(--goat2-border-soft, #ECECEC99)', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', paddingBottom: '8px', paddingRight: '2px', paddingTop: '4px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
           <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '4px', paddingInline: '4px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#5D5D5DD9', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12.5px', lineHeight: '20.3125px' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12.5px', lineHeight: '20.3125px' }}>
               {label}
             </div>
             <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-              <path d="M19 9L12 15L5 9" fill="none" stroke="rgb(93 93 93 / 85%)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M19 9L12 15L5 9" fill="none" stroke="var(--goat2-muted-soft, rgb(93 93 93 / 85%))" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
         </div>
@@ -1164,13 +1164,13 @@ export function TlRowExplored({ text }: { text: ReactNode }) {
             <div style={{ boxSizing: 'border-box', display: 'inline-block', height: '24px', overflow: 'clip', verticalAlign: 'calc(0.5cap - 0.75rem)', width: '24px' }}>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '100%', justifyContent: 'center', width: '100%' }}>
                 <svg width="11.5" height="11.5" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                  <path d="M3.275 15.296C2.425 14.191 2 13.639 2 12C2 10.361 2.425 9.809 3.275 8.704C4.972 6.5 7.818 4 12 4C16.182 4 19.028 6.5 20.725 8.704C21.575 9.809 22 10.361 22 12C22 13.639 21.575 14.191 20.725 15.296C19.028 17.5 16.182 20 12 20C7.818 20 4.972 17.5 3.275 15.296Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                  <path d="M15 12C15 13.657 13.657 15 12 15C10.343 15 9 13.657 9 12C9 10.343 10.343 9 12 9C13.657 9 15 10.343 15 12Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
+                  <path d="M3.275 15.296C2.425 14.191 2 13.639 2 12C2 10.361 2.425 9.809 3.275 8.704C4.972 6.5 7.818 4 12 4C16.182 4 19.028 6.5 20.725 8.704C21.575 9.809 22 10.361 22 12C22 13.639 21.575 14.191 20.725 15.296C19.028 17.5 16.182 20 12 20C7.818 20 4.972 17.5 3.275 15.296Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                  <path d="M15 12C15 13.657 13.657 15 12 15C10.343 15 9 13.657 9 12C9 10.343 10.343 9 12 9C13.657 9 15 10.343 15 12Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
                 </svg>
               </div>
             </div>
           </div>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5DD9', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
             {text}
           </div>
         </div>
@@ -1190,10 +1190,10 @@ export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNod
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '100%', justifyContent: 'center', width: '100%' }}>
                 <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '16px', justifyContent: 'center', width: '16px' }}>
                   <svg width="11.5" height="11.5" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                    <path d="M3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2H13C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10V14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22H11C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14V10Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M8 12H16" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M8 8H16" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M8 16H13" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2H13C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10V14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22H11C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14V10Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M8 12H16" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M8 8H16" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M8 16H13" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
                   </svg>
                 </div>
               </div>
@@ -1201,7 +1201,7 @@ export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNod
           </div>
           <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip', whiteSpace: 'nowrap' }}>
             <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', gap: '6px' }}>
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5DD9', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+              <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
                 {text}
               </div>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: '0', gap: '4px' }}>
@@ -1232,17 +1232,17 @@ export function TlRowRan({ text }: { text: ReactNode }) {
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '100%', justifyContent: 'center', width: '100%' }}>
                 <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '16px', justifyContent: 'center', width: '16px' }}>
                   <svg width="11.5" height="11.5" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                    <path d="M8 8H16V16H8V8Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M16 16.001L19 16C20.657 16 22 17.343 22 19C22.001 20.657 20.658 22 19.001 22C17.344 22.001 16.001 20.658 16 19.001L16 16.001Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M8.001 16.001L5.001 16C3.344 16 2.001 17.343 2 19C2 20.657 3.343 22 5 22C6.657 22.001 8 20.658 8 19.001L8.001 16.001Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M16 8L19 8C20.657 8.001 22 6.658 22 5.001C22.001 3.344 20.658 2.001 19.001 2C17.344 2 16.001 3.343 16 5L16 8Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                    <path d="M8.001 8L5.001 8C3.344 8.001 2.001 6.658 2 5.001C2 3.344 3.343 2.001 5 2C6.657 2 8 3.343 8 5L8.001 8Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M8 8H16V16H8V8Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M16 16.001L19 16C20.657 16 22 17.343 22 19C22.001 20.657 20.658 22 19.001 22C17.344 22.001 16.001 20.658 16 19.001L16 16.001Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M8.001 16.001L5.001 16C3.344 16 2.001 17.343 2 19C2 20.657 3.343 22 5 22C6.657 22.001 8 20.658 8 19.001L8.001 16.001Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M16 8L19 8C20.657 8.001 22 6.658 22 5.001C22.001 3.344 20.658 2.001 19.001 2C17.344 2 16.001 3.343 16 5L16 8Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M8.001 8L5.001 8C3.344 8.001 2.001 6.658 2 5.001C2 3.344 3.343 2.001 5 2C6.657 2 8 3.343 8 5L8.001 8Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
                   </svg>
                 </div>
               </div>
             </div>
           </div>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5DD9', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
             {text}
           </div>
         </div>
@@ -1274,7 +1274,7 @@ export function TlRowFailed({ text }: { text: ReactNode }) {
                 </div>
               </div>
             </div>
-            <div style={{ boxSizing: 'border-box', color: '#5D5D5DD9', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
               {text}
             </div>
           </div>
@@ -1291,7 +1291,7 @@ export function TlAnswer({ text }: { text: ReactNode }) {
     <div style={{ boxSizing: 'border-box', paddingBottom: '8px' }}>
       <div style={{ boxSizing: 'border-box', paddingBlock: '2px', paddingInline: '4px' }}>
         <div style={{ boxSizing: 'border-box' }}>
-          <div style={{ boxSizing: 'border-box', color: '#0D0D0DEB', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '22.75px', overflowWrap: 'anywhere' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-body, #0D0D0DEB)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '22.75px', overflowWrap: 'anywhere' }}>
             {text}
           </div>
         </div>
@@ -1304,9 +1304,9 @@ export function TlAnswer({ text }: { text: ReactNode }) {
 export function TlWorking({ label }: { label: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '6px' }}>
-      <div style={{ borderBottomColor: '#ECECEC99', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', paddingBottom: '8px', paddingTop: '4px' }}>
+      <div style={{ borderBottomColor: 'var(--goat2-border-soft, #ECECEC99)', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', paddingBottom: '8px', paddingTop: '4px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', gap: '8px', height: '24px', paddingInline: '4px' }}>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5DD9', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12.5px', lineHeight: '20.3125px', whiteSpace: 'pre' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12.5px', lineHeight: '20.3125px', whiteSpace: 'pre' }}>
             {label}
           </div>
         </div>
@@ -1329,18 +1329,18 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
                     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '100%', justifyContent: 'center', width: '100%' }}>
                       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '16px', justifyContent: 'center', width: '16px' }}>
                         <svg width="11.5" height="11.5" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                          <path d="M8 8H16V16H8V8Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                          <path d="M16 16.001L19 16C20.657 16 22 17.343 22 19C22.001 20.657 20.658 22 19.001 22C17.344 22.001 16.001 20.658 16 19.001L16 16.001Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                          <path d="M8.001 16.001L5.001 16C3.344 16 2.001 17.343 2 19C2 20.657 3.343 22 5 22C6.657 22.001 8 20.658 8 19.001L8.001 16.001Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                          <path d="M16 8L19 8C20.657 8.001 22 6.658 22 5.001C22.001 3.344 20.658 2.001 19.001 2C17.344 2 16.001 3.343 16 5L16 8Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-                          <path d="M8.001 8L5.001 8C3.344 8.001 2.001 6.658 2 5.001C2 3.344 3.343 2.001 5 2C6.657 2 8 3.343 8 5L8.001 8Z" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
+                          <path d="M8 8H16V16H8V8Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                          <path d="M16 16.001L19 16C20.657 16 22 17.343 22 19C22.001 20.657 20.658 22 19.001 22C17.344 22.001 16.001 20.658 16 19.001L16 16.001Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                          <path d="M8.001 16.001L5.001 16C3.344 16 2.001 17.343 2 19C2 20.657 3.343 22 5 22C6.657 22.001 8 20.658 8 19.001L8.001 16.001Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                          <path d="M16 8L19 8C20.657 8.001 22 6.658 22 5.001C22.001 3.344 20.658 2.001 19.001 2C17.344 2 16.001 3.343 16 5L16 8Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+                          <path d="M8.001 8L5.001 8C3.344 8.001 2.001 6.658 2 5.001C2 3.344 3.343 2.001 5 2C6.657 2 8 3.343 8 5L8.001 8Z" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
                         </svg>
                       </div>
                     </div>
                   </div>
                 </div>
                 <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip', whiteSpace: 'nowrap' }}>
-                  <div style={{ backgroundClip: 'text', backgroundColor: '#5D5D5D', backgroundImage: 'linear-gradient(in oklab 90deg, #00000000 0%, #0D0D0D 50%, #00000000 100%)', boxSizing: 'border-box', color: 'transparent', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', whiteSpace: 'pre' }}>
+                  <div style={{ backgroundClip: 'text', backgroundColor: 'var(--goat2-muted, #5D5D5D)', backgroundImage: 'linear-gradient(in oklab 90deg, transparent 0%, var(--goat2-ink, #0D0D0D) 50%, transparent 100%)', boxSizing: 'border-box', color: 'transparent', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '20.3125px', whiteSpace: 'pre' }}>
                     {text}
                   </div>
                 </div>
@@ -1358,7 +1358,7 @@ export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; labe
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', minWidth: '52px', paddingInline: '5px' }}>
       {icon}
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0DCC', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-soft, #0D0D0DCC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
         {label}
       </div>
     </div>
@@ -1387,21 +1387,21 @@ export function ThreadHeader({ icon, project, title }: { icon: ReactNode; projec
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', maxWidth: '50%' }}>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '6px' }}>
               {icon}
-              <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px' }}>
+              <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px' }}>
                 {project}
               </div>
             </div>
           </div>
-          <div style={{ alignContent: 'center', boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '18px' }}>
+          <div style={{ alignContent: 'center', boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '18px' }}>
             /
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '40px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
               {title}
             </div>
             <div style={{ boxSizing: 'border-box', display: 'inline-block', marginLeft: '4px', opacity: '0' }}>
               <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24">
-                <path d="M19 9L12 15L5 9" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M19 9L12 15L5 9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           </div>
@@ -1429,18 +1429,18 @@ export function ThreadSidebarSearch({ search, compose }: { search: El; compose: 
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
         <div {...search} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '32px', minWidth: '0px', paddingBlock: '6px', paddingInline: '8px' }}>
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-            <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
-            <path d="M18.217 18.218L22 22" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
+            <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="var(--goat2-muted, #747474)" strokeWidth="1.75" strokeLinecap="round" />
+            <path d="M18.217 18.218L22 22" fill="none" stroke="var(--goat2-muted, #747474)" strokeWidth="1.75" strokeLinecap="round" />
           </svg>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '150%' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '150%' }}>
             Search
           </div>
         </div>
         <div {...compose} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
           <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-              <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M16.652 3.455L17.301 2.806C18.376 1.731 20.119 1.731 21.194 2.806C22.269 3.881 22.269 5.624 21.194 6.699L20.545 7.348M16.652 3.455C16.652 3.455 16.733 4.834 17.95 6.05C19.166 7.267 20.545 7.348 20.545 7.348M16.652 3.455L10.687 9.42C10.283 9.824 10.081 10.026 9.907 10.249C9.702 10.511 9.527 10.796 9.383 11.097C9.262 11.351 9.172 11.623 8.991 12.165L8.412 13.9M8.412 13.9L8.038 15.023C7.949 15.29 8.019 15.584 8.217 15.783C8.416 15.981 8.71 16.051 8.977 15.962L10.1 15.588L11.835 15.009C12.377 14.828 12.649 14.738 12.903 14.617C13.204 14.473 13.489 14.297 13.751 14.093C13.974 13.919 14.176 13.717 14.58 13.313L20.545 7.348M10.1 15.588L8.412 13.9" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="var(--goat2-muted, #747474)" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M16.652 3.455L17.301 2.806C18.376 1.731 20.119 1.731 21.194 2.806C22.269 3.881 22.269 5.624 21.194 6.699L20.545 7.348M16.652 3.455C16.652 3.455 16.733 4.834 17.95 6.05C19.166 7.267 20.545 7.348 20.545 7.348M16.652 3.455L10.687 9.42C10.283 9.824 10.081 10.026 9.907 10.249C9.702 10.511 9.527 10.796 9.383 11.097C9.262 11.351 9.172 11.623 8.991 12.165L8.412 13.9M8.412 13.9L8.038 15.023C7.949 15.29 8.019 15.584 8.217 15.783C8.416 15.981 8.71 16.051 8.977 15.962L10.1 15.588L11.835 15.009C12.377 14.828 12.649 14.738 12.903 14.617C13.204 14.473 13.489 14.297 13.751 14.093C13.974 13.919 14.176 13.717 14.58 13.313L20.545 7.348M10.1 15.588L8.412 13.9" fill="none" stroke="var(--goat2-muted, #747474)" strokeWidth="1.75" strokeLinecap="round" />
             </svg>
           </div>
         </div>
@@ -1462,7 +1462,7 @@ export function ThreadList({ children }: { children: ReactNode }) {
 export function TlsSection({ label }: { label: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '32px', justifyContent: 'space-between', listStyleImage: 'initial', listStylePosition: 'initial', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
         {label}
       </div>
     </div>
@@ -1473,7 +1473,7 @@ export function TlsSection({ label }: { label: ReactNode }) {
 export function TlsSectionThreads({ label }: { label: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '32px', justifyContent: 'space-between', listStyleImage: 'initial', listStylePosition: 'initial', marginLeft: '2px', marginRight: '2px', marginTop: '16px', paddingInline: '8px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
         {label}
       </div>
     </div>
@@ -1488,13 +1488,13 @@ export function TlsRow({ icon, title, status, project, right, root }: { icon: Re
         <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
             {icon}
-            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
               {title}
             </div>
             {status}
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '16px', marginTop: '2px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
               {project}
             </div>
             {right}
@@ -1509,17 +1509,17 @@ export function TlsRow({ icon, title, status, project, right, root }: { icon: Re
 export function TlsRowSelected({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial', paddingBlock: '2px' }}>
-      <div {...root} style={{ backgroundColor: '#E8E8E8', borderRadius: '6px', boxSizing: 'border-box', overflow: 'clip' }}>
+      <div {...root} style={{ backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: '6px', boxSizing: 'border-box', overflow: 'clip' }}>
         <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
             {icon}
-            <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
               {title}
             </div>
             {status}
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '16px', marginTop: '2px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
               {project}
             </div>
             {right}
@@ -1539,7 +1539,7 @@ export function TlsApproval({ label }: { label: ReactNode }) {
           <path d="M3 10.417C3 7.219 3 5.62 3.378 5.082C3.755 4.545 5.258 4.03 8.265 3.001L8.838 2.805C10.405 2.268 11.189 2 12 2C12.811 2 13.595 2.268 15.162 2.805L15.735 3.001C18.742 4.03 20.245 4.545 20.622 5.082C21 5.62 21 7.219 21 10.417C21 10.9 21 11.423 21 11.991C21 17.629 16.761 20.366 14.101 21.527C13.38 21.842 13.019 22 12 22C10.981 22 10.62 21.842 9.899 21.527C7.239 20.366 3 17.629 3 11.991C3 11.423 3 10.9 3 10.417Z" fill="none" stroke="#BB4D00" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M11.5 16H12.5C13.052 16 13.5 15.552 13.5 15V13.599C14.397 13.08 15 12.11 15 11C15 9.343 13.657 8 12 8C10.343 8 9 9.343 9 11C9 12.11 9.603 13.08 10.5 13.599V15C10.5 15.552 10.948 16 11.5 16Z" fill="none" stroke="#BB4D00" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <div style={{ boxSizing: 'border-box', color: '#0169CC', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-accent-blue, #0169CC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           {label}
         </div>
       </div>
@@ -1553,11 +1553,11 @@ export function TlsInput({ label }: { label: ReactNode }) {
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px', marginLeft: 'auto' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px' }}>
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-          <path d="M12 22C17.523 22 22 17.523 22 12C22 6.477 17.523 2 12 2C6.477 2 2 6.477 2 12C2 13.6 2.376 15.112 3.043 16.453C3.221 16.809 3.28 17.216 3.177 17.601L2.582 19.827C2.323 20.793 3.207 21.677 4.173 21.419L6.399 20.823C6.784 20.72 7.191 20.779 7.548 20.956C8.888 21.624 10.4 22 12 22Z" fill="none" stroke="#0169CC" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M10.125 9.375C10.125 8.339 10.964 7.5 12 7.5C13.036 7.5 13.875 8.339 13.875 9.375C13.875 10.062 13.505 10.664 12.953 10.99C12.478 11.271 12 11.698 12 12.25V13.5" fill="none" stroke="#0169CC" strokeWidth="1.75" strokeLinecap="round" />
-          <path d="M12 16.5H12" fill="none" stroke="#0169CC" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 22C17.523 22 22 17.523 22 12C22 6.477 17.523 2 12 2C6.477 2 2 6.477 2 12C2 13.6 2.376 15.112 3.043 16.453C3.221 16.809 3.28 17.216 3.177 17.601L2.582 19.827C2.323 20.793 3.207 21.677 4.173 21.419L6.399 20.823C6.784 20.72 7.191 20.779 7.548 20.956C8.888 21.624 10.4 22 12 22Z" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M10.125 9.375C10.125 8.339 10.964 7.5 12 7.5C13.036 7.5 13.875 8.339 13.875 9.375C13.875 10.062 13.505 10.664 12.953 10.99C12.478 11.271 12 11.698 12 12.25V13.5" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" strokeLinecap="round" />
+          <path d="M12 16.5H12" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <div style={{ boxSizing: 'border-box', color: '#0169CC', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-accent-blue, #0169CC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
           {label}
         </div>
       </div>
@@ -1570,7 +1570,7 @@ export function TlsDot() {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px', marginLeft: 'auto' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px' }}>
-        <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '8px', width: '8px' }} />
+        <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '8px', width: '8px' }} />
       </div>
     </div>
   );
@@ -1614,7 +1614,7 @@ export function TlsPr({ num }: { num: ReactNode }) {
 export function TlsMachine({ name }: { name: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', marginLeft: 'auto', maxWidth: '48%' }}>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
         {name}
       </div>
     </div>
@@ -1626,12 +1626,12 @@ export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }
   return (
     <div {...root} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '6px', height: '32px', listStyleImage: 'initial', listStylePosition: 'initial', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
       <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-        <path d="M19 9L12 15L5 9" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M19 9L12 15L5 9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
         Working
       </div>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px' }}>
         {count}
       </div>
     </div>
@@ -1646,10 +1646,10 @@ export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode
         <div style={{ boxSizing: 'border-box', display: 'flex', filter: 'grayscale(100%)', opacity: '0.4' }}>
           {avatar}
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
           {title}
         </div>
-        <div style={{ alignContent: 'center', boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', height: '24px', lineHeight: '16px', marginLeft: 'auto', minWidth: '32px', textAlign: 'right' }}>
+        <div style={{ alignContent: 'center', boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', height: '24px', lineHeight: '16px', marginLeft: 'auto', minWidth: '32px', textAlign: 'right' }}>
           {time}
         </div>
       </div>
@@ -1668,8 +1668,8 @@ export function TlsSpacer() {
 export function UpdatingLine({ text }: { text: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '6px', height: '24px', paddingInline: '12px' }}>
-      <div style={{ backgroundColor: '#0169CC', borderRadius: '3px', boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', height: '6px', width: '6px' }} />
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+      <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: '3px', boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', height: '6px', width: '6px' }} />
+      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
         {text}
       </div>
     </div>
@@ -1681,28 +1681,28 @@ export function QueueBanner({ count, rows, header }: { count: ReactNode; rows: R
   return (
     <div style={{ boxSizing: 'border-box', marginBottom: '-17px', marginLeft: 'auto', marginRight: 'auto', width: 'calc(100% - 44px)' }}>
       <div style={{ boxSizing: 'border-box', isolation: 'isolate', padding: '4px', position: 'relative' }}>
-        <div style={{ backdropFilter: 'blur(18px) saturate(114%)', backgroundColor: '#FFFFFFEB', borderColor: '#00000014', borderStyle: 'solid', borderTopLeftRadius: '16px', borderTopRightRadius: '16px', borderWidth: '1px', bottom: '0px', boxShadow: '#0000000D 0px 1px 2px', boxSizing: 'border-box', left: '0px', maskImage: 'linear-gradient(to top, transparent 16px, rgb(0, 0, 0) 16px)', position: 'absolute', right: '0px', top: '0px' }} />
+        <div style={{ backdropFilter: 'blur(18px) saturate(114%)', backgroundColor: 'var(--goat2-queue-bg, #FFFFFFEB)', borderColor: 'var(--goat2-queue-border, #00000014)', borderStyle: 'solid', borderTopLeftRadius: '16px', borderTopRightRadius: '16px', borderWidth: '1px', bottom: '0px', boxShadow: '#0000000D 0px 1px 2px', boxSizing: 'border-box', left: '0px', maskImage: 'linear-gradient(to top, transparent 16px, rgb(0, 0, 0) 16px)', position: 'absolute', right: '0px', top: '0px' }} />
         <div {...header} style={{ alignItems: 'center', boxSizing: 'border-box', columnGap: '4px', display: 'grid', gridTemplateColumns: '24px minmax(0px, 1fr) auto', minHeight: '24px', position: 'relative' }}>
           <div style={{ boxSizing: 'border-box', display: 'flex', justifyContent: 'center' }}>
             <svg width="12" height="12" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-              <path d="M21 6L13 6" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M21 10L13 10" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M21 14L13 14" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M21 18H13" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M5.135 7.514L7.062 6V10" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M5.135 15.055C5.135 14.472 5.566 14 6.098 14C6.63 14 7.062 14.472 7.062 15.055C7.062 15.637 6.851 15.918 6.48 16.433L5.135 18H7.062" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M21 6L13 6" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M21 10L13 10" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M21 14L13 14" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M21 18H13" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M5.135 7.514L7.062 6V10" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M5.135 15.055C5.135 14.472 5.566 14 6.098 14C6.63 14 7.062 14.472 7.062 15.055C7.062 15.637 6.851 15.918 6.48 16.433L5.135 18H7.062" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
-          <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
+          <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px' }}>
             Queued
           </div>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px', minWidth: '24px', textAlign: 'center' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px', minWidth: '24px', textAlign: 'center' }}>
               {count}
             </div>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: 0, height: '24px', justifyContent: 'center', width: '24px' }}>
               <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-                <path d="M19 9L12 15L5 9" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M19 9L12 15L5 9" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           </div>
@@ -1721,35 +1721,35 @@ export function QueueRow({ text, grip, edit, steer, remove, steerLabel }: { text
       <div style={{ alignItems: 'center', boxSizing: 'border-box', columnGap: '4px', display: 'grid', gridTemplateColumns: '24px minmax(0px, 1fr) auto', minHeight: '20px' }}>
         <div {...grip} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', height: '24px', justifyContent: 'center', width: '24px' }}>
           <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-            <circle cx="15.512" cy="19" r=".75" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" />
-            <circle cx="15.512" cy="12" r=".75" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" />
-            <circle cx="15.496" cy="5" r=".75" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" />
-            <circle cx="8.504" cy="19" r=".75" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" />
-            <circle cx="8.504" cy="12" r=".75" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" />
-            <circle cx="8.488" cy="5" r=".75" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" />
+            <circle cx="15.512" cy="19" r=".75" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" />
+            <circle cx="15.512" cy="12" r=".75" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" />
+            <circle cx="15.496" cy="5" r=".75" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" />
+            <circle cx="8.504" cy="19" r=".75" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" />
+            <circle cx="8.504" cy="12" r=".75" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" />
+            <circle cx="8.488" cy="5" r=".75" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" />
           </svg>
         </div>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0DCC', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+        <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-soft, #0D0D0DCC)', display: '-webkit-box', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
           {text}
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
           <div {...edit} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: 0, height: '24px', justifyContent: 'center', width: '24px' }}>
             <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-              <path d="M14.36 4.079L15.287 3.152C16.823 1.616 19.313 1.616 20.848 3.152C22.384 4.687 22.384 7.177 20.848 8.713L19.921 9.64M14.36 4.079C14.36 4.079 14.476 6.048 16.214 7.786C17.952 9.524 19.921 9.64 19.921 9.64M19.921 9.64L11.4 18.161C10.823 18.738 10.534 19.027 10.216 19.275C9.841 19.568 9.435 19.819 9.005 20.024C8.641 20.197 8.254 20.326 7.479 20.584L4.198 21.678L3.396 21.946C3.015 22.073 2.595 21.973 2.311 21.689C2.027 21.405 1.927 20.985 2.054 20.604L2.322 19.802L3.416 16.521C3.674 15.746 3.803 15.359 3.976 14.995C4.181 14.565 4.432 14.159 4.725 13.784C4.973 13.466 5.262 13.177 5.839 12.6L14.36 4.079M4.198 21.678L2.322 19.802" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M14.36 4.079L15.287 3.152C16.823 1.616 19.313 1.616 20.848 3.152C22.384 4.687 22.384 7.177 20.848 8.713L19.921 9.64M14.36 4.079C14.36 4.079 14.476 6.048 16.214 7.786C17.952 9.524 19.921 9.64 19.921 9.64M19.921 9.64L11.4 18.161C10.823 18.738 10.534 19.027 10.216 19.275C9.841 19.568 9.435 19.819 9.005 20.024C8.641 20.197 8.254 20.326 7.479 20.584L4.198 21.678L3.396 21.946C3.015 22.073 2.595 21.973 2.311 21.689C2.027 21.405 1.927 20.985 2.054 20.604L2.322 19.802L3.416 16.521C3.674 15.746 3.803 15.359 3.976 14.995C4.181 14.565 4.432 14.159 4.725 13.784C4.973 13.466 5.262 13.177 5.839 12.6L14.36 4.079M4.198 21.678L2.322 19.802" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
             </svg>
           </div>
           <div {...steer} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '24px', paddingInline: '7px' }}>
             <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ marginRight: '-2px', marginLeft: '-2px', display: 'inline-block', flexShrink: 0 }}>
-              <path d="M14.5 17L19.5 12L14.5 7M19.5 12L9.5 12C7.833 12 4.5 13 4.5 17" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M14.5 17L19.5 12L14.5 7M19.5 12L9.5 12C7.833 12 4.5 13 4.5 17" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px', whiteSpace: 'pre' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px', whiteSpace: 'pre' }}>
               {steerLabel}
             </div>
           </div>
           <div {...remove} style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: 0, height: '24px', justifyContent: 'center', width: '24px' }}>
             <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-              <path d="M19.007 5L5.007 19" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M19 19L5 5" fill="none" stroke="rgb(93 93 93)" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M19.007 5L5.007 19" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
+              <path d="M19 19L5 5" fill="none" stroke="var(--goat2-muted, rgb(93 93 93))" strokeWidth="1.75" strokeLinecap="round" />
             </svg>
           </div>
         </div>

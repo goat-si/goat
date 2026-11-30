@@ -14,10 +14,10 @@ import { DevicesSection } from "./DevicesSection.tsx";
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
-const INK = "#0D0D0D";
-const MUTED = "#5D5D5D";
-const FAINT = "#8F8F8F";
-const NEEDS_YOU = "#0169CC";
+const INK = "var(--goat2-ink, #0D0D0D)";
+const MUTED = "var(--goat2-muted, #5D5D5D)";
+const FAINT = "var(--goat2-faint, #8F8F8F)";
+const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 const t = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
   boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
@@ -46,15 +46,15 @@ function statusLine(machine: FleetMachine, current: boolean, live: boolean): str
 }
 /** Outside the Fleet panel: blue-only (owner 2026-11-30); a grey dot when away, none when fine. */
 function dotOf(machine: FleetMachine, live: boolean): string | null {
-  if (!live) return "#BDBDBD";
+  if (!live) return "var(--goat2-disabled-icon, #BDBDBD)";
   if (machine.status.state === "online") return null;
   if (machine.status.state === "update_needed" || machine.status.state === "blocked") return NEEDS_YOU;
-  return "#BDBDBD";
+  return "var(--goat2-disabled-icon, #BDBDBD)";
 }
 
 function Card({ label, value, unit }: { readonly label: string; readonly value: string; readonly unit?: string | undefined }) {
   return (
-    <div style={{ backgroundColor: "#FAFAFA", borderRadius: 12, boxShadow: "#EFEFEF 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, paddingBlock: 12, paddingInline: 14 }}>
+    <div style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderRadius: 12, boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, paddingBlock: 12, paddingInline: 14 }}>
       <div style={t(12, 16, MUTED)}>{label}</div>
       <div style={{ alignItems: "baseline", display: "flex", gap: 6 }}>
         <div style={t(20, 24, INK, 600)}>{value}</div>
@@ -68,15 +68,15 @@ function Card({ label, value, unit }: { readonly label: string; readonly value: 
 function PlannedToggle({ id, on }: { readonly id: PlannedId; readonly on: boolean }) {
   return (
     <div role="switch" aria-checked={on} {...plannedProps(id)}
-      style={{ backgroundColor: on ? INK : "#D9D9D9", borderRadius: 999, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 20, justifyContent: on ? "end" : "start", padding: 2, width: 32, opacity: 0.5, cursor: "default" }}>
-      <div style={{ backgroundColor: "#FFFFFF", borderRadius: 999, flexShrink: 0, height: 16, width: 16 }} />
+      style={{ backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)", borderRadius: 999, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 20, justifyContent: on ? "end" : "start", padding: 2, width: 32, opacity: 0.5, cursor: "default" }}>
+      <div style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 999, flexShrink: 0, height: 16, width: 16 }} />
     </div>
   );
 }
 
 function Row({ title, line, control, extra, last, planned }: { readonly title: string; readonly line: string; readonly control: ReactNode; readonly extra?: ReactNode; readonly last?: boolean; readonly planned?: PlannedId }) {
   return (
-    <div style={{ alignItems: extra ? "start" : "center", borderBottom: last ? undefined : "1px solid #F0F0F0", boxSizing: "border-box", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
+    <div style={{ alignItems: extra ? "start" : "center", borderBottom: last ? undefined : "1px solid var(--goat2-line, #F0F0F0)", boxSizing: "border-box", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 8, minWidth: 0 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
@@ -93,13 +93,13 @@ function Row({ title, line, control, extra, last, planned }: { readonly title: s
 }
 
 const Chip = ({ children, faint }: { readonly children: string; readonly faint?: boolean }) => (
-  <div style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 6, display: "flex", flexShrink: 0, height: 22, paddingInline: 8, ...t(12, 16, faint ? FAINT : MUTED), whiteSpace: "pre" }}>{children}</div>
+  <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 6, display: "flex", flexShrink: 0, height: 22, paddingInline: 8, ...t(12, 16, faint ? FAINT : MUTED), whiteSpace: "pre" }}>{children}</div>
 );
 
 function PlannedButton({ id, children, framed = true }: { readonly id: PlannedId; readonly children: ReactNode; readonly framed?: boolean }) {
   return (
     <button type="button" disabled {...plannedProps(id)}
-      style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: framed ? "#DFDFDF 0px 0px 0px 1px inset" : undefined, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: framed ? 30 : 28, paddingInline: framed ? 12 : 8, opacity: 0.5, cursor: "default" }}>
+      style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: framed ? "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" : undefined, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: framed ? 30 : 28, paddingInline: framed ? 12 : 8, opacity: 0.5, cursor: "default" }}>
       {children}
     </button>
   );
@@ -118,7 +118,7 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
     <Row title="Forget device" last
       line={error ?? "Drops this machine's pairing and its link. It pairs again on its own when it next connects."}
       control={<button type="button" disabled={busy} onClick={() => actions.forget(ref)}
-        style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 30, paddingInline: 12, opacity: busy ? 0.5 : 1, ...t(13, 16, SECURITY_RED, 500) }}>
+        style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 30, paddingInline: 12, opacity: busy ? 0.5 : 1, ...t(13, 16, SECURITY_RED, 500) }}>
         Forget device…
       </button>} />
   );
@@ -134,7 +134,7 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 760 }}>
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
-        <div style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 12, display: "flex", flexShrink: 0, height: 44, justifyContent: "center", width: 44 }}><Laptop size={22} /></div>
+        <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 12, display: "flex", flexShrink: 0, height: 44, justifyContent: "center", width: 44 }}><Laptop size={22} /></div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <h1 style={{ margin: 0, ...t(20, 26, INK, 600) }}>{machine.status.machine.name}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
@@ -158,7 +158,7 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
       {current ? (
         <section aria-label="On this Mac" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ alignItems: "center", display: "flex", height: 24 }}><div style={t(13, 18, INK, 600)}>On this Mac</div></div>
-          <div style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+          <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
             <Row title="Run agents on this Mac" line="Turn off to only use your other machines. GOAT restarts to apply it."
               planned="machines-run-agents" control={<PlannedToggle id="machines-run-agents" on />} />
             <Row title="Let other devices connect" line="Phones and computers on your network or Tailscale can pair with this Mac. GOAT restarts to apply it."
@@ -184,20 +184,20 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
               <PlannedButton id="machines-pairing"><Plus /><span style={t(13, 16, INK, 500)}>Pair a device</span></PlannedButton>
             </div>
           </div>
-          <div style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", paddingBlock: 12, paddingInline: 14 }}>
+          <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", paddingBlock: 12, paddingInline: 14 }}>
             <div style={t(12, 16, FAINT)}>Pairing phones and computers comes with a later GOAT 2 update.</div>
           </div>
         </section>} />
       ) : null}
       <button type="button" disabled {...plannedProps("machines-details")}
-        style={{ all: "unset", alignItems: "center", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14, opacity: 0.5, cursor: "default" }}>
+        style={{ all: "unset", alignItems: "center", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14, opacity: 0.5, cursor: "default" }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="m9 6 6 6-6 6" fill="none" stroke={MUTED} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
         <span style={t(13, 18, INK, 600)}>Details</span>
         <Planned id="machines-details" />
         <span style={{ ...t(12, 16, FAINT), flex: "1 1 0%" }}>Port · Tailscale HTTPS · GOAT Connect · held webhooks · worktree checkouts · copy MCP URL / trace ID</span>
       </button>
       {current ? null : (
-        <section aria-label="Pairing" style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+        <section aria-label="Pairing" style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
           <ForgetDevice machine={machine} actions={actions} />
         </section>
       )}
@@ -210,7 +210,7 @@ function AlertDetail({ alert, actions }: { readonly alert: FleetAlert; readonly 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 760 }}>
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
-        <div style={{ alignItems: "center", backgroundColor: "#F3F3F3", borderRadius: 12, display: "flex", flexShrink: 0, height: 44, justifyContent: "center", width: 44 }}><Laptop size={22} color={MUTED} /></div>
+        <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 12, display: "flex", flexShrink: 0, height: 44, justifyContent: "center", width: 44 }}><Laptop size={22} color={MUTED} /></div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <h1 style={{ margin: 0, ...t(20, 26, INK, 600) }}>{alert.machine.name}</h1>
           <div role="status" style={t(13, 18, MUTED)}>{`Not paired · Pen node ${alert.machine.nodeId}`}</div>
@@ -236,10 +236,10 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
     const shown = held ? `${line} · Claimed by an unknown machine` : line;
     return (
       <button key={id} type="button" aria-pressed={props.selected === id} onClick={() => props.onSelect(id)}
-        style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === id ? "#ECECEC" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
-        <div style={{ alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#E6E6E6 0px 0px 0px 1px inset", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
+        style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === id ? "var(--goat2-row-selected, #ECECEC)" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
+        <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
           <Laptop size={16} />
-          {dot === null ? null : <div style={{ backgroundColor: dot, border: "2px solid #FFFFFF", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />}
+          {dot === null ? null : <div style={{ backgroundColor: dot, border: "2px solid var(--goat2-canvas, #FFFFFF)", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />}
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
           <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{machine.status.machine.name}</div>
@@ -253,8 +253,8 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
     : m.sample == null ? "Reading…" : `${m.sample.admission.running} running`);
   const group = (label: string) => <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12 }}><div style={t(12, 16, FAINT, 500)}>{label}</div></div>;
   return (
-    <nav aria-label="Machines" style={{ backgroundColor: "#FFFFFF", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 280 }}>
-      <label style={{ alignItems: "center", backgroundColor: "#EDEDED", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 34, paddingInline: 10 }}>
+    <nav aria-label="Machines" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 280 }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 34, paddingInline: 10 }}>
         <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
           <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           <path d="m20 20-3.5-3.5" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -267,10 +267,10 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
         {others.length > 0 ? <>{group("Your machines")}{others.map((m) => row(m, running(m)))}</> : null}
         {props.alerts.length > 0 ? <>{group("Refused")}{props.alerts.map((alert) => (
           <button key={alert.key} type="button" aria-pressed={props.selected === alert.machine.nodeId} onClick={() => props.onSelect(alert.machine.nodeId)}
-            style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === alert.machine.nodeId ? "#ECECEC" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
-            <div style={{ alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#E6E6E6 0px 0px 0px 1px inset", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
+            style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === alert.machine.nodeId ? "var(--goat2-row-selected, #ECECEC)" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
+            <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
               <Laptop size={16} color={MUTED} />
-              <div style={{ backgroundColor: SECURITY_RED, border: "2px solid #FFFFFF", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />
+              <div style={{ backgroundColor: SECURITY_RED, border: "2px solid var(--goat2-canvas, #FFFFFF)", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />
             </div>
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
               <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.label}</div>
@@ -285,7 +285,7 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
         </div>
       </div>
       <button type="button" disabled {...plannedProps("machines-add")}
-        style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center", opacity: 0.5, cursor: "default" }}>
+        style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center", opacity: 0.5, cursor: "default" }}>
         <Plus /><span style={t(13, 18, INK, 500)}>Add a machine</span>
         <Planned id="machines-add" style={{ marginLeft: 4 }} />
       </button>
@@ -304,7 +304,7 @@ export function MachinesSettingsMain({ machineId, onSelect }: { readonly machine
   const pickedAlert = machines.some((m) => m.status.machine.nodeId === machineId) ? null : alerts.find((a) => a.machine.nodeId === machineId) ?? null;
   const picked = machines.find((m) => m.status.machine.nodeId === machineId) ?? machines[0] ?? null;
   return (
-    <div data-settings-page="machines" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}>
+    <div data-settings-page="machines" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}>
       <MachineList snapshot={feed.snapshot} live={live} alerts={alerts} selected={pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null} onSelect={onSelect} />
       <div style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 24, paddingInline: 40, paddingTop: 28 }}>
         {pickedAlert !== null ? <AlertDetail alert={pickedAlert} actions={actions} />

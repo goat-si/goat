@@ -94,7 +94,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill={MUTED} /><circle cx="12" cy="12" r="1.5" fill={MUTED} /><circle cx="19" cy="12" r="1.5" fill={MUTED} /></svg>
           </button>
           {menu ? (
-            <div role="menu" style={{ position: "absolute", right: 0, top: 32, zIndex: 10, background: "#FFFFFF", borderRadius: 10, boxShadow: "0 8px 24px rgba(13,13,13,0.12), #ECECEC 0px 0px 0px 1px inset", padding: 4, minWidth: 180, display: "flex", flexDirection: "column" }}>
+            <div role="menu" style={{ position: "absolute", right: 0, top: 32, zIndex: 10, background: "var(--goat2-popover, #FFFFFF)", borderRadius: 10, boxShadow: "var(--goat2-shadow-popover, 0 8px 24px rgba(13,13,13,0.12)), var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", padding: 4, minWidth: 180, display: "flex", flexDirection: "column" }}>
               <MenuItem disabled={deleting} onClick={() => void refresh()}>Check again</MenuItem>
               {isDeletable ? (
                 <MenuItem destructive disabled={deleting} onClick={() => void deleteInstance()}>{e.driver === "acpRegistry" ? "Delete agent" : "Delete account"}</MenuItem>
@@ -145,7 +145,7 @@ function Banner({ e }: { e: ServerProviderEntry }) {
   const why = e.probe.auth.action?.message ?? hostWhy
     ?? `Sign in so GOAT can run ${titleParts(e).name}.`;
   return (
-    <div style={{ alignItems: "center", backgroundColor: "#F4F7FE", borderRadius: 10, display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
+    <div style={{ alignItems: "center", backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)", borderRadius: 10, display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
       <DotMark dot="blue" />
       <span style={text(13)}>{why}</span>
     </div>
@@ -157,7 +157,7 @@ function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; onReinst
   const [open, setOpen] = useState(false);
   const name = titleParts(e).name;
   return (
-    <div role="group" aria-label="Needs repair" style={{ borderRadius: 10, boxShadow: "#F2C9C9 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
+    <div role="group" aria-label="Needs repair" style={{ borderRadius: 10, boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{name} can’t start{e.probe.message ? ": " + lower(e.probe.message) : "."}</div>
       <div style={text(13, MUTED)}>{onReinstall ? "Reinstalling keeps your settings and account. It takes about a minute." : `Reinstall ${name} on this Mac, then check again.`}</div>
       {onReinstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onReinstall} disabled={busy}>Reinstall</Button></div> : null}
@@ -176,7 +176,7 @@ const lower = (s: string) => { const t = s.replace(/\.$/, ""); return t.charAt(0
 function InstallCard({ e, onInstall, busy }: { e: ServerProviderEntry; onInstall: (() => void) | null; busy: boolean }) {
   const name = titleParts(e).name;
   return (
-    <div role="group" aria-label="Not installed" style={{ borderRadius: 10, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
+    <div role="group" aria-label="Not installed" style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{name} isn’t installed on this Mac.</div>
       <div style={text(13, MUTED)}>{onInstall ? `GOAT installs ${name} for you. It takes about a minute.` : `Install ${name}, then check again.`}</div>
       {onInstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onInstall} disabled={busy}>Install</Button></div> : null}
@@ -195,7 +195,7 @@ function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onC
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={text(13)}>{i.phase === "failed" ? (i.message ?? `Installing ${name} failed.`) : `${verb} ${name}${i.version ? " " + i.version : ""}\u2026${pct === null ? "" : ` ${pct}%`}`}</div>
         {i.phase !== "failed" ? (
-          <div role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} style={{ backgroundColor: "#EDEDED", borderRadius: 99, height: 4 }}>
+          <div role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100} style={{ backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 99, height: 4 }}>
             <div style={{ backgroundColor: INK, borderRadius: 99, height: 4, width: `${pct ?? 0}%` }} />
           </div>
         ) : null}
@@ -311,7 +311,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
           <input aria-label="Type into the sign-in terminal" type="password" autoComplete="off" value={terminalLine} placeholder="Type, then Send"
             onChange={(ev) => setTerminalLine(ev.target.value)}
             onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); sendLine(); } }}
-            style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+            style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
           <Button disabled={act.busy !== null} onClick={sendLine}>Send</Button>
           {cancel}
         </>
@@ -384,7 +384,7 @@ function Credentials({ fields, values, onChange }: {
         <Row key={f.name} label={f.label}>
           <input aria-label={f.label} type={f.secret ? "password" : "text"} autoComplete="off" value={values[f.name] ?? ""}
             onChange={(ev) => onChange({ ...values, [f.name]: ev.target.value })}
-            style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+            style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
         </Row>
       ))}
     </div>
@@ -455,7 +455,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
                 aria-valuenow={leftPercent}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                style={{ backgroundColor: "#EDEDED", borderRadius: 99, height: 4, width: "100%" }}
+                style={{ backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 99, height: 4, width: "100%" }}
               >
                 <div
                   style={{
@@ -494,7 +494,7 @@ function CloudSection({ cloud }: { cloud: string }) {
   const c = CLOUD[cloud]!;
   return (
     <Section title="Also run in the cloud">
-      <div style={{ alignItems: "start", borderRadius: 10, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", gap: 12, padding: 14 }}>
+      <div style={{ alignItems: "start", borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", gap: 12, padding: 14 }}>
         <Logo icon={{ driver: cloud }} tile={32} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
           <div style={text(14, INK, 600)}>{c.label}</div>
@@ -626,11 +626,11 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
     <input aria-label={label} value={value} placeholder={placeholder} type={secret ? "password" : "text"} autoComplete="off" onChange={(ev) => set(ev.target.value)}
       disabled={act.busy !== null}
-      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
+      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
   );
   const selectStyle = {
-    boxSizing: "border-box" as const, height: 28, paddingInline: 8, borderRadius: 8, border: "1px solid #DFDFDF",
-    backgroundColor: "#FFFFFF", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
+    boxSizing: "border-box" as const, height: 28, paddingInline: 8, borderRadius: 8, border: "1px solid var(--goat2-input-border, #DFDFDF)",
+    backgroundColor: "var(--goat2-surface, #FFFFFF)", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
   };
   const showAgyApiKey = agyMethod === "gemini-api-key" || agyMethod === "agent-platform" || config.includes("apiKey");
   const showAgyGcp = agyMethod === "oauth-business" || agyMethod === "agent-platform" || config.includes("gcpProject") || config.includes("gcpLocation");

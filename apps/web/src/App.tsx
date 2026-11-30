@@ -432,7 +432,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 function Disconnected() {
   const connection = useHostSelector((s) => s.connection, Object.is);
   return (
-    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
+    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
       {connection === "open" ? "Loading bots…" : "Not connected to GOAT host. Messages you send wait here until it connects."}
     </div>
   );
@@ -501,7 +501,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette }: { rows: BotRow
           ))}
         </P.PinnedGrid>
       ) : (
-        <div {...(dropOnTiles() as object)} data-pin-slot="" style={{ margin: "2px 0 8px", height: 44, borderRadius: 12, background: "#EDEDED", color: "#8F8F8F", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>Drag here to pin</div>
+        <div {...(dropOnTiles() as object)} data-pin-slot="" style={{ margin: "2px 0 8px", height: 44, borderRadius: 12, background: "var(--goat2-input-bg, #EDEDED)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>Drag here to pin</div>
       ))}
       <div {...(dropOnList as object)} style={{ display: "flex", flexDirection: "column", minHeight: 0, overflow: "auto", flex: 1 }}>
         {needs.length > 0 && <P.SectionHeaderCount label="Needs you" count={needs.length} root={btn(needsOpen ? "Collapse Needs you" : "Expand Needs you", () => setNeedsOpen((v) => !v), { "aria-expanded": needsOpen })} />}
@@ -562,7 +562,7 @@ function RailSearchPopover({ rows, railBots, onAdd, onClose }: { rows: BotRowDat
 function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   const { change, error, selection } = useThreadModelChange(bot?.threadId ?? null, bot?.card?.engine.modelSelection);
   const locked = useProviderLock(bot?.card);
-  if (!bot) return <div style={{ padding: 32, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
+  if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
   return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
 }
 
@@ -802,9 +802,9 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       transcript={transcript}
       composer={<>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} />
-        {dock.error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
+        {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
         {(error || editing) && (
-          <div role={error ? "alert" : undefined} style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
+          <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
             {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
           </div>
         )}
@@ -813,7 +813,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
           drawer={dock.drawer}
           input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
-            style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
+            style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
           plus={plannedProps("attachments")}
           send={dock.primary ?? stopAndSend}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}><BotModelPicker bot={bot} />{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}</div>}
@@ -824,7 +824,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
 }
 
 function TextButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return <span {...(btn(label, onClick) as object)} style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</span>;
+  return <span {...(btn(label, onClick) as object)} style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</span>;
 }
 
 function UserBubble({ text }: { text: string }) {

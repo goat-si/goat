@@ -11,7 +11,7 @@ export function BotSettingsMain({ name, purpose, selection, onChange, error, loc
   locked?: ProviderLock | null;
 }): ReactNode {
   return (
-    <div data-bot-settings="" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-bot-settings="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <div style={{ display: "flex", flexDirection: "column", maxWidth: 680, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
         <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{name}</h1>
         {purpose ? <div style={{ ...text(13, MUTED), marginTop: 4 }}>{purpose}</div> : null}

@@ -15,9 +15,9 @@ import { FleetAnalysis } from "./FleetAnalysis";
 export type FleetTab = "table" | "analysis";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
-const INK = "#0D0D0D";
-const MUTED = "#5D5D5D";
-const FAINT = "#8F8F8F";
+const INK = "var(--goat2-ink, #0D0D0D)";
+const MUTED = "var(--goat2-muted, #5D5D5D)";
+const FAINT = "var(--goat2-faint, #8F8F8F)";
 const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
   boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
   ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
@@ -27,8 +27,8 @@ const text = (size: number, line: number, color: string, weight?: number): CSSPr
  * Status dots. Inside the Fleet panel (table) machine health keeps the board's / v1's telemetry colours; anything that
  * asks for the person (an update to run) is GOAT's needs-you blue (owner 2026-11-30).
  */
-const NEEDS_YOU = "#0169CC";
-const DOT = { online: "#34C759", off: "#BDBDBD", update: NEEDS_YOU, waiting: "#BDBDBD" } as const;
+const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const DOT = { online: "#34C759", off: "var(--goat2-disabled-icon, #BDBDBD)", update: NEEDS_YOU, waiting: "var(--goat2-disabled-icon, #BDBDBD)" } as const;
 
 function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
   const state = view.records.get(id)?.status.state;
@@ -102,7 +102,7 @@ const loadPercent = (sample: HostSample) => (sample.loadPerCore === null ? null 
 function Bar({ value, dim }: { readonly value: number | null; readonly dim: boolean }) {
   return (
     <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, width: "100%", opacity: dim ? 0.55 : 1 }}>
-      <div style={{ backgroundColor: "#EEEEEE", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, minWidth: 0, overflow: "clip" }}>
+      <div style={{ backgroundColor: "var(--goat2-surface-muted, #EEEEEE)", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, minWidth: 0, overflow: "clip" }}>
         <div style={{ backgroundColor: INK, boxSizing: "border-box", height: 4, width: `${value ?? 0}%` }} />
       </div>
       <div style={{ ...text(12, 17, MUTED), flexShrink: 0, textAlign: "right", width: 30 }}>{value === null ? "—" : `${value}%`}</div>
@@ -123,8 +123,8 @@ function MachinesTable(props: {
         <div style={text(13, 18, INK, 600)}>Machines</div>
         <div style={text(12, 17, FAINT)}>Each machine reports on its own; rows update as they answer</div>
       </div>
-      <div role="table" style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", minHeight: 0, overflow: "clip" }}>
-        <div role="row" style={{ ...GRID, backgroundColor: "#FAFAFA", borderBottom: "1px solid #F0F0F0", paddingBlock: 8 }}>
+      <div role="table" style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", minHeight: 0, overflow: "clip" }}>
+        <div role="row" style={{ ...GRID, backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", paddingBlock: 8 }}>
           {["Machine", "Running", "Load (1 min)", "Memory", "Disk"].map((label) => <div key={label} role="columnheader" style={text(12, 16, FAINT)}>{label}</div>)}
           <div role="columnheader" aria-label="Actions" />
         </div>
@@ -135,7 +135,7 @@ function MachinesTable(props: {
             <div key={machine.id} role="row" aria-current={props.selected === machine.id || undefined} tabIndex={0}
               onClick={() => props.onSelect(machine.id)}
               onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); props.onSelect(machine.id); } }}
-              style={{ ...GRID, borderBottom: "1px solid #F0F0F0", paddingBlock: 10, cursor: "pointer", backgroundColor: props.selected === machine.id ? "#FAFAFA" : undefined }}>
+              style={{ ...GRID, borderBottom: "1px solid var(--goat2-line, #F0F0F0)", paddingBlock: 10, cursor: "pointer", backgroundColor: props.selected === machine.id ? "var(--goat2-surface-subtle, #FAFAFA)" : undefined }}>
               <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, minWidth: 0 }}>
                 <div style={{ backgroundColor: dotOf(view, machine.id, live), borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
                 <LaptopGlyph size={15} />
@@ -152,7 +152,7 @@ function MachinesTable(props: {
                 </>}
               <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, justifyContent: "end" }}>
                 <button type="button" onClick={(event) => { event.stopPropagation(); props.onOpenSettings(machine.id); }}
-                  style={{ all: "unset", cursor: "pointer", borderRadius: 6, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", paddingBlock: 4, paddingInline: 8, whiteSpace: "nowrap", ...text(12, 16, MUTED) }}>
+                  style={{ all: "unset", cursor: "pointer", borderRadius: 6, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", paddingBlock: 4, paddingInline: 8, whiteSpace: "nowrap", ...text(12, 16, MUTED) }}>
                   Settings…
                 </button>
               </div>
@@ -176,15 +176,15 @@ function GraphCard(props: { readonly view: Goat2FleetView; readonly selected: st
     </div>
   );
   return (
-    <section aria-label="Fleet graph" className="@container/fleet-graph" style={{ backgroundColor: "#FFFFFF", borderRadius: 14, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, overflow: "clip" }}>
+    <section aria-label="Fleet graph" className="@container/fleet-graph" style={{ backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 14, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, overflow: "clip" }}>
       <FleetGraph snapshot={view.snapshot} connections={view.connections} currentMachineId={view.currentMachineId}
         selectedMachineId={props.selected} onSelectMachine={props.onSelect} heat={view.heat} />
-      <div style={{ alignItems: "center", backgroundColor: "#FAFAFA", boxShadow: "#ECECEC 0px 1px 0px inset", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 14, paddingBlock: 10, paddingInline: 16 }}>
+      <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", boxShadow: "var(--goat2-border, #ECECEC) 0px 1px 0px inset", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 14, paddingBlock: 10, paddingInline: 16 }}>
         {legend({ backgroundColor: "#2F80ED" }, "Running")}
         {/* Needs you is GOAT's needs-you blue in Fleet too (owner 2026-11-30); the board's orange is replaced. */}
-        {legend({ backgroundColor: "#0169CC" }, "Needs you")}
-        {legend({ boxShadow: "#8F8F8F 0px 0px 0px 1.5px inset" }, "Reported")}
-        {connectionLegend.length > 0 ? <div style={{ backgroundColor: "#E2E2E2", flexShrink: 0, height: 12, width: 1 }} /> : null}
+        {legend({ backgroundColor: NEEDS_YOU }, "Needs you")}
+        {legend({ boxShadow: "var(--goat2-faint, #8F8F8F) 0px 0px 0px 1.5px inset" }, "Reported")}
+        {connectionLegend.length > 0 ? <div style={{ backgroundColor: "var(--goat2-card-border, #E2E2E2)", flexShrink: 0, height: 12, width: 1 }} /> : null}
         {connectionLegend.map((entry) => (
           <div key={entry.label} style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
             <FleetConnectionIcon state={entry.state} />
@@ -206,14 +206,14 @@ function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) =
         title={enabled ? undefined : "Analysis comes with the next Fleet update"}
         onClick={() => props.onTab(id)}
         style={{ all: "unset", cursor: enabled ? "pointer" : "default", borderRadius: 6, boxSizing: "border-box", paddingBlock: 4, paddingInline: 10,
-          ...(active ? { backgroundColor: "#FFFFFF", boxShadow: "#0000000F 0px 1px 2px" } : {}),
+          ...(active ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000000F 0px 1px 2px)" } : {}),
           ...text(12, 17, active ? INK : MUTED, 500), opacity: enabled ? 1 : 0.5 }}>
         {label}
       </button>
     );
   };
   return (
-    <div role="tablist" aria-label="Fleet view" style={{ backgroundColor: "#F3F3F3", borderRadius: 8, boxSizing: "border-box", display: "flex", padding: 2 }}>
+    <div role="tablist" aria-label="Fleet view" style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 8, boxSizing: "border-box", display: "flex", padding: 2 }}>
       {tab("table", "Table", true)}
       {tab("analysis", "Analysis", props.analysis)}
     </div>
@@ -311,13 +311,13 @@ export function FleetSidebar(props: FleetSidebarProps) {
   const row = (machine: FleetMachine, line: string) => (
     <button key={machine.id} type="button" aria-pressed={props.selectedMachineId === machine.id} onClick={() => props.onSelectMachine(machine.id)}
       style={{ all: "unset", cursor: "pointer", alignItems: "center", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8,
-        backgroundColor: props.selectedMachineId === machine.id ? "#ECECEC" : undefined }}>
-      <div style={{ alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#E6E6E6 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
+        backgroundColor: props.selectedMachineId === machine.id ? "var(--goat2-row-selected, #ECECEC)" : undefined }}>
+      <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
         <LaptopGlyph size={16} />
         {(() => {
           // A refused feed reads as last known here too (grey), as in the table.
           const dot = view ? sidebarDotOf(view, machine.id, props.live && !view.refused) : DOT.waiting;
-          return dot === null ? null : <div style={{ backgroundColor: dot, border: "2px solid #F7F7F7", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />;
+          return dot === null ? null : <div style={{ backgroundColor: dot, border: "2px solid var(--goat2-sidebar, #F7F7F7)", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />;
         })()}
       </div>
       <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
@@ -327,8 +327,8 @@ export function FleetSidebar(props: FleetSidebarProps) {
     </button>
   );
   return (
-    <nav aria-label="Machines" style={{ backgroundColor: "#F7F7F7", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 256 }}>
-      <label style={{ alignItems: "center", backgroundColor: "#EDEDED", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 34, paddingInline: 10 }}>
+    <nav aria-label="Machines" style={{ backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 256 }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 34, paddingInline: 10 }}>
         <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
           <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           <path d="m20 20-3.5-3.5" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -338,7 +338,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
       </label>
       <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
         <button type="button" aria-pressed={props.selectedMachineId === null} onClick={() => props.onSelectMachine(null)}
-          style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selectedMachineId === null ? "#ECECEC" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 36, marginTop: 8, paddingInline: 8 }}>
+          style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selectedMachineId === null ? "var(--goat2-row-selected, #ECECEC)" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 36, marginTop: 8, paddingInline: 8 }}>
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
             <path d="M3 12h3l3-7 4 14 3-7h5" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -356,7 +356,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
         </div>
       </div>
       <button type="button" onClick={props.onOpenSettings}
-        style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center" }}>
+        style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center" }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
           <path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>

@@ -58,7 +58,7 @@ export function ProvidersMode({ ui, setUi, top, rail, nav }: { ui: UiState; setU
       main={
         <div data-settings-page="providers" style={{ display: "flex", flex: "1 1 0%", minWidth: 0, minHeight: 0 }}>
           {list}
-          <div data-providers-main="" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
+          <div data-providers-main="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
         </div>
       } />
   );
@@ -79,7 +79,7 @@ function ProvidersSidebar({ entries, checkedAt, now, selected, catalogOpen, onSe
   const [query, setQuery] = useState("");
   const shown = entries.filter((e) => matches(e, query));
   return (
-    <nav aria-label="Providers" data-providers-sidebar="" style={{ backgroundColor: "#FFFFFF", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
+    <nav aria-label="Providers" data-providers-sidebar="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
       <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
         <div style={text(13, INK, 600)}>Providers</div>
         <button type="button" aria-label="Check all providers again" title={act.error ?? "Check all providers again"} disabled={act.busy !== null}
@@ -89,7 +89,7 @@ function ProvidersSidebar({ entries, checkedAt, now, selected, catalogOpen, onSe
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
       </div>
-      <label style={{ alignItems: "center", backgroundColor: "#EDEDED", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>
+      <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input aria-label="Search providers" placeholder="Search providers" value={query} onChange={(e) => setQuery(e.target.value)} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
       </label>
@@ -99,7 +99,7 @@ function ProvidersSidebar({ entries, checkedAt, now, selected, catalogOpen, onSe
           const on = e.instanceId === selected;
           return (
             <button key={e.instanceId} type="button" data-provider-row={e.instanceId} aria-current={on ? "page" : undefined} onClick={() => onSelect(e.instanceId)}
-              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", ...(on ? { backgroundColor: "#E9E9E9" } : {}) }}>
+              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", ...(on ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
               <Logo icon={iconOf(e)} />
               <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
                 <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title(e)}</span>
@@ -115,7 +115,7 @@ function ProvidersSidebar({ entries, checkedAt, now, selected, catalogOpen, onSe
       </div>
       <div style={{ flex: "1 1 0%" }} />
       <button type="button" onClick={onAdd} aria-current={catalogOpen ? "page" : undefined}
-        style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", gap: 8, paddingBlock: 9, paddingInline: 10, cursor: "pointer", ...(catalogOpen ? { backgroundColor: "#E9E9E9" } : {}) }}>
+        style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", gap: 8, paddingBlock: 9, paddingInline: 10, cursor: "pointer", ...(catalogOpen ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
         <Plus /><span style={text(13, INK, 500)}>Add a provider</span>
       </button>
     </nav>

@@ -19,24 +19,33 @@
    shell tokens are never affected. Preserves Paper's 700px comfortable reading lane and neutral ink hierarchy. */
 [data-v1] [data-bot-calm-timeline] {
   --chat-content-max-width: 43.75rem;
-  background-color: #FFFFFF;
+  background-color: var(--background);
 }
 
 [data-v1] [data-bot-calm-timeline] .chat-markdown {
   font-size: 0.9375rem;
   line-height: 1.55;
-  color: #111113;
-}
-
-/* Wave 6-W3: live dark mode, chat width, diff color scheme, and high-contrast hooks inside [data-v1].
-   Selectors lead with [data-v1] so v1-css-scope.js preserves them unchanged while matching <html> attributes. */
-[data-v1]:is(.dark, .dark *) [data-bot-calm-timeline] {
-  background-color: var(--background);
-}
-
-[data-v1]:is(.dark, .dark *) [data-bot-calm-timeline] .chat-markdown {
   color: var(--foreground);
 }
+
+/* Thread sidebar [data-v1] boundaries match v1's [data-app-sidebar] dark hierarchy (#141414 surface one step below
+   the #181818 canvas) without !important overrides. */
+[data-v1][data-thread-sidebar-header]:is(.dark, .dark *),
+[data-v1][data-thread-sidebar-list]:is(.dark, .dark *) {
+  --background: #141414;
+  --card: #141414;
+  --accent: #242424;
+  --accent-opaque: var(--accent);
+  --muted: #1c1c1c;
+  --sidebar: var(--card);
+  --sidebar-control-surface: var(--muted);
+  --sidebar-row-hover: color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
+  --sidebar-row-active: color-mix(in srgb, var(--contrast-foreground) 11%, transparent);
+  --sidebar-row-selected: color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
+}
+
+/* Wave 6-W3: live chat width, diff color scheme, and high-contrast hooks inside [data-v1].
+   Selectors lead with [data-v1] so v1-css-scope.js preserves them unchanged while matching <html> attributes. */
 
 [data-v1]:is([data-chat-width="wide"] *) {
   --chat-content-max-width: 72rem;
