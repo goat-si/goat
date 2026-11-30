@@ -2173,9 +2173,10 @@ impl Actor {
             // v1 CodexAdapterV2.ts account/rateLimits/updated: the account's limits, whatever
             // turn runs; the host gets the whole snapshot when its windows change.
             Notification::RateLimitsUpdated(update) => {
-                self.usage.on_update(update);
+                // A model-specific limit observes nothing of the main allowance.
+                let observed = self.usage.on_update(update);
                 let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-                if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+                if observed && let Some(usage) = self.usage.changed(&instance, now_ms()) {
                     self.emit(EngineEvent::ProviderUsage { usage });
                 }
             }
@@ -2620,13 +2621,17 @@ impl Actor {
                 self.send_configured_turn_start(attempt, summary);
             }
             Internal::UsageRead { generation, read } => {
-                // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
-                if let Some(read) = read {
-                    self.usage.on_read(generation, read);
-                    let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-                    if let Some(usage) = self.usage.changed(&instance, now_ms()) {
-                        self.emit(EngineEvent::ProviderUsage { usage });
+                let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                let usage = match read {
+                    Some(read) => {
+                        self.usage.on_read(generation, read);
+                        self.usage.changed(&instance, now_ms())
                     }
+                    // Failed or timed out: unavailable, with the windows this session holds.
+                    None => self.usage.unavailable(&instance, now_ms()),
+                };
+                if let Some(usage) = usage {
+                    self.emit(EngineEvent::ProviderUsage { usage });
                 }
             }
             Internal::SteerAnswered { steer, result } => {

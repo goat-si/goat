@@ -15,7 +15,8 @@
 //! snapshot's checkedAt says when the windows were last verified.
 
 use goat2_contracts::{
-    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageWindow, UsageWindowKind,
+    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageStatus, ProviderUsageWindow,
+    UsageWindowKind,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -231,9 +232,16 @@ pub struct AccountUsage {
     account_id: Option<String>,
     /// Bumped by every notification: a read answered after one is older than it.
     generation: u64,
-    sent: Option<Vec<ProviderUsageWindow>>,
-    /// When [Self::sent] went out (ms since the epoch).
-    sent_at_ms: Option<i64>,
+    /// What went out last, and when (ms since the epoch).
+    sent: Option<Sent>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Sent {
+    windows: Vec<ProviderUsageWindow>,
+    account_id: Option<String>,
+    status: Option<ProviderUsageStatus>,
+    at_ms: i64,
 }
 
 impl AccountUsage {
@@ -242,57 +250,94 @@ impl AccountUsage {
         self.generation
     }
 
-    /// account/rateLimits/updated.
-    pub fn on_update(&mut self, update: RateLimitSnapshot) {
+    /// account/rateLimits/updated. Whether it observed the main allowance: a model-specific
+    /// limit changes nothing and verifies nothing (pen-cc-03 round 2 on ff5760d).
+    pub fn on_update(&mut self, update: RateLimitSnapshot) -> bool {
         self.generation += 1;
+        if !update.is_main() {
+            return false;
+        }
         self.merged = merge(self.merged.take(), update);
+        true
     }
 
-    /// The answer to a read sent at `generation`; a notification that landed meanwhile wins
-    /// (v1 readUsageLimitReset).
+    /// The answer to a read sent at `generation` (v1 readUsageLimitReset). Notifications that
+    /// landed meanwhile win; the read still fills what none of them set, so a sparse
+    /// notification does not hide the read's other windows (pen-cc-03 round 2). A notification
+    /// Codex sent before its answer but that is handled after it is not told apart: the transport
+    /// hands answers and notifications over on separate channels.
     pub fn on_read(&mut self, generation: u64, read: RateLimitsRead) {
         if read.account_id.is_some() {
             self.account_id = read.account_id;
-        }
-        if generation != self.generation {
-            return;
         }
         let snapshot = read
             .rate_limits_by_limit_id
             .and_then(|mut by_id| by_id.remove("codex"))
             .unwrap_or(read.rate_limits);
-        self.merged = merge(self.merged.take(), snapshot);
+        self.merged = if generation == self.generation {
+            merge(self.merged.take(), snapshot)
+        } else {
+            match self.merged.take() {
+                Some(newer) => merge(Some(snapshot), newer),
+                None => merge(None, snapshot),
+            }
+        };
     }
 
-    /// The snapshot to hand the host after an observation at `now_ms`: at once when its windows
-    /// changed since the last one handed over, and the same windows again once [REVERIFY_MS] has
-    /// passed (a new checkedAt: verified again).
+    /// The snapshot to hand the host after a successful observation at `now_ms`: at once when
+    /// its windows, account or status changed since the last one handed over, and the same again
+    /// once [REVERIFY_MS] has passed (a new checkedAt: verified again).
     pub fn changed(
         &mut self,
         instance: &ProviderInstanceId,
         now_ms: i64,
     ) -> Option<ProviderUsageSnapshot> {
+        // Nothing known yet stays quiet, an account without limits included: an older session's
+        // value is the host's to mark stale when that session ends (E2, C5-17). A known allowance
+        // whose last window was cleared goes out empty, so the host drops it.
+        if self.sent.is_none() && self.merged.as_ref().is_none_or(|m| windows(m).is_empty()) {
+            return None;
+        }
+        self.hand_over(instance, now_ms, None)
+    }
+
+    /// The session's read failed or timed out: the host learns that with the windows this
+    /// session really holds, or none (lane C C5-17 ProviderUsageStatus::Unavailable).
+    pub fn unavailable(
+        &mut self,
+        instance: &ProviderInstanceId,
+        now_ms: i64,
+    ) -> Option<ProviderUsageSnapshot> {
+        self.hand_over(instance, now_ms, Some(ProviderUsageStatus::Unavailable))
+    }
+
+    fn hand_over(
+        &mut self,
+        instance: &ProviderInstanceId,
+        now_ms: i64,
+        status: Option<ProviderUsageStatus>,
+    ) -> Option<ProviderUsageSnapshot> {
         let windows = self.merged.as_ref().map(windows).unwrap_or_default();
-        // Nothing known yet stays quiet; a known allowance whose last window was cleared goes
-        // out empty, so the host drops it instead of showing a stale one.
-        if windows.is_empty() && self.sent.is_none() {
+        if let Some(sent) = &self.sent
+            && sent.windows == windows
+            && sent.account_id == self.account_id
+            && sent.status == status
+            && now_ms.saturating_sub(sent.at_ms) < REVERIFY_MS
+        {
             return None;
         }
-        let recent = self
-            .sent_at_ms
-            .is_some_and(|at| now_ms.saturating_sub(at) < REVERIFY_MS);
-        if self.sent.as_ref() == Some(&windows) && recent {
-            return None;
-        }
-        self.sent = Some(windows.clone());
-        self.sent_at_ms = Some(now_ms);
-        let checked_at = crate::items::rfc3339_ms(now_ms);
+        self.sent = Some(Sent {
+            windows: windows.clone(),
+            account_id: self.account_id.clone(),
+            status: status.clone(),
+            at_ms: now_ms,
+        });
         Some(ProviderUsageSnapshot {
             provider_instance_id: instance.clone(),
             account_id: self.account_id.clone(),
-            checked_at,
+            checked_at: crate::items::rfc3339_ms(now_ms),
             windows,
-            status: None,
+            status,
         })
     }
 }

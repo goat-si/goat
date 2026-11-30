@@ -228,3 +228,83 @@ fn unchanged_windows_are_verified_again_after_a_minute() {
     // A clock that went back never re-sends early.
     assert!(usage.changed(&instance, t0).is_none());
 }
+
+/// A model-specific limit observes nothing of the main allowance (pen-cc-03 round 2 on ff5760d):
+/// it is not merged and does not count as verifying the windows.
+#[test]
+fn a_model_specific_update_verifies_nothing() {
+    let instance = ProviderInstanceId::new("codex");
+    let mut usage = AccountUsage::default();
+    assert!(usage.on_update(snap(json!({"primary": {"usedPercent": 10}}))));
+    assert!(usage.changed(&instance, 0).is_some());
+    assert!(!usage.on_update(snap(
+        json!({"limitId": "gpt-x", "primary": {"usedPercent": 90}})
+    )));
+    assert_eq!(
+        usage
+            .changed(&instance, 1)
+            .map(|s| s.windows[0].used_percent),
+        None
+    );
+}
+
+/// A read answered after a sparse notification keeps the notification's windows and fills the
+/// ones it did not mention (pen-cc-03 round 2).
+#[test]
+fn a_late_read_fills_what_newer_notifications_did_not_set() {
+    let instance = ProviderInstanceId::new("codex");
+    let mut usage = AccountUsage::default();
+    let sent = usage.generation();
+    usage.on_update(snap(
+        json!({"primary": {"usedPercent": 55, "windowDurationMins": 300}}),
+    ));
+    let read: RateLimitsRead = serde_json::from_value(json!({"rateLimits": {
+        "primary": {"usedPercent": 1, "windowDurationMins": 300},
+        "secondary": {"usedPercent": 20, "windowDurationMins": 10080}}}))
+    .unwrap();
+    usage.on_read(sent, read);
+    let s = usage.changed(&instance, 0).unwrap();
+    let percent: Vec<f64> = s.windows.iter().map(|w| w.used_percent).collect();
+    assert_eq!(percent, [55.0, 20.0], "{s:?}");
+}
+
+/// The account a read names is part of what the host is told: the same windows with a newly
+/// known account go out at once (pen-cc-03 round 2).
+#[test]
+fn a_newly_known_account_goes_out_at_once() {
+    let instance = ProviderInstanceId::new("codex");
+    let mut usage = AccountUsage::default();
+    let sent = usage.generation();
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    assert!(usage.changed(&instance, 0).unwrap().account_id.is_none());
+    let read: RateLimitsRead =
+        serde_json::from_value(json!({"accountId": "acct-1", "rateLimits": {}})).unwrap();
+    usage.on_read(sent, read);
+    assert_eq!(
+        usage.changed(&instance, 1).unwrap().account_id.as_deref(),
+        Some("acct-1")
+    );
+}
+
+/// A failed read reports unavailable with the windows the session holds, or none (lane C C5-17);
+/// the next successful observation clears the status at once.
+#[test]
+fn a_failed_read_is_unavailable_with_what_the_session_holds() {
+    use goat2_contracts::ProviderUsageStatus;
+    let instance = ProviderInstanceId::new("codex");
+    let mut fresh = AccountUsage::default();
+    let none = fresh.unavailable(&instance, 0).unwrap();
+    assert_eq!(none.status, Some(ProviderUsageStatus::Unavailable));
+    assert!(none.windows.is_empty());
+    let mut usage = AccountUsage::default();
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    usage.changed(&instance, 0).unwrap();
+    let held = usage.unavailable(&instance, 1).unwrap();
+    assert_eq!(held.status, Some(ProviderUsageStatus::Unavailable));
+    assert_eq!(held.windows.len(), 1);
+    usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
+    let ok = usage
+        .changed(&instance, 2)
+        .expect("the status clears at once");
+    assert_eq!(ok.status, None);
+}

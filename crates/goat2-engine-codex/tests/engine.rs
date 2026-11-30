@@ -2727,3 +2727,28 @@ async fn a_session_reads_its_accounts_limits_as_it_opens() {
     assert_eq!(usage.windows[0].used_percent, 42.0);
     finish(h).await;
 }
+
+/// A read Codex answers with an error tells the host the usage is unavailable (lane C C5-17).
+#[tokio::test]
+async fn a_failed_usage_read_at_open_is_unavailable() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    entries.push(expect(
+        json!({"id": 99, "method": "account/rateLimits/read"}),
+    ));
+    entries.push(emit(
+        json!({"id": 99, "error": {"code": -32603, "message": "rate limits unavailable"}}),
+    ));
+    let t = synthetic("usage-read-failed", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let events = until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
+    let Some(EngineEvent::ProviderUsage { usage }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(
+        usage.status,
+        Some(goat2_contracts::ProviderUsageStatus::Unavailable)
+    );
+    assert!(usage.windows.is_empty(), "{usage:?}");
+    finish(h).await;
+}
