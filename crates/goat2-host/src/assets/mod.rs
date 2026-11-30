@@ -36,7 +36,7 @@ pub const MAX_THREAD_BLOB: usize = 2 * 1024 * 1024;
 pub const MAX_THREAD_HTML: usize = crate::html_render::MAX_PAGE_BYTES;
 /// Largest workspace file served (read whole; ranges are a later Files slice).
 pub const MAX_WORKSPACE_FILE: u64 = 64 * 1024 * 1024;
-/// Workspace files read into memory at once (each up to [MAX_WORKSPACE_FILE]); more wait for a retry.
+/// Files served from memory at once (workspace files up to [MAX_WORKSPACE_FILE], kept pages up to 25 MiB); more wait for a retry.
 const MAX_WORKSPACE_READS: usize = 4;
 
 /// One of the [MAX_WORKSPACE_READS] slots, given back when dropped.
@@ -470,6 +470,9 @@ impl AssetService {
                 thread_id,
                 attachment_id,
             } => {
+                // Kept pages are up to 25 MiB: the same in-memory read slots as workspace files
+                // (lane E review of 8c583c014a).
+                let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
                 let (bytes, mime) = self.read_thread_blob(&thread_id, &attachment_id)?;
                 Ok(ServedAsset {
                     bytes,

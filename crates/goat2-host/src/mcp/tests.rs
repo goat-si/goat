@@ -657,6 +657,11 @@ fn settlement_follows_v1_failure_classes() {
             Settle::Unknown,
         ),
         // GOAT 2 rows
+        // html.render gave up before anything was kept: a keyed retry runs again.
+        (
+            err(ErrorCode::Timeout, "render_timeout", true),
+            Settle::Release,
+        ),
         (
             err(ErrorCode::ResourceExhausted, "child_budget", true),
             Settle::Release,

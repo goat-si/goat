@@ -864,17 +864,52 @@ impl McpHost for Host {
                 );
             }
         };
+        // A run that already ended reads nothing (the fence below stays the real check; lane E).
+        let active = self
+            .runtime_of(&caller.thread_id)
+            .and_then(|rt| rt.active_run);
+        if active.as_ref() != Some(&caller.run_id) {
+            return err(
+                ErrorCode::FailedPrecondition,
+                "no_active_run",
+                "the calling run has ended, so nothing was written",
+            );
+        }
         // Read and prepare outside the run lock: a slow or hung read must never hold up the
-        // run's end (finish_run, Stop). Only the commit below holds it.
+        // run's end (finish_run, Stop). Only the commit below holds it. At most
+        // RENDERS_AT_ONCE pages are prepared at once (each can hold ~80 MiB while inlining),
+        // and a call gives up after RENDER_DEADLINE (a read on a hung mount); the permit stays
+        // with the blocking work until it really ends, so hung reads cannot pile up.
         let data_dir = self.inner.opts.data_dir.clone();
-        let page = match tokio::task::spawn_blocking(move || {
-            crate::html_render::render(source, Some(&data_dir))
+        let prepared = tokio::time::timeout(crate::html_render::RENDER_DEADLINE, async move {
+            let permit = render_permits()
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("render permits are never closed");
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::html_render::render(source, Some(&data_dir))
+            })
+            .await
         })
-        .await
-        {
-            Ok(Ok(page)) => page,
-            Ok(Err(e)) => return e.into_result(),
-            Err(e) => return internal(e),
+        .await;
+        let page = match prepared {
+            Ok(Ok(Ok(page))) => page,
+            Ok(Ok(Err(e))) => return e.into_result(),
+            Ok(Err(e)) => return internal(e),
+            Err(_) => {
+                tracing::warn!(
+                    "html.render gave up after {:?}: pages being prepared are slow or stuck",
+                    crate::html_render::RENDER_DEADLINE
+                );
+                return SurfaceResult::err(
+                    ErrorCode::Timeout,
+                    "render_timeout",
+                    "The page could not be prepared in time: GOAT is busy preparing other pages, or a file it reads is on a slow disk. Nothing was published; retry with the same clientRequestId.",
+                    true,
+                );
+            }
         };
         // Commit only while the calling run is still active; the guard moves into the blocking
         // write, so a call dropped mid-write still holds the lock until the write ends and a call
@@ -987,4 +1022,15 @@ impl McpHost for Host {
         }
         handoff(&request_id, "open")
     }
+}
+
+/// Pages prepared at once across the host (html.render; lane E review of 8c583c014a).
+fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static PERMITS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(
+            crate::html_render::RENDERS_AT_ONCE,
+        ))
+    })
 }

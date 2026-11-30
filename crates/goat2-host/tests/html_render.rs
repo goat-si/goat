@@ -563,11 +563,12 @@ async fn a_call_from_a_run_that_has_ended_keeps_nothing() {
         assert!(start.elapsed() < Duration::from_secs(10), "run never ended");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    // Prepared outside the run lock, then refused at the commit: the run is no longer active.
+    // Refused before anything is read or prepared (lane E): a page that preparing would refuse
+    // (a viewport height unit) still answers no_active_run.
     let out = f
         .render(
             &me,
-            json!({"html": "<p>late</p>", "title": "t", "height": 300}),
+            json!({"html": "<p style=\"height:100vh\">late</p>", "title": "t", "height": 300}),
         )
         .await;
     assert_eq!(refusal(&out).1, "no_active_run");

@@ -17,6 +17,11 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// Pages prepared at once (inlining can hold about 80 MiB per page: source, data URIs, result).
+pub const RENDERS_AT_ONCE: usize = 2;
+/// How long a call waits for its page to be read and prepared before it gives up.
+pub const RENDER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
 use goat2_contracts::ThreadId;
 use serde::Serialize;
 
