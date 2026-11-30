@@ -189,7 +189,7 @@ export class FakeHost implements Transport {
   uploadHttpBase: string | null = null;
   private restoreUploadXhr: (() => void) | null = null;
   private uploadSeq = 0;
-  private uploads = new Map<string, { threadId: string; attachment: AttachmentUploadRequest; attachmentId: string; expiresAt: number; bytes?: Uint8Array }>();
+  private uploads = new Map<string, { threadId: string | null; draft: boolean; attachment: AttachmentUploadRequest; attachmentId: string; expiresAt: number; bytes?: Uint8Array }>();
   readonly world: FakeWorld;
   /** Every client frame received (tests). */
   readonly received: ClientFrame[] = [];
@@ -314,14 +314,32 @@ export class FakeHost implements Transport {
     if (bytes.length > limit) return { status: 413 };
     if (bytes.length !== upload.attachment.sizeBytes) return { status: 400 };
     if (upload.bytes && (upload.bytes.length !== bytes.length || upload.bytes.some((byte, i) => byte !== bytes[i]))) return { status: 409 };
+    if (upload.threadId !== null && !this.world.threads[upload.threadId]) return { status: 404 };
     upload.bytes = bytes.slice();
-    const thread = this.world.threads[upload.threadId];
-    if (!thread) return { status: 404 };
-    const chunks: string[] = [];
-    for (let offset = 0; offset < bytes.length; offset += 16384) chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
-    const binary = chunks.join("");
-    (thread.assets ??= {})[upload.attachmentId] = { mime: upload.attachment.mimeType, body: `data:${upload.attachment.mimeType};base64,${btoa(binary)}` };
+    if (upload.threadId !== null) this.storeUploadAsset(upload.threadId, upload);
     return { status: 200, attachment: { ...upload.attachment, id: upload.attachmentId } };
+  }
+  private storeUploadAsset(threadId: string, upload: { attachment: AttachmentUploadRequest; attachmentId: string; bytes?: Uint8Array }) {
+    const thread = this.world.threads[threadId];
+    if (!thread || !upload.bytes) return;
+    const chunks: string[] = [];
+    for (let offset = 0; offset < upload.bytes.length; offset += 16384) chunks.push(String.fromCharCode(...upload.bytes.subarray(offset, offset + 16384)));
+    (thread.assets ??= {})[upload.attachmentId] = { mime: upload.attachment.mimeType, body: "data:" + upload.attachment.mimeType + ";base64," + btoa(chunks.join("")) };
+  }
+  /** C5-36: every named attachment must be a finished upload of this thread or an unbound draft upload, which the
+   * input binds to the thread as it is accepted; anything else refuses the whole input (and binds nothing). */
+  private bindUploads(threadId: string, attachments: ReadonlyArray<{ id: string }> | undefined): Omit<CommandResult, "reqId"> | null {
+    if (!this.uploadScene || !attachments?.length) return null;
+    const uploads = attachments.map((attachment) => [...this.uploads.values()].find((upload) => upload.attachmentId === attachment.id));
+    // As goat2-host (assets/uploads.rs resolve_for_send, core/commands.rs:611-619): another thread's own upload is not an
+    // upload of this thread (attachment_not_uploaded); a draft another thread's input bound is refused (invalid_request).
+    if (uploads.some((upload) => upload && !upload.draft && upload.threadId !== threadId)) return this.unavailable("attachment_not_uploaded", "not_found", "Attachment has not been uploaded.");
+    if (uploads.some((upload) => upload && upload.draft && upload.threadId !== null && upload.threadId !== threadId)) return this.fail("invalid_request", "An attachment belongs to another thread.");
+    if (uploads.some((upload) => !upload?.bytes)) return this.unavailable("attachment_not_uploaded", "not_found", "Attachment has not been uploaded.");
+    for (const upload of uploads) {
+      if (upload && upload.threadId === null) { upload.threadId = threadId; this.storeUploadAsset(threadId, upload); }
+    }
+    return null;
   }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
@@ -697,12 +715,11 @@ export class FakeHost implements Transport {
         }
       case "create_attachment_upload_url":
         if (this.uploadScene) {
-          if (!frame.threadId) return this.fail("not_available", "Unbound uploads are not available in this demo.");
-          if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
+          if (frame.threadId !== undefined && !this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
           const token = `demo-${++this.uploadSeq}`;
           const attachmentId = `upload-${this.uploadSeq}`;
           const expiresAt = Date.parse(this.opts.now()) + ATTACHMENT_UPLOAD_URL_TTL_MS;
-          this.uploads.set(token, { threadId: frame.threadId, attachment: frame.attachment, attachmentId, expiresAt });
+          this.uploads.set(token, { threadId: frame.threadId ?? null, draft: frame.threadId === undefined, attachment: frame.attachment, attachmentId, expiresAt });
           return this.ok({ attachmentUpload: { attachmentId, relativeUrl: `/api/attachments/upload/${token}`, expiresAt } });
         }
         return this.fail("not_available", "Attachment uploads are not available in this demo.");
@@ -761,9 +778,8 @@ export class FakeHost implements Transport {
       case "send_input": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        if (this.uploadScene && frame.attachments?.some((attachment) => ![...this.uploads.values()].some((upload) => upload.threadId === frame.threadId && upload.attachmentId === attachment.id && upload.bytes))) {
-          return this.unavailable("attachment_not_uploaded", "not_found", "Attachment has not been uploaded.");
-        }
+        const unbound = this.bindUploads(frame.threadId, frame.attachments);
+        if (unbound) return unbound;
         if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         if (frame.workspaceStrategy !== undefined) {
           // As P5-W's host (goat2 ef82434, core/commands.rs): only a thread's first message chooses its workspace.
@@ -983,7 +999,7 @@ export class FakeHost implements Transport {
         return this.ok({ threadId: t.card.id });
       }
       case "start_thread": {
-        if (frame.attachments?.length) return this.fail("not_available", "Attachments on a new thread are not available in this demo.");
+        if (frame.attachments?.length && !this.uploadScene) return this.fail("not_available", "Attachments on a new thread are not available in this demo.");
         if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
@@ -1008,9 +1024,11 @@ export class FakeHost implements Transport {
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
         this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: project?.id ?? null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
+        const unbound = this.bindUploads(id, frame.attachments);
+        if (unbound) { delete this.world.threads[id]; return unbound; }
         if (frame.text) {
           const inputId = `in-${frame.clientRequestId}`;
-          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text, clientRequestId: frame.clientRequestId });
+          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments?.length ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
           this.startDemoRun(t, [inputId]);
         } else this.touch(t, {});
         return this.ok({ threadId: id });

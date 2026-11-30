@@ -6,8 +6,6 @@ import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import type { HostClient } from "../../../host/client.ts";
 
-// Switch on when lane E ships C5-36 unbound uploads for new-thread drafts.
-export const ALLOW_UNBOUND_ATTACHMENT_UPLOADS: boolean = false;
 const unavailableClients = new WeakSet<HostClient>();
 const availabilityListeners = new Set<() => void>();
 export const attachmentUploadAvailable = (client: HostClient) => !unavailableClients.has(client);
@@ -20,7 +18,7 @@ export const attachmentEnvironment = {
   async createUploadUrl(environmentId: EnvironmentId, target: ComposerThreadTarget | undefined, attachment: AttachmentCreateUploadUrlInput) {
     if (environmentId !== GOAT2_ENVIRONMENT_ID) throw new Error("Not connected");
     const threadId = typeof target === "string" ? useComposerDraftStore.getState().draftThreadsByThreadKey[target]?.threadId : target?.threadId;
-    if (!threadId && !ALLOW_UNBOUND_ATTACHMENT_UPLOADS) throw new Error("Attachments can be added after the thread starts.");
+    // A new-thread draft mints without a thread (C5-36): its first send_input / start_thread binds the upload.
     const client = appAtomRegistry.get(timelineHostAtom);
     if (!client) throw new Error("Not connected");
     if (!attachmentUploadAvailable(client)) throw new Error("Attachments are unavailable.");

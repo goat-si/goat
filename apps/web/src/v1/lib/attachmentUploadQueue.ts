@@ -367,8 +367,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     environmentId: job.environmentId,
     reason:
       result.step === "mint"
-        ? result.error instanceof Error && result.error.message === "Attachments can be added after the thread starts."
-          ? result.error.message : "Upload could not start"
+        ? "Upload could not start"
         : result.step === "resolve-url"
           ? readEnvironmentScope(job.environmentId, AuthOrchestrationOperateScope)
             ? "Not connected"

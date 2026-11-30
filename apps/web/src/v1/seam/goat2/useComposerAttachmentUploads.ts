@@ -6,7 +6,7 @@ import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import { newId } from "../../../host/client.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
-import { ALLOW_UNBOUND_ATTACHMENT_UPLOADS, attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
+import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
@@ -61,7 +61,6 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
       else if (file.size === 0) entry.error = `'${name}' is empty or could not be read.`;
       else if (count >= ATTACHMENTS_PER_INPUT_MAX) entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
       else if (imageLike && imageBytes + file.size > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX) entry.error = "Images can total at most 80 MB per message.";
-      else if (!threadId && !ALLOW_UNBOUND_ATTACHMENT_UPLOADS) entry.error = "Attachments can be added after the thread starts.";
       else if (!available) entry.error = "Attachments are unavailable.";
       else {
         count++;

@@ -83,11 +83,20 @@ it("disables attachment uploads after the host refuses them", async () => {
   await expect.poll(() => get().items[0]?.status).toBe("failed");
 });
 
-it("reports the interim failure for a new-thread draft", async () => {
-  const { get } = mount(true, null);
+it("uploads in a new-thread draft and start_thread binds the upload to the new thread (C5-36)", async () => {
+  const { host, client, get } = mount(true, null);
   await expect.poll(() => get()?.available).toBe(true);
-  get().add([new File(["x"], "a.txt", { type: "text/plain" })]);
-  await expect.poll(() => get().items[0]?.reason).toBe("Attachments can be added after the thread starts.");
+  get().add([new File(["draft"], "draft.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().attachments.length).toBe(1);
+  const attachments = get().attachments;
+  const modelSelection = host.world.threads["t-copy"]!.card.engine.modelSelection;
+  const started = await client.command({ type: "start_thread", kind: "user", text: "with a file", modelSelection, attachments });
+  expect(started.ok).toBe(true);
+  const threadId = (started as { value?: { threadId?: string } }).value!.threadId!;
+  expect(host.world.threads[threadId]!.lines).toContainEqual(expect.objectContaining({ type: "input.accepted", attachments }));
+  // Bound now: another thread naming the same upload is refused.
+  const other = await client.command({ type: "send_input", threadId: "t-copy", text: "steal", mode: "followup", attachments });
+  expect(other).toMatchObject({ ok: false, error: { reason: "invalid_request" } });
 });
 
 it("enforces the attachment count across repeated add calls", async () => {

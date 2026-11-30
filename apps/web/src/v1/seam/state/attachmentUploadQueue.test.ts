@@ -64,11 +64,14 @@ describe("v1 attachment queue through GOAT 2 seams", () => {
     await flush(() => abort.mock.calls.length > 0);
     expect(readAttachmentUpload(file.id)).toBeUndefined();
   });
-  it("refuses drafts without a thread before minting", async () => {
-    const mint = setup({ ok: true });
-    const file = image("draft"); startAttachmentUpload({ environmentId: EnvironmentId.make("goat2-local"), image: file, draftTarget: DraftId.make("new-draft") });
-    await flush(() => readAttachmentUpload(file.id)?.status === "failed");
-    expect(readAttachmentUpload(file.id)).toMatchObject({ status: "failed", reason: "Attachments can be added after the thread starts." });
-    expect(mint).not.toHaveBeenCalled(); releaseAttachmentUpload(file.id);
+  it("mints a new-thread draft without a threadId (C5-36 unbound upload) and uploads it", async () => {
+    const mint = setup({ ok: true, value: { attachmentId: "draft-upload", relativeUrl: "/api/attachments/upload/token", expiresAt: 100 } });
+    Xhr.current = undefined as unknown as Xhr; // the previous test's request must not satisfy the wait below
+    const file = image("draft"); startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: file, draftTarget: DraftId.make("new-draft") });
+    await flush(() => !!Xhr.current);
+    expect(mint).toHaveBeenCalledWith({ attachment: { type: "file", name: "x.txt", mimeType: "text/plain", sizeBytes: 3 } });
+    Xhr.current.complete();
+    await flush(() => readAttachmentUpload(file.id)?.status === "ready");
+    releaseAttachmentUpload(file.id);
   });
 });

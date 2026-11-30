@@ -2,7 +2,7 @@
 
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
-| `apps/web/src/v1/lib/attachmentUploadQueue.ts` | `apps/web/src/lib/attachmentUploadQueue.ts` @ `916b5ccc1b2` | Adapted: pass the draft target to the mint cycle and surface the new-thread refusal because C5-36 mints per thread; v1 minted per environment. POST and queue behavior remain v1. |
+| `apps/web/src/v1/lib/attachmentUploadQueue.ts` | `apps/web/src/lib/attachmentUploadQueue.ts` @ `916b5ccc1b2` | Adapted (one line): pass the draft target to the mint cycle, because C5-36 mints with an optional threadId (the thread of an existing thread's draft; none for a new-thread draft, whose first send_input / start_thread binds the upload); v1 minted per environment. POST and queue behavior remain v1. |
 | `apps/web/src/v1/packages/client-runtime/src/state/attachmentUploadRegistry.ts` | `packages/client-runtime/src/state/attachmentUploadRegistry.ts` @ `916b5ccc1b2` | Verbatim lift. |
 | `apps/web/src/composer/useComposerAttachmentUploads.ts` and `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/components/chat/composerAttachmentFiles.ts:64-100,123-139,188-190`, `useComposerAttachmentIntake.ts:187-203,265-279`, and `packages/client-runtime/src/state/attachments.ts:220-227` @ `916b5ccc1b2` | GOAT 2 hook over the lifted queue; uses contract size limits and the v1 intake messages, with thread-scoped uploads. |
 
