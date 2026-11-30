@@ -1,0 +1,5 @@
+# P5-U add-project palette: v1 command dialog and input selection.
+apps/web/src/components/CommandPaletteDialogFrame.tsx
+apps/web/src/components/CommandPaletteSelection.ts
+apps/web/src/components/ui/command.tsx
+apps/web/src/components/ui/autocomplete.tsx

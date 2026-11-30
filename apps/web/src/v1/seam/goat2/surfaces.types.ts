@@ -91,6 +91,15 @@ export declare function useAddProjectRequests(deps: {
   readonly openNewThread: () => void;
   readonly projectsUnavailable: () => string | null;
 }): void;
+export declare const AddProjectPalette: ComponentType<{
+  readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { error: { code?: string; reason?: string; message: string } }>;
+  readonly openProjectFolder: (workspaceRoot: string) => Promise<{ project: import("@goat2/contracts-rs").Project; created: boolean } | { error: string }>;
+  readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly openThread: (threadId: string) => void;
+  readonly openNewThread: () => void;
+  readonly projectsUnavailable: () => string | null;
+  readonly cwd?: string | null;
+}>;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
 export declare const NewThreadToolbar: ComponentType;
 /** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */

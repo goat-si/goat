@@ -83,6 +83,7 @@ export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
 export { resetNewThreadWorkspace } from "./newThreadDraft.ts";
 export { useAddProjectRequests } from "./addProject.ts";
+export { AddProjectPalette } from "./palette/AddProjectPalette.tsx";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
 export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
