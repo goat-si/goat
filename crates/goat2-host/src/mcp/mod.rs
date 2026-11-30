@@ -31,9 +31,13 @@ fn registry() -> &'static Vec<Value> {
     VALUE.get_or_init(|| serde_json::from_str(REGISTRY).expect("valid embedded registry"))
 }
 fn entry(name: &str) -> Option<&'static Value> {
-    registry()
-        .iter()
-        .find(|e| e["path"] == name || e["name"] == name)
+    registry().iter().find(|e| {
+        e["path"] == name
+            || e["name"] == name
+            || e["aliases"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == name))
+    })
 }
 fn version() -> String {
     let mut h = 0x811c9dc5u32;
@@ -80,9 +84,18 @@ fn describe(args: &Value) -> SurfaceResult {
             {
                 continue;
             }
+            let aliases = e["aliases"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
             let text = format!(
-                "{} {} {} {}",
-                e["path"], e["name"], e["summary"], e["description"]
+                "{} {} {} {} {}",
+                e["path"], e["name"], aliases, e["summary"], e["description"]
             )
             .to_lowercase();
             let matched: Vec<_> = words
@@ -95,7 +108,12 @@ fn describe(args: &Value) -> SurfaceResult {
                 .is_some_and(|p| p.eq_ignore_ascii_case(q))
                 || e["name"]
                     .as_str()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(q));
+                    .is_some_and(|p| p.eq_ignore_ascii_case(q))
+                || e["aliases"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .any(|p| p.eq_ignore_ascii_case(q))
+                });
             if exact || !matched.is_empty() {
                 let mut x = e.clone();
                 x["match"] = json!(if exact {
@@ -459,6 +477,17 @@ async fn dispatch(
             host.bot_notes_change(caller, decode!(args, e, api::BotNotesChangeArgs))
                 .await
         }
+        "handoff.create" => {
+            host.handoff_create(
+                caller,
+                decode!(args, e, goat2_contracts::RequestSecretInput),
+            )
+            .await
+        }
+        "handoff.withdraw" => {
+            host.handoff_withdraw(caller, decode!(args, e, api::HandoffWithdrawArgs))
+                .await
+        }
         "surface.describe" => describe(&args),
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -517,6 +546,13 @@ impl Service {
             }
             "html.render" => {
                 serde_json::from_value::<api::HtmlRenderArgs>(args.clone()).map(|_| ())
+            }
+            "handoff.create" => {
+                serde_json::from_value::<goat2_contracts::RequestSecretInput>(args.clone())
+                    .map(|_| ())
+            }
+            "handoff.withdraw" => {
+                serde_json::from_value::<api::HandoffWithdrawArgs>(args.clone()).map(|_| ())
             }
             _ => Ok(()),
         };

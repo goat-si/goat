@@ -466,6 +466,13 @@ pub struct BotNotesChangeArgs {
     pub client_request_id: Option<String>,
 }
 
+/// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffWithdrawArgs {
+    pub handoff_id: String,
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -589,6 +596,31 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "no bot notes here",
+            false,
+        )
+    }
+    /// `handoff.create` / `request_secret` (`goat_handoff_create`): open or collect a value-free
+    /// secret request card in the caller's thread.
+    async fn handoff_create(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::RequestSecretInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "secret handoffs are not supported here",
+            false,
+        )
+    }
+    /// `handoff.withdraw` / `goat_handoff_withdraw`: withdraw an open request this thread asked for.
+    async fn handoff_withdraw(&self, caller: &Caller, args: HandoffWithdrawArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "handoff withdrawal is not supported here",
             false,
         )
     }

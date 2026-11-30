@@ -5,11 +5,16 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::limits::{BLOB_THRESHOLD_BYTES, NEEDS_YOU_SUMMARY_MAX_CHARS};
+use goat2_contracts::limits::{
+    BLOB_THRESHOLD_BYTES, NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS,
+};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    ChildStarted, EngineConfig, InputSource, ItemId, LogEvent, ParentRef, RequestId, RequestKind,
-    RequestOpened, StartMode, ThreadCard, ThreadId, ThreadKind, UserNotified,
+    ChildStarted, EngineConfig, InputSource, ItemId, LogEvent, ParentRef,
+    REQUEST_SECRET_DEFAULT_TIMEOUT_MS, RequestId, RequestKind, RequestOpened, RequestOrigin,
+    RequestOutcome, RequestResolved, RequestSecret, RequestSecretDelivery, RequestSecretInput,
+    SecretDelivery, SecretRequestKind, SecretRequestKindKnown, StartMode, ThreadCard, ThreadId,
+    ThreadKind, UserNotified,
 };
 use serde_json::json;
 
@@ -17,9 +22,9 @@ use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
-    AskKind, Caller, ErrorCode, Handoff, HtmlRenderArgs, McpGrant, McpHost, ReportResultArgs,
-    RequestAskArgs, SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs,
-    ThreadStartArgs, ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
+    AskKind, Caller, ErrorCode, Handoff, HandoffWithdrawArgs, HtmlRenderArgs, McpGrant, McpHost,
+    NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult, ThreadListArgs,
+    ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
 };
 use crate::util::new_id;
 
@@ -1100,6 +1105,294 @@ impl McpHost for Host {
         crate::bot::mcp::notes_change(self, caller, args).await
     }
 
+    /// `handoff.create` / `request_secret` (`goat_handoff_create`): opens a value-free secret
+    /// request card (`RequestOpened` kind `secret`) in the caller's thread, or reports the
+    /// status of an existing card named by `clientRequestId`. No secret value is ever stored in
+    /// the log or returned here.
+    async fn handoff_create(&self, caller: &Caller, args: RequestSecretInput) -> SurfaceResult {
+        // Cross-field checks from GOAT v1 `SecretRequestTool.ts:56-73`.
+        if args.wait == Some(false) && args.client_request_id.is_none() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Pass clientRequestId with wait:false; call again with the same id to collect the answer.",
+            );
+        }
+        let origin = match args.origin.as_deref() {
+            None => None,
+            Some(raw) => match crate::secrets::normalize_secret_origin(raw) {
+                Some(normalized) => Some(normalized),
+                None => {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "origin must be an http(s) URL or origin.",
+                    );
+                }
+            },
+        };
+        if matches!(
+            args.kind,
+            Some(SecretRequestKindKnown::Login | SecretRequestKindKnown::Card)
+        ) && origin.is_none()
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "A login or card request requires an http(s) origin.",
+            );
+        }
+        if origin.is_some() && args.delivery == Some(RequestSecretDelivery::File) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "A sign-in secret goes to the browser page, not a file. Drop origin or delivery.",
+            );
+        }
+
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+
+        let request_id = match &args.client_request_id {
+            Some(key) => RequestId::new(format!(
+                "sec_{}",
+                crate::util::stable_id(&[caller.thread_id.as_str(), "handoff.create", key])
+            )),
+            None => RequestId::new(new_id("sec")),
+        };
+        let summary = clamp_chars(&args.label, NEEDS_YOU_SUMMARY_MAX_CHARS);
+        let context = clamp_chars(&args.reason, REQUEST_CONTEXT_MAX_CHARS);
+        let secret_kind = match args.kind {
+            Some(SecretRequestKindKnown::Login) => SecretRequestKind::Login,
+            Some(SecretRequestKindKnown::Card) => SecretRequestKind::Card,
+            Some(SecretRequestKindKnown::Code) => SecretRequestKind::Code,
+            Some(SecretRequestKindKnown::Secret) | None => SecretRequestKind::Secret,
+        };
+        let delivery = match args.delivery {
+            Some(RequestSecretDelivery::File) => Some(SecretDelivery::File),
+            Some(RequestSecretDelivery::SecretRef) | None => None,
+        };
+        let expected_secret = RequestSecret {
+            kind: secret_kind,
+            label: args.label,
+            reason: args.reason,
+            placeholder: args.placeholder,
+            delivery,
+            site_origin: origin,
+        };
+        let handoff =
+            |id: &RequestId, title: String, expires_at: Option<String>| SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: id.to_string(),
+                    kind: "secret".to_owned(),
+                    title,
+                    state: "open".to_owned(),
+                    expires_at,
+                    target_path: "handoff.create".to_owned(),
+                },
+                next: Some(NextCall {
+                    after: "input".to_owned(),
+                    path: "handoff.create".to_owned(),
+                    args: None,
+                }),
+            };
+
+        if args.client_request_id.is_some() {
+            if let Some(open) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
+                f.open_requests
+                    .into_iter()
+                    .find(|r| r.request_id == request_id)
+            }) {
+                if open.secret.as_ref() != Some(&expected_secret) {
+                    return err(
+                        ErrorCode::Conflict,
+                        "idempotency_mismatch",
+                        "Key already used with different arguments",
+                    );
+                }
+                return handoff(&open.request_id, open.summary, open.expires_at);
+            }
+            let lines = match self.whole_log(&caller.thread_id).await {
+                Ok(lines) => lines,
+                Err(e) => return *e,
+            };
+            let original = lines.iter().rev().find_map(|l| match &l.event {
+                LogEvent::RequestOpened(r) if r.request_id == request_id => Some(r),
+                _ => None,
+            });
+            if let Some(opened) = original
+                && opened.secret.as_ref() != Some(&expected_secret)
+            {
+                return err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "Key already used with different arguments",
+                );
+            }
+            if let Some(resolved) = lines.iter().rev().find_map(|l| match &l.event {
+                LogEvent::RequestResolved(r) if r.request_id == request_id => Some(r),
+                _ => None,
+            }) {
+                if original.is_none() {
+                    return err(
+                        ErrorCode::Conflict,
+                        "idempotency_mismatch",
+                        "Key already used with different arguments",
+                    );
+                }
+                return match resolved.outcome {
+                    RequestOutcome::Saved => SurfaceResult::ok(json!({
+                        "status": "saved",
+                        "requestId": request_id,
+                    })),
+                    RequestOutcome::Decline => SurfaceResult::ok(json!({
+                        "status": "declined",
+                        "note": "The user declined. Do not ask in chat or another way; explain what is blocked and continue without it.",
+                    })),
+                    RequestOutcome::Expired => SurfaceResult::ok(json!({
+                        "status": "timed_out",
+                        "note": "No answer in time. Do not ask in chat; ask again with a new clientRequestId only if the secret is still needed.",
+                    })),
+                    _ => SurfaceResult::ok(json!({
+                        "status": "cancelled",
+                        "note": "The card closed. Ask again with a new clientRequestId only if the secret is still needed.",
+                    })),
+                };
+            }
+        }
+
+        let timeout_ms = args.timeout_ms.unwrap_or(REQUEST_SECRET_DEFAULT_TIMEOUT_MS);
+        let expires_at = (chrono::Utc::now() + chrono::Duration::milliseconds(timeout_ms as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let opened = RequestOpened {
+            opened_at: None,
+            request_id: request_id.clone(),
+            // Agent-initiated request: thread-level (`runId` null), like `request.ask`, so it
+            // does not mark `active_run_reached_engine` on a racing MCP call.
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Secret,
+            summary: summary.clone(),
+            context: Some(context),
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Agent),
+            expires_at: Some(expires_at.clone()),
+            secret: Some(expected_secret),
+            handoff: None,
+        };
+        if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
+            return internal(e);
+        }
+        handoff(&request_id, summary, Some(expires_at))
+    }
+
+    /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `Handoffs.withdraw`,
+    /// `openHandoffEnds.ts:22-27`): withdraws an open request this thread asked for, leaving
+    /// browser/computer-use handoffs and already-resolved requests untouched.
+    async fn handoff_withdraw(&self, caller: &Caller, args: HandoffWithdrawArgs) -> SurfaceResult {
+        let handoff_id = args.handoff_id.trim();
+        if handoff_id.is_empty() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "handoffId is blank",
+            );
+        }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let request_id = RequestId::new(handoff_id);
+        let check_withdrawable = |req: &RequestOpened| -> Result<&'static str, Box<SurfaceResult>> {
+            if req.kind == RequestKind::Handoff {
+                return Err(Box::new(err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "Computer use and browser tab requests keep their own flows and cannot be withdrawn here.",
+                )));
+            }
+            let allowed_kind = matches!(
+                req.kind,
+                RequestKind::Secret
+                    | RequestKind::Approval
+                    | RequestKind::Question
+                    | RequestKind::Decision
+            );
+            let allowed_origin = req.origin.is_none() || req.origin == Some(RequestOrigin::Agent);
+            if !allowed_kind || !allowed_origin || req.run_id.is_some() || req.item_id.is_some() {
+                return Err(Box::new(err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "Only an open request this thread asked for can be withdrawn here.",
+                )));
+            }
+            Ok(match req.kind {
+                RequestKind::Secret => "handoff.create",
+                _ => "request.ask",
+            })
+        };
+
+        if let Some(open) = self.inner.store.fold(&caller.thread_id).and_then(|f| {
+            f.open_requests
+                .into_iter()
+                .find(|r| r.request_id == request_id)
+        }) {
+            let target_path = match check_withdrawable(&open) {
+                Ok(path) => path,
+                Err(refused) => return *refused,
+            };
+            let resolved = RequestResolved {
+                request_id: open.request_id.clone(),
+                outcome: RequestOutcome::Withdrawn,
+                option_id: None,
+                text: Some("Withdrawn by the agent.".to_owned()),
+                answers: None,
+            };
+            if let Err(e) =
+                self.append(&caller.thread_id, vec![LogEvent::RequestResolved(resolved)])
+            {
+                return internal(e);
+            }
+            return SurfaceResult::ok(json!({
+                "handoff": {
+                    "handoffId": open.request_id,
+                    "kind": open.kind.as_str(),
+                    "title": open.summary,
+                    "state": "cancelled",
+                    "targetPath": target_path,
+                }
+            }));
+        }
+
+        let lines = match self.whole_log(&caller.thread_id).await {
+            Ok(lines) => lines,
+            Err(e) => return *e,
+        };
+        if let Some(opened) = lines.iter().rev().find_map(|l| match &l.event {
+            LogEvent::RequestOpened(r) if r.request_id == request_id => Some(r),
+            _ => None,
+        }) {
+            if let Err(refused) = check_withdrawable(opened) {
+                return *refused;
+            }
+            return err(
+                ErrorCode::Conflict,
+                "conflict",
+                "This handoff was already resolved and cannot be withdrawn.",
+            );
+        }
+
+        err(
+            ErrorCode::NotFound,
+            "not_found",
+            "No handoff with that handoffId exists in this thread.",
+        )
+    }
+
     async fn decision_list(
         &self,
         caller: &Caller,
@@ -1142,4 +1435,493 @@ fn render_permits() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
             crate::html_render::RENDERS_AT_ONCE,
         ))
     })
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use std::sync::Arc;
+
+    use goat2_contracts::{
+        HandoffLocation, HandoffTarget, HandoffTargetId, HandoffTargetKnown, HandoffTitle,
+        LogEvent, ModelSelection, RequestHandoff, RequestId, RequestKind, RequestOpened,
+        RequestOutcome, RequestSecretDelivery, RequestSecretInput, RunId, RuntimeMode,
+        SecretRequestKindKnown, ThreadId, ThreadKind,
+    };
+
+    use crate::api::{Caller, ErrorCode, HandoffWithdrawArgs, McpHost, SurfaceResult};
+    use crate::core::commands::{NewThread, create_thread};
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+
+    fn test_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake, stall).unwrap();
+        let card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Secret handoff test".into(),
+                bot_id: None,
+                parent: None,
+                engine: goat2_contracts::EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        let run_id = RunId::new("run_handoff_1");
+        host.runtime_update(&card.id, |rt| {
+            rt.kind = Some(ThreadKind::User);
+            rt.active_run = Some(run_id.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let caller = Caller {
+            thread_id: card.id.clone(),
+            run_id,
+            kind: ThreadKind::User,
+        };
+        (dir, host, card.id, caller)
+    }
+
+    #[tokio::test]
+    async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
+        let (_dir, host, thread_id, caller) = test_host();
+
+        // Open a secret request with clientRequestId and wait: false.
+        let created = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: Some(SecretRequestKindKnown::Login),
+                    label: "GitHub sign-in".into(),
+                    reason: "Sign in to check release status.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: Some("https://github.com/login?next=/org".into()),
+                    timeout_ms: Some(120_000),
+                    client_request_id: Some("gh-login-1".into()),
+                    wait: Some(false),
+                },
+            )
+            .await;
+        let handoff_id = match created {
+            SurfaceResult::NeedsHuman { handoff, next } => {
+                assert_eq!(handoff.kind, "secret");
+                assert_eq!(handoff.title, "GitHub sign-in");
+                assert_eq!(handoff.state, "open");
+                assert_eq!(handoff.target_path, "handoff.create");
+                assert!(handoff.expires_at.is_some());
+                assert_eq!(
+                    next.as_ref().map(|n| (n.after.as_str(), n.path.as_str())),
+                    Some(("input", "handoff.create"))
+                );
+                handoff.handoff_id
+            }
+            other => panic!("expected needs_human, got {other:?}"),
+        };
+
+        // Thread fold holds the open value-free secret request with normalized origin.
+        let fold = host.inner.store.fold(&thread_id).unwrap();
+        assert_eq!(fold.open_requests.len(), 1);
+        let opened = &fold.open_requests[0];
+        assert_eq!(opened.request_id.as_str(), handoff_id);
+        assert_eq!(opened.kind, RequestKind::Secret);
+        let secret = opened.secret.as_ref().expect("secret metadata present");
+        assert_eq!(secret.site_origin.as_deref(), Some("https://github.com"));
+
+        // Repeating with the same clientRequestId and matching args returns the same open request
+        // without duplicating.
+        let repeat = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: Some(SecretRequestKindKnown::Login),
+                    label: "GitHub sign-in".into(),
+                    reason: "Sign in to check release status.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: Some("https://github.com".into()),
+                    timeout_ms: Some(120_000),
+                    client_request_id: Some("gh-login-1".into()),
+                    wait: Some(false),
+                },
+            )
+            .await;
+        match repeat {
+            SurfaceResult::NeedsHuman { handoff, .. } => {
+                assert_eq!(handoff.handoff_id, handoff_id);
+            }
+            other => panic!("expected deduplicated needs_human, got {other:?}"),
+        }
+        assert_eq!(
+            host.inner
+                .store
+                .fold(&thread_id)
+                .unwrap()
+                .open_requests
+                .len(),
+            1
+        );
+
+        // Repeating with the same clientRequestId but different arguments while open returns
+        // Conflict / idempotency_mismatch.
+        let open_mismatch = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: Some(SecretRequestKindKnown::Login),
+                    label: "Different secret label".into(),
+                    reason: "Sign in to check release status.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: Some("https://github.com".into()),
+                    timeout_ms: Some(120_000),
+                    client_request_id: Some("gh-login-1".into()),
+                    wait: Some(false),
+                },
+            )
+            .await;
+        match open_mismatch {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::Conflict);
+                assert_eq!(error.reason, "idempotency_mismatch");
+            }
+            other => panic!("expected idempotency_mismatch on open mismatch, got {other:?}"),
+        }
+
+        // Another thread cannot withdraw this thread's open handoff.
+        let other_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Other thread".into(),
+                bot_id: None,
+                parent: None,
+                engine: goat2_contracts::EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: host.inner.opts.default_cwd.clone(),
+                },
+            },
+        )
+        .unwrap();
+        let other_run = RunId::new("run_other_1");
+        host.runtime_update(&other_card.id, |rt| {
+            rt.kind = Some(ThreadKind::User);
+            rt.active_run = Some(other_run.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let other_caller = Caller {
+            thread_id: other_card.id.clone(),
+            run_id: other_run,
+            kind: ThreadKind::User,
+        };
+        let cross_thread = host
+            .handoff_withdraw(
+                &other_caller,
+                HandoffWithdrawArgs {
+                    handoff_id: handoff_id.clone(),
+                },
+            )
+            .await;
+        match cross_thread {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::NotFound);
+                assert_eq!(error.reason, "not_found");
+            }
+            other => panic!("expected not_found on cross-thread withdraw, got {other:?}"),
+        }
+        assert_eq!(
+            host.inner
+                .store
+                .fold(&thread_id)
+                .unwrap()
+                .open_requests
+                .len(),
+            1
+        );
+
+        // Withdrawing closes the open request with RequestOutcome::Withdrawn.
+        let withdrawn = host
+            .handoff_withdraw(
+                &caller,
+                HandoffWithdrawArgs {
+                    handoff_id: handoff_id.clone(),
+                },
+            )
+            .await;
+        match withdrawn {
+            SurfaceResult::Ok { value } => {
+                assert_eq!(value["handoff"]["handoffId"], handoff_id);
+                assert_eq!(value["handoff"]["kind"], "secret");
+                assert_eq!(value["handoff"]["state"], "cancelled");
+                assert_eq!(value["handoff"]["targetPath"], "handoff.create");
+            }
+            other => panic!("expected ok withdrawal, got {other:?}"),
+        }
+        assert!(
+            host.inner
+                .store
+                .fold(&thread_id)
+                .unwrap()
+                .open_requests
+                .is_empty()
+        );
+
+        // Second withdrawal fails with Conflict (matching v1 Handoffs.withdraw).
+        let again = host
+            .handoff_withdraw(
+                &caller,
+                HandoffWithdrawArgs {
+                    handoff_id: handoff_id.clone(),
+                },
+            )
+            .await;
+        match again {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::Conflict);
+                assert_eq!(error.reason, "conflict");
+            }
+            other => panic!("expected conflict on second withdraw, got {other:?}"),
+        }
+
+        // Repeating handoff.create with the withdrawn clientRequestId and mismatched args fails
+        // with Conflict / idempotency_mismatch.
+        let resolved_mismatch = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: None,
+                    label: "GitHub sign-in".into(),
+                    reason: "Sign in to check release status.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: None,
+                    timeout_ms: None,
+                    client_request_id: Some("gh-login-1".into()),
+                    wait: Some(false),
+                },
+            )
+            .await;
+        match resolved_mismatch {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::Conflict);
+                assert_eq!(error.reason, "idempotency_mismatch");
+            }
+            other => panic!("expected idempotency_mismatch on resolved mismatch, got {other:?}"),
+        }
+
+        // Repeating handoff.create with the withdrawn clientRequestId and matching args reports
+        // cancelled.
+        let after = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: Some(SecretRequestKindKnown::Login),
+                    label: "GitHub sign-in".into(),
+                    reason: "Sign in to check release status.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: Some("https://github.com/login".into()),
+                    timeout_ms: None,
+                    client_request_id: Some("gh-login-1".into()),
+                    wait: Some(false),
+                },
+            )
+            .await;
+        match after {
+            SurfaceResult::Ok { value } => {
+                assert_eq!(value["status"], "cancelled");
+            }
+            other => panic!("expected cancelled status, got {other:?}"),
+        }
+
+        // Verify the persisted log has RequestOpened(Secret) and RequestResolved(Withdrawn).
+        let lines = host.inner.store.read_after(&thread_id, 0).unwrap();
+        assert!(lines.iter().any(|l| matches!(
+            &l.event,
+            LogEvent::RequestResolved(r)
+                if r.request_id.as_str() == handoff_id && r.outcome == RequestOutcome::Withdrawn
+        )));
+    }
+
+    #[tokio::test]
+    async fn handoff_validation_and_withdraw_guards_match_v1() {
+        let (_dir, host, thread_id, caller) = test_host();
+
+        // wait:false without clientRequestId is refused.
+        let no_key = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: None,
+                    label: "Webhook secret".into(),
+                    reason: "Verify payloads.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: None,
+                    timeout_ms: None,
+                    client_request_id: None,
+                    wait: Some(false),
+                },
+            )
+            .await;
+        assert!(matches!(
+            no_key,
+            SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+        ));
+
+        // Login without origin is refused.
+        let login_no_origin = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: Some(SecretRequestKindKnown::Login),
+                    label: "Site login".into(),
+                    reason: "Sign in.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: None,
+                    timeout_ms: None,
+                    client_request_id: None,
+                    wait: None,
+                },
+            )
+            .await;
+        assert!(matches!(
+            login_no_origin,
+            SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+        ));
+
+        // origin + delivery:file is refused.
+        let origin_and_file = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: None,
+                    label: "Token".into(),
+                    reason: "Auth.".into(),
+                    placeholder: None,
+                    delivery: Some(RequestSecretDelivery::File),
+                    origin: Some("https://example.com".into()),
+                    timeout_ms: None,
+                    client_request_id: None,
+                    wait: None,
+                },
+            )
+            .await;
+        assert!(matches!(
+            origin_and_file,
+            SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+        ));
+
+        // Non-http(s) origin is refused and never echoed in the error message.
+        let canary = "ftp://CANARY-SECRET-NEVER-ECHO@example.com";
+        let bad_origin = host
+            .handoff_create(
+                &caller,
+                RequestSecretInput {
+                    kind: None,
+                    label: "Token".into(),
+                    reason: "Auth.".into(),
+                    placeholder: None,
+                    delivery: None,
+                    origin: Some(canary.into()),
+                    timeout_ms: None,
+                    client_request_id: None,
+                    wait: None,
+                },
+            )
+            .await;
+        match bad_origin {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.code, ErrorCode::InvalidRequest);
+                assert!(!error.message.contains("CANARY-SECRET-NEVER-ECHO"));
+            }
+            other => panic!("expected invalid_request, got {other:?}"),
+        }
+
+        // Browser/desktop RequestKind::Handoff cannot be withdrawn via handoff.withdraw.
+        let browser_handoff = RequestOpened {
+            opened_at: None,
+            request_id: RequestId::new("ho_browser_1"),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Handoff,
+            summary: "Finish sign-in".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: Some(RequestHandoff {
+                target: HandoffTarget::Known(HandoffTargetKnown::Browser {
+                    tab_id: HandoffTargetId::parse("tab-1").unwrap(),
+                }),
+                title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
+                location: HandoffLocation::parse("The agent's browser tab").unwrap(),
+            }),
+        };
+        host.append(&thread_id, vec![LogEvent::RequestOpened(browser_handoff)])
+            .unwrap();
+        let refused_browser = host
+            .handoff_withdraw(
+                &caller,
+                HandoffWithdrawArgs {
+                    handoff_id: "ho_browser_1".into(),
+                },
+            )
+            .await;
+        assert!(matches!(
+            refused_browser,
+            SurfaceResult::Error { error }
+                if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_request"
+        ));
+
+        // Unknown handoffId returns NotFound.
+        let missing = host
+            .handoff_withdraw(
+                &caller,
+                HandoffWithdrawArgs {
+                    handoff_id: "sec_missing".into(),
+                },
+            )
+            .await;
+        assert!(matches!(
+            missing,
+            SurfaceResult::Error { error }
+                if error.code == ErrorCode::NotFound && error.reason == "not_found"
+        ));
+    }
 }

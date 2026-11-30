@@ -119,6 +119,44 @@ impl McpHost for Fake {
     ) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn handoff_create(
+        &self,
+        _: &api::Caller,
+        a: goat2_contracts::RequestSecretInput,
+    ) -> SurfaceResult {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::NeedsHuman {
+            handoff: api::Handoff {
+                handoff_id: format!("sec_{}", a.client_request_id.as_deref().unwrap_or("1")),
+                kind: "secret".into(),
+                title: a.label,
+                state: "open".into(),
+                expires_at: None,
+                target_path: "handoff.create".into(),
+            },
+            next: Some(api::NextCall {
+                after: "input".into(),
+                path: "handoff.create".into(),
+                args: None,
+            }),
+        }
+    }
+    async fn handoff_withdraw(
+        &self,
+        _: &api::Caller,
+        a: api::HandoffWithdrawArgs,
+    ) -> SurfaceResult {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(json!({
+            "handoff": {
+                "handoffId": a.handoff_id,
+                "kind": "secret",
+                "title": "secret",
+                "state": "cancelled",
+                "targetPath": "handoff.create",
+            }
+        }))
+    }
 }
 impl Fake {
     /// thread.start as a domain that settles its own key: the first call is refused and
@@ -311,6 +349,12 @@ fn registry_rules_and_examples() {
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
+                "handoff.create" => {
+                    serde_json::from_value::<goat2_contracts::RequestSecretInput>(a).map(|_| ())
+                }
+                "handoff.withdraw" => {
+                    serde_json::from_value::<api::HandoffWithdrawArgs>(a).map(|_| ())
+                }
                 _ => Ok(()),
             };
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
@@ -345,6 +389,32 @@ fn registry_schema_fields_match_structs() {
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
+            "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
+            "handoff.create" => {
+                let full = json!({
+                    "kind": "login",
+                    "label": "GitHub",
+                    "reason": "Sign in",
+                    "placeholder": "ghp_...",
+                    "delivery": "secretRef",
+                    "origin": "https://github.com",
+                    "timeoutMs": 60000,
+                    "clientRequestId": "k1",
+                    "wait": false
+                });
+                let value: goat2_contracts::RequestSecretInput =
+                    serde_json::from_value(full).unwrap();
+                let serialized = serde_json::to_value(value).unwrap();
+                let actual: std::collections::BTreeSet<_> =
+                    serialized.as_object().unwrap().keys().cloned().collect();
+                let expected: std::collections::BTreeSet<_> = e["inputSchema"]["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                assert_eq!(actual, expected, "handoff.create");
+            }
             _ => (),
         }
     }
@@ -702,4 +772,104 @@ async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
     let r = call(&url, "good", "goat_call", uncertain).await;
     assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn handoff_create_and_withdraw_describe_and_dispatch() {
+    let (url, host) = serve().await;
+    // goat_describe resolves path, canonical v1 name, and the goat_handoff_create alias
+    // referenced by secrets/requests.rs.
+    for target in ["handoff.create", "request_secret", "goat_handoff_create"] {
+        let described = call(&url, "good", "goat_describe", json!({"path": target})).await;
+        assert_eq!(described["status"], "ok", "{target}: {described}");
+        assert_eq!(described["value"]["entry"]["path"], "handoff.create");
+        assert_eq!(described["value"]["entry"]["name"], "request_secret");
+    }
+    let query = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"query": "goat_handoff_create"}),
+    )
+    .await;
+    assert_eq!(query["value"]["mode"], "exact", "{query}");
+    assert_eq!(query["value"]["entries"][0]["path"], "handoff.create");
+
+    for target in ["handoff.withdraw", "goat_handoff_withdraw"] {
+        let described = call(&url, "good", "goat_describe", json!({"path": target})).await;
+        assert_eq!(described["status"], "ok", "{target}: {described}");
+        assert_eq!(described["value"]["entry"]["path"], "handoff.withdraw");
+        assert_eq!(described["value"]["entry"]["name"], "goat_handoff_withdraw");
+    }
+
+    // Invalid params are refused with expectedSignature before dispatch.
+    let bad = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "goat_handoff_create", "args": {"label": "Only label"}}),
+    )
+    .await;
+    assert_eq!(bad["error"]["reason"], "invalid_params");
+    assert!(
+        bad["error"]["details"]["expectedSignature"]
+            .as_str()
+            .unwrap()
+            .contains(":reason")
+    );
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+
+    // Calling via alias dispatches to handoff_create and returns needs_human.
+    let created = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "goat_handoff_create",
+            "args": {
+                "label": "GitHub webhook secret",
+                "reason": "Signs webhook payloads.",
+                "clientRequestId": "wh-1",
+                "wait": false
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "needs_human", "{created}");
+    assert_eq!(created["handoff"]["handoffId"], "sec_wh-1");
+    assert_eq!(created["handoff"]["kind"], "secret");
+    assert_eq!(created["handoff"]["targetPath"], "handoff.create");
+
+    // Domain idempotency: a repeat with the same clientRequestId reaches the host again
+    // (rather than being frozen in the key cache) so it can collect a resolved answer.
+    let repeat = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({
+            "path": "handoff.create",
+            "args": {
+                "label": "GitHub webhook secret",
+                "reason": "Signs webhook payloads.",
+                "clientRequestId": "wh-1",
+                "wait": false
+            }
+        }),
+    )
+    .await;
+    assert_eq!(repeat["status"], "needs_human", "{repeat}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
+
+    // Withdraw dispatches cleanly.
+    let withdrawn = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "handoff.withdraw", "args": {"handoffId": "sec_wh-1"}}),
+    )
+    .await;
+    assert_eq!(withdrawn["status"], "ok", "{withdrawn}");
+    assert_eq!(withdrawn["value"]["handoff"]["handoffId"], "sec_wh-1");
+    assert_eq!(withdrawn["value"]["handoff"]["state"], "cancelled");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 3);
 }

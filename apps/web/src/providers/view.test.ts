@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -111,6 +111,16 @@ describe("first run and accounts", () => {
     expect(detected(demo(), [])).toEqual(expect.arrayContaining([expect.objectContaining({ instanceId: "grok" }), expect.objectContaining({ instanceId: "fx" })]));
     expect(nextInstanceId(demo(), "codex")).toBe("codex-3");
     expect(nextInstanceId(demo(), "claudeAgent")).toBe("claudeAgent-2");
+    expect(nextInstanceId(demo(), "antigravity")).toBe("antigravity-2");
+  });
+
+  it("unlocks multi-account UI only for drivers with isolated per-instance homes", () => {
+    for (const driver of ["codex", "claudeAgent", "antigravity"]) {
+      expect(SEPARATE_ACCOUNT_DRIVERS.has(driver)).toBe(true);
+    }
+    for (const driver of ["grok", "fx", "cursor", "opencode", "muse", "pi", "omo", "acpRegistry"]) {
+      expect(SEPARATE_ACCOUNT_DRIVERS.has(driver)).toBe(false);
+    }
   });
 });
 

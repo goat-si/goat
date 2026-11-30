@@ -221,10 +221,17 @@ export function detectedLine(e: ServerProviderEntry): string {
 
 /**
  * Drivers whose instances keep separate sign-ins and limits. The host gives every non-default instance its own home
- * (goat2 6919a56); a driver must use it (Codex: v1's shadow-home overlay, lane B) before a second instance is a second
- * account. Until then "Add another account" is offered disabled with the reason.
+ * (goat2 6919a56); a driver must wire `target.home` before a second instance is a second account:
+ * - `codex`: shadow-home overlay (`CODEX_HOME`, goat2 0005ccb / `goat2-engine-codex/src/home_layout.rs`)
+ * - `claudeAgent`: per-instance `CLAUDE_CONFIG_DIR` (`goat2-engine-claude/src/engine.rs`)
+ * - `antigravity`: per-instance `AntigravityProfile` (`AcpFlavor::with_home`, `goat2-engine-acp/src/agents/antigravity.rs`)
+ * Until other drivers isolate credentials per home, "Add another account" stays disabled for them with the reason.
  */
-export const SEPARATE_ACCOUNT_DRIVERS: ReadonlySet<string> = new Set<string>(["codex"]); // Codex homes: goat2 0005ccb (lanes E + B)
+export const SEPARATE_ACCOUNT_DRIVERS: ReadonlySet<string> = new Set<string>([
+  "codex",
+  "claudeAgent",
+  "antigravity",
+]);
 
 /** set_provider_instance turning an instance on with what the host already stores for it (it replaces the whole instance). */
 export function enableBody(e: ServerProviderEntry) {

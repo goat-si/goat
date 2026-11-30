@@ -6,6 +6,7 @@ import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
 import type { ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
 import { createMuseHost, museEnvironment } from "./sdk.ts";
+import { buildMuseInputParts, buildMuseTextParts } from "./attachments.ts";
 import { projectMuseItem } from "./presentation.ts";
 
 type Native = Record<string, any>;
@@ -13,8 +14,7 @@ type Host = Awaited<ReturnType<typeof createMuseHost>>;
 type Active = { id: string; native: string; interrupted: boolean; admitted: boolean; draining: boolean; queue: Array<[string, Native]>; items: Map<string, Native>; completed: Set<string>; joined: Set<string>; done: Promise<void>; finish: () => void; retries: Map<string, { attempt: number; maxAttempts: number | null; retryDelayMs: number | null }> };
 const environment = (params: InitializeParams | ProbeParams) => ({ ...process.env, ...params.launch?.env });
 const launchOptions = (params: InitializeParams | ProbeParams) => ({ binary: params.launch?.binary || "muse", ...(params.launch?.args ? { args: params.launch.args } : {}), ...(params.cwd ? { cwd: params.cwd } : {}), env: environment(params) });
-const textInput = (inputs: readonly EngineInput[]) => inputs.map((input) => input.text).join("\n");
-const parts = (inputs: readonly EngineInput[]) => inputs.map((input) => ({ type: "text", text: input.text }));
+const textInput = (inputs: readonly EngineInput[]) => inputs.map((input) => input.text).filter(Boolean).join("\n");
 async function deadline<T>(operation: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -25,7 +25,6 @@ async function deadline<T>(operation: Promise<T>, ms: number): Promise<T> {
   } finally { if (timer) clearTimeout(timer); }
 }
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-const unsupportedAttachments = (inputs: readonly EngineInput[]) => inputs.some((input) => input.attachments.length > 0);
 
 // Adapted from adapter.ts:250-299, 1255-1460 and museInbox.ts:11-48 at 916b5ccc1b2.
 class MuseSession implements EngineSession {
@@ -398,8 +397,6 @@ class MuseSession implements EngineSession {
     if (this.closed) return { status: "declined", reason: "Muse host is closed" };
     if (this.uncertain) return { status: "declined", reason: "Muse turn admission requires session recovery" };
     if (this.active || this.starting) return { status: "declined", reason: "Muse already has an active turn" };
-    if (unsupportedAttachments(inputs)) return { status: "declined", reason: "Muse helper cannot resolve attachment blobs" };
-    if (!inputs.some((input) => input.text.length > 0)) return { status: "declined", reason: "Muse needs text or an image" };
     if (settings.modelSelection.instanceId !== this.params.modelSelection.instanceId) return { status: "declined", reason: "Model selection belongs to another Muse instance" };
     if (settings.runtimeMode !== this.params.runtimeMode) return { status: "declined", reason: "Runtime mode changes require a fresh Muse host" };
     this.starting = true;
@@ -407,6 +404,12 @@ class MuseSession implements EngineSession {
     // unknown (fail() on a timeout clears this.active, which must not read as "never sent").
     let sent = false;
     try {
+      const preamble = this.first ? [this.params.instructions?.appendSystemPrompt, this.params.instructions?.firstMessagePreamble].filter(Boolean).join("\n\n") : "";
+      const built = inputs.some((input) => input.attachments.length > 0)
+        ? await buildMuseInputParts(inputs, { preamble })
+        : buildMuseTextParts(inputs, preamble);
+      if (!built.ok) return { status: "declined", reason: built.reason };
+      if (this.closed) return { status: "declined", reason: "Muse host is closed" };
       if (settings.modelSelection.model !== this.model) { await this.command("session/setModel", { model: { modelId: settings.modelSelection.model, providerId: "meta" } }); this.model = settings.modelSelection.model; }
       const id = this.native.host.connection.mintCommandId();
       let finish: () => void = () => {};
@@ -415,12 +418,9 @@ class MuseSession implements EngineSession {
       this.active = turn;
       const wake = this.wake;
       if (wake) { this.withdrawWake(); turn.joined.add(wake.id); turn.queue.push(...wake.events); }
-      const preamble = this.first ? [this.params.instructions?.appendSystemPrompt, this.params.instructions?.firstMessagePreamble].filter(Boolean).join("\n\n") : "";
-      const content = parts(inputs);
-      if (preamble) content.unshift({ type: "text", text: preamble });
       const effort = settings.modelSelection.options?.find((option) => option.id === "reasoningEffort")?.value;
       sent = true;
-      const result = await this.command("turn/start", { input: content, displayText: textInput(inputs) || "Image attachment", workspaceRoots: [this.params.cwd], ifBusy: "queue", ...(typeof effort === "string" ? { reasoningEffort: effort } : {}) }, id);
+      const result = await this.command("turn/start", { input: built.parts, displayText: textInput(inputs) || "Image attachment", workspaceRoots: [this.params.cwd], ifBusy: "queue", ...(typeof effort === "string" ? { reasoningEffort: effort } : {}) }, id);
       if (result.turnId !== id) { this.fail("Muse admitted an unowned turn"); return { status: "unknown", reason: "Muse admitted an unowned turn" }; }
       if (this.closed || this.active !== turn) return { status: "unknown", reason: "Muse host exited during turn admission" };
       this.first = false;
@@ -437,11 +437,16 @@ class MuseSession implements EngineSession {
     } finally { this.starting = false; }
   }
   async steer(turnId: string, inputs: readonly EngineInput[]): Promise<SteerResult> {
-    if (!this.active || this.active.id !== turnId || unsupportedAttachments(inputs)) return { status: "declined", reason: "This Muse turn cannot be steered" };
+    if (!this.active || this.active.id !== turnId) return { status: "declined", reason: "This Muse turn cannot be steered" };
+    const built = inputs.some((input) => input.attachments.length > 0)
+      ? await buildMuseInputParts(inputs)
+      : buildMuseTextParts(inputs);
+    if (!built.ok) return { status: "declined", reason: built.reason };
+    if (!this.active || this.active.id !== turnId) return { status: "declined", reason: "This Muse turn cannot be steered" };
     try {
       // Muse answers with its own turn ID; the host knows the turn by GOAT's ID.
       const native = this.active.native;
-      const result = await this.command("turn/steer", { expectedTurnId: native, input: parts(inputs) });
+      const result = await this.command("turn/steer", { expectedTurnId: native, input: built.parts });
       if (result.turnId !== native) return { status: "unknown", reason: "Muse steering targeted a different turn" };
       // MSP turn/steer answers once the input is in the running turn, so it is read on acceptance;
       // the goat2 contract wants every accepted steer settled before that turn's turn_finished.
