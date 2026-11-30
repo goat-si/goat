@@ -351,6 +351,27 @@ fn agent_path_refusal(e: crate::mcp::workspace_path::AgentPathError) -> SurfaceR
     }
 }
 
+/// The host data folder guard for agent workspace calls; an unresolvable data folder refuses.
+fn private_data(
+    data_dir: &std::path::Path,
+) -> Result<crate::mcp::workspace_path::PrivateData, Box<SurfaceResult>> {
+    crate::mcp::workspace_path::PrivateData::new(data_dir).map_err(|_| {
+        Box::new(err(
+            ErrorCode::Internal,
+            "operation_failed",
+            "The host data folder could not be resolved",
+        ))
+    })
+}
+
+fn private_data_refusal() -> SurfaceResult {
+    err(
+        ErrorCode::PermissionDenied,
+        "workspace_path_outside_root",
+        "Private host data",
+    )
+}
+
 #[async_trait]
 impl McpHost for Host {
     async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult {
@@ -370,6 +391,7 @@ impl McpHost for Host {
                 Ok(v) => v,
                 Err(e) => return *e,
             };
+        let data_dir = self.inner.opts.data_dir.clone();
         match tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
                 return err(
@@ -382,9 +404,15 @@ impl McpHost for Host {
                 Ok(cwd) => cwd,
                 Err(_) => return internal("Invalid workspace root"),
             };
+            let private = match private_data(&data_dir) {
+                Ok(private) => private,
+                Err(refusal) => return *refusal,
+            };
+            // Paths in the host data folder never appear, even when the workspace contains it.
             let allowed = |path: &str| {
                 valid_agent_relative_path(path, false)
-                    && agent_workspace_path(std::path::Path::new(&root), path, false).is_ok()
+                    && agent_workspace_path(std::path::Path::new(&root), path, false)
+                        .is_ok_and(|target| !private.contains(&target.path))
             };
             let service = crate::files::FilesService::shared();
             let limit = u64::from(args.limit.unwrap_or(100));
@@ -494,15 +522,10 @@ impl McpHost for Host {
                 Ok(target) => target,
                 Err(e) => return agent_path_refusal(e),
             };
-            if let Ok(internal) = std::fs::canonicalize(&internal_dir)
-                && target.path.starts_with(&internal)
-                && !target.path.starts_with(internal.join("worktrees"))
-            {
-                return err(
-                    ErrorCode::PermissionDenied,
-                    "workspace_path_outside_root",
-                    "Private host data",
-                );
+            match private_data(&internal_dir) {
+                Ok(private) if private.contains(&target.path) => return private_data_refusal(),
+                Ok(_) => {}
+                Err(refusal) => return *refusal,
             }
             let Some(relative) = target
                 .path
@@ -743,6 +766,7 @@ impl McpHost for Host {
                 Ok(v) => v,
                 Err(e) => return *e,
             };
+        let data_dir = self.inner.opts.data_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
                 return err(
@@ -755,6 +779,15 @@ impl McpHost for Host {
                 Ok(target) => target,
                 Err(e) => return agent_path_refusal(e),
             };
+            // Never list the host data folder or anything in it (managed worktrees excepted),
+            // even when the workspace contains it (review r6 P1).
+            let private = match private_data(&data_dir) {
+                Ok(private) => private,
+                Err(refusal) => return *refusal,
+            };
+            if private.contains(&target.path) {
+                return private_data_refusal();
+            }
             use sha2::{Digest, Sha256};
             let target_hash = format!(
                 "{:x}",
@@ -788,7 +821,8 @@ impl McpHost for Host {
             };
             listing.entries.retain(|entry| {
                 valid_agent_relative_path(&entry.path, false)
-                    && agent_workspace_path(std::path::Path::new(&root), &entry.path, false).is_ok()
+                    && agent_workspace_path(std::path::Path::new(&root), &entry.path, false)
+                        .is_ok_and(|entry| !private.contains(&entry.path))
             });
             listing.entries.sort_by(|a, b| a.path.cmp(&b.path));
             let basename = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();
