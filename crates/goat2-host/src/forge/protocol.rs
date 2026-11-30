@@ -254,3 +254,131 @@ pub(super) fn validate_providers(value: Value) -> Result<Vec<ForgeProviderStatus
     }
     serde_json::from_value(value).map_err(|_| ForgeError::Transport)
 }
+
+impl From<PullRequestCheck> for goat2_contracts::PullRequestCheck {
+    fn from(value: PullRequestCheck) -> Self {
+        let status = match value.status.as_str() {
+            "pending" => goat2_contracts::PullRequestCheckStatus::Pending,
+            "action-required" => goat2_contracts::PullRequestCheckStatus::ActionRequired,
+            "success" => goat2_contracts::PullRequestCheckStatus::Success,
+            "failure" => goat2_contracts::PullRequestCheckStatus::Failure,
+            "skipped" => goat2_contracts::PullRequestCheckStatus::Skipped,
+            "neutral" => goat2_contracts::PullRequestCheckStatus::Neutral,
+            "cancelled" => goat2_contracts::PullRequestCheckStatus::Cancelled,
+            _ => goat2_contracts::PullRequestCheckStatus::Unknown(value.status),
+        };
+        Self {
+            name: value.name,
+            status,
+            description: value.description,
+            url: value.url,
+            required: value.required,
+            placeholder: value.placeholder,
+        }
+    }
+}
+impl From<MergeCapabilities> for goat2_contracts::MergeCapabilities {
+    fn from(value: MergeCapabilities) -> Self {
+        Self {
+            merge: value.merge,
+            squash: value.squash,
+            rebase: value.rebase,
+            fast_forward: value.fast_forward,
+        }
+    }
+}
+impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
+    fn from(value: PullRequestDetail) -> Self {
+        Self {
+            summary: value.summary,
+            body: value.body,
+            head_sha: value.head_sha,
+            reviewers: value.reviewers,
+            checks: value
+                .checks
+                .map(|items| items.into_iter().map(Into::into).collect()),
+            merge_capabilities: value.merge_capabilities.map(Into::into),
+        }
+    }
+}
+impl From<ProviderAccount> for goat2_contracts::ProviderAccount {
+    fn from(value: ProviderAccount) -> Self {
+        Self {
+            host: value.host,
+            account: value.account,
+            active: value.active,
+            authenticated: value.authenticated,
+            error: value.error,
+            environment_variable: value.environment_variable,
+        }
+    }
+}
+impl From<ProviderAuth> for goat2_contracts::ProviderAuth {
+    fn from(value: ProviderAuth) -> Self {
+        let status = match value.status.as_str() {
+            "authenticated" => goat2_contracts::ForgeAuthStatus::Authenticated,
+            "unauthenticated" => goat2_contracts::ForgeAuthStatus::Unauthenticated,
+            "unknown" => goat2_contracts::ForgeAuthStatus::KnownUnknown,
+            _ => goat2_contracts::ForgeAuthStatus::Unknown(value.status),
+        };
+        Self {
+            status,
+            account: value.account,
+            host: value.host,
+            detail: value.detail,
+            accounts: value
+                .accounts
+                .map(|items| items.into_iter().map(Into::into).collect()),
+        }
+    }
+}
+impl From<ForgeProviderStatus> for goat2_contracts::ForgeProviderStatus {
+    fn from(value: ForgeProviderStatus) -> Self {
+        let status = match value.status.as_str() {
+            "available" => goat2_contracts::ForgeDiscoveryStatus::Available,
+            "missing" => goat2_contracts::ForgeDiscoveryStatus::Missing,
+            _ => goat2_contracts::ForgeDiscoveryStatus::Unknown(value.status),
+        };
+        Self {
+            kind: value.kind,
+            label: value.label,
+            executable: value.executable,
+            status,
+            version: value.version,
+            install_hint: value.install_hint,
+            detail: value.detail,
+            auth: value.auth.into(),
+        }
+    }
+}
+impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
+    fn from(value: PullRequestRef) -> Self {
+        Self {
+            host: value.host,
+            repository: value.repository,
+            number: value.number,
+        }
+    }
+}
+
+#[cfg(test)]
+mod public_conversion_tests {
+    use super::*;
+    #[test]
+    fn public_dtos_preserve_private_json_fields() {
+        let detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        let private: PullRequestDetail = serde_json::from_value(detail.clone()).unwrap();
+        let public: goat2_contracts::PullRequestDetail = private.into();
+        assert_eq!(serde_json::to_value(public).unwrap(), detail);
+        let provider: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/forge_provider_status/full.json"
+        ))
+        .unwrap();
+        let private: ForgeProviderStatus = serde_json::from_value(provider.clone()).unwrap();
+        let public: goat2_contracts::ForgeProviderStatus = private.into();
+        assert_eq!(serde_json::to_value(public).unwrap(), provider);
+    }
+}

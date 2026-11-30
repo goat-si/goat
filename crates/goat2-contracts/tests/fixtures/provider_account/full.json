@@ -1,0 +1,8 @@
+{
+  "host": "github.com",
+  "account": "tester",
+  "active": true,
+  "authenticated": true,
+  "error": "error",
+  "environmentVariable": "GH_TOKEN"
+}

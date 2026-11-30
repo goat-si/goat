@@ -1,0 +1,334 @@
+{
+  "$defs": {
+    "MergeCapabilities": {
+      "properties": {
+        "fast-forward": {
+          "type": "boolean"
+        },
+        "merge": {
+          "type": "boolean"
+        },
+        "rebase": {
+          "type": "boolean"
+        },
+        "squash": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "merge",
+        "squash",
+        "rebase"
+      ],
+      "type": "object"
+    },
+    "PullRequestActor": {
+      "description": "v1 `PullRequestActor`.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheck": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/PullRequestCheckStatus"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "description",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheckStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "action-required",
+            "success",
+            "failure",
+            "skipped",
+            "neutral",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSummary": {
+      "description": "One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +\n`ThreadPullRequestSnapshot`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseBranch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "checksState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestChecksState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "description": "The forge host, e.g. `github.com`.",
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "mergeability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMergeability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rebaseRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "syncedAt": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "syncedAt"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/PullRequestCheck"
+      },
+      "type": "array"
+    },
+    "headSha": {
+      "type": "string"
+    },
+    "mergeCapabilities": {
+      "$ref": "#/$defs/MergeCapabilities"
+    },
+    "reviewers": {
+      "items": {
+        "$ref": "#/$defs/PullRequestActor"
+      },
+      "type": "array"
+    },
+    "summary": {
+      "$ref": "#/$defs/PullRequestSummary"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "PullRequestDetail",
+  "type": "object"
+}

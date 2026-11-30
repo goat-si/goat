@@ -1,0 +1,144 @@
+{
+  "$defs": {
+    "ForgeAuthStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "authenticated",
+            "unauthenticated",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForgeDiscoveryStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "available",
+            "missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderAccount": {
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "authenticated": {
+          "type": "boolean"
+        },
+        "environmentVariable": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "account",
+        "active",
+        "authenticated"
+      ],
+      "type": "object"
+    },
+    "ProviderAuth": {
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/ProviderAccount"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ForgeAuthStatus"
+        }
+      },
+      "required": [
+        "status",
+        "account",
+        "host",
+        "detail"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "auth": {
+      "$ref": "#/$defs/ProviderAuth"
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "executable": {
+      "type": "string"
+    },
+    "installHint": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ForgeDiscoveryStatus"
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "label",
+    "status",
+    "version",
+    "installHint",
+    "detail",
+    "auth"
+  ],
+  "title": "ForgeProviderStatus",
+  "type": "object"
+}

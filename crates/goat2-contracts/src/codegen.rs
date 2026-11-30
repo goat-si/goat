@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 101] = [
+pub const ROOTS: [&str; 108] = [
     "MeshCache",
     "PhoneRow",
     "PhoneInvite",
@@ -94,6 +94,13 @@ pub const ROOTS: [&str; 101] = [
     "ProviderUsageSnapshot",
     "PullRequestDetailTab",
     "PullRequestSummary",
+    "PullRequestRef",
+    "PullRequestDetail",
+    "PullRequestCheck",
+    "MergeCapabilities",
+    "ForgeProviderStatus",
+    "ProviderAuth",
+    "ProviderAccount",
     "RequestSecretInput",
     "RequestSecretResult",
     "RightPanelKind",
@@ -264,6 +271,14 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProviderUsageSnapshot>(&cfg)?;
         export::<PullRequestDetailTab>(&cfg)?;
         export::<PullRequestSummary>(&cfg)?;
+        export::<PullRequestRef>(&cfg)?;
+        export::<PullRequestDetail>(&cfg)?;
+        export::<PullRequestCheck>(&cfg)?;
+        export::<MergeCapabilities>(&cfg)?;
+        export::<ForgeProviderStatus>(&cfg)?;
+        export::<ProviderAuth>(&cfg)?;
+        export::<ProviderAccount>(&cfg)?;
+
         export::<RightPanelKind>(&cfg)?;
         export::<ScreenRunRequest>(&cfg)?;
         export::<ScreenRunResult>(&cfg)?;
@@ -529,6 +544,14 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
     schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
+    schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
+    schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
+    schema_file::<PullRequestCheck>(&mut files, "PullRequestCheck");
+    schema_file::<MergeCapabilities>(&mut files, "MergeCapabilities");
+    schema_file::<ForgeProviderStatus>(&mut files, "ForgeProviderStatus");
+    schema_file::<ProviderAuth>(&mut files, "ProviderAuth");
+    schema_file::<ProviderAccount>(&mut files, "ProviderAccount");
+
     schema_file::<RightPanelKind>(&mut files, "RightPanelKind");
     schema_file::<ScreenRunRequest>(&mut files, "ScreenRunRequest");
     schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
@@ -679,6 +702,13 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "provider_usage_snapshot",
         "pull_request_detail_tab",
         "pull_request_summary",
+        "pull_request_ref",
+        "pull_request_detail",
+        "pull_request_check",
+        "merge_capabilities",
+        "forge_provider_status",
+        "provider_auth",
+        "provider_account",
         "right_panel_kind",
         "screen_run_request",
         "screen_run_result",

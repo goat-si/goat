@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "PullRequestCheckStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "action-required",
+            "success",
+            "failure",
+            "skipped",
+            "neutral",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "placeholder": {
+      "type": "boolean"
+    },
+    "required": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/PullRequestCheckStatus"
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "status",
+    "description",
+    "url"
+  ],
+  "title": "PullRequestCheck",
+  "type": "object"
+}

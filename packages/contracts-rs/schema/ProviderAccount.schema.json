@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "account": {
+      "type": "string"
+    },
+    "active": {
+      "type": "boolean"
+    },
+    "authenticated": {
+      "type": "boolean"
+    },
+    "environmentVariable": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "host",
+    "account",
+    "active",
+    "authenticated"
+  ],
+  "title": "ProviderAccount",
+  "type": "object"
+}

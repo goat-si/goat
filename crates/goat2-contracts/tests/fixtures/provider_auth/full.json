@@ -1,0 +1,16 @@
+{
+  "status": "authenticated",
+  "account": "tester",
+  "host": "github.com",
+  "detail": null,
+  "accounts": [
+    {
+      "host": "github.com",
+      "account": "tester",
+      "active": true,
+      "authenticated": true,
+      "error": "error",
+      "environmentVariable": "GH_TOKEN"
+    }
+  ]
+}
