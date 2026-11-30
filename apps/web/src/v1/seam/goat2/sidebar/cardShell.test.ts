@@ -3,7 +3,7 @@ import { isSideChatThread } from "@goat/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
-import { rowPreviewOf, cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
 
@@ -108,25 +108,5 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const activeShell = cardShell(active, { ...all, [active.id]: active })!;
     expect(activeShell.settledOverride).toBe("active");
     expect(activeShell.snoozedUntil).toBeNull();
-  });
-});
-
-describe("rowPreviewOf (owner 2026-11-30 three-line rows)", () => {
-  it("is what the thread waits on, else the first non-empty line of the latest answer, else null", () => {
-    expect(rowPreviewOf({ needsYou: { kind: "approval", summary: "Run pnpm install?" }, latestAnswerExcerpt: "Done." })).toBe("Run pnpm install?");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "  " + String.fromCharCode(10) + "First line" + String.fromCharCode(10) + "second" })).toBe("First line");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "" })).toBeNull();
-    // Markdown never shows: heading, list, quote and numbered markers, bold, inline code and link targets are dropped, a
-    // code fence line is skipped, and snake_case names keep their underscores (cc-03 P3 on 91f31085).
-    const nlc = String.fromCharCode(10);
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "# Summary" })).toBe("Summary");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "- **Done:** ran `pnpm test`" })).toBe("Done: ran pnpm test");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "> quoted [the docs](https://x.y/z)" })).toBe("quoted the docs");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "1. first step" })).toBe("first step");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "> - nested item" })).toBe("nested item");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "- [ ] write the test" })).toBe("write the test");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "2*3 for *.ts in __init__, *really* fine" })).toBe("2*3 for *.ts in __init__, really fine");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "![diagram](https://x.y/d.png) attached" })).toBe("diagram attached");
-    expect(rowPreviewOf({ needsYou: null, latestAnswerExcerpt: "```ts" + nlc + "const run_tests = 1;" })).toBe("const run_tests = 1;");
   });
 });

@@ -94,8 +94,8 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     modelSelection: card.engine.modelSelection,
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
-    // The row's meta line shows the thread's branch (owner 2026-11-30 three-line rows); the worktree path stays unset, so v1
-    // runs no git lookups for it. Whoever wires live git status into the row (useSidebarBranch) must also set worktreePath
+    // The thread's branch (v1 shows it in the row's details tooltip); the worktree path stays unset, so v1 runs no git
+    // lookups for it. Whoever wires live git status into the row (useSidebarBranch) must also set worktreePath
     // for worktree cards, or v1 compares a worktree's branch with the project checkout and warns of a mismatch
     // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
     branch: card.workspace?.branch ?? null,
@@ -190,39 +190,4 @@ export const goat2ThreadId = (id: string) => ThreadId.make(id);
  * every card, for launchers' titles and roots (the cards themselves by default). */
 export function prepareThreadShells(cards: Readonly<Record<string, Goat2SidebarCard>>, all: Readonly<Record<string, Goat2SidebarCard>> = cards): void {
   for (const card of Object.values(cards)) cardShell(card, all);
-}
-
-/** A thread row's second line (owner 2026-11-30, three-line rows like v1 mobile ThreadListV2): what the thread waits on, else
- * the first line of its latest answer; null when it has neither. From the card only (no thread body is read). */
-export function rowPreviewOf(card: Pick<Goat2SidebarCard, "needsYou" | "latestAnswerExcerpt">): string | null {
-  const asked = card.needsYou?.summary.trim();
-  if (asked) return asked;
-  for (const line of card.latestAnswerExcerpt.split(NEWLINE)) {
-    const text = plainLine(line);
-    if (text.length > 0) return text;
-  }
-  return null;
-}
-
-const NEWLINE = "\n";
-const FENCE = "```";
-
-/** One line of an answer as plain text: a code fence line is skipped (empty), and heading, quote and list markers,
- * paired bold / emphasis stars and inline code marks and link or image targets are dropped (lone stars and every underscore stay:
- * 2*3, *.ts, __init__, snake_case names), so a preview never shows markdown (cc-03 P3 on 91f31085). */
-function plainLine(line: string): string {
-  const trimmed = line.trim();
-  if (trimmed.startsWith(FENCE) || trimmed.startsWith("~~~")) return "";
-  // Leading block markers can nest ("> - item", "- [ ] task"): drop them until none is left.
-  let text = trimmed;
-  for (let previous = ""; previous !== text; ) {
-    previous = text;
-    text = text.replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+|\[[ xX]\]\s+)/, "");
-  }
-  return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
-    .replace(/\*(\S(?:[^*]*?\S)?)\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .trim();
 }

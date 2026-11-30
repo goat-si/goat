@@ -63,7 +63,7 @@ import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjec
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardShell, projectFolderOf, rowPreviewOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
@@ -523,7 +523,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         reorderable={false}
         dropPending={false}
         openSubagent={null}
-        preview={rowPreviewOf(card)}
+        mobileCard
         childAttention={liftedChildAttention(fold.liftByKey.get(key))}
         launchGroup={
           children === undefined ? undefined : (
