@@ -51,18 +51,6 @@ fn main() {
     let (cfg, wait) = match Command::from_env_and_args(args) {
         Ok(Command::Run { cfg, wait }) => (cfg, wait),
         Ok(Command::Service { command, data_dir }) => {
-            // install/restart/uninstall stay behind GOAT2_SERVICE_MUTATE=1 until S4c closes the
-            // S4b review r2 P1 (loaded ExecStartPre/Post/Stop not compared); status is live.
-            if !matches!(
-                command,
-                goat2_host::service::systemd::ServiceCommand::Status
-            ) && std::env::var("GOAT2_SERVICE_MUTATE").as_deref() != Ok("1")
-            {
-                eprintln!(
-                    "goat2-host service: install, restart and uninstall are not enabled in this build yet (status works)"
-                );
-                std::process::exit(2);
-            }
             match goat2_host::service::systemd::dispatch(command, &data_dir, std::env::consts::OS) {
                 Ok(report) => {
                     println!("{report}");

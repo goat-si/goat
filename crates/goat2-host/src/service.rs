@@ -188,7 +188,7 @@ pub fn render_unit(spec: &Spec) -> Result<String, String> {
     let path_env = systemd_word(&format!("PATH={}", spec.path_env));
     let unit_name = format!("{}.service", unit_base(&spec.data_dir));
     Ok(format!(
-        "# goat2-host service: data-dir={}\n[Unit]\nDescription={MARKER}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nWorkingDirectory=%h\nExecStart={exec}\nEnvironment={path_env}\nEnvironment=GOAT2_HOST_OWNER=service\nEnvironment=GOAT2_SERVICE_UNIT={unit_name}\nKillMode=mixed\nOOMPolicy=continue\nCPUWeight=1000\nIOWeight=1000\nMemoryLow=1536M\nManagedOOMPreference=avoid\nRestart=always\nRestartSec=5\nStandardOutput=append:{}\nStandardError=append:{}\n\n[Install]\nWantedBy=default.target\n",
+        "# goat2-host service: data-dir={}\n[Unit]\nDescription={MARKER}\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nWorkingDirectory=%h\nExecStart={exec}\nEnvironment={path_env}\nEnvironment=GOAT2_HOST_OWNER=service\nEnvironment=GOAT2_SERVICE_UNIT={unit_name}\nKillMode=mixed\nKillSignal=SIGTERM\nRestartKillSignal=SIGTERM\nFinalKillSignal=SIGKILL\nSendSIGKILL=yes\nSendSIGHUP=no\nOOMPolicy=continue\nCPUWeight=1000\nIOWeight=1000\nMemoryLow=1536M\nManagedOOMPreference=avoid\nRestart=always\nRestartSec=5\nStandardOutput=append:{}\nStandardError=append:{}\n\n[Install]\nWantedBy=default.target\n",
         spec.data_dir.display(),
         spec.data_dir
             .join("service.log")

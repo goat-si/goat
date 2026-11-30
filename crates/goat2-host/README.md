@@ -30,6 +30,8 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
   Installing requires a user manager and lingering; the data directory survives uninstall.
   A development binary in a temporary or Cargo target directory requires `--allow-dev-binary`.
   The `goat2` alias accepts the same arguments. macOS and Windows service management is not yet supported.
+  Service status includes `enabled`, `linger`, and `problems` for a stopped or disabled unit,
+  an unavailable user manager, and disabled or unavailable lingering.
   The service reads `<data-dir>/service.env` at every start: `KEY=VALUE` entries accept quotes
   and comments and are literal, with no shell expansion. `PATH`, `HOME`, `GOAT_HOME`,
   `GOAT_BOOT_SERVICE_UNIT`, `GOAT_SERVICE_LAUNCHER_CONTEXT`, `GOAT2_HOST_OWNER`,

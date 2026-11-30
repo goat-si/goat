@@ -4,6 +4,66 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+// D-Bus arrays cannot be verified from `systemctl show`: systemd omits some empty
+// arrays and prints others as `[unprintable]`. Check both type and value directly.
+const EMPTY_ARRAY_PROPERTIES: &[(&str, &str)] = &[
+    ("ExecStartPre", "a(sasbttttuii)"),
+    ("ExecStartPost", "a(sasbttttuii)"),
+    ("ExecCondition", "a(sasbttttuii)"),
+    ("ExecReload", "a(sasbttttuii)"),
+    ("ExecStop", "a(sasbttttuii)"),
+    ("ExecStopPost", "a(sasbttttuii)"),
+    ("ExecStartPreEx", "a(sasasttttuii)"),
+    ("ExecStartPostEx", "a(sasasttttuii)"),
+    ("ExecConditionEx", "a(sasasttttuii)"),
+    ("ExecReloadEx", "a(sasasttttuii)"),
+    ("ExecStopEx", "a(sasasttttuii)"),
+    ("ExecStopPostEx", "a(sasasttttuii)"),
+    ("SupplementaryGroups", "as"),
+    ("RootImageOptions", "a(ss)"),
+    ("EnvironmentFiles", "a(sb)"),
+    ("PassEnvironment", "as"),
+    ("UnsetEnvironment", "as"),
+    ("ExecSearchPath", "as"),
+    ("RootHash", "ay"),
+    ("RootHashSignature", "ay"),
+    ("ExtensionDirectories", "as"),
+    ("ExtensionImages", "a(sba(ss))"),
+    ("MountImages", "a(ssba(ss))"),
+    ("BindPaths", "a(ssbt)"),
+    ("BindReadOnlyPaths", "a(ssbt)"),
+    ("TemporaryFileSystem", "a(ss)"),
+    ("ReadWritePaths", "as"),
+    ("InaccessiblePaths", "as"),
+    ("ExecPaths", "as"),
+    ("NoExecPaths", "as"),
+];
+const EMPTY_SCALAR_PROPERTIES: &[&str] = &[
+    "User",
+    "Group",
+    "RootDirectory",
+    "RootImage",
+    "PIDFile",
+    "RootHashPath",
+    "RootHashSignaturePath",
+    "RootVerity",
+];
+const FIXED_PROCESS_PROPERTIES: &[(&str, &str)] = &[
+    ("Type", "simple"),
+    ("KillMode", "mixed"),
+    ("DynamicUser", "no"),
+    ("RemainAfterExit", "no"),
+    ("RootDirectoryStartOnly", "no"),
+    ("OOMPolicy", "continue"),
+    ("Restart", "always"),
+    ("KillSignal", "15"),
+    ("RestartKillSignal", "15"),
+    ("FinalKillSignal", "9"),
+    ("SendSIGKILL", "yes"),
+    ("SendSIGHUP", "no"),
+    ("PrivateMounts", "no"),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceCommand {
     Install {
@@ -215,7 +275,8 @@ impl Context<'_> {
         Ok(())
     }
     fn verify_loaded(&self) -> Result<(), String> {
-        let body = self.disk_body()?;
+        let snapshot = snapshot_unit(&self.unit_path, self.dir)?;
+        let body = &snapshot.body;
         // Prove the currently loaded job before a reload can replace its definition.
         let load = self.run(
             "systemctl",
@@ -241,9 +302,9 @@ impl Context<'_> {
             && fragment.trim().is_empty();
         if !absent {
             self.verify_fragment()?;
-            self.verify_loaded_values(None)?;
+            self.verify_loaded_values(body)?;
         }
-        self.unchanged(&body)?;
+        self.unchanged(body)?;
         let reload = self.run(
             "systemctl",
             &[
@@ -262,13 +323,13 @@ impl Context<'_> {
             "no" => {}
             _ => return Err("cannot determine whether systemd needs a reload".into()),
         }
-        self.unchanged(&body)?;
+        self.unchanged(body)?;
         self.verify_fragment()?;
-        self.verify_loaded_values(Some(&body))?;
-        self.unchanged(&body)
+        self.verify_loaded_values(body)?;
+        self.unchanged(body)
     }
-    /// Verify the job independently of an on-disk unit, including its typed argument vector.
-    fn verify_loaded_values(&self, body: Option<&str>) -> Result<(), String> {
+    /// Compare the loaded job with the verified or rendered unit, including typed argv.
+    fn verify_loaded_values(&self, body: &str) -> Result<(), String> {
         let data = self.dir.to_str().ok_or("data directory is not UTF-8")?;
         let loaded = self.run(
             "systemctl",
@@ -314,17 +375,13 @@ impl Context<'_> {
         {
             return Err("systemd loaded a foreign ExecStart executable; refusing change".into());
         }
-        if let Some(body) = body {
-            let exec = body
-                .lines()
-                .find_map(|s| s.strip_prefix("ExecStart="))
-                .ok_or("unit has no ExecStart")?;
-            let (disk_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
-            if disk_exe != exe {
-                return Err(
-                    "systemd loaded a foreign ExecStart executable; refusing change".into(),
-                );
-            }
+        let exec = body
+            .lines()
+            .find_map(|s| s.strip_prefix("ExecStart="))
+            .ok_or("unit has no ExecStart")?;
+        let (disk_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
+        if disk_exe != exe {
+            return Err("systemd loaded a foreign ExecStart executable; refusing change".into());
         }
         let expected = json!([exe, "serve", "--wait", "--data-dir", data]);
         if property["type"] != "a(sasbttttuii)"
@@ -335,32 +392,168 @@ impl Context<'_> {
                 "systemd loaded a foreign ExecStart argument vector; refusing change".into(),
             );
         }
-        let env = self.run(
-            "systemctl",
-            &["--user", "show", "-p", "Environment", "--value", &self.unit],
+        // ExecStartEx exposes execution flags that the legacy ExecStart tuple omits.
+        let start_ex = self.run(
+            "busctl",
+            &[
+                "--user",
+                "--json=short",
+                "get-property",
+                "org.freedesktop.systemd1",
+                &object,
+                "org.freedesktop.systemd1.Service",
+                "ExecStartEx",
+            ],
         )?;
-        let unit_marker = format!("GOAT2_SERVICE_UNIT={}", self.unit);
-        let env_words = parse_words(env.trim()).ok_or("cannot parse loaded systemd Environment")?;
-        let path_env = env_words
+        let start_ex: Value =
+            serde_json::from_str(&start_ex).map_err(|_| "cannot parse systemd ExecStartEx")?;
+        let extended = start_ex["data"]
+            .as_array()
+            .filter(|entries| entries.len() == 1)
+            .and_then(|entries| entries[0].as_array())
+            .ok_or("invalid systemd ExecStartEx")?;
+        if start_ex["type"] != "a(sasasttttuii)"
+            || extended.first().and_then(Value::as_str) != Some(exe)
+            || extended.get(1) != Some(&expected)
+            || extended.get(2) != Some(&json!([]))
+        {
+            return Err("systemd loaded foreign ExecStart execution flags; refusing change".into());
+        }
+        self.verify_process_properties()?;
+        let env = self.run(
+            "busctl",
+            &[
+                "--user",
+                "--json=short",
+                "get-property",
+                "org.freedesktop.systemd1",
+                &object,
+                "org.freedesktop.systemd1.Service",
+                "Environment",
+            ],
+        )?;
+        let env: Value =
+            serde_json::from_str(&env).map_err(|_| "cannot parse loaded systemd Environment")?;
+        let words = env["data"]
+            .as_array()
+            .filter(|v| env["type"] == "as" && v.len() == 3)
+            .ok_or("invalid loaded systemd Environment")?;
+        let env_words: Vec<&str> = words
             .iter()
-            .find(|e| e.starts_with("PATH="))
-            .ok_or("loaded unit has no PATH")?;
-        if let Some(body) = body {
-            let expected_env = body
-                .lines()
-                .find_map(|s| s.strip_prefix("Environment="))
-                .and_then(unquote_first)
-                .map(|v| v.0)
-                .ok_or("invalid unit environment")?;
-            if path_env != &expected_env {
-                return Err("systemd loaded a foreign PATH; refusing change".into());
+            .map(Value::as_str)
+            .collect::<Option<_>>()
+            .ok_or("invalid loaded systemd Environment")?;
+        let expected_env: Vec<String> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("Environment="))
+            .map(|value| {
+                if value.starts_with('"') {
+                    let (word, rest) = unquote_first(value).ok_or("invalid unit environment")?;
+                    if !rest.is_empty() {
+                        return Err("invalid unit environment");
+                    }
+                    Ok(word)
+                } else {
+                    Ok(value.to_owned())
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        let mut expected_words: Vec<&str> = expected_env.iter().map(String::as_str).collect();
+        let mut actual_words = env_words;
+        expected_words.sort_unstable();
+        actual_words.sort_unstable();
+        if expected_words.len() != 3 || expected_words != actual_words {
+            return Err("systemd loaded a foreign Environment; refusing change".into());
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    fn account_home(&self) -> Result<PathBuf, String> {
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() }.to_string();
+        let entry = self.run("getent", &["passwd", &uid])?;
+        let mut lines = entry.lines();
+        let fields: Vec<_> = lines
+            .next()
+            .ok_or("cannot determine account home")?
+            .split(':')
+            .collect();
+        if lines.next().is_some()
+            || fields.len() != 7
+            || fields[2] != uid
+            || !Path::new(fields[5]).is_absolute()
+        {
+            return Err("cannot determine account home for loaded unit".into());
+        }
+        Ok(PathBuf::from(fields[5]))
+    }
+    #[cfg(not(unix))]
+    fn account_home(&self) -> Result<PathBuf, String> {
+        Err("account home unavailable".into())
+    }
+    fn verify_process_properties(&self) -> Result<(), String> {
+        let home = self.account_home()?;
+        let object = format!(
+            "/org/freedesktop/systemd1/unit/{}",
+            bus_unit_path(&self.unit)
+        );
+        for (key, expected_type) in EMPTY_ARRAY_PROPERTIES {
+            let raw = self.run(
+                "busctl",
+                &[
+                    "--user",
+                    "--json=short",
+                    "get-property",
+                    "org.freedesktop.systemd1",
+                    &object,
+                    "org.freedesktop.systemd1.Service",
+                    key,
+                ],
+            )?;
+            let property: Value =
+                serde_json::from_str(&raw).map_err(|_| format!("cannot parse loaded {key}"))?;
+            if property["type"] != *expected_type || property["data"] != json!([]) {
+                return Err(format!(
+                    "systemd loaded unexpected or unavailable {key}; refusing change"
+                ));
             }
         }
-        if env_words.len() != 3
-            || !env_words.contains(&unit_marker)
-            || !env_words.contains(&"GOAT2_HOST_OWNER=service".to_owned())
-        {
-            return Err("systemd loaded a foreign Environment; refusing change".into());
+        let mut args = vec!["--user", "show", "--all"];
+        for key in EMPTY_SCALAR_PROPERTIES {
+            args.push("-p");
+            args.push(key);
+        }
+        for (key, _) in FIXED_PROCESS_PROPERTIES {
+            args.push("-p");
+            args.push(key);
+        }
+        args.extend(["-p", "WorkingDirectory", &self.unit]);
+        let raw = self.run("systemctl", &args)?;
+        let mut props = std::collections::HashMap::new();
+        for line in raw.lines() {
+            let (key, value) = line
+                .split_once('=')
+                .ok_or("invalid loaded service property")?;
+            if props.insert(key, value).is_some() {
+                return Err("duplicate loaded service property".into());
+            }
+        }
+        for key in EMPTY_SCALAR_PROPERTIES {
+            if props.get(key).copied() != Some("") {
+                return Err(format!(
+                    "systemd loaded unexpected or unavailable {key}; refusing change"
+                ));
+            }
+        }
+        for (key, expected) in FIXED_PROCESS_PROPERTIES {
+            if props.get(key).copied() != Some(*expected) {
+                return Err(format!(
+                    "systemd loaded unexpected or unavailable {key}; refusing change"
+                ));
+            }
+        }
+        if props.get("WorkingDirectory").copied() != home.to_str() {
+            return Err("systemd loaded a foreign WorkingDirectory; refusing change".into());
         }
         Ok(())
     }
@@ -402,11 +595,54 @@ impl Context<'_> {
         self.run("systemctl", &["--user", verb, &self.unit])?;
         Ok(())
     }
+    fn status_advisories(
+        &self,
+        installed: bool,
+    ) -> Result<(bool, bool, &'static str, Vec<&'static str>), String> {
+        let manager = self
+            .run("systemctl", &["--user", "show-environment"])
+            .is_ok();
+        self.remaining()?;
+        let enabled = installed
+            && manager
+            && self
+                .run("systemctl", &["--user", "is-enabled", &self.unit])
+                .is_ok_and(|v| v.trim() == "enabled");
+        self.remaining()?;
+        let linger = match self.run(
+            "loginctl",
+            &["show-user", &self.user, "-p", "Linger", "--value"],
+        ) {
+            Ok(v) if v.trim() == "yes" => "yes",
+            Ok(v) if v.trim() == "no" => "no",
+            _ => "unknown",
+        };
+        self.remaining()?;
+        let mut problems = Vec::new();
+        if !manager {
+            problems.push("user-manager-unavailable");
+        }
+        if installed && manager && !enabled {
+            problems.push("service-disabled");
+        }
+        match linger {
+            "no" => problems.push("linger-disabled"),
+            "unknown" => problems.push("linger-unavailable"),
+            _ => {}
+        }
+        Ok((manager, enabled, linger, problems))
+    }
     fn report_with(&self, host: Value) -> Result<Value, String> {
         let installed = self.definition()?;
+        let (manager, enabled, linger, mut problems) = self.status_advisories(installed)?;
         if !installed {
             return Ok(
-                json!({"installed":false,"running":false,"state":"not installed","server":host}),
+                json!({"installed":false,"running":false,"state":"not installed","enabled":enabled,"linger":linger,"problems":problems,"server":host}),
+            );
+        }
+        if !manager {
+            return Ok(
+                json!({"installed":true,"running":false,"state":"manager unavailable","manager":"systemd","name":self.unit,"enabled":enabled,"linger":linger,"problems":problems,"server":host}),
             );
         }
         let output = self.run(
@@ -422,6 +658,9 @@ impl Context<'_> {
             ],
         )?;
         let active = output.lines().any(|l| l == "ActiveState=active");
+        if !active {
+            problems.push("service-stopped");
+        }
         let pid = output
             .lines()
             .find_map(|l| l.strip_prefix("MainPID=")?.parse::<u64>().ok())
@@ -440,7 +679,7 @@ impl Context<'_> {
             "inactive"
         };
         Ok(
-            json!({"installed":true,"running":running,"state":state,"manager":"systemd","name":self.unit,"mainPid":pid,"server":host}),
+            json!({"installed":true,"running":running,"state":state,"manager":"systemd","name":self.unit,"mainPid":pid,"enabled":enabled,"linger":linger,"problems":problems,"server":host}),
         )
     }
     fn report(&self) -> Result<Value, String> {
@@ -486,52 +725,6 @@ fn bus_unit_path(unit: &str) -> String {
         }
     }
     out
-}
-fn parse_words(input: &str) -> Option<Vec<String>> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-    let mut active = false;
-    for ch in input.chars() {
-        if escaped {
-            word.push(ch);
-            escaped = false;
-            active = true;
-            continue;
-        }
-        match ch {
-            '\\' => {
-                escaped = true;
-                active = true;
-            }
-            '\"' | '\'' if quote == Some(ch) => {
-                quote = None;
-                active = true;
-            }
-            '\"' | '\'' if quote.is_none() => {
-                quote = Some(ch);
-                active = true;
-            }
-            c if c.is_whitespace() && quote.is_none() => {
-                if active {
-                    out.push(std::mem::take(&mut word));
-                    active = false;
-                }
-            }
-            _ => {
-                word.push(ch);
-                active = true;
-            }
-        }
-    }
-    if escaped || quote.is_some() {
-        return None;
-    }
-    if active {
-        out.push(word);
-    }
-    Some(out)
 }
 fn validate_definition(body: &str, dir: &Path) -> bool {
     let Some(exec) = body.lines().find_map(|s| s.strip_prefix("ExecStart=")) else {
@@ -663,11 +856,12 @@ fn atomic_rename(from: &Path, to: &Path, flags: u32) -> Result<(), String> {
         Err(format!("atomic service-unit rename: {e}"))
     }
 }
+
 struct UnitSnapshot {
     body: String,
     #[cfg(unix)]
     _held: std::fs::File,
-    // Identity of the verified file, compared only by the Linux atomic replace/remove paths.
+    // Identity is compared only by the Linux atomic replace/remove paths.
     #[cfg(target_os = "linux")]
     device: u64,
     #[cfg(target_os = "linux")]
@@ -743,14 +937,10 @@ fn replace_unit(
             ));
         }
         if !displaced_matches(tmp, original, ctx.dir) {
-            ctx.runner.before_boundary("rollback", &ctx.unit_path);
-            if let Err(e) = atomic_rename(tmp, &ctx.unit_path, libc::RENAME_EXCHANGE) {
-                return Err(format!(
-                    "unit changed; rollback failed; preserve {} and {}: {e}",
-                    ctx.unit_path.display(),
-                    tmp.display()
-                ));
-            }
+            // Simulate a competing editor at the former rollback boundary in tests.
+            // Never exchange back: there is no atomic proof that the public entry is ours.
+            ctx.runner
+                .before_boundary("rollback_exchange", &ctx.unit_path);
             // Another editor may have replaced the public entry during rollback.
             // Retain both entries; never unlink an uncertain displaced file.
             return Err(format!(
@@ -869,7 +1059,7 @@ fn execute(
                     && fragment.trim().is_empty();
                 if !absent {
                     ctx.verify_fragment()?;
-                    ctx.verify_loaded_values(None)?;
+                    ctx.verify_loaded_values(&body)?;
                 }
             }
             // Refuse an unexpectedly loaded unit from a different file.
@@ -981,11 +1171,16 @@ mod tests {
         fragment: Mutex<String>,
         dropins: Mutex<String>,
         loaded_exec: Mutex<Option<String>>,
+        loaded_binary: Mutex<Option<String>>,
+        manager_available: Mutex<bool>,
         loaded_argv: Mutex<Option<Value>>,
         host: Mutex<Option<Value>>,
         change_on_disable: Mutex<Option<String>>,
         loaded_without_file: Mutex<bool>,
         needs_reload: Mutex<bool>,
+        enabled: Mutex<bool>,
+        property_override: Mutex<Option<(String, String)>>,
+        exec_flags: Mutex<Vec<String>>,
         rollback_action: Mutex<Option<String>>,
         boundary: Mutex<Option<(String, String)>>,
     }
@@ -1001,8 +1196,116 @@ mod tests {
             {
                 std::fs::write(self.fragment.lock().unwrap().as_str(), body).unwrap();
             }
-            let stdout = if program == "busctl" && *self.loaded_without_file.lock().unwrap() {
-                json!({"type":"a(sasbttttuii)", "data": [["/bin/foreign", ["/bin/foreign"], false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+            if args.contains(&"show-environment") && !*self.manager_available.lock().unwrap() {
+                return Err(RunError::Failed("manager unavailable".into()));
+            }
+            if args.contains(&"is-enabled") && !*self.enabled.lock().unwrap() {
+                return Err(RunError::Failed("disabled".into()));
+            }
+            let stdout = if program == "getent" {
+                format!(
+                    "user:x:{}:0::{}:/bin/sh",
+                    args[1],
+                    super::super::home().unwrap().display()
+                )
+            } else if args.contains(&"is-enabled") {
+                "enabled".into()
+            } else if args.contains(&"--all") {
+                let mut props = std::collections::BTreeMap::new();
+                for key in EMPTY_SCALAR_PROPERTIES {
+                    props.insert((*key).to_owned(), String::new());
+                }
+                for (key, value) in FIXED_PROCESS_PROPERTIES {
+                    props.insert((*key).to_owned(), (*value).to_owned());
+                }
+                props.insert(
+                    "WorkingDirectory".into(),
+                    super::super::home().unwrap().display().to_string(),
+                );
+                if let Some((key, value)) = self.property_override.lock().unwrap().clone()
+                    && !EMPTY_ARRAY_PROPERTIES.iter().any(|(name, _)| *name == key)
+                {
+                    props.insert(key, value);
+                }
+                let requested: Vec<_> = args
+                    .windows(2)
+                    .filter_map(|pair| (pair[0] == "-p").then_some(pair[1]))
+                    .collect();
+                for (key, _) in EMPTY_ARRAY_PROPERTIES {
+                    if requested.contains(key)
+                        && !key.starts_with("Exec")
+                        && *key != "EnvironmentFiles"
+                    {
+                        props.insert(
+                            (*key).to_owned(),
+                            if *key == "RootImageOptions" {
+                                "[unprintable]".into()
+                            } else {
+                                String::new()
+                            },
+                        );
+                    }
+                }
+                props
+                    .into_iter()
+                    .filter(|(k, _)| requested.contains(&k.as_str()))
+                    .map(|(k, v)| format!("{k}={v}\n"))
+                    .collect()
+            } else if program == "busctl"
+                && EMPTY_ARRAY_PROPERTIES
+                    .iter()
+                    .any(|(key, _)| Some(key) == args.last())
+            {
+                let property = *args.last().unwrap();
+                let signature = EMPTY_ARRAY_PROPERTIES
+                    .iter()
+                    .find(|(key, _)| *key == property)
+                    .unwrap()
+                    .1;
+                let override_value = self
+                    .property_override
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .filter(|(key, _)| key == property)
+                    .map(|(_, v)| v);
+                match override_value.as_deref() {
+                    Some("WRONG-TYPE") => json!({"type": "s", "data": ""}).to_string(),
+                    Some(value) if !value.is_empty() => {
+                        json!({"type":signature, "data":[value]}).to_string()
+                    }
+                    _ => json!({"type":signature, "data":[]}).to_string(),
+                }
+            } else if program == "busctl" && args.last() == Some(&"Environment") {
+                let path = self.fragment.lock().unwrap().clone();
+                let body = std::fs::read_to_string(&path).unwrap();
+                let (env, _) = unquote_first(
+                    body.lines()
+                        .find_map(|l| l.strip_prefix("Environment="))
+                        .unwrap(),
+                )
+                .unwrap();
+                let unit = Path::new(&path).file_name().unwrap().to_string_lossy();
+                match self.property_override.lock().unwrap().as_ref().filter(|(key, _)| key == "Environment").map(|(_, value)| value.as_str()) {
+                    Some("WRONG-TYPE") => json!({"type":"s", "data":""}).to_string(),
+                    Some(_) => json!({"type":"as", "data":[env, "GOAT2_HOST_OWNER=service", format!("GOAT2_SERVICE_UNIT={unit}"), "FOREIGN=1"]}).to_string(),
+                    None => json!({"type":"as", "data":[env, "GOAT2_HOST_OWNER=service", format!("GOAT2_SERVICE_UNIT={unit}")]}).to_string(),
+                }
+            } else if program == "busctl" && *self.loaded_without_file.lock().unwrap() {
+                let exe = self
+                    .loaded_binary
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| "/bin/foreign".into());
+                let argv = self
+                    .loaded_argv
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| json!([exe]));
+                json!({"type":"a(sasbttttuii)", "data": [[exe, argv, false, 0, 0, 0, 0, 0, 0, 0]]})
+                    .to_string()
             } else if program == "busctl" {
                 let body = std::fs::read_to_string(self.fragment.lock().unwrap().as_str()).unwrap();
                 let (exe, _) = unquote_first(
@@ -1021,8 +1324,12 @@ mod tests {
                     .unwrap()
                     .clone()
                     .unwrap_or_else(|| json!([exe, "serve", "--wait", "--data-dir", dir]));
-                if self.loaded_exec.lock().unwrap().is_some() {
+                if let Some(other) = self.loaded_binary.lock().unwrap().clone() {
+                    json!({"type":"a(sasbttttuii)", "data": [[other, [other, "serve", "--wait", "--data-dir", dir], false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+                } else if self.loaded_exec.lock().unwrap().is_some() {
                     json!({"type":"a(sasbttttuii)", "data": [["/bin/foreign", ["/bin/foreign"], false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+                } else if args.contains(&"ExecStartEx") {
+                    json!({"type":"a(sasasttttuii)", "data": [[exe, argv, self.exec_flags.lock().unwrap().clone(), 0, 0, 0, 0, 0, 0, 0]]}).to_string()
                 } else {
                     json!({"type":"a(sasbttttuii)", "data": [[exe, argv, false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
                 }
@@ -1069,17 +1376,6 @@ mod tests {
                         "{{ path={exe} ; argv[]={exe} serve --wait --data-dir {dir} ; ignore_errors=no ; }}"
                     )
                 }
-            } else if args.contains(&"Environment") {
-                let path = self.fragment.lock().unwrap().clone();
-                let body = std::fs::read_to_string(&path).unwrap();
-                let (env, _) = unquote_first(
-                    body.lines()
-                        .find_map(|l| l.strip_prefix("Environment="))
-                        .unwrap(),
-                )
-                .unwrap();
-                let unit = Path::new(&path).file_name().unwrap().to_string_lossy();
-                format!("\"{env}\" GOAT2_HOST_OWNER=service GOAT2_SERVICE_UNIT={unit}")
             } else if args.contains(&"DropInPaths") {
                 self.dropins.lock().unwrap().clone()
             } else if args.contains(&"FragmentPath") {
@@ -1114,7 +1410,7 @@ mod tests {
             Ok(Output { stdout })
         }
         fn before_boundary(&self, operation: &str, unit: &Path) {
-            if operation == "rollback"
+            if operation == "rollback_exchange"
                 && let Some(action) = self.rollback_action.lock().unwrap().take()
             {
                 if action == "REMOVE" {
@@ -1174,11 +1470,16 @@ mod tests {
             fragment: Mutex::new(String::new()),
             dropins: Mutex::new(String::new()),
             loaded_exec: Mutex::new(None),
+            loaded_binary: Mutex::new(None),
+            manager_available: Mutex::new(true),
             loaded_argv: Mutex::new(None),
             host: Mutex::new(None),
             change_on_disable: Mutex::new(None),
             loaded_without_file: Mutex::new(false),
             needs_reload: Mutex::new(false),
+            enabled: Mutex::new(true),
+            property_override: Mutex::new(None),
+            exec_flags: Mutex::new(Vec::new()),
             rollback_action: Mutex::new(None),
             boundary: Mutex::new(None),
         }
@@ -1502,7 +1803,154 @@ mod tests {
         assert!(r.calls.lock().unwrap().is_empty());
     }
     #[test]
-    fn review3_contested_rollback_preserves_second_edit_and_names_both_paths() {
+    fn systemd255_omitted_empty_exec_and_unprintable_struct_array_are_verified_typed() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        // The fake omits empty Exec*/EnvironmentFiles from systemctl text and prints
+        // RootImageOptions as [unprintable], just like the observed systemd 255 manager.
+        let text = r
+            .run(
+                "systemctl",
+                &[
+                    "--user",
+                    "show",
+                    "--all",
+                    "-p",
+                    "ExecStartPre",
+                    "-p",
+                    "EnvironmentFiles",
+                    "-p",
+                    "RootImageOptions",
+                    &c.unit,
+                ],
+                Duration::from_secs(1),
+            )
+            .unwrap()
+            .stdout;
+        assert!(!text.contains("ExecStartPre="));
+        assert!(!text.contains("EnvironmentFiles="));
+        assert!(text.contains("RootImageOptions=[unprintable]"));
+        c.verify_loaded().unwrap();
+        let calls = r.calls.lock().unwrap();
+        for name in ["ExecStartPre", "EnvironmentFiles", "RootImageOptions"] {
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call.starts_with("busctl ") && call.ends_with(name)),
+                "{name}"
+            );
+        }
+        assert!(
+            calls
+                .iter()
+                .filter(|call| call.contains("--all") && !call.contains("ExecStartPre"))
+                .all(|call| !call.contains("RootImageOptions"))
+        );
+    }
+    #[test]
+    fn typed_empty_array_check_refuses_wrong_type_and_nonempty_value() {
+        for value in ["WRONG-TYPE", "foreign command"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+            *r.property_override.lock().unwrap() = Some(("ExecStartPre".into(), value.into()));
+            assert!(c.verify_loaded().unwrap_err().contains("ExecStartPre"));
+        }
+    }
+    #[test]
+    fn typed_environment_refuses_wrong_type_and_extra_entries() {
+        for value in ["WRONG-TYPE", "foreign"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+            *r.property_override.lock().unwrap() = Some(("Environment".into(), value.into()));
+            assert!(c.verify_loaded().unwrap_err().contains("Environment"));
+        }
+    }
+    #[test]
+    fn review4_loaded_extra_exec_start_pre_refuses_without_mutation() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.property_override.lock().unwrap() =
+            Some(("ExecStartPre".into(), "{ path=/bin/foreign ; }".into()));
+        let err = execute(
+            &r,
+            ServiceCommand::Restart,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap_err();
+        assert!(err.contains("ExecStartPre"));
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("daemon-reload")
+                    && !c.contains("--user restart")
+                    && !c.contains("--user stop"))
+        );
+    }
+    #[test]
+    fn review4_foreign_process_properties_and_start_flags_are_refused() {
+        for (key, value) in [
+            ("Type", "notify"),
+            ("KillMode", "control-group"),
+            ("KillSignal", "9"),
+            ("BindPaths", "/foreign:/opt/goat2-host"),
+            ("User", "foreign"),
+            ("WorkingDirectory", "/foreign"),
+            ("ExecStop", "{ path=/bin/foreign ; }"),
+        ] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let r = fake(0, true);
+            let c = ctx(&r, f.path(), &dir);
+            std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+            *r.property_override.lock().unwrap() = Some((key.into(), value.into()));
+            assert!(c.verify_loaded().is_err(), "{key}");
+        }
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        r.exec_flags.lock().unwrap().push("fully-privileged".into());
+        assert!(c.verify_loaded().unwrap_err().contains("execution flags"));
+    }
+    #[test]
+    fn review4_status_reports_disabled_and_linger_off() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, false);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.enabled.lock().unwrap() = false;
+        let report = c
+            .report_with(json!({"running":false,"owner":"unknown"}))
+            .unwrap();
+        assert_eq!(report["enabled"], false);
+        assert_eq!(report["linger"], "no");
+        assert_eq!(
+            report["problems"],
+            json!(["service-disabled", "linger-disabled"])
+        );
+    }
+    #[test]
+    fn review5_no_exchange_after_public_changes_at_rollback_boundary() {
         let f = fixture();
         let dir = f.path().join("data");
         let r = fake(0, true);
@@ -1535,16 +1983,16 @@ mod tests {
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(&c.unit_path).unwrap(),
-            "first editor"
+            "second editor"
         );
-        assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "second editor");
+        assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "first editor");
         assert!(
             err.contains(&c.unit_path.display().to_string())
                 && err.contains(&conflict.display().to_string())
         );
     }
     #[test]
-    fn review3_failed_rollback_preserves_displaced_foreign_file() {
+    fn review3_no_exchange_when_public_removed_preserves_displaced_foreign_file() {
         let f = fixture();
         let dir = f.path().join("data");
         let r = fake(0, true);
@@ -1577,9 +2025,118 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "foreign entry");
         assert!(
-            err.contains("rollback failed")
+            err.contains("changed at replacement")
                 && err.contains(&c.unit_path.display().to_string())
                 && err.contains(&conflict.display().to_string())
+        );
+    }
+    #[test]
+    fn review5_different_goat2_host_is_refused_before_reload() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.needs_reload.lock().unwrap() = true;
+        *r.loaded_binary.lock().unwrap() = Some("/other-install/goat2-host".into());
+        let err = execute(
+            &r,
+            ServiceCommand::Restart,
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/bin",
+        )
+        .unwrap_err();
+        assert!(err.contains("foreign ExecStart"));
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("daemon-reload")
+                    && !c.contains("--user restart")
+                    && !c.contains("--user stop"))
+        );
+    }
+    #[test]
+    fn review5_missing_unit_compares_loaded_executable_with_rendered_unit() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(41, true);
+        let c = ctx(&r, f.path(), &dir);
+        *r.loaded_without_file.lock().unwrap() = true;
+        *r.loaded_exec.lock().unwrap() = Some("loaded".into());
+        *r.loaded_binary.lock().unwrap() = Some("/other-install/goat2-host".into());
+        *r.loaded_argv.lock().unwrap() = Some(json!([
+            "/other-install/goat2-host",
+            "serve",
+            "--wait",
+            "--data-dir",
+            dir
+        ]));
+        let err = execute(
+            &r,
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            },
+            &dir,
+            f.path(),
+            Path::new("/opt/goat2-host"),
+            "test",
+            "/usr/bin:/bin",
+        )
+        .unwrap_err();
+        assert!(err.contains("foreign ExecStart"));
+        assert!(!c.unit_path.exists());
+        assert!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| !call.contains("daemon-reload") && !call.contains("--user restart"))
+        );
+    }
+    #[test]
+    fn review5_status_problems_match_install_manager_and_active_state() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let r = fake(0, true);
+        let c = ctx(&r, f.path(), &dir);
+        *r.enabled.lock().unwrap() = false;
+        let absent = c.report_with(json!({"running":false})).unwrap();
+        assert_eq!(absent["installed"], false);
+        assert!(
+            !absent["problems"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("service-disabled"))
+        );
+        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        *r.active.lock().unwrap() = false;
+        let stopped = c.report_with(json!({"running":false})).unwrap();
+        assert!(
+            stopped["problems"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("service-stopped"))
+        );
+        *r.manager_available.lock().unwrap() = false;
+        let unavailable = c.report_with(json!({"running":false})).unwrap();
+        assert_eq!(unavailable["state"], "manager unavailable");
+        assert!(
+            unavailable["problems"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("user-manager-unavailable"))
+        );
+        assert!(
+            !unavailable["problems"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("service-disabled"))
         );
     }
     #[test]
@@ -1679,11 +2236,32 @@ mod tests {
                 .is_err(),
                 "{op}"
             );
-            assert_eq!(
-                std::fs::read_to_string(&c.unit_path).unwrap(),
-                "foreign at boundary",
-                "{op}"
-            );
+            if op == "replace" {
+                let conflict = std::fs::read_dir(f.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| {
+                        p.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .contains("goat2-conflict-")
+                    })
+                    .unwrap();
+                assert_eq!(
+                    std::fs::read_to_string(conflict).unwrap(),
+                    "foreign at boundary"
+                );
+                assert!(validate_definition(
+                    &std::fs::read_to_string(&c.unit_path).unwrap(),
+                    &dir
+                ));
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(&c.unit_path).unwrap(),
+                    "foreign at boundary",
+                    "{op}"
+                );
+            }
         }
     }
     #[cfg(unix)]
@@ -1720,8 +2298,22 @@ mod tests {
                 .is_err(),
                 "{op}"
             );
+            let foreign = if op == "replace" {
+                std::fs::read_dir(f.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| {
+                        p.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .contains("goat2-conflict-")
+                    })
+                    .unwrap()
+            } else {
+                c.unit_path.clone()
+            };
             assert!(
-                std::fs::symlink_metadata(&c.unit_path)
+                std::fs::symlink_metadata(&foreign)
                     .unwrap()
                     .file_type()
                     .is_symlink()
