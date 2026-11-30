@@ -13,6 +13,7 @@ goat2-acp-mcp-bridge = { path = "../goat2-acp-mcp-bridge" }
 async-trait = "0.1"
 futures = "0.3"
 goat2-contracts = { path = "../goat2-contracts" }
+goat2-engine-support = { path = "../goat2-engine-support" }
 goat2-engine-api = { path = "../goat2-engine-api" }
 goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 serde.workspace = true
