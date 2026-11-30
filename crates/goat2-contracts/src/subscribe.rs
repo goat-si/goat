@@ -3634,7 +3634,7 @@ pub enum HostFrame {
     },
 }
 
-fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+pub(crate) fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let id =
         String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     if id.is_empty() || id.encode_utf16().count() > crate::limits::CLIENT_FRAME_ID_MAX_UTF16 {

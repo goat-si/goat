@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 108] = [
+pub const ROOTS: [&str; 109] = [
     "MeshCache",
     "PhoneRow",
     "PhoneInvite",
@@ -44,6 +44,7 @@ pub const ROOTS: [&str; 108] = [
     "FleetAlert",
     "FleetSummary",
     "MeshHello",
+    "PeerFrame",
     "HostJsonFile",
     "ServerOwnerLogLine",
     "HostEngineGroup",
@@ -218,6 +219,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<FleetAlert>(&cfg)?;
         export::<FleetSummary>(&cfg)?;
         export::<MeshHello>(&cfg)?;
+        export::<PeerFrame>(&cfg)?;
         export::<HostJsonFile>(&cfg)?;
         export::<ServerOwnerLogLine>(&cfg)?;
         export::<HostEngineGroup>(&cfg)?;
@@ -526,6 +528,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<FleetAlert>(&mut files, "FleetAlert");
     schema_file::<FleetSummary>(&mut files, "FleetSummary");
     schema_file::<MeshHello>(&mut files, "MeshHello");
+    schema_file::<PeerFrame>(&mut files, "PeerFrame");
     schema_file::<HostJsonFile>(&mut files, "HostJsonFile");
     schema_file::<ServerOwnerLogLine>(&mut files, "ServerOwnerLogLine");
     schema_file::<HostEngineGroup>(&mut files, "HostEngineGroup");
@@ -659,6 +662,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "phone_row",
         "phone_invite",
         "mesh_hello",
+        "peer_frame",
         "host_json_file",
         "log_line",
         "log_header",
