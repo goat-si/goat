@@ -244,8 +244,37 @@ mod manager {
         ino: u64,
         spec: Spec,
     }
+    trait LaunchdRunner: ManagerRunner {
+        fn service_stopping(
+            &self,
+            dir: &Path,
+            pid: u32,
+            timeout: Duration,
+        ) -> Result<bool, String> {
+            crate::server::service_stopping(dir, pid, timeout)
+        }
+        fn wait_for_exit(&self, pid: u32, timeout: Duration) -> Result<(), String> {
+            let pid = i32::try_from(pid).map_err(|_| "invalid old service pid")?;
+            let deadline = Instant::now() + timeout;
+            loop {
+                // SAFETY: signal 0 only checks process existence and never signals the process.
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        return Ok(());
+                    }
+                    return Err(format!("cannot verify old service pid exit: {error}"));
+                }
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err("old service pid has not exited; stop remains uncertain".into());
+                };
+                std::thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
+        }
+    }
+    impl LaunchdRunner for ProcessRunner {}
     struct Context<'a> {
-        runner: &'a dyn ManagerRunner,
+        runner: &'a dyn LaunchdRunner,
         dir: &'a Path,
         plist: PathBuf,
         label: String,
@@ -685,7 +714,7 @@ mod manager {
     }
 
     fn update_with(
-        runner: &dyn ManagerRunner,
+        runner: &dyn LaunchdRunner,
         dir: &Path,
         agent_dir: &Path,
         prefix: &Path,
@@ -824,6 +853,13 @@ mod manager {
                 && host["pid"].as_u64() == pid.map(u64::from)
                 && host["dataDir"].as_str() == dir.to_str()
                 && host["version"].as_str() == Some(&old_version)
+                && recovery.remaining().and_then(|remaining| {
+                    recovery.runner.service_stopping(
+                        dir,
+                        pid.expect("checked above"),
+                        remaining.min(Duration::from_secs(2)),
+                    )
+                }) == Ok(false)
             {
                 return Err(format!(
                     "update failed: {update_error}; old service is still running unchanged"
@@ -834,6 +870,11 @@ mod manager {
             (|| {
                 if !recovery.unchanged(&old) {
                     return Err("service definition changed after uncertain stop".into());
+                }
+                if let Some(pid) = pid {
+                    recovery
+                        .runner
+                        .wait_for_exit(pid, recovery.remaining()?.min(Duration::from_secs(10)))?;
                 }
                 let job = recovery.loaded(Some(&old))?;
                 if !match &job {
@@ -977,7 +1018,7 @@ mod manager {
         Ok(())
     }
     fn execute(
-        runner: &dyn ManagerRunner,
+        runner: &dyn LaunchdRunner,
         command: ServiceCommand,
         dir: &Path,
         agent_dir: &Path,
@@ -1158,6 +1199,7 @@ mod manager {
                 }
             }
         }
+        impl LaunchdRunner for Fake {}
         fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, Spec) {
             let temp = tempfile::tempdir().unwrap();
             let dir = temp.path().join("data");
@@ -1297,6 +1339,7 @@ mod manager {
                 Ok(())
             }
         }
+        impl LaunchdRunner for RollbackRunner {}
         fn running_rollback_fixture(
             foreign_on_failure: bool,
         ) -> (
@@ -1387,6 +1430,8 @@ mod manager {
             inner: Fake,
             accepted: bool,
             inspect_timeout: bool,
+            stopping: Result<bool, String>,
+            exits: bool,
         }
         impl ManagerRunner for LostStop {
             fn run(
@@ -1427,6 +1472,20 @@ mod manager {
                 Ok(())
             }
         }
+        impl LaunchdRunner for LostStop {
+            fn service_stopping(&self, _: &Path, _: u32, _: Duration) -> Result<bool, String> {
+                self.stopping.clone()
+            }
+            fn wait_for_exit(&self, _: u32, _: Duration) -> Result<(), String> {
+                if self.exits {
+                    *self.inner.job.borrow_mut() = None;
+                    *self.inner.host.borrow_mut() = json!({"running": false});
+                    Ok(())
+                } else {
+                    Err("old service pid has not exited; stop remains uncertain".into())
+                }
+            }
+        }
         #[test]
         fn uncertain_stop_recovers_if_accepted_and_reports_unknown_on_inspection_timeout() {
             for inspect_timeout in [false, true] {
@@ -1436,6 +1495,8 @@ mod manager {
                     inner,
                     accepted: true,
                     inspect_timeout,
+                    stopping: Ok(true),
+                    exits: true,
                 };
                 let error =
                     update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
@@ -1460,6 +1521,8 @@ mod manager {
                 inner,
                 accepted: false,
                 inspect_timeout: false,
+                stopping: Ok(false),
+                exits: false,
             };
             let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
             assert!(error.contains("old service is still running unchanged"));
@@ -1471,6 +1534,42 @@ mod manager {
                     .iter()
                     .any(|c| c.starts_with("launchctl bootstrap"))
             );
+        }
+
+        #[test]
+        fn uncertain_stop_waits_when_host_is_stopping_or_does_not_respond() {
+            for (stopping, exits) in [(Ok(true), true), (Err("no response".into()), false)] {
+                let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+                *inner.job.borrow_mut() = Some(fake(&spec).bootstrap_job);
+                *inner.host.borrow_mut() = json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"old"});
+                let runner = LostStop {
+                    inner,
+                    accepted: false,
+                    inspect_timeout: false,
+                    stopping,
+                    exits,
+                };
+                let error =
+                    update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+                assert!(!error.contains("old service is still running unchanged"));
+                if exits {
+                    assert!(
+                        error.contains("rolled back to old")
+                            || error.contains("recovery commands:")
+                    );
+                } else {
+                    assert!(error.contains("stop remains uncertain"));
+                    assert!(error.contains("recovery commands:"));
+                    assert!(
+                        !runner
+                            .inner
+                            .calls
+                            .borrow()
+                            .iter()
+                            .any(|c| c.starts_with("launchctl bootstrap"))
+                    );
+                }
+            }
         }
 
         #[test]

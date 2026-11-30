@@ -22,6 +22,31 @@ trait Manager: Runner {
     fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
         crate::server::request_stop_expecting(dir, pid, timeout)
     }
+    fn host_stopping(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<bool, String> {
+        crate::server::service_stopping(dir, pid, timeout)
+    }
+    fn process_exited(&self, pid: u32, timeout: Duration) -> Result<bool, String> {
+        let script = format!(
+            "$ErrorActionPreference='Stop'; if (Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}') {{ 'running' }} else {{ 'exited' }}"
+        );
+        let encoded = encode_script(&script);
+        let output = self.run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+            timeout,
+        )?;
+        if output.code != Some(0) {
+            return Err("cannot inspect old process existence".into());
+        }
+        match task::decode_output(&output.stdout)?.trim() {
+            "running" => Ok(false),
+            "exited" => Ok(true),
+            _ => Err("ambiguous old process existence".into()),
+        }
+    }
+    fn wait_for_stop_poll(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
     fn process_executable(&self, pid: u32, timeout: Duration) -> Result<PathBuf, String> {
         let script = format!("$ErrorActionPreference='Stop'; (Get-Process -Id {pid}).Path");
         let encoded = encode_script(&script);
@@ -559,35 +584,68 @@ fn update_with(
             // Keep the lock and inspect with a fresh budget before taking any action.
             ctx.deadline = Instant::now() + Duration::from_secs(180);
             let inspection = (|| -> Result<bool, String> {
-                if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
-                    return Err("original task definition changed or disappeared".into());
-                }
-                let report = ctx.report()?;
-                let current_pid = ctx.pid()?;
-                if report["running"] == true
-                    && current_pid == Some(pid)
-                    && report["mainPid"].as_u64() == Some(pid.into())
-                    && report["server"]["version"].as_str() == old_version.as_deref()
-                {
-                    let loaded = runner
-                        .process_executable(pid, ctx.remaining()?.min(Duration::from_secs(10)))?;
-                    if managed_exe(prefix, &loaded, None)? != old_spec.exe
-                        || ctx.pid()? != Some(pid)
-                        || ctx.xml()?.as_deref() != Some(old_xml.as_str())
-                    {
-                        return Err("old service changed during inspection".into());
+                let until = Instant::now() + runner.stop_timeout().min(ctx.remaining()?);
+                // Only an authenticated response from the original instance can prove
+                // that it is not already committed to stopping.
+                let not_stopping = matches!(
+                    runner.host_stopping(
+                        dir,
+                        pid,
+                        until
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_secs(2))
+                    ),
+                    Ok(false)
+                );
+                loop {
+                    if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
+                        return Err("original task definition changed or disappeared".into());
                     }
-                    return Ok(false);
+                    let current_pid = ctx.pid_before(until)?;
+                    if not_stopping && current_pid == Some(pid) {
+                        let report = ctx.report()?;
+                        if report["running"] == true
+                            && current_pid == Some(pid)
+                            && report["mainPid"].as_u64() == Some(pid.into())
+                            && report["server"]["version"].as_str() == old_version.as_deref()
+                        {
+                            let loaded = runner.process_executable(
+                                pid,
+                                ctx.remaining()?.min(Duration::from_secs(10)),
+                            )?;
+                            if managed_exe(prefix, &loaded, None)? != old_spec.exe
+                                || ctx.pid()? != Some(pid)
+                                || ctx.xml()?.as_deref() != Some(old_xml.as_str())
+                            {
+                                return Err("old service changed during inspection".into());
+                            }
+                            return Ok(false);
+                        }
+                    }
+                    if current_pid.is_some() && current_pid != Some(pid) {
+                        return Err("task process changed during stop inspection".into());
+                    }
+                    if current_pid.is_none()
+                        && runner.process_exited(
+                            pid,
+                            until
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_secs(10)),
+                        )?
+                    {
+                        ctx.ensure_stopped()?;
+                        runner.ensure_host_absent(dir)?;
+                        if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
+                            return Err("original task definition changed during inspection".into());
+                        }
+                        return Ok(true);
+                    }
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err("old process or task has not verifiably exited before the inspection deadline".into());
+                    }
+                    runner.wait_for_stop_poll(Duration::from_millis(200).min(remaining));
                 }
-                if current_pid.is_some() || report["server"]["running"] != false {
-                    return Err(format!("task or host state is ambiguous: {report}"));
-                }
-                ctx.ensure_stopped()?;
-                runner.ensure_host_absent(dir)?;
-                if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
-                    return Err("original task definition changed during inspection".into());
-                }
-                Ok(true)
             })();
             match inspection {
                 Ok(true) => {}
@@ -769,6 +827,8 @@ mod tests {
         new_version_override: Option<String>,
         refuse_stop: bool,
         stop_response_lost: bool,
+        stopping_response: Option<Result<bool, String>>,
+        exit_on_poll: bool,
         fail_inspection_after_stop: bool,
         stopped_once: bool,
         linger_pid_after_stop: bool,
@@ -914,6 +974,29 @@ mod tests {
             }
             Ok(json!({"stopped": true, "pid": pid}))
         }
+        fn host_stopping(&self, _: &Path, _: u32, _: Duration) -> Result<bool, String> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("stopping".into());
+            state.stopping_response.clone().unwrap_or_else(|| {
+                if state.stop_response_lost {
+                    Err("scripted no response".into())
+                } else {
+                    Ok(false)
+                }
+            })
+        }
+        fn process_exited(&self, pid: u32, _: Duration) -> Result<bool, String> {
+            let state = self.0.borrow();
+            Ok(state.pid != Some(pid) && state.host_pid != pid)
+        }
+        fn wait_for_stop_poll(&self, _: Duration) {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("wait".into());
+            if state.exit_on_poll {
+                state.pid = None;
+                state.host_pid = 0;
+            }
+        }
         fn process_executable(&self, _: u32, _: Duration) -> Result<PathBuf, String> {
             let state = self.0.borrow();
             match &state.loaded_exe {
@@ -922,7 +1005,7 @@ mod tests {
             }
         }
         fn stop_timeout(&self) -> Duration {
-            if self.0.borrow().keep_pid {
+            if self.0.borrow().keep_pid || self.0.borrow().linger_pid_after_stop {
                 Duration::from_millis(20)
             } else {
                 Duration::from_secs(5)
@@ -1260,7 +1343,60 @@ mod tests {
             err.contains("original service is still running; update aborted"),
             "{err}"
         );
+        assert!(fake.0.borrow().calls.iter().any(|v| v == "stopping"));
         assert!(mutations(&fake).is_empty());
+    }
+
+    #[test]
+    fn update_waits_for_a_stopping_host_even_while_health_answers() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.refuse_stop = true;
+            state.stopping_response = Some(Ok(true));
+            state.exit_on_poll = true;
+        }
+        let report = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap();
+        assert_eq!(report["server"]["version"], "new");
+        assert!(fake.0.borrow().calls.iter().any(|v| v == "wait"));
+        assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+    }
+
+    #[test]
+    fn update_waits_for_exit_when_stopping_probe_has_no_response() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.refuse_stop = true;
+            state.stopping_response = Some(Err("no response".into()));
+            state.exit_on_poll = true;
+        }
+        let report = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap();
+        assert_eq!(report["server"]["version"], "new");
+        assert!(fake.0.borrow().calls.iter().any(|v| v == "wait"));
+        assert_eq!(mutations(&fake), ["/Create", "/Run"]);
     }
 
     #[test]
