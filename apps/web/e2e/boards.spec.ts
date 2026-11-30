@@ -1192,11 +1192,11 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   await expect(filter).toBeVisible();
   // The folder button itself is v1's disabled state; the reason shows on hover.
   await expect(filter.locator("button")).toBeDisabled();
-  // The new thread's Add project: in a browser without GOAT 2's desktop folder picker it says so in v1's toast (P5-U G4).
+  // The new thread's Add project gives the host's reason in v1's toast, before any folder dialog (P5-U G4).
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await page.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "Add project" }).click();
-  await expect(page.getByText("Choosing a folder needs the GOAT 2 app.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet").first()).toBeVisible();
   await filter.hover();
   await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
 });

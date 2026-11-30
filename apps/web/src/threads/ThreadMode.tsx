@@ -274,6 +274,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // sends open_project_folder and opens the project's latest open thread or a new thread in it.
   const addProjectCards = useRef(snap.cards);
   addProjectCards.current = snap.cards;
+  const addProjectUnavailable = useRef(hostProjects.unavailable);
+  addProjectUnavailable.current = hostProjects.unavailable;
   useAddProjectRequests({
     openProjectFolder: async (workspaceRoot) => {
       const r = await client.command({ type: "open_project_folder", workspaceRoot });
@@ -283,6 +285,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     cards: () => addProjectCards.current,
     openThread: (threadId) => setUi({ threadId }),
     openNewThread: () => setUi({ threadId: null }),
+    projectsUnavailable: () => addProjectUnavailable.current,
   });
   // v1's project lists (the new thread's project picker) read the host's projects.
   usePublishHostProjects(hostProjects.projects, hostProjects.unavailable);

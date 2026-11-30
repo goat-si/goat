@@ -87,6 +87,7 @@ export declare function useAddProjectRequests(deps: {
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;
+  readonly projectsUnavailable: () => string | null;
 }): void;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
 export declare const NewThreadToolbar: ComponentType;

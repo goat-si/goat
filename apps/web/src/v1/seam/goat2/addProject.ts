@@ -33,20 +33,33 @@ export interface AddProjectDeps {
   readonly openThread: (threadId: string) => void;
   readonly newThreadIn: (project: Project) => void;
   readonly toastError: (title: string, description: string) => void;
+  /** The host's refusal of the projects feed while its projects module is missing; null once projects are served. */
+  readonly projectsUnavailable?: () => string | null;
 }
 
-/** v1 getLatestThreadForProject over top-level threads (CommandPalette.tsx:1891-1897): the newest open thread of the
- * project, unless it is settled (then a new thread). GOAT 2 orders by the card's updatedAt. */
-export function latestOpenThreadOf(cards: Readonly<Record<string, ThreadCard>>, projectId: string): ThreadCard | null {
+/** v1 getLatestThreadForProject over topLevelThreadCandidates (CommandPalette.tsx:1891-1897;
+ * sidebar/topLevelThreadCandidates.ts): the newest of the project's threads that are neither settled nor snoozed; none
+ * means a new thread. GOAT 2 orders by the card's updatedAt (v1 used the sidebar sort setting), reads snoozed as a
+ * snoozedUntil still ahead, and leaves out launched children (card.parent: they fold under their launcher in GOAT 2's
+ * list) and side chats, as v1 paletteListedThreads leaves out subagent children and side chats. */
+export function latestOpenThreadOf(cards: Readonly<Record<string, ThreadCard>>, projectId: string, now: Date = new Date()): ThreadCard | null {
   let latest: ThreadCard | null = null;
   for (const card of Object.values(cards)) {
     if (card.projectId !== projectId || card.kind !== "user" || card.archivedAt || card.parent || card.sideChatOf) continue;
+    if (card.settledOverride === "settled") continue;
+    if (card.snoozedUntil != null && Date.parse(card.snoozedUntil) > now.getTime()) continue;
     if (latest === null || card.updatedAt > latest.updatedAt) latest = card;
   }
-  return latest !== null && latest.settledOverride !== "settled" ? latest : null;
+  return latest;
 }
 
 export async function addProject(deps: AddProjectDeps): Promise<void> {
+  // The host refuses projects (its projects module is missing): say why before asking for a folder (review P3-3).
+  const unavailable = deps.projectsUnavailable?.() ?? null;
+  if (unavailable !== null) {
+    deps.toastError("Failed to add project", `Projects are not available yet: ${unavailable}`);
+    return;
+  }
   if (!deps.pickFolder) {
     deps.toastError("Failed to add project", "Choosing a folder needs the GOAT 2 app. Typing a folder path comes with a later update.");
     return;
@@ -78,6 +91,8 @@ export function useAddProjectRequests(deps: {
   readonly openThread: (threadId: string) => void;
   /** Shows the new-thread draft (after it was targeted at the project). */
   readonly openNewThread: () => void;
+  /** The host's refusal of the projects feed (useHostProjects().unavailable); null once projects are served. */
+  readonly projectsUnavailable: () => string | null;
 }): void {
   const latest = useRef(deps);
   latest.current = deps;
@@ -88,6 +103,7 @@ export function useAddProjectRequests(deps: {
       pickFolder: desktopPickFolder(),
       openProjectFolder: d.openProjectFolder,
       cards: d.cards,
+      projectsUnavailable: d.projectsUnavailable,
       openThread: d.openThread,
       newThreadIn: (project) => {
         targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(project.id)));
