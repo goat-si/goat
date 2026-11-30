@@ -44,3 +44,28 @@ test("Muse keeps a command's and a tool's visible output, with a failure's reaso
   const failed = project({ tool: "shell", status: "failed", args: JSON.stringify({ command: "x" }), failureReason: "denied", visibleOutput: "partial" });
   if (failed?.type === "command_execution") assert.equal(failed.output, "denied\npartial"); else assert.fail(failed?.type);
 });
+
+import { outputTail, OUTPUT_TAIL_CHARS } from "../src/items.ts";
+
+test("a cut output never starts inside a surrogate pair and parses as JSON in Rust's sense", () => {
+  const emoji = "\u{1F600}".repeat(OUTPUT_TAIL_CHARS); // two UTF-16 units each, no whitespace
+  const tail = outputTail(emoji + "x");
+  assert.equal(/^[\udc00-\udfff]/.test(tail), false);
+  assert.ok(tail.length <= OUTPUT_TAIL_CHARS);
+  assert.ok(tail.endsWith("x"));
+  assert.equal(JSON.stringify(tail).includes("\\ud"), false);
+  const opencode = projectTool(part("bash", done({ command: "emoji" }, emoji + "x")), "turn", host, "opencode");
+  if (opencode.type !== "command_execution") assert.fail(opencode.type);
+  assert.equal(/^[\udc00-\udfff]/.test(opencode.output!), false);
+  const muse = projectMuseItem({ itemId: "i", kind: "toolCall", tool: "shell", status: "completed", args: "{}", visibleOutput: emoji + "x" }, "turn", "turn:i", "2026-01-01T00:00:00Z", "muse");
+  if (muse?.type !== "command_execution") assert.fail(muse?.type);
+  assert.equal(/^[\udc00-\udfff]/.test(muse.output!), false);
+});
+
+test("a cut output starts after the first whitespace, so a token cut in half is not kept", () => {
+  const text = "sk-proj-SECRETTOKEN1234 " + "line\n".repeat(OUTPUT_TAIL_CHARS / 5);
+  const tail = outputTail("A".repeat(10) + text, text.length - 4);
+  assert.equal(tail.includes("SECRETTOKEN"), false);
+  assert.ok(tail.startsWith("line\n"), JSON.stringify(tail.slice(0, 20)));
+  assert.equal(outputTail("short"), "short");
+});

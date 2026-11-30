@@ -2,6 +2,24 @@
 // providerThreadId (see ../PROTOCOL.md).
 import type { HelperItem } from "./protocol.ts";
 
+/** The tail of a tool's output an item keeps; the store caps and redacts it again (owner data rule 2026-12-01). */
+export const OUTPUT_TAIL_CHARS = 256 * 1024;
+
+/**
+ * The last `max` UTF-16 units of `text`. The cut never starts inside a surrogate pair: a lone low
+ * surrogate serializes as an escape the Rust driver cannot parse, and the whole record would be
+ * dropped. When the text was cut, the tail starts after the first whitespace in its first KiB, so a
+ * token cut in half (which redaction could no longer match) is not kept.
+ */
+export function outputTail(text: string, max = OUTPUT_TAIL_CHARS): string {
+  if (text.length <= max) return text;
+  let tail = text.slice(-max);
+  const space = tail.slice(0, 1024).search(/\s/);
+  if (space >= 0) tail = tail.slice(space + 1);
+  else if (/^[\udc00-\udfff]/.test(tail)) tail = tail.slice(1);
+  return tail;
+}
+
 type Item<T extends HelperItem["type"]> = Extract<HelperItem, { type: T }>;
 type BodyOf<T extends HelperItem["type"]> = Omit<
   Item<T>,

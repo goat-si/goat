@@ -1,17 +1,15 @@
 // Adapted from provider-muse/src/server/itemPresentation.ts:42-145 and adapter.ts:650-724.
-import { assistantMessage, item, reasoning } from "../../items.ts";
+import { assistantMessage, item, outputTail, reasoning } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
 
 type NativeItem = Record<string, any>;
-/** The tail kept of a tool's output in an item (as Cursor's shell output); the store caps and redacts it again. */
-const OUTPUT_TAIL_CHARS = 256 * 1024;
 /** v1 itemPresentation.ts:74-87: the visible output (or result, text, summary), after a failure's reason. */
 function toolOutput(native: NativeItem, status: string): string | undefined {
   const text = native.visibleOutput ?? native.result?.summary ?? native.text ?? native.summary?.join("\n") ?? native.finalSummary ?? native.fallbackText ?? native.objective ?? "";
   const detail = status === "failed" ? native.failureReason || `Muse reported ${native.status}.` : undefined;
   const output = String(detail ? [detail, text].filter(Boolean).join("\n") : text);
   if (output.length === 0) return undefined;
-  return output.length > OUTPUT_TAIL_CHARS ? output.slice(-OUTPUT_TAIL_CHARS) : output;
+  return outputTail(output);
 }
 export function projectMuseItem(native: NativeItem, turnId: string, id: string, now: string, instanceId: string): HelperItem | undefined {
   const status = native.status === "completed" ? "completed" : native.status === "cancelled" ? "cancelled" : "failed";

@@ -1,16 +1,13 @@
 import type { ToolPart } from "@opencode-ai/sdk/v2";
 import type { EngineHost } from "../../engine.ts";
-import { item } from "../../items.ts";
+import { item, outputTail } from "../../items.ts";
 import type { HelperItem } from "../../protocol.ts";
-
-/** The tail kept of a tool's output in an item (as Cursor's shell output); the store caps and redacts it again. */
-const OUTPUT_TAIL_CHARS = 256 * 1024;
 
 /** v1 toolItems.ts:63-70: a completed tool's output, a failed tool's error text. */
 function toolOutput(part: ToolPart): string | undefined {
   const output = part.state.status === "completed" ? part.state.output : part.state.status === "error" ? part.state.error : undefined;
   if (typeof output !== "string" || output.length === 0) return undefined;
-  return output.length > OUTPUT_TAIL_CHARS ? output.slice(-OUTPUT_TAIL_CHARS) : output;
+  return outputTail(output);
 }
 
 // Adapted from toolItems.ts:96-135, 200-250 at 916b5ccc1b2.
