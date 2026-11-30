@@ -1,6 +1,7 @@
 [
   {
     "path": "surface.describe",
+    "listing": "core",
     "name": "goat_describe",
     "summary": "Find GOAT capabilities and whether this caller can use them",
     "description": "Find GOAT capabilities and how to call them. query takes words or a tool name: exact names first, then paths with every word, then paths sharing some. total, truncated and nextCursor say what else matched; a short result never means nothing else exists. path takes a resource or a path or tool name for its arguments; Example: goat_describe {query:\"send a message to a thread\"}",
@@ -48,10 +49,13 @@
   },
   {
     "path": "surface.call",
+    "listing": "core",
     "name": "goat_call",
     "summary": "Call any GOAT capability by path and get one result shape",
     "description": "Call one GOAT capability by path or tool name, with args exactly as that tool takes them; it runs the same checks as a direct call and adds no permission. Returns status ok with value, error with code, reason and retryable, or needs_human with a handoff a person must finish, so do not retry. Example: goat_call {path:\"thread.read\", args:{threadId:\"t1\"}}",
     "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "Runs target tools through their existing checks; the dispatcher has no separate profile capability.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -89,6 +93,7 @@
     "summary": "Delegate a child task",
     "description": "Delegate a child task; it stays this thread's subagent. Completion wakes this thread; don't poll. A worker cannot start children; a parent may run at most four.",
     "effect": "write",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -150,11 +155,103 @@
     }
   },
   {
+    "path": "thread.organize",
+    "name": "goat_thread_organize",
+    "summary": "Organize a thread",
+    "description": "Pin, snooze, settle or archive a thread; marking it unread is not available in GOAT 2 yet. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "pin",
+            "unpin",
+            "snooze",
+            "unsnooze",
+            "settle",
+            "unsettle",
+            "archive",
+            "unarchive",
+            "mark_unread"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "snoozedUntil": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "clientRequestId"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "snooze"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "snoozedUntil"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "snoozedUntil"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "examples": [
+      {
+        "title": "Snooze a child thread",
+        "args": {
+          "action": "snooze",
+          "threadId": "child",
+          "snoozedUntil": "2030-01-01T00:00:00Z",
+          "clientRequestId": "snooze-1"
+        }
+      }
+    ],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "guide": "Omit threadId to use this thread. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
+    "annotations": {
+      "title": "Organize a thread",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "path": "thread.send",
     "name": "goat_thread_send",
     "summary": "Send to a GOAT thread",
     "description": "Send a message to your child thread, starting or steering a turn.",
     "effect": "write",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -329,6 +426,7 @@
     "summary": "Interrupt a GOAT thread",
     "description": "Interrupt a child thread’s running turn.",
     "effect": "destructive",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -367,6 +465,8 @@
     "summary": "Report this thread's result",
     "description": "Record or replace the structured result of this worker thread’s current run for its parent. Recording a result does not end the run.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Reports this thread's own result.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -417,6 +517,8 @@
     "summary": "user send",
     "description": "Send a user notification once per run per kind.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Sends a message from the current run to its user; no profile capability covers this GOAT 2 path.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -456,6 +558,7 @@
     "summary": "Request a durable decision",
     "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
+    "capability": "threads.launch",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -649,6 +752,8 @@
     "summary": "Render HTML",
     "description": "Show a finished HTML page (chart, table, diagram, mockup) inline in this thread, above your final reply; call it before writing that reply, and do not announce or restate the page there. Viewport-based heights are refused; let content set the height. Retry with the same clientRequestId to avoid publishing another page.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Renders into the calling thread only.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -743,6 +848,8 @@
     "summary": "Change your bot notes",
     "description": "From a bot session, save a note a person's message asked for, or correct an earlier one with replaces. Retry with the same clientRequestId to save it once.",
     "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Changes only the notes of the bot behind the calling thread.",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
@@ -790,7 +897,7 @@
       "clientRequestId": "Saves the note once across retries."
     },
     "idempotency": "key",
-    "idempotencyReason": "A note saved with a clientRequestId is saved once."
+    "reconcile": "bot.notes_read"
   },
   {
     "path": "handoff.create",
@@ -877,7 +984,9 @@
     },
     "parameters": {
       "placeholder": "Hint shown in the empty field, such as whsec_..."
-    }
+    },
+    "capability": "none",
+    "capabilityReason": "Asks a person for a secret; the person decides."
   },
   {
     "path": "handoff.withdraw",
@@ -913,7 +1022,9 @@
       "title": "Withdraw an approval",
       "idempotentHint": true,
       "openWorldHint": false
-    }
+    },
+    "capability": "none",
+    "capabilityReason": "Ends only a request this thread made; it grants nothing."
   },
   {
     "path": "decision.list",
@@ -1050,7 +1161,9 @@
       "decision": "Not accepted from agents (approvals need the person).",
       "reason": "Why, 1 to 2000 characters."
     },
-    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found."
+    "idempotencyReason": "An answered item is no longer open; a repeat is refused with decision_not_found.",
+    "capability": "none",
+    "capabilityReason": "Only a thread that started the asking worker answers; approvals and sign-ins need the person."
   },
   {
     "path": "decision.escalate",
@@ -1095,6 +1208,8 @@
       "id": "The item id.",
       "reason": "Why the person must decide, 1 to 2000 characters."
     },
-    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing."
+    "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing.",
+    "capability": "none",
+    "capabilityReason": "Restricted to the asking thread's local parent agent; it records a hand-off and grants nothing."
   }
 ]

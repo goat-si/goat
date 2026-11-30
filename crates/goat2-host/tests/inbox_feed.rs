@@ -155,7 +155,7 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = started else {
+    let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
     };
     ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())

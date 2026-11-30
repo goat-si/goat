@@ -25,10 +25,11 @@ use std::{
 };
 use tokio::sync::{Mutex, watch};
 
-const REGISTRY: &str = include_str!("registry.json");
+mod catalog;
+pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
-    VALUE.get_or_init(|| serde_json::from_str(REGISTRY).expect("valid embedded registry"))
+    VALUE.get_or_init(|| catalog::load(catalog::SOURCES).expect("valid embedded registry"))
 }
 fn entry(name: &str) -> Option<&'static Value> {
     registry().iter().find(|e| {
@@ -40,11 +41,7 @@ fn entry(name: &str) -> Option<&'static Value> {
     })
 }
 fn version() -> String {
-    let mut h = 0x811c9dc5u32;
-    for b in REGISTRY.bytes() {
-        h = (h ^ u32::from(b)).wrapping_mul(0x01000193);
-    }
-    format!("{h:08x}")
+    catalog::fingerprint(catalog::SOURCES)
 }
 fn nearest(name: &str) -> Vec<&'static str> {
     let first = name.split(['.', '_']).next().unwrap_or("");
@@ -212,8 +209,9 @@ fn describe(args: &Value) -> SurfaceResult {
 }
 
 mod failure_classes;
-// Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 pub(crate) mod key_domains;
+mod operations;
+// Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 #[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
 use keys::{Keys, now_ms};
@@ -228,10 +226,13 @@ struct Service {
     /// Keyed outcomes kept across restarts, for a host that has no store of its own (tests);
     /// otherwise each keyed call asks the host, so a store that opens later is used (review P2).
     own_keys: Keys,
+    operations: operations::OperationRegistry,
+    #[cfg(test)]
+    producer_entry: Option<&'static Value>,
 }
 
 /// v1 `settlementOf` (envelope.ts:393-408 @916b5ccc1b2): what happens to a keyed call's key.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Settle {
     /// Nothing ran: the key may be used again.
     Release,
@@ -329,7 +330,13 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
             Some(_) => Keys::Memory,
             None => keys::open_handle(host.data_dir()).0,
         },
+        operations: operations::OperationRegistry::new(host.data_dir()),
+        #[cfg(test)]
+        producer_entry: None,
     };
+    router_with_service(host, server)
+}
+fn router_with_service(host: Arc<dyn McpHost>, server: Service) -> Router {
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -370,13 +377,36 @@ macro_rules! decode {
     };
 }
 async fn dispatch(
-    host: &dyn McpHost,
+    service: &Service,
     caller: &api::Caller,
     path: &str,
     args: Value,
     e: &Value,
 ) -> SurfaceResult {
+    let host = service.host.as_ref();
     match path {
+        "operation.read" => {
+            let a = decode!(args, e, operations::ReadArgs);
+            service
+                .operations
+                .read(caller.thread_id.as_str(), &a.operation_id)
+                .await
+        }
+        "operation.wait" => {
+            let a = decode!(args, e, operations::WaitArgs);
+            service
+                .operations
+                .wait(caller.thread_id.as_str(), &a.operation_id, a.timeout_ms)
+                .await
+        }
+        "operation.cancel" => {
+            let a = decode!(args, e, operations::CancelArgs);
+            let keys = service.keys();
+            service
+                .operations
+                .cancel(&keys, caller.thread_id.as_str(), &a)
+                .await
+        }
         "thread.start" => {
             let a = decode!(args, e, api::ThreadStartArgs);
             if a.timeout_ms.is_some_and(|n| n > 60000) {
@@ -384,8 +414,43 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
+        "thread.organize" => {
+            host.thread_organize(
+                caller,
+                decode!(args, e, goat2_contracts::ThreadOrganizeInput),
+            )
+            .await
+        }
         "thread.send" => {
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
+                .await
+        }
+        "workspace.list" => {
+            host.workspace_list(caller, decode!(args, e, api::WorkspaceListArgs))
+                .await
+        }
+        "workspace.search" => {
+            host.workspace_search(caller, decode!(args, e, api::WorkspaceSearchArgs))
+                .await
+        }
+        "workspace.write" => {
+            host.workspace_write(caller, decode!(args, e, api::WorkspaceWriteArgs))
+                .await
+        }
+        "workspace.read" => {
+            host.workspace_read(caller, decode!(args, e, api::WorkspaceReadArgs))
+                .await
+        }
+        "project.list" => {
+            host.project_list(caller, decode!(args, e, goat2_contracts::ProjectListInput))
+                .await
+        }
+        "project.read" => {
+            host.project_read(caller, decode!(args, e, goat2_contracts::ProjectReadInput))
+                .await
+        }
+        "project.create" => {
+            host.project_create(caller, decode!(args, e, api::ProjectCreateArgs))
                 .await
         }
         "thread.read" => {
@@ -508,8 +573,50 @@ impl Service {
         }
     }
 
+    async fn execute(
+        &self,
+        caller: api::Caller,
+        path: &str,
+        args: Value,
+        e: &'static Value,
+        settled: Option<Arc<tokio::sync::Notify>>,
+    ) -> (SurfaceResult, Option<watch::Receiver<operations::Snapshot>>) {
+        if let Some(kind) = e.get("operation") {
+            if !matches!(self.keys(), Keys::Durable(_)) {
+                return (storage_failed(), None);
+            }
+            let Ok(kind) = serde_json::from_value::<operations::Kind>(kind.clone()) else {
+                return (
+                    SurfaceResult::err(
+                        ErrorCode::Internal,
+                        "invalid_operation_kind",
+                        "Invalid operation kind",
+                        false,
+                    ),
+                    None,
+                );
+            };
+            let svc = self.clone();
+            let path = path.to_owned();
+            let principal = caller.thread_id.to_string();
+            return self
+                .operations
+                .start(kind, &principal, self.host.clone(), settled, async move {
+                    dispatch(&svc, &caller, &path, args, e).await
+                })
+                .await;
+        }
+        (dispatch(self, &caller, path, args, e).await, None)
+    }
     async fn call(&self, grant: McpGrant, path: &str, args: Value) -> SurfaceResult {
-        let Some(e) = entry(path) else {
+        #[cfg(test)]
+        let selected = self
+            .producer_entry
+            .filter(|e| e["path"] == path || e["name"] == path)
+            .or_else(|| entry(path));
+        #[cfg(not(test))]
+        let selected = entry(path);
+        let Some(e) = selected else {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "unknown_path",
@@ -523,8 +630,42 @@ impl Service {
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartArgs>(args.clone()).map(|_| ())
             }
+            "thread.organize" => {
+                serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone())
+                    .map(|_| ())
+            }
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
+            }
+            "workspace.list" => {
+                serde_json::from_value::<api::WorkspaceListArgs>(args.clone()).map(|_| ())
+            }
+            "workspace.search" => {
+                serde_json::from_value::<api::WorkspaceSearchArgs>(args.clone()).map(|_| ())
+            }
+            "workspace.write" => {
+                serde_json::from_value::<api::WorkspaceWriteArgs>(args.clone()).map(|_| ())
+            }
+            "workspace.read" => {
+                serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
+            }
+            // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
+            "project.list" | "project.read" | "project.create" if args.get("host").is_some() => {
+                return invalid(
+                    e,
+                    "host is not supported: projects are read on this machine".into(),
+                );
+            }
+            "project.list" => {
+                serde_json::from_value::<goat2_contracts::ProjectListInput>(args.clone())
+                    .map(|_| ())
+            }
+            "project.read" => {
+                serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone())
+                    .map(|_| ())
+            }
+            "project.create" => {
+                serde_json::from_value::<api::ProjectCreateArgs>(args.clone()).map(|_| ())
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
@@ -555,10 +696,59 @@ impl Service {
             "handoff.withdraw" => {
                 serde_json::from_value::<api::HandoffWithdrawArgs>(args.clone()).map(|_| ())
             }
+            "operation.read" => {
+                serde_json::from_value::<operations::ReadArgs>(args.clone()).map(|_| ())
+            }
+            "operation.wait" => {
+                serde_json::from_value::<operations::WaitArgs>(args.clone()).map(|_| ())
+            }
+            "operation.cancel" => {
+                serde_json::from_value::<operations::CancelArgs>(args.clone()).map(|_| ())
+            }
             _ => Ok(()),
         };
         if let Err(err) = valid {
             return invalid(e, err.to_string());
+        }
+        if path == "workspace.search" {
+            let a: api::WorkspaceSearchArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if !a.valid() {
+                return invalid(e, "Invalid workspace search".into());
+            }
+        }
+        if path == "workspace.write" {
+            let a: api::WorkspaceWriteArgs = serde_json::from_value(args.clone()).expect("decoded");
+            if !a.valid()
+                || a.client_request_id.is_empty()
+                || a.contents.len() > 32768
+                || a.path.len() > 4096
+                || a.path.trim().is_empty()
+                || !workspace_path::valid_agent_relative_path(&a.path, false)
+            {
+                return invalid(e, "Invalid workspace write".into());
+            }
+        }
+        if path == "workspace.read" {
+            let a: api::WorkspaceReadArgs = serde_json::from_value(args.clone()).expect("decoded");
+            if a.path.len() > 4096
+                || a.path.trim().is_empty()
+                || !workspace_path::valid_agent_relative_path(&a.path, false)
+                || a.max_bytes.is_some_and(|n| !(1..=32768).contains(&n))
+                || a.offset.is_some_and(|n| n > 9_007_199_254_740_991)
+            {
+                return invalid(e, "Invalid workspace path or page range".into());
+            }
+        }
+        if path == "workspace.list" {
+            let a: api::WorkspaceListArgs = serde_json::from_value(args.clone()).expect("decoded");
+            if a.path.as_ref().is_some_and(|p| {
+                p.len() > 4096 || !workspace_path::valid_agent_relative_path(p, true)
+            }) || a.limit.is_some_and(|n| !(1..=200).contains(&n))
+                || a.cursor.as_ref().is_some_and(|c| c.len() > 8192)
+            {
+                return invalid(e, "Invalid workspace path or page range".into());
+            }
         }
         // v1's Schema length and integer checks, before any key is reserved.
         if path == "html.render"
@@ -568,10 +758,60 @@ impl Service {
         {
             return invalid(e, message);
         }
+        if path.starts_with("operation.") {
+            if !args
+                .get("operationId")
+                .and_then(Value::as_str)
+                .is_some_and(operations::valid_id)
+            {
+                return invalid(e, "operationId must contain 1..=4096 bytes".into());
+            }
+            if path == "operation.wait"
+                && args.get("timeoutMs").is_some_and(|timeout| {
+                    timeout.as_u64().is_none_or(|n| !(1..=300_000).contains(&n))
+                })
+            {
+                return invalid(e, "timeoutMs must be between 1 and 300000".into());
+            }
+            if path == "operation.cancel"
+                && args
+                    .get("clientRequestId")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return invalid(e, "clientRequestId is required".into());
+            }
+        }
+        if (path == "thread.organize" || path == "project.create")
+            && args
+                .get("clientRequestId")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return invalid(e, "clientRequestId is required".into());
+        }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        if path == "workspace.write" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "thread.organize" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_thread_organize(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "project.create" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_project_create(&caller, &decoded).await {
+                return error.into();
+            }
+        }
         if path == "thread.report_result" && caller.kind != goat2_contracts::ThreadKind::Worker {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
@@ -607,6 +847,25 @@ impl Service {
                 .is_none_or(Vec::is_empty)
         {
             return invalid(e, "decision requires options".into());
+        }
+        if e.get("operation").is_some() {
+            // The generic operation registry is in-memory and cannot atomically admit an
+            // operation handle with a domain's own durable key settlement. Keep this
+            // combination closed until a durable producer supplies that integration.
+            if self.host.settles_own_key(path) {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "self_settling_operation_unavailable",
+                    "Self-settling operation producers are not available",
+                    false,
+                );
+            }
+            if !matches!(self.keys(), Keys::Durable(_)) {
+                return storage_failed();
+            }
+            if let Err(error) = self.operations.ready().await {
+                return error;
+            }
         }
         if e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
@@ -675,8 +934,25 @@ impl Service {
                     return;
                 }
                 let held_args = args.clone();
-                let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
-                let settle = settlement(&result);
+                let settled = Arc::new(tokio::sync::Notify::new());
+                let (result, operation) = svc
+                    .execute(caller, &path, args, e, Some(settled.clone()))
+                    .await;
+                let settle = if let Some(mut operation) = operation {
+                    // Publish the accepted handle immediately; keep the durable reservation and
+                    // the in-process replay until the work supplies a final observation.
+                    tx.send_replace(Some(result.clone()));
+                    loop {
+                        if let Some(settle) = operation.borrow_and_update().settle {
+                            break settle;
+                        }
+                        if operation.changed().await.is_err() {
+                            break Settle::Unknown;
+                        }
+                    }
+                } else {
+                    settlement(&result)
+                };
                 let release = settle == Settle::Release;
                 // A domain that settles its own key does so in its own transaction with its
                 // record: it admitted its accepted answer (replayed by the store while this start
@@ -754,7 +1030,10 @@ impl Service {
                         .await
                         .insert(key.clone(), (held_args, unknown));
                 }
-                tx.send_replace(Some(result));
+                settled.notify_one();
+                if tx.borrow().is_none() {
+                    tx.send_replace(Some(result));
+                }
             });
             loop {
                 if let Some(result) = rx.borrow().clone() {
@@ -770,8 +1049,21 @@ impl Service {
                 }
             }
         }
-        dispatch(self.host.as_ref(), &caller, path, args, e).await
+        self.execute(caller, path, args, e, None).await.0
     }
+}
+fn listed_tools(entries: &[Value]) -> Vec<Tool> {
+    entries
+        .iter()
+        .filter(|e| e["listing"] == "core")
+        .map(|e| {
+            Tool::new(
+                e["name"].as_str().unwrap_or("").to_owned(),
+                e["description"].as_str().unwrap_or("").to_owned(),
+                e["inputSchema"].as_object().cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
 }
 impl ServerHandler for Service {
     fn get_info(&self) -> ServerConfig {
@@ -786,17 +1078,7 @@ impl ServerHandler for Service {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = registry()
-            .iter()
-            .take(2)
-            .map(|e| {
-                Tool::new(
-                    e["name"].as_str().unwrap_or("").to_owned(),
-                    e["description"].as_str().unwrap_or("").to_owned(),
-                    e["inputSchema"].as_object().cloned().unwrap_or_default(),
-                )
-            })
-            .collect();
+        let tools = listed_tools(registry());
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(

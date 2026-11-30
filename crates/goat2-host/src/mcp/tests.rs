@@ -1,4 +1,7 @@
 use super::*;
+
+mod operation;
+mod registry_contract;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -6,15 +9,98 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
+    caller_calls: AtomicUsize,
+    routes: std::sync::Mutex<Vec<&'static str>>,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
     dir: Option<std::path::PathBuf>,
     /// Some: the host's own keyed store, asked on every keyed call (as Host::keys).
     keys: std::sync::Mutex<Option<keys::KeysHandle>>,
     /// thread.start settles its own key (as a P5-M operation producer would).
     settles_own: bool,
+    gate: tokio::sync::Notify,
+    deny_organize: std::sync::atomic::AtomicBool,
+    deny_workspace_write: std::sync::atomic::AtomicBool,
+    parent_is_worker: std::sync::atomic::AtomicBool,
+    block_organize: std::sync::atomic::AtomicBool,
+    organize_started: tokio::sync::Notify,
+    handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
 }
 #[async_trait]
 impl McpHost for Fake {
+    async fn authorize_project_create(
+        &self,
+        caller: &api::Caller,
+        _: &api::ProjectCreateArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if caller.kind == ThreadKind::Bot {
+            Ok(())
+        } else {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "bots_only",
+                "Only bots can create projects",
+                false,
+            ))
+        }
+    }
+    async fn project_create(&self, _: &api::Caller, _: api::ProjectCreateArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.create");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn workspace_search(
+        &self,
+        _: &api::Caller,
+        _: api::WorkspaceSearchArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.search");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn workspace_list(&self, _: &api::Caller, _: api::WorkspaceListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_workspace_write(
+        &self,
+        _: &api::Caller,
+        _: &api::WorkspaceWriteArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if self.deny_workspace_write.load(Ordering::SeqCst) {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "edit_mode_required",
+                "edit mode required",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    async fn workspace_write(&self, _: &api::Caller, _: api::WorkspaceWriteArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.write");
+        SurfaceResult::ok(json!({"path":"a", "version":"sha256:example"}))
+    }
+    async fn workspace_read(&self, _: &api::Caller, _: api::WorkspaceReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("workspace.read");
+        SurfaceResult::ok(json!({}))
+    }
+
+    async fn project_list(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ProjectListInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn project_read(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ProjectReadInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.read");
+        SurfaceResult::ok(json!({}))
+    }
+
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
     }
@@ -26,7 +112,7 @@ impl McpHost for Fake {
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
-            "good" | "inactive" => Some(McpGrant {
+            "good" | "inactive" | "parent" | "worker" => Some(McpGrant {
                 thread_id: ThreadId::from(token),
                 process_generation: 1,
                 host_generation: 1,
@@ -35,6 +121,7 @@ impl McpHost for Fake {
         }
     }
     async fn caller(&self, g: &McpGrant) -> Result<api::Caller, api::SurfaceError> {
+        self.caller_calls.fetch_add(1, Ordering::SeqCst);
         if g.thread_id.as_str() == "inactive" {
             return Err(api::SurfaceError::new(
                 ErrorCode::FailedPrecondition,
@@ -46,10 +133,17 @@ impl McpHost for Fake {
         Ok(api::Caller {
             thread_id: g.thread_id.clone(),
             run_id: RunId::from("run"),
-            kind: ThreadKind::Worker,
+            kind: if g.thread_id.as_str() == "parent"
+                && !self.parent_is_worker.load(Ordering::SeqCst)
+            {
+                ThreadKind::Bot
+            } else {
+                ThreadKind::Worker
+            },
         })
     }
     async fn thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.start");
         if self.settles_own {
             if a.task == "parallel" {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -59,6 +153,39 @@ impl McpHost for Fake {
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         if a.task == "parallel" {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if a.task == "blocked" {
+            self.gate.notified().await;
+        }
+        if a.task == "gated_retry" && count == 0 {
+            self.gate.notified().await;
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "provider_unavailable",
+                "Nothing ran",
+                true,
+            );
+        }
+        if a.task == "gated_uncertain" {
+            self.gate.notified().await;
+            return SurfaceResult::err(ErrorCode::Internal, "append_failed", "Partly done", false);
+        }
+        if a.task == "handoff" {
+            self.handoffs
+                .lock()
+                .unwrap()
+                .insert(c.thread_id.to_string(), api::HandoffObservation::Pending);
+            return SurfaceResult::NeedsHuman {
+                handoff: api::Handoff {
+                    handoff_id: "handoff-1".into(),
+                    kind: "approval".into(),
+                    title: "Approve".into(),
+                    state: "open".into(),
+                    expires_at: None,
+                    target_path: "thread.start".into(),
+                },
+                next: None,
+            };
         }
         if a.task == "uncertain" {
             return SurfaceResult::err(ErrorCode::Internal, "append_failed", "Partly done", false);
@@ -83,40 +210,88 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({"threadId":c.thread_id,"task":a.task}))
     }
     async fn thread_send(&self, _: &api::Caller, _: api::ThreadSendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.send");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_read(&self, _: &api::Caller, _: api::ThreadReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.read");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.list");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_wait(&self, _: &api::Caller, _: api::ThreadWaitArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.wait");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.stop");
         SurfaceResult::ok(json!({}))
     }
-    async fn report_result(&self, _: &api::Caller, _: api::ReportResultArgs) -> SurfaceResult {
+    async fn report_result(&self, caller: &api::Caller, _: api::ReportResultArgs) -> SurfaceResult {
+        assert_eq!(caller.kind, ThreadKind::Worker);
+        self.routes.lock().unwrap().push("thread.report_result");
         SurfaceResult::ok(json!({}))
     }
     async fn user_send(&self, _: &api::Caller, _: api::UserSendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("user.send");
         SurfaceResult::ok(json!({}))
     }
     async fn request_ask(&self, _: &api::Caller, _: api::RequestAskArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("request.ask");
         SurfaceResult::ok(json!({}))
     }
     async fn html_render(&self, _: &api::Caller, a: api::HtmlRenderArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("html.render");
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::ok(
             json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
         )
+    }
+
+    async fn handoff_read(
+        &self,
+        thread: &ThreadId,
+        id: &str,
+    ) -> Result<api::HandoffObservation, api::SurfaceError> {
+        if id == "handoff-1"
+            && let Some(status) = self.handoffs.lock().unwrap().get(thread.as_str()).cloned()
+        {
+            return Ok(status);
+        }
+        Err(api::SurfaceError::new(
+            ErrorCode::NotFound,
+            "not_found",
+            "Missing handoff",
+            false,
+        ))
+    }
+    async fn authorize_thread_organize(
+        &self,
+        _: &api::Caller,
+        _: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(), api::SurfaceError> {
+        if self.deny_organize.load(Ordering::SeqCst) {
+            return Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_your_child",
+                "not your child",
+                false,
+            ));
+        }
+        Ok(())
     }
     async fn thread_organize(
         &self,
         _: &api::Caller,
         _: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.organize");
+        if self.block_organize.load(Ordering::SeqCst) {
+            self.organize_started.notify_one();
+            self.gate.notified().await;
+        }
         SurfaceResult::ok(json!({}))
     }
     async fn handoff_create(
@@ -124,6 +299,7 @@ impl McpHost for Fake {
         _: &api::Caller,
         a: goat2_contracts::RequestSecretInput,
     ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("handoff.create");
         self.calls.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::NeedsHuman {
             handoff: api::Handoff {
@@ -146,6 +322,7 @@ impl McpHost for Fake {
         _: &api::Caller,
         a: api::HandoffWithdrawArgs,
     ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("handoff.withdraw");
         self.calls.fetch_add(1, Ordering::SeqCst);
         SurfaceResult::ok(json!({
             "handoff": {
@@ -156,6 +333,46 @@ impl McpHost for Fake {
                 "targetPath": "handoff.create",
             }
         }))
+    }
+    async fn decision_list(
+        &self,
+        _: &api::Caller,
+        _: crate::bot::decisions::DecisionListArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn decision_read(
+        &self,
+        _: &api::Caller,
+        _: crate::bot::decisions::DecisionReadArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn decision_answer(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::DecisionAnswerInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.answer");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn decision_escalate(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::DecisionEscalateInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("decision.escalate");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_notes_read(&self, _: &api::Caller, _: api::BotNotesReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.notes_read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn bot_notes_change(&self, _: &api::Caller, _: api::BotNotesChangeArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("bot.notes_change");
+        SurfaceResult::ok(json!({}))
     }
 }
 impl Fake {
@@ -327,17 +544,31 @@ async fn http_surface_auth_and_dispatch() {
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }
 #[test]
-fn registry_rules_and_examples() {
+fn registry_examples_decode() {
     for e in registry() {
-        assert!(e["description"].as_str().unwrap().chars().count() <= 400);
-        if e["effect"] != "read" {
-            assert!(e.get("idempotency").is_some() || e.get("idempotencyReason").is_some())
-        }
         for example in e["examples"].as_array().unwrap() {
             let a = example["args"].clone();
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
+                "thread.organize" => {
+                    serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(a).map(|_| ())
+                }
                 "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
+                "workspace.list" => serde_json::from_value::<api::WorkspaceListArgs>(a).map(|_| ()),
+                "workspace.search" => {
+                    serde_json::from_value::<api::WorkspaceSearchArgs>(a).map(|_| ())
+                }
+                "workspace.write" => {
+                    serde_json::from_value::<api::WorkspaceWriteArgs>(a).map(|_| ())
+                }
+                "workspace.read" => serde_json::from_value::<api::WorkspaceReadArgs>(a).map(|_| ()),
+                "project.list" => {
+                    serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
+                }
+                "project.read" => {
+                    serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
+                }
+                "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
                 "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(a).map(|_| ()),
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
@@ -355,9 +586,114 @@ fn registry_rules_and_examples() {
                 "handoff.withdraw" => {
                     serde_json::from_value::<api::HandoffWithdrawArgs>(a).map(|_| ())
                 }
-                _ => Ok(()),
+                "decision.list" => {
+                    serde_json::from_value::<crate::bot::decisions::DecisionListArgs>(a).map(|_| ())
+                }
+                "decision.read" => {
+                    serde_json::from_value::<crate::bot::decisions::DecisionReadArgs>(a).map(|_| ())
+                }
+                "decision.answer" => {
+                    serde_json::from_value::<goat2_contracts::DecisionAnswerInput>(a).map(|_| ())
+                }
+                "decision.escalate" => {
+                    serde_json::from_value::<goat2_contracts::DecisionEscalateInput>(a).map(|_| ())
+                }
+                "bot.notes_read" => serde_json::from_value::<api::BotNotesReadArgs>(a).map(|_| ()),
+                "bot.notes_change" => {
+                    serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
+                }
+                "operation.read" => serde_json::from_value::<operations::ReadArgs>(a).map(|_| ()),
+                "operation.wait" => serde_json::from_value::<operations::WaitArgs>(a).map(|_| ()),
+                "operation.cancel" => {
+                    serde_json::from_value::<operations::CancelArgs>(a).map(|_| ())
+                }
+                // These meta tools use JSON values directly instead of dedicated serde types.
+                "surface.describe" | "surface.call" => {
+                    let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
+                    assert!(
+                        validator.is_valid(&a),
+                        "{}: {:?}",
+                        e["path"],
+                        validator.validate(&a)
+                    );
+                    Ok(())
+                }
+                path => panic!("no example decoder for {path}"),
             };
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
+        }
+    }
+}
+
+/// Local-only project reads refuse host and out-of-range pages before the host runs.
+#[tokio::test]
+async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
+    let (url, host) = serve().await;
+    for (path, args) in [
+        ("project.list", json!({"host": "mac-studio"})),
+        (
+            "project.read",
+            json!({"projectId": "p", "host": "mac-studio"}),
+        ),
+        ("project.list", json!({"limit": 0})),
+        ("project.list", json!({"limit": 101})),
+        ("project.list", json!({"bogus": 1})),
+        ("project.read", json!({})),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(
+            result["error"]["reason"], "invalid_params",
+            "{path} {args}: {result}"
+        );
+        assert_eq!(
+            host.routes.lock().unwrap().len(),
+            before,
+            "{path} {args} reached the host"
+        );
+    }
+    let result = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "project.list", "args": {"host": "mac-studio"}}),
+    )
+    .await;
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("host is not supported"),
+        "{result}"
+    );
+}
+
+#[test]
+fn surface_schemas_reject_wrong_types_and_unknown_fields() {
+    for (path, cases) in [
+        (
+            "surface.describe",
+            vec![json!({"query": 3}), json!({"unknown": true})],
+        ),
+        (
+            "surface.call",
+            vec![
+                json!({"path": 3}),
+                json!({"path":"thread.list", "unknown":true}),
+                json!({}),
+            ],
+        ),
+    ] {
+        let schema = &entry(path).unwrap()["inputSchema"];
+        let validator = jsonschema::validator_for(schema).unwrap();
+        for args in cases {
+            assert!(!validator.is_valid(&args), "{path}: {args}");
         }
     }
 }
@@ -379,8 +715,21 @@ fn registry_schema_fields_match_structs() {
     }
     for e in registry() {
         match e["path"].as_str().unwrap() {
+            "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
+            "workspace.list" => fields::<api::WorkspaceListArgs>(e),
+            "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
+            "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
+            "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
+            "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
+            "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
+            "project.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["defaultModelSelection"] =
+                    json!({"instanceId":"codex", "model":"example"});
+                fields::<api::ProjectCreateArgs>(&full);
+            }
             "thread.read" => fields::<api::ThreadReadArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
@@ -390,6 +739,15 @@ fn registry_schema_fields_match_structs() {
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
             "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
+            "decision.list" => fields::<crate::bot::decisions::DecisionListArgs>(e),
+            "decision.read" => fields::<crate::bot::decisions::DecisionReadArgs>(e),
+            "decision.answer" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["answers"] = json!({"question": "answer"});
+                full["examples"][0]["args"]["decision"] = json!("accept");
+                fields::<goat2_contracts::DecisionAnswerInput>(&full);
+            }
+            "decision.escalate" => fields::<goat2_contracts::DecisionEscalateInput>(e),
             "handoff.create" => {
                 let full = json!({
                     "kind": "login",
@@ -415,7 +773,119 @@ fn registry_schema_fields_match_structs() {
                     .collect();
                 assert_eq!(actual, expected, "handoff.create");
             }
-            _ => (),
+            "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
+            "operation.read" => fields::<operations::ReadArgs>(e),
+            "operation.wait" => fields::<operations::WaitArgs>(e),
+            "operation.cancel" => fields::<operations::CancelArgs>(e),
+            // The meta tools have no dedicated serde input structs.
+            "surface.describe" | "surface.call" => (),
+            path => panic!("no schema comparison for {path}"),
+        }
+    }
+}
+
+/// Exercise the real Service admission and dispatcher over HTTP, with effects confined to Fake.
+#[tokio::test]
+async fn every_canonical_example_reaches_a_handler() {
+    let (url, host) = serve().await;
+    for e in registry() {
+        let path = e["path"].as_str().unwrap();
+        if e.get("canonicalPath").unwrap_or(&e["path"]).as_str() != Some(path) {
+            continue;
+        }
+        for example in e["examples"].as_array().unwrap() {
+            let before = host.routes.lock().unwrap().len();
+            let token = if path == "thread.report_result" {
+                "worker"
+            } else {
+                "parent"
+            };
+            let result = call(
+                &url,
+                token,
+                "goat_call",
+                json!({"path": path, "args": example["args"]}),
+            )
+            .await;
+            let recorded = host.routes.lock().unwrap();
+            match path {
+                "operation.read" | "operation.wait" | "operation.cancel" => {
+                    assert_eq!(result["error"]["reason"], "not_found", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
+                "surface.describe" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(result["value"]["depth"], "surface", "{result}");
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
+                "surface.call" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(example["args"]["path"], "thread.list");
+                    assert_eq!(result["value"], json!({}));
+                    assert_eq!(&recorded[before..], &["thread.list"]);
+                }
+                "thread.start" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(
+                        result["value"],
+                        json!({"threadId":"parent", "task":example["args"]["task"]})
+                    );
+                    assert_eq!(&recorded[before..], &["thread.start"]);
+                }
+                "thread.organize"
+                | "decision.list"
+                | "decision.read"
+                | "decision.answer"
+                | "decision.escalate"
+                | "workspace.list"
+                | "workspace.read"
+                | "workspace.search"
+                | "project.list"
+                | "project.read"
+                | "project.create"
+                | "thread.send"
+                | "thread.read"
+                | "thread.list"
+                | "thread.wait"
+                | "thread.stop"
+                | "thread.report_result"
+                | "user.send"
+                | "request.ask"
+                | "bot.notes_read"
+                | "bot.notes_change" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(result["value"], json!({}), "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "workspace.write" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "html.render" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(
+                        result["value"]["htmlRender"]["title"], example["args"]["title"],
+                        "{result}"
+                    );
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "handoff.create" => {
+                    assert_eq!(result["status"], "needs_human", "{path}: {result}");
+                    assert_eq!(result["handoff"]["title"], example["args"]["label"]);
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "handoff.withdraw" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(
+                        result["value"]["handoff"]["handoffId"],
+                        example["args"]["handoffId"]
+                    );
+                    assert_eq!(result["value"]["handoff"]["state"], "cancelled");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                _ => panic!("no dispatch expectation for {path}"),
+            }
         }
     }
 }
@@ -872,4 +1342,285 @@ async fn handoff_create_and_withdraw_describe_and_dispatch() {
     assert_eq!(withdrawn["value"]["handoff"]["handoffId"], "sec_wh-1");
     assert_eq!(withdrawn["value"]["handoff"]["state"], "cancelled");
     assert_eq!(host.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn workspace_bad_args_never_reach_host() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"path":"a", "maxBytes":0}),
+        json!({"path":"a", "maxBytes":32769}),
+        json!({"path":"/etc/passwd"}),
+        json!({"path":"../a"}),
+        json!({"path":".git/config"}),
+        json!({"path":"a", "unknown":true}),
+        json!({"path":"a", "host":"remote"}),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"workspace.read", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+    }
+}
+
+#[tokio::test]
+async fn organize_authorizes_before_completed_replay_and_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let args = json!({"action":"pin","threadId":"child","clientRequestId":"key"});
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":args}),
+        )
+    };
+    for bad in [
+        json!({"action":"pin"}),
+        json!({"action":"pin","clientRequestId":""}),
+    ] {
+        assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = invoke(args.clone()).await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(invoke(args.clone()).await, first);
+    assert_eq!(
+        invoke(json!({"action":"unpin","threadId":"child","clientRequestId":"key"})).await["error"]
+            ["reason"],
+        "idempotency_mismatch"
+    );
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke(args.clone()).await;
+    let fresh = invoke(json!({"action":"pin","threadId":"child","clientRequestId":"fresh"})).await;
+    assert_eq!(denied, fresh);
+    assert_eq!(
+        invoke(json!({"action":"unpin","threadId":"child","clientRequestId":"key"})).await,
+        fresh
+    );
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["thread.organize"]);
+    host.deny_organize.store(false, Ordering::SeqCst);
+    assert_eq!(invoke(args).await, first);
+    let nested = call(&url, "good", "goat_call", json!({"path":"surface.call","args":{"path":"thread.organize","args":{"action":"pin","clientRequestId":"nested"}}})).await;
+    assert_eq!(nested["status"], "ok");
+    assert_eq!(host.routes.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn organize_denial_does_not_wait_for_inflight_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    host.block_organize.store(true, Ordering::SeqCst);
+    let args = json!({"action":"pin","threadId":"child","clientRequestId":"key"});
+    let task_url = url.clone();
+    let task_args = args.clone();
+    let task = tokio::spawn(async move {
+        call(
+            &task_url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":task_args}),
+        )
+        .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        host.organize_started.notified(),
+    )
+    .await
+    .unwrap();
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":args}),
+        ),
+    )
+    .await
+    .unwrap();
+    let fresh = call(&url, "good", "goat_call", json!({"path":"thread.organize","args":{"action":"pin","threadId":"child","clientRequestId":"fresh"}})).await;
+    assert_eq!(denied, fresh);
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.routes.lock().unwrap().len(), 1);
+    host.gate.notify_one();
+    assert_eq!(task.await.unwrap()["status"], "ok");
+}
+
+#[tokio::test]
+async fn workspace_search_bad_args_never_reach_host() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"query":""}),
+        json!({"query":" "}),
+        json!({"query":"a".repeat(257)}),
+        json!({"query":"a", "limit":0}),
+        json!({"query":"a", "limit":101}),
+        json!({"query":"a", "kind":"other"}),
+        json!({"query":"a", "unknown":true}),
+        json!({"query":"a", "host":"remote"}),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"workspace.search", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+    }
+}
+
+#[tokio::test]
+async fn project_create_checks_authority_before_keys_and_replays() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"title":"one"}),
+        json!({"title":"one","clientRequestId":""}),
+        json!({"title":"one","clientRequestId":"x","host":null}),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.create", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let input = json!({"title":"one","clientRequestId":"x"});
+    let denied = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(denied["error"]["reason"], "bots_only");
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.create","args":input})
+        )
+        .await
+    );
+    host.parent_is_worker.store(true, Ordering::SeqCst);
+    let changed_role = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(changed_role["error"]["reason"], "bots_only");
+    host.parent_is_worker.store(false, Ordering::SeqCst);
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"project.create","args":input})
+        )
+        .await
+    );
+    let denied_again = call(
+        &url,
+        "worker",
+        "goat_call",
+        json!({"path":"project.create","args":input}),
+    )
+    .await;
+    assert_eq!(denied, denied_again);
+    let conflict = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"project.create","args":{"title":"different","clientRequestId":"x"}}),
+    )
+    .await;
+    assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.create"]);
+}
+
+#[tokio::test]
+async fn workspace_write_validates_and_authorizes_before_replay() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"path":"x","contents":"a","expectedVersion":null}),
+        json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":""}),
+        json!({"path":"../x","contents":"a","expectedVersion":null,"clientRequestId":"k"}),
+        json!({"path":"x","contents":"a".repeat(32769),"expectedVersion":null,"clientRequestId":"k"}),
+        json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"k","host":null}),
+        json!({"path":"x","contents":"a","clientRequestId":"k"}),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"workspace.write","args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let args = json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"k"});
+    let first = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"workspace.write","args":args}),
+    )
+    .await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(
+        first,
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"workspace.write","args":args})
+        )
+        .await
+    );
+    host.deny_workspace_write.store(true, Ordering::SeqCst);
+    assert_eq!(
+        call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":"workspace.write","args":args})
+        )
+        .await["error"]["reason"],
+        "edit_mode_required"
+    );
+    host.deny_workspace_write.store(false, Ordering::SeqCst);
+    assert_eq!(call(&url, "parent", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"b","expectedVersion":null,"clientRequestId":"k"}})).await["error"]["reason"], "idempotency_mismatch");
+    let worker = call(&url, "worker", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"worker"}})).await;
+    assert_eq!(worker["status"], "ok");
 }

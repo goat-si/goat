@@ -449,12 +449,8 @@ impl ThreadStore for LaneAStore {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)> {
-        let head = self.last_seq(id).unwrap_or(0);
-        let before = before.min(head + 1);
-        let page = self
-            .store
-            .read_page(id, before, limit.clamp(1, PAGE as usize) as u32)?;
-        Ok((page.lines, page.has_more))
+        let (lines, has_more, _) = self.read_page_cursor(id, before, limit)?;
+        Ok((lines, has_more))
     }
 
     fn read_page_cursor(

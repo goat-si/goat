@@ -23,6 +23,80 @@ pub use envelope::{ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult};
 
 use crate::store::ThreadStore;
 
+/// Agent workspace listing arguments (v1 agentWorkspace.ts:33).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceListArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+/// Agent workspace file page arguments (v1 agentWorkspace.ts:14).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceReadArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: String,
+    pub offset: Option<u64>,
+    pub max_bytes: Option<u32>,
+}
+
+/// Conditional agent workspace write (v1 agentWorkspace.ts:61).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceWriteArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: String,
+    pub contents: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub expected_version: Option<String>,
+    pub text_format: Option<goat2_contracts::workspace_files::WorkspaceTextFormat>,
+    pub client_request_id: String,
+}
+
+impl WorkspaceWriteArgs {
+    pub fn valid(&self) -> bool {
+        self.expected_version.as_ref().is_none_or(|v| {
+            v.len() == 71
+                && v.starts_with("sha256:")
+                && v[7..]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    }
+}
+
+/// Agent workspace search arguments; content search extends the v1 path search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceSearchArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub query: String,
+    pub limit: Option<u32>,
+    pub kind: Option<String>,
+    pub case_sensitive: Option<bool>,
+    pub whole_word: Option<bool>,
+    pub use_regex: Option<bool>,
+}
+
+impl WorkspaceSearchArgs {
+    pub fn valid(&self) -> bool {
+        !self.query.trim().is_empty()
+            && self.query.encode_utf16().count() <= 256
+            && self.limit.is_none_or(|n| (1..=100).contains(&n))
+            && self
+                .kind
+                .as_deref()
+                .is_none_or(|k| k == "name" || k == "content")
+    }
+}
+
 // ---------------------------------------------------------------- live updates
 
 /// One whole host_status value.
@@ -505,6 +579,44 @@ pub struct HandoffWithdrawArgs {
     pub handoff_id: String,
 }
 
+/// Durable state of a request behind an operation's human handoff.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandoffObservation {
+    Pending,
+    Cancelled,
+    Unknown,
+    /// A domain may provide a separately persisted execution result.
+    Result(Box<SurfaceResult>),
+}
+
+/// Project create input with the required MCP retry key.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCreateArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectCreateInput,
+    pub client_request_id: String,
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectCreateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let key = fields
+            .remove("clientRequestId")
+            .ok_or_else(|| D::Error::missing_field("clientRequestId"))?;
+        let client_request_id = serde_json::from_value(key).map_err(D::Error::custom)?;
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self {
+            input,
+            client_request_id,
+        })
+    }
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -539,6 +651,31 @@ pub trait McpHost: Send + Sync + 'static {
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
+    async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;
+    async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult;
+    async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult;
+    async fn authorize_workspace_write(
+        &self,
+        caller: &Caller,
+        args: &WorkspaceWriteArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn workspace_write(&self, caller: &Caller, args: WorkspaceWriteArgs) -> SurfaceResult;
+    async fn project_list(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ProjectListInput,
+    ) -> SurfaceResult;
+    async fn project_read(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ProjectReadInput,
+    ) -> SurfaceResult;
+    async fn authorize_project_create(
+        &self,
+        caller: &Caller,
+        args: &ProjectCreateArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn project_create(&self, caller: &Caller, args: ProjectCreateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
@@ -548,8 +685,22 @@ pub trait McpHost: Send + Sync + 'static {
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
     /// `html.render` (P3-R): publish a page into the caller's own thread.
     async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult;
-    /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
-    /// arm come with P5-M.
+    /// Read a request from the caller thread's durable store, independently of its actor/run.
+    async fn handoff_read(
+        &self,
+        thread: &ThreadId,
+        handoff_id: &str,
+    ) -> Result<HandoffObservation, SurfaceError>;
+    /// Read-only authorization: does not use a key or cause an effect, and refuses with the
+    /// same error the execution check in thread_organize would. A retry authorized at
+    /// admission may receive the already-admitted result; a revocation after admission does
+    /// not retract it.
+    async fn authorize_thread_organize(
+        &self,
+        caller: &Caller,
+        args: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(), SurfaceError>;
+    /// Organize the caller's own thread or child.
     async fn thread_organize(
         &self,
         caller: &Caller,

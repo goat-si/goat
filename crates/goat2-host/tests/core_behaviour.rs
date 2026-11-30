@@ -817,7 +817,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
 }
 
 fn child_id(result: &SurfaceResult) -> ThreadId {
-    let SurfaceResult::Ok { value } = result else {
+    let SurfaceResult::Ok { value, .. } = result else {
         panic!("not ok: {result:?}")
     };
     ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
@@ -1107,7 +1107,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     assert!(running(&t, &async_child), "async child keeps running");
     let released = wait_call.await.unwrap();
     assert!(
-        matches!(&released, SurfaceResult::Ok { value } if value["released"] == "cancelled"),
+        matches!(&released, SurfaceResult::Ok { value, .. } if value["released"] == "cancelled"),
         "{released:?}"
     );
     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1163,7 +1163,7 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
     t.fake.finish_turn(&child, "the answer");
     let result = call.await.unwrap();
     assert!(
-        matches!(&result, SurfaceResult::Ok { value } if value["result"]["summary"] == "the answer"),
+        matches!(&result, SurfaceResult::Ok { value, .. } if value["result"]["summary"] == "the answer"),
         "{result:?}"
     );
     eventually("reported", || count(&t, &bot, "child.reported") == 1).await;
@@ -1728,7 +1728,7 @@ async fn four_parents_waiting_on_children_do_not_starve_them() {
     for call in calls {
         let result = call.await.unwrap();
         assert!(
-            matches!(&result, SurfaceResult::Ok { value } if value["released"] == "completed"),
+            matches!(&result, SurfaceResult::Ok { value, .. } if value["released"] == "completed"),
             "{result:?}"
         );
     }
@@ -1921,7 +1921,7 @@ async fn mcp_keys_survive_a_restart() {
                     },
                 )
                 .await;
-            let SurfaceResult::Ok { value } = sent else {
+            let SurfaceResult::Ok { value, .. } = sent else {
                 panic!("{sent:?}")
             };
             (bot, child, value["inputId"].as_str().unwrap().to_owned())
@@ -1964,7 +1964,7 @@ async fn mcp_keys_survive_a_restart() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = resent else {
+    let SurfaceResult::Ok { value, .. } = resent else {
         panic!("{resent:?}")
     };
     assert_eq!(value["inputId"], first_input.as_str());
@@ -2022,7 +2022,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = &retry else {
+    let SurfaceResult::Ok { value, .. } = &retry else {
         panic!("{retry:?}")
     };
     assert_eq!(
@@ -2129,7 +2129,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value: first } = first else {
+    let SurfaceResult::Ok { value: first, .. } = first else {
         panic!("{first:?}")
     };
     for _ in 0..600 {
@@ -2150,7 +2150,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             },
         )
         .await;
-    let SurfaceResult::Ok { value } = again else {
+    let SurfaceResult::Ok { value, .. } = again else {
         panic!("{again:?}")
     };
     assert_eq!(value["inputId"], first["inputId"]);
@@ -2281,7 +2281,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     assert!(!retry.is_finished(), "the retry waits");
     t.fake.finish_turn(&child, "done now");
     let result = retry.await.unwrap();
-    let SurfaceResult::Ok { value } = &result else {
+    let SurfaceResult::Ok { value, .. } = &result else {
         panic!("{result:?}")
     };
     assert_eq!(value["deduplicated"], true);
@@ -5656,7 +5656,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
         "the stored card keeps its last written status"
     );
 
-    let SurfaceResult::Ok { value: list } = t
+    let SurfaceResult::Ok { value: list, .. } = t
         .host
         .thread_list(&me, goat2_host::api::ThreadListArgs::default())
         .await
@@ -5671,7 +5671,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
         .unwrap()
         .clone();
     assert_eq!(row["fenced"]["reason"], "log_write_failed", "{row}");
-    let SurfaceResult::Ok { value: read } = t
+    let SurfaceResult::Ok { value: read, .. } = t
         .host
         .thread_read(
             &me,
@@ -9246,5 +9246,169 @@ async fn a_person_stop_after_an_interrupt_keeps_the_interrupts_record() {
     assert_eq!(
         unnamed_finish.stopped_by, None,
         "the agent's interrupt came first"
+    );
+}
+
+#[tokio::test]
+async fn operation_handoff_reads_store_without_an_active_run() {
+    use goat2_host::api::HandoffObservation;
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "operation-handoff-read", None).await;
+    let opened = |id: &str| {
+        LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+            opened_at: None,
+            request_id: id.into(),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Approve".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        })
+    };
+    let closed = |id: &str, outcome| {
+        LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+            request_id: id.into(),
+            outcome,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+    };
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                opened("r-pending"),
+                opened("r-denied"),
+                opened("r-approved"),
+                closed("r-denied", RequestOutcome::Decline),
+                closed("r-approved", RequestOutcome::Accept),
+            ],
+        )
+        .unwrap();
+    assert!(!running(&t, &id), "handoff is read with no active run");
+    assert_eq!(
+        t.host.handoff_read(&id, "r-pending").await.unwrap(),
+        HandoffObservation::Pending
+    );
+    assert_eq!(
+        t.host.handoff_read(&id, "r-denied").await.unwrap(),
+        HandoffObservation::Cancelled
+    );
+    assert_eq!(
+        t.host.handoff_read(&id, "r-approved").await.unwrap(),
+        HandoffObservation::Unknown
+    );
+    let missing = t
+        .host
+        .handoff_read(&id, "does-not-exist")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "not_found");
+    let busy = start_user_thread(&t, "operation-handoff-busy", Some("work")).await;
+    eventually("busy run", || running(&t, &busy)).await;
+    t.host
+        .store()
+        .append(&busy, vec![opened("r-busy")])
+        .unwrap();
+    let observed =
+        tokio::time::timeout(Duration::from_secs(1), t.host.handoff_read(&busy, "r-busy"))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(observed, HandoffObservation::Pending);
+    assert_eq!(
+        t.host
+            .handoff_read(&busy, "r-pending")
+            .await
+            .unwrap_err()
+            .reason,
+        "not_found"
+    );
+}
+
+#[tokio::test]
+async fn operation_handoff_pages_past_unknown_only_events() {
+    use goat2_host::api::HandoffObservation;
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, head) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "handoff-skipped-page", None).await;
+            let opened = goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: "older-approval".into(),
+                run_id: None,
+                item_id: None,
+                kind: RequestKind::Approval,
+                summary: "Approve".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
+                handoff: None,
+            };
+            t.host
+                .store()
+                .append(&id, vec![LogEvent::RequestOpened(opened)])
+                .unwrap();
+            let head = t.host.store().last_seq(&id).unwrap();
+            (id, head)
+        })
+    });
+    let log = path.join("threads").join(id.as_str()).join("goat.jsonl");
+    let mut file = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+    use std::io::Write;
+    for seq in head + 1..=head + 600 {
+        writeln!(
+            file,
+            "{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-29T00:00:00Z\",\"type\":\"future.thing\"}}"
+        )
+        .unwrap();
+    }
+    let resolved = LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+        request_id: "older-approval".into(),
+        outcome: RequestOutcome::Decline,
+        option_id: None,
+        text: None,
+        answers: None,
+    });
+    let line = goat2_contracts::LogLine::new(head + 601, "2026-11-29T00:00:00Z", resolved);
+    writeln!(file, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+    for seq in head + 602..=head + 901 {
+        writeln!(
+            file,
+            "{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-29T00:00:00Z\",\"type\":\"future.thing\"}}"
+        )
+        .unwrap();
+    }
+    drop(file);
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    assert!(!running(&t, &id));
+    let before = t.host.store().last_seq(&id).unwrap() + 1;
+    let (lines, has_more) = t.host.store().read_page(&id, before, 256).unwrap();
+    assert!(
+        lines.is_empty() && has_more,
+        "activation: page contains only skipped events"
+    );
+    let index = goat2_host::search::SearchIndex::open(&path).unwrap();
+    let wrapper = goat2_host::search::SearchingStore::new(t.host.store().clone(), index);
+    let (lines, has_more, first_seq) =
+        goat2_host::store::ThreadStore::read_page_cursor(&wrapper, &id, before, 256).unwrap();
+    assert!(lines.is_empty() && has_more && first_seq.is_some());
+    assert_eq!(
+        t.host.handoff_read(&id, "older-approval").await.unwrap(),
+        HandoffObservation::Cancelled
     );
 }
