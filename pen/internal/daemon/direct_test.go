@@ -491,7 +491,7 @@ func TestAddrsAreNotSignedAgainAfterTheShareEvictedTheRecord(t *testing.T) {
 	free.Close()
 	// Signed before, then evicted: the record is gone from the set, the recorded list stays.
 	// Its record had counter 2 (the found is 1); the view shows no addrs record at all.
-	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{listen}, N: 2}, 0o600); err != nil {
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{listen}, N: 2, Key: ident.B64.EncodeToString(id.SignPub)}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before := 0
@@ -624,7 +624,7 @@ func TestAddrsAreSignedInANewMeshEvenWhenTheListIsUnchanged(t *testing.T) {
 	}
 	listen := free.Addr().String()
 	free.Close()
-	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: "an-earlier-mesh", Addrs: []string{listen}}, 0o600); err != nil {
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: "an-earlier-mesh", Addrs: []string{listen}, Key: ident.B64.EncodeToString(id.SignPub)}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := startWith(t, ctx, rs, st, func(o *Options) {
@@ -677,7 +677,7 @@ func TestAddrsAreNotSignedAgainWhenTheirFileKeepsAnOlderList(t *testing.T) {
 	}
 	// What a failed write leaves, then a restart: the file still holds the list signed before this one, and nothing is
 	// in memory; the view's record is what shows the list was signed.
-	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"127.0.0.1:1"}, N: 1}, 0o600); err != nil {
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"127.0.0.1:1"}, N: 1, Key: ident.B64.EncodeToString(id.SignPub)}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a.d.addrsMu.Lock()
@@ -817,7 +817,7 @@ func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
 	// A restart after the recording of Y failed: the file still says X and nothing is in memory.
 	a.d.addrsMu.Lock()
 	a.d.addrsSigned, a.d.addrsOnFile = nil, false
-	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}, N: 2}, 0o600)
+	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}, N: 2, Key: ident.B64.EncodeToString(id.SignPub)}, 0o600)
 	a.d.addrsMu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -893,7 +893,7 @@ func TestAddrsArePublishedAgainAfterAWithdrawal(t *testing.T) {
 	// A restart after the withdrawal's recording failed: the file still holds the first record.
 	a.d.addrsMu.Lock()
 	a.d.addrsSigned, a.d.addrsOnFile = nil, false
-	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}, N: first}, 0o600)
+	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}, N: first, Key: ident.B64.EncodeToString(id.SignPub)}, 0o600)
 	a.d.addrsMu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -902,5 +902,39 @@ func TestAddrsArePublishedAgainAfterAWithdrawal(t *testing.T) {
 	a.d.checkAddrs(ctx)
 	if m := self(); !slices.Equal(m.Addrs, []string{"100.64.0.7:" + port}) {
 		t.Fatalf("after the address returned the view shows %v, want it published again", m.Addrs)
+	}
+}
+
+// A list saved by another key in the same mesh (a leave and a rejoin with a new identity) does not count for this one.
+func TestAddrsSavedByAnotherKeyDoNotCount(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	found, err := mesh.Found(st, id, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := free.Addr().String()
+	free.Close()
+	other, _ := ident.Generate(nil)
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{listen}, N: 9, Key: ident.B64.EncodeToString(other.SignPub)}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = listen
+		o.DirectAddrs = []string{"127.0.0.1"}
+		o.InterfaceAddrs = noInterfaces
+	})
+	for deadline := time.Now().Add(5 * time.Second); !slices.Equal(memberNamed(t, a, "a").Addrs, []string{listen}); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("this key never published %s; another key's saved list held it back", listen)
+		}
 	}
 }

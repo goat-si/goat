@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -230,7 +229,7 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 				r.pending.Abort(wire.CodeNormal)
 				if isDirect[r.url] {
 					// Close codes travel outside Noise, and a direct socket is plain ws: no close on it is the node's.
-					return nil, "", fmt.Errorf("direct path: %v", err)
+					return nil, "", &directPathError{err.Error()}
 				}
 				return nil, "", err
 			}
@@ -266,6 +265,12 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 	}
 	return nil, "", errDirectFailed
 }
+
+// directPathError is a direct winner's failure after its handshake: it carries no close code (none on a direct path is
+// the node's), and a caller that can still use the relays tries them.
+type directPathError struct{ msg string }
+
+func (e *directPathError) Error() string { return "direct path: " + e.msg }
 
 // errDirectFailed ends a race in which only direct candidates ran and all failed: no close among them is the node's.
 var errDirectFailed = errors.New("no direct path answered")

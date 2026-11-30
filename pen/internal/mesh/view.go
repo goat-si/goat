@@ -329,10 +329,13 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 			}
 			v.Members[b.By] = m
 		case TypeAddrs:
-			m := v.Members[b.By]
-			m.Addrs = append([]string(nil), b.Addrs...)
-			m.AddrsN = b.N
-			v.Members[b.By] = m
+			// The signer's newest addrs record wins, whatever order replay meets them in (a record between two may be
+			// missing, so prev need not order them).
+			if m := v.Members[b.By]; b.N > m.AddrsN {
+				m.Addrs = append([]string(nil), b.Addrs...)
+				m.AddrsN = b.N
+				v.Members[b.By] = m
+			}
 		case TypeAccount:
 			accounts = append(accounts, i)
 		case TypeLock:
