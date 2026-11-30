@@ -6,10 +6,11 @@
 // sends trust_machine; without one the recovery is "Forget device" on the replaced machine's own row (forget_machine).
 // Both ask first through the app-root ConfirmDialogHost (lane neon 8a5139c3d6). It is a security notice, so it is red
 // (v1 FleetConsole ALERT_DOT destructive), never needs-you blue (owner 2026-11-30).
-import { useCallback, useState, type CSSProperties } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type CSSProperties } from "react";
 import type { FleetAlert, FleetSnapshot } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 
 export const SECURITY_RED = "#DC2626";
@@ -66,21 +67,52 @@ export interface MachineActions {
 
 export const forgetKey = (nodeId: string) => `forget:${nodeId}`;
 
+interface ActionState { readonly pending: ReadonlySet<string>; readonly errors: ReadonlyMap<string, string> }
+/** One store per host client, so Fleet and Settings › Machines show the same request in flight and the same refusal. */
+class ActionStore {
+  private state: ActionState = { pending: new Set(), errors: new Map() };
+  private readonly listeners = new Set<() => void>();
+  readonly get = (): ActionState => this.state;
+  readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  update(next: (s: ActionState) => ActionState) {
+    const state = next(this.state);
+    if (state === this.state) return;
+    this.state = state;
+    for (const listener of this.listeners) listener();
+  }
+}
+const stores = new WeakMap<HostClient, ActionStore>();
+function storeFor(client: HostClient): ActionStore {
+  let store = stores.get(client);
+  if (store === undefined) { store = new ActionStore(); stores.set(client, store); }
+  return store;
+}
+const withPending = (s: ActionState, key: string, on: boolean): ActionState => {
+  const pending = new Set(s.pending);
+  if (on) pending.add(key); else pending.delete(key);
+  return { ...s, pending };
+};
+const withError = (s: ActionState, key: string, message: string | null): ActionState => {
+  if (message === null && !s.errors.has(key)) return s;
+  const errors = new Map(s.errors);
+  if (message === null) errors.delete(key); else errors.set(key, message);
+  return { ...s, errors };
+};
+
 export function useMachineActions(): MachineActions {
   const client = useClient();
-  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const store = storeFor(client);
+  const { pending, errors } = useSyncExternalStore(store.subscribe, store.get, store.get);
   const run = useCallback((key: string, question: string, send: () => Promise<CommandResult>) => {
     void confirmDialog(question, { variant: "destructive" }).then(async (confirmed) => {
-      if (!confirmed) return;
-      setErrors((m) => { if (!m.has(key)) return m; const n = new Map(m); n.delete(key); return n; });
-      setPending((s) => new Set(s).add(key));
+      // Asked twice (Fleet and Settings) while the first is in flight: the one request already covers it.
+      if (!confirmed || store.get().pending.has(key)) return;
+      store.update((s) => withPending(withError(s, key, null), key, true));
       const message = commandMessage(await send());
-      setPending((s) => { const n = new Set(s); n.delete(key); return n; });
       // Success needs no line: the next fleet snapshot drops the alert or shows the machine offline.
-      if (message !== null) setErrors((m) => new Map(m).set(key, message));
+      store.update((s) => withError(withPending(s, key, false), key, message));
     });
-  }, []);
+  }, [store]);
   const trust = useCallback((alert: FleetAlert) => {
     const question = trustQuestion(alert);
     const holder = alert.holder;
@@ -90,7 +122,7 @@ export function useMachineActions(): MachineActions {
   const forget = useCallback((machine: { readonly nodeId: string; readonly name: string }) => {
     run(forgetKey(machine.nodeId), forgetQuestion(machine.name), () => client.command({ type: "forget_machine", nodeId: machine.nodeId }));
   }, [client, run]);
-  return { trust, forget, pending, errors };
+  return useMemo(() => ({ trust, forget, pending, errors }), [trust, forget, pending, errors]);
 }
 
 const BUTTON: CSSProperties = {
