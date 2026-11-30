@@ -265,7 +265,9 @@ impl ProjectFrame {
     }
 }
 
-/// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case, as C5-15 documents them.
+/// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case, as C5-15 documents them;
+/// v1 ProjectOperationError (a missing or non-directory folder, a store that cannot be read or written)
+/// is unavailable / project_operation.
 pub fn project_error(error: ProjectsError) -> CommandError {
     use AgentSurfaceErrorCode as Code;
     let message = error.to_string();
@@ -275,17 +277,18 @@ pub fn project_error(error: ProjectsError) -> CommandError {
         ProjectsError::NotEmpty { .. } => {
             refusal(Code::FailedPrecondition, "project_not_empty", message)
         }
-        ProjectsError::Invalid { .. } | ProjectsError::Workspace(_) => *invalid(message),
+        ProjectsError::Invalid { .. } => *invalid(message),
         // A key reused for another tool, project or arguments.
         ProjectsError::Operation {
             operation: "dispatch-project-command",
             ..
         } => refusal(Code::Conflict, "idempotency_conflict", message),
-        ProjectsError::Unreadable { .. } | ProjectsError::Busy { .. } => {
-            refusal(Code::Unavailable, "not_available", message)
-        }
-        ProjectsError::NotDurable { .. } | ProjectsError::Operation { .. } => {
-            refusal(Code::Internal, "internal", message)
+        ProjectsError::Workspace(_)
+        | ProjectsError::Unreadable { .. }
+        | ProjectsError::Busy { .. }
+        | ProjectsError::NotDurable { .. }
+        | ProjectsError::Operation { .. } => {
+            refusal(Code::Unavailable, "project_operation", message)
         }
     }
 }
