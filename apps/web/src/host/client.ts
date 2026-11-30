@@ -880,6 +880,12 @@ export class HostClient {
     return result;
   }
 
+  /** terminal_clear (v1 terminal.clear): the host drops the terminal's buffered output and every view of it resets to
+   * empty; nothing is typed into the program. */
+  terminalClear(terminalId: string) {
+    return this.command({ type: "terminal_clear", terminalId });
+  }
+
   watchTerminal(terminalId: string, grid: TerminalGrid, receive: TerminalWatch["receive"]): () => void {
     const watch: TerminalWatch = { terminalId, grid, receive, subId: null };
     this.terminalWatches.add(watch);

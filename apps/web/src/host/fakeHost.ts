@@ -435,7 +435,8 @@ export class FakeHost implements Transport {
       return;
     }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
-    if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "list_refs") {
+    if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
+      || frame.type === "list_refs") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
       return;
     }
@@ -645,6 +646,9 @@ export class FakeHost implements Transport {
         return this.ok({ threadId: frame.threadId, terminals: this.terminals.list(frame.threadId) });
       case "terminal_close":
         return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
+          : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
+      case "terminal_clear":
+        return this.terminals.clear(frame.terminalId) ? this.ok({ accepted: true })
           : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
       case "list_refs": {
         const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;

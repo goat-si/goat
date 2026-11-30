@@ -49,6 +49,23 @@ it.each(["signaled", "core_disconnected"] as const)("drains each attach in order
   ]);
 });
 
+it("clear resets every view and any older cursor to empty under a new epoch", () => {
+  const { fake, frames, terminalId, subscribe, write, drain, output } = setup();
+  subscribe("view");
+  write("ls\r");
+  drain();
+  const before = output().at(-1)!;
+  expect(fake.clear(terminalId)).toBe(true);
+  drain();
+  const reset = output().at(-1)!;
+  expect(reset).toEqual({ type: "terminal_output", terminalId, subId: "view", cursor: { epoch: reset.cursor.epoch, position: 0 }, data: "", reset: true });
+  expect(reset.cursor.epoch).not.toBe(before.cursor.epoch);
+  subscribe("stale", before.cursor);
+  drain();
+  expect(frames.at(-1)).toMatchObject({ subId: "stale", data: "", reset: true, cursor: reset.cursor });
+  expect(fake.clear("t404")).toBe(false);
+});
+
 it("reports the final reason after signaled and retains output for a later view", () => {
   const { fake, frames, terminalId, subscribe, drain } = setup();
   subscribe("view");

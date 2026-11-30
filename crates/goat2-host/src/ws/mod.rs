@@ -5347,6 +5347,30 @@ mod tests {
         let err = read_until(&mut ws, |f| f["type"] == "error").await;
         assert_eq!(err["code"], "terminal_error");
 
+        // terminal_clear: refused for a person's own terminal, accepted for GOAT's with a reset view.
+        write(
+            &mut ws,
+            json!({"type":"terminal_clear","reqId":"x0","clientRequestId":"k5","terminalId":"t1"}),
+        )
+        .await;
+        let refused = read_until(&mut ws, result("x0")).await;
+        assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+        write(
+            &mut ws,
+            json!({"type":"terminal_clear","reqId":"x1","clientRequestId":"k6","terminalId":id}),
+        )
+        .await;
+        // The view's reset and the answer come in either order.
+        let (mut accepted, mut reset) = (false, false);
+        while !(accepted && reset) {
+            let f = read_until(&mut ws, |f| {
+                result("x1")(f) || f["type"] == "terminal_output"
+            })
+            .await;
+            accepted |= f["value"]["accepted"] == true;
+            reset |= f["reset"] == true && f["data"] == "";
+        }
+
         write(
             &mut ws,
             json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),

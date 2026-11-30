@@ -3505,6 +3505,35 @@
       "type": "object"
     },
     {
+      "description": "Clear a terminal this GOAT owns (v1 `terminal.clear`): its buffered output is dropped and every\nview starts again from empty (`terminal_output` with `reset`); nothing is sent to the program.\nAnswer: `command_result` with `accepted`. Idempotent like `terminal_close`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_clear",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "terminalId"
+      ],
+      "type": "object"
+    },
+    {
       "additionalProperties": false,
       "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
       "properties": {

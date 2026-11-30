@@ -1,0 +1,6 @@
+{
+  "clientRequestId": "example",
+  "reqId": "example",
+  "terminalId": "t7",
+  "type": "terminal_clear"
+}

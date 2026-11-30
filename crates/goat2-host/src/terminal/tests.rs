@@ -359,6 +359,50 @@ async fn a_cursor_from_another_attach_reads_as_a_reset() {
     );
 }
 
+/// v1 terminal.clear (Manager.ts:2762-2789): the buffer is dropped under a new epoch, so the old cursor
+/// and a fresh view read nothing old; nothing is typed into the program; others' terminals are refused.
+#[tokio::test]
+async fn clear_drops_the_buffer_under_a_new_epoch_and_sends_nothing_to_the_program() {
+    let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut sub = terminals
+        .subscribe(&info.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "PAINT").await;
+    let before = sub.attach.read(None, 1 << 20);
+    terminals.clear(&info.address).await.unwrap();
+    assert_eq!(next_event(&mut sub.events).await, TerminalEvent::Cleared);
+    let old = TerminalCursor {
+        epoch: before.epoch,
+        position: before.read.position,
+    };
+    let read = terminals.read(&info.address, Some(old), 1 << 20).unwrap();
+    assert!(read.reset, "the cursor from before the clear is stale");
+    assert_ne!(read.epoch, before.epoch);
+    assert!(read.read.data.is_empty() && read.read.position == 0);
+    core.emit(&info.address, b"after");
+    assert_eq!(next_output(&mut sub.events).await, "after");
+    let fresh = terminals
+        .subscribe(&info.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(fresh.read.read.data, b"after");
+    assert!(
+        !core.log().iter().any(|l| l.starts_with("input ")),
+        "{:?}",
+        core.log()
+    );
+    assert!(matches!(
+        terminals.clear("t1").await,
+        Err(TerminalError::NotOwned(_))
+    ));
+}
+
 #[tokio::test]
 async fn dropping_the_service_closes_the_core_connection() {
     let core = FakeCore::start(vec![]).await;

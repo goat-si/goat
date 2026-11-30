@@ -1217,6 +1217,18 @@ pub enum ClientFrame {
         client_request_id: String,
         terminal_id: String,
     },
+    /// Clear a terminal this GOAT owns (v1 `terminal.clear`): its buffered output is dropped and every
+    /// view starts again from empty (`terminal_output` with `reset`); nothing is sent to the program.
+    /// Answer: `command_result` with `accepted`. Idempotent like `terminal_close`.
+    TerminalClear {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        terminal_id: String,
+    },
     /// List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after
     /// the ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`
     /// with `listRefs`. A folder outside any Git repository, or one that does not exist, answers
@@ -2526,6 +2538,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::TerminalClose {
+                client_request_id, ..
+            }
+            | Self::TerminalClear {
                 client_request_id, ..
             }
             | Self::ListRefs {

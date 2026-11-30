@@ -181,6 +181,7 @@ pub(crate) fn handle(
         ClientFrame::TerminalOpen { .. }
             | ClientFrame::TerminalList { .. }
             | ClientFrame::TerminalClose { .. }
+            | ClientFrame::TerminalClear { .. }
             | ClientFrame::SubscribeTerminal { .. }
             | ClientFrame::TerminalInput { .. }
             | ClientFrame::TerminalResize { .. }
@@ -267,24 +268,12 @@ pub(crate) fn handle(
             req_id,
             terminal_id,
             ..
-        } => {
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                send(
-                    &tx,
-                    match service.close(&terminal_id).await {
-                        Ok(()) => HostFrame::command_ok(
-                            req_id,
-                            CommandValue {
-                                accepted: Some(true),
-                                ..Default::default()
-                            },
-                        ),
-                        Err(e) => HostFrame::command_err(req_id, command_err(e)),
-                    },
-                );
-            });
-        }
+        } => accept(tx, req_id, async move { service.close(&terminal_id).await }),
+        ClientFrame::TerminalClear {
+            req_id,
+            terminal_id,
+            ..
+        } => accept(tx, req_id, async move { service.clear(&terminal_id).await }),
         ClientFrame::SubscribeTerminal {
             sub_id,
             terminal_id,
@@ -341,11 +330,36 @@ pub(crate) fn handle(
     None
 }
 
+/// Answers `accepted` once `done` succeeds.
+fn accept(
+    tx: &Tx,
+    req_id: String,
+    done: impl std::future::Future<Output = Result<(), TerminalError>> + Send + 'static,
+) {
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        send(
+            &tx,
+            match done.await {
+                Ok(()) => HostFrame::command_ok(
+                    req_id,
+                    CommandValue {
+                        accepted: Some(true),
+                        ..Default::default()
+                    },
+                ),
+                Err(e) => HostFrame::command_err(req_id, command_err(e)),
+            },
+        );
+    });
+}
+
 fn frame_req_id(frame: &ClientFrame) -> Option<String> {
     match frame {
         ClientFrame::TerminalOpen { req_id, .. }
         | ClientFrame::TerminalList { req_id, .. }
-        | ClientFrame::TerminalClose { req_id, .. } => Some(req_id.clone()),
+        | ClientFrame::TerminalClose { req_id, .. }
+        | ClientFrame::TerminalClear { req_id, .. } => Some(req_id.clone()),
         _ => None,
     }
 }
@@ -517,19 +531,22 @@ impl Out {
         .await
     }
 
-    /// Everything the attach's buffer holds after `pos`. Output always comes from the buffer, so a
-    /// frame never splits a character and never mixes attaches.
-    async fn drain(&self, attach: &AttachHandle, pos: &mut u64) -> bool {
+    /// Everything the attach's buffer holds after `at`. Output always comes from the buffer, so a
+    /// frame never splits a character and never mixes attaches; a cursor a clear made stale is a reset.
+    async fn drain(&self, attach: &AttachHandle, at: &mut TerminalCursor) -> bool {
         loop {
-            let read = attach.read(Some(*pos), REPLAY_CHUNK);
-            if (!read.data.is_empty() || read.gap)
-                && !self.output(attach.epoch(), &read, false).await
+            let r = attach.read(Some(*at), REPLAY_CHUNK);
+            if (!r.read.data.is_empty() || r.read.gap || r.reset)
+                && !self.output(r.epoch, &r.read, r.reset).await
             {
                 return false;
             }
-            let moved = read.position != *pos;
-            *pos = read.position;
-            if read.eof || !moved {
+            let moved = r.reset || r.read.position != at.position;
+            *at = TerminalCursor {
+                epoch: r.epoch,
+                position: r.read.position,
+            };
+            if r.read.eof || !moved {
                 return true;
             }
         }
@@ -596,7 +613,7 @@ async fn wait_for_new_shell(
             .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
             .await
         {
-            Ok(sub) if sub.attach.epoch() != attach.epoch() => return AfterLoss::Follow(sub),
+            Ok(sub) if sub.attach.id() != attach.id() => return AfterLoss::Follow(sub),
             Ok(_) => {}
             Err(e) => {
                 out.error(e).await;
@@ -641,7 +658,7 @@ async fn stream(
             },
         };
         let attach = sub.attach.clone();
-        if reported == Some(attach.epoch()) {
+        if reported == Some(attach.id()) {
             // Reattaching gave back the attach already reported (the core says the terminal is not
             // live, or it cannot attach yet): ask the core what became of it.
             match service.record(&out.terminal_id).await {
@@ -665,13 +682,16 @@ async fn stream(
             }
         }
         // A cursor from before (another attach) makes this a reset for the client.
-        let reset = sub.read.reset || after.is_some_and(|c| c.epoch != attach.epoch());
+        let reset = sub.read.reset || after.is_some_and(|c| c.epoch != sub.read.epoch);
         let first = sub.read.read;
-        if !out.output(attach.epoch(), &first, reset).await {
+        if !out.output(sub.read.epoch, &first, reset).await {
             return;
         }
-        let mut pos = first.position;
-        if !out.drain(&attach, &mut pos).await {
+        let mut at = TerminalCursor {
+            epoch: sub.read.epoch,
+            position: first.position,
+        };
+        if !out.drain(&attach, &mut at).await {
             return;
         }
         let mut events = sub.events;
@@ -682,8 +702,9 @@ async fn stream(
                 loop {
                     match events.recv().await {
                         Ok(TerminalEvent::Output { .. })
+                        | Ok(TerminalEvent::Cleared)
                         | Err(broadcast::error::RecvError::Lagged(_)) => {
-                            if !out.drain(&attach, &mut pos).await {
+                            if !out.drain(&attach, &mut at).await {
                                 return;
                             }
                         }
@@ -701,18 +722,15 @@ async fn stream(
             }
         };
         // The last output (a held-back character is complete now), then one exit frame for this attach.
-        if !out.drain(&attach, &mut pos).await
+        if !out.drain(&attach, &mut at).await
             || !out
                 .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
                 .await
         {
             return;
         }
-        reported = Some(attach.epoch());
-        after = Some(TerminalCursor {
-            epoch: attach.epoch(),
-            position: pos,
-        });
+        reported = Some(attach.id());
+        after = Some(at);
         match reason["reason"].as_str() {
             Some("signaled") => {
                 match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
@@ -891,7 +909,7 @@ mod tests {
             {
                 Ok(TerminalEvent::Output { end, .. }) if end >= total => break,
                 Err(broadcast::error::RecvError::Lagged(_))
-                    if fast.attach.read(None, 0).position >= total =>
+                    if fast.attach.read(None, 0).read.position >= total =>
                 {
                     break;
                 }
@@ -920,6 +938,60 @@ mod tests {
             delivered < 512 << 10,
             "the slow client got {delivered} bytes, not all 2 MiB"
         );
+    }
+
+    /// A clear reaches every open view as an empty reset under the new epoch (v1's `cleared` event,
+    /// client-runtime terminalSession.ts:195-201), then output continues from there.
+    #[tokio::test]
+    async fn a_clear_resets_every_open_view_then_output_continues() {
+        let core = FakeCore::start(vec![]).await;
+        let service = Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        }));
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut rx) = mpsc::channel::<Value>(64);
+        tokio::spawn(stream(
+            service.clone(),
+            frames,
+            "s".into(),
+            info.address.clone(),
+            None,
+            80,
+            24,
+        ));
+        let first = loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
+                break f;
+            }
+        };
+        service.clear(&info.address).await.unwrap();
+        let reset = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reset["reset"], true, "{reset}");
+        assert_eq!(reset["data"], "");
+        assert_eq!(reset["cursor"]["position"], 0);
+        assert_ne!(reset["cursor"]["epoch"], first["cursor"]["epoch"]);
+        core.emit(&info.address, b"after");
+        let next = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next["data"], "after");
+        assert_eq!(next["cursor"]["epoch"], reset["cursor"]["epoch"]);
+        assert!(next.get("reset").is_none());
     }
 
     #[tokio::test]

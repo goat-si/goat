@@ -57,7 +57,7 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 
 ## Terminal commands (P3-T, owner 2026-11-29)
 
-`terminal_open` is deduped by `clientRequestId` in its own namespace (a repeat returns the first result with `deduped: true`; other args -> `idempotency_conflict`; reusing a host command's id is not a conflict). `terminal_list` / `terminal_close` are idempotent and not deduped. `terminal_input` / `terminal_resize` are plain frames without `command_result` (high rate; failures arrive as error frames). Terminal commands run outside the host's single command lock so a slow `hc server start` never blocks thread commands.
+`terminal_open` is deduped by `clientRequestId` in its own namespace (a repeat returns the first result with `deduped: true`; other args -> `idempotency_conflict`; reusing a host command's id is not a conflict). `terminal_list` / `terminal_close` / `terminal_clear` are idempotent and not deduped. `terminal_input` / `terminal_resize` are plain frames without `command_result` (high rate; failures arrive as error frames). Terminal commands run outside the host's single command lock so a slow `hc server start` never blocks thread commands.
 
 ## agent_cursor server frame (P3-K, owner 2026-11-29)
 

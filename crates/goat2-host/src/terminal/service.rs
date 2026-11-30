@@ -138,6 +138,8 @@ pub enum TerminalEvent {
     Finished {
         reason: Value,
     },
+    /// A person cleared the terminal: the buffer starts again under a new cursor epoch. Read again.
+    Cleared,
 }
 
 /// Where a reader is: positions count bytes of one attach's buffer, so they mean nothing in another.
@@ -173,16 +175,15 @@ pub struct Subscription {
 pub struct AttachHandle(Arc<Attached>);
 
 impl AttachHandle {
-    pub fn epoch(&self) -> u64 {
-        self.0.epoch
+    /// Which attach this is (a kept terminal's new shell is a new attach). Cursors take the epoch of
+    /// each read instead: a clear starts a new one within the same attach.
+    pub fn id(&self) -> u64 {
+        self.0.id
     }
 
-    /// This attach's buffer from `position` (its retained start when `None`).
-    pub fn read(&self, position: Option<u64>, max_bytes: usize) -> HistoryRead {
-        let state = self.0.state.lock().expect("terminal state");
-        state
-            .history
-            .read(position, max_bytes, state.exited.is_some())
+    /// This attach's buffer from `from` (its retained start when `None` or of another epoch: a reset).
+    pub fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
+        self.0.read(from, max_bytes)
     }
 
     pub fn exited(&self) -> Option<Value> {
@@ -202,12 +203,14 @@ impl AttachHandle {
 
 struct AttachedState {
     history: BoundedHistory,
+    /// The epoch of cursors into `history`: the attach's id at first, a new one after each clear.
+    epoch: u64,
     exited: Option<Value>,
     size: (u16, u16),
 }
 
 struct Attached {
-    epoch: u64,
+    id: u64,
     channel: u32,
     client: HcClient,
     revoked: AtomicBool,
@@ -235,10 +238,10 @@ impl Attached {
         from: Option<TerminalCursor>,
         max_bytes: usize,
     ) -> TerminalRead {
-        let reset = from.is_some_and(|c| c.epoch != self.epoch);
-        let position = from.filter(|c| c.epoch == self.epoch).map(|c| c.position);
+        let reset = from.is_some_and(|c| c.epoch != state.epoch);
+        let position = from.filter(|c| c.epoch == state.epoch).map(|c| c.position);
         TerminalRead {
-            epoch: self.epoch,
+            epoch: state.epoch,
             reset,
             read: state
                 .history
@@ -879,6 +882,23 @@ impl TerminalService {
         Ok(attached.read(from, max_bytes))
     }
 
+    /// v1 `terminal.clear` (Manager.ts:2762-2789 @ 916b5ccc1b2): a terminal this host owns, live or
+    /// ended, drops its buffered output, as v1's history.clear() (positions from 0, a new generation:
+    /// here a new cursor epoch, so every view and every older cursor reads a reset). Nothing reaches
+    /// the program, as in v1. herdr-core keeps its own scrollback: an attach made later (a host
+    /// restart, a lost core connection) paints that again.
+    pub async fn clear(&self, address: &str) -> Result<(), TerminalError> {
+        let client = self.client().await?;
+        self.owned_record(&client, address).await?;
+        if let Some(attached) = self.registered(address) {
+            let mut state = attached.state.lock().expect("terminal state");
+            state.history.clear();
+            state.epoch = self.next_epoch.fetch_add(1, Ordering::Relaxed);
+            let _ = attached.events.send(TerminalEvent::Cleared);
+        }
+        Ok(())
+    }
+
     fn live(&self, address: &str) -> Result<Arc<Attached>, TerminalError> {
         let attached = self
             .registered(address)
@@ -1034,7 +1054,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
         .ok_or_else(|| HcError::Protocol(format!("attach reply without a channel: {reply}")))?;
     let stream = t.client.open_stream(channel);
     let attached = Arc::new(Attached {
-        epoch: t.epoch,
+        id: t.epoch,
         channel,
         client: t.client.clone(),
         revoked: AtomicBool::new(false),
@@ -1042,6 +1062,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
         restart_seen: AtomicBool::new(false),
         state: Mutex::new(AttachedState {
             history: BoundedHistory::new(t.history_lines, t.history_bytes),
+            epoch: t.epoch,
             exited: None,
             size: (t.cols, t.rows),
         }),

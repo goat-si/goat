@@ -130,6 +130,19 @@ export class FakeTerminals {
     return true;
   }
 
+  /** goat2-host clear (v1 terminal.clear): the buffer starts again under a new epoch, every view of it resets to
+   * empty, and nothing reaches the program. */
+  clear(terminalId: string) {
+    const terminal = this.terminals.get(terminalId);
+    if (!terminal || this.removed.has(terminalId)) return false;
+    Object.assign(terminal.attach, { epoch: ++this.nextEpoch, position: 0, history: [] });
+    for (const view of this.views.values()) {
+      if (view.attach === terminal.attach) Object.assign(view, { position: 0, first: true, reset: true });
+    }
+    this.pump();
+    return true;
+  }
+
   /** Tests can pause the core after an attach ends and choose the result of its recovery. */
   end(terminalId: string, reason: EndReason) {
     const terminal = this.terminals.get(terminalId);

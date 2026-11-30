@@ -1372,6 +1372,13 @@ export const client_frame__subscribe_workspace = {
   "type": "subscribe_workspace"
 } satisfies ClientFrame;
 
+export const client_frame__terminal_clear = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "terminalId": "t7",
+  "type": "terminal_clear"
+} satisfies ClientFrame;
+
 export const client_frame__terminal_close = {
   "clientRequestId": "example",
   "reqId": "example",
