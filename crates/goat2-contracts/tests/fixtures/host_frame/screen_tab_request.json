@@ -1,0 +1,16 @@
+{
+  "type": "screen_tab_request",
+  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "threadKey": "env-1:thread-1",
+  "request": {
+    "op": "observe",
+    "tabRef": {
+      "threadId": "thread-1",
+      "tabId": "tab-9",
+      "generation": 3
+    },
+    "limits": {
+      "elements": 200
+    }
+  }
+}

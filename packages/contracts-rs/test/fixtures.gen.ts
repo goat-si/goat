@@ -640,6 +640,15 @@ export const client_frame__delete_thread = {
   "type": "delete_thread"
 } satisfies ClientFrame;
 
+export const client_frame__desktop_screen_attach = {
+  "epoch": "0123456789abcdef0123456789abcdef",
+  "machine": "mac-studio",
+  "relayCredential": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "reqId": "r1",
+  "type": "desktop_screen_attach",
+  "version": 1
+} satisfies ClientFrame;
+
 export const client_frame__edit_queued = {
   "clientRequestId": "example",
   "inputId": "example",
@@ -1070,6 +1079,41 @@ export const client_frame__retry_thread = {
   "reqId": "r",
   "threadId": "t",
   "type": "retry_thread"
+} satisfies ClientFrame;
+
+export const client_frame__screen_tab_event = {
+  "canGoBack": false,
+  "canGoForward": false,
+  "controller": "agent",
+  "kind": "state",
+  "navPhase": "loading",
+  "reset": "opened",
+  "surfaceGeneration": 1,
+  "tabRef": {
+    "generation": 3,
+    "tabId": "tab-9",
+    "threadId": "thread-1"
+  },
+  "threadKey": "env-1:thread-1",
+  "type": "screen_tab_event"
+} satisfies ClientFrame;
+
+export const client_frame__screen_tab_reply = {
+  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "outcome": {
+    "kind": "ok",
+    "receipt": {
+      "kind": "dispatched",
+      "requestId": "0123456789abcdef0123456789abcdef.host1:7"
+    },
+    "tabRef": {
+      "generation": 3,
+      "tabId": "tab-9",
+      "threadId": "thread-1"
+    },
+    "truncated": false
+  },
+  "type": "screen_tab_reply"
 } satisfies ClientFrame;
 
 export const client_frame__search_acp_registry = {
@@ -3397,6 +3441,23 @@ export const host_frame__providers_handoff = {
   ],
   "subId": "s",
   "type": "providers"
+} satisfies HostFrame;
+
+export const host_frame__screen_tab_request = {
+  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "request": {
+    "limits": {
+      "elements": 200
+    },
+    "op": "observe",
+    "tabRef": {
+      "generation": 3,
+      "tabId": "tab-9",
+      "threadId": "thread-1"
+    }
+  },
+  "threadKey": "env-1:thread-1",
+  "type": "screen_tab_request"
 } satisfies HostFrame;
 
 export const host_frame__settings = {

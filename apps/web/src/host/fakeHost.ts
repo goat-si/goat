@@ -415,6 +415,11 @@ export class FakeHost implements Transport {
       case "resync_item":
       case "pong":
         return;
+      // The desktop tab relay (P3-S) is Electron main's connection, never the renderer's.
+      case "desktop_screen_attach":
+      case "screen_tab_reply":
+      case "screen_tab_event":
+        return;
       default:
         this.command(frame);
     }

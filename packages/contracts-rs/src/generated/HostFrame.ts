@@ -29,6 +29,9 @@ import type { PhoneRow } from "./PhoneRow.ts";
 import type { Project } from "./Project.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
+import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
+import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
+import type { ScreenTabRequest } from "./ScreenTabRequest.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
@@ -128,4 +131,4 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, diff: DiffList, } | { "
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, request: ScreenTabRequest, };

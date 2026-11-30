@@ -1,0 +1,17 @@
+{
+  "type": "screen_tab_reply",
+  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "outcome": {
+    "kind": "ok",
+    "tabRef": {
+      "threadId": "thread-1",
+      "tabId": "tab-9",
+      "generation": 3
+    },
+    "truncated": false,
+    "receipt": {
+      "kind": "dispatched",
+      "requestId": "0123456789abcdef0123456789abcdef.host1:7"
+    }
+  }
+}

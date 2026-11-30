@@ -37,6 +37,7 @@ pub mod project_ops;
 pub mod project_search;
 pub mod provider;
 pub mod screen;
+pub mod screen_relay;
 pub mod screen_run;
 pub mod secret;
 pub mod secret_tool;

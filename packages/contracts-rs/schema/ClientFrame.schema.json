@@ -1005,6 +1005,312 @@
       ],
       "type": "string"
     },
+    "ScreenRelayCredential": {
+      "description": "The relay credential the host minted and wrote only to host.json (base64url of 32\nrandom bytes). Secret: Debug prints a redaction; never log or persist it.",
+      "maxLength": 43,
+      "minLength": 43,
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": "string"
+    },
+    "ScreenRelayEpoch": {
+      "description": "The desktop automation port's epoch (32 lowercase hex, random per desktop process).",
+      "maxLength": 32,
+      "minLength": 32,
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "ScreenRelayMachine": {
+      "description": "A label for the attaching machine (display only).",
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ScreenRelayRequestId": {
+      "description": "\"<32 lowercase hex epoch>.host<attachSeq>:<seq>\": the epoch is the desktop automation\nport's (a new desktop process starts a new namespace), the client is this attachment.",
+      "maxLength": 128,
+      "pattern": "^[0-9a-f]{32}\\.host[0-9]{1,20}:[0-9]{1,20}$",
+      "type": "string"
+    },
+    "ScreenRelayTabId": {
+      "description": "The desktop's tab id.",
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ScreenRelayThreadKey": {
+      "description": "\"<environmentId>:<threadId>\": the thread whose automation port serves the request. The\nhost derives it from the cell's run, never from cell input.",
+      "maxLength": 513,
+      "minLength": 3,
+      "pattern": "^[^\\s:]+:\\S+$",
+      "type": "string"
+    },
+    "ScreenRelayValue": {
+      "description": "A bounded JSON payload (observe / logs results in P3-B's own schema). Its serialized size\nstays under [SCREEN_RELAY_VALUE_MAX_BYTES] on read and write. Debug prints only its size\n(page content and logs stay out of debug output)."
+    },
+    "ScreenTabController": {
+      "anyOf": [
+        {
+          "enum": [
+            "agent",
+            "human",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenTabEventKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "state",
+            "lease_lost",
+            "overflow"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenTabNavPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "loading",
+            "loaded",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenTabOutcome": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "Done. open answers the new tab's ref; observe and logs answer a value (truncated when\nthe desktop cut it to fit); effecting ops carry the port receipt.",
+          "properties": {
+            "kind": {
+              "const": "ok",
+              "type": "string"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ScreenTabReceipt"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "truncated": {
+              "default": false,
+              "type": "boolean"
+            },
+            "value": {
+              "$ref": "#/$defs/ScreenRelayValue"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Refused before anything was sent.",
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/ScreenTabRefusalReason"
+            },
+            "receipt": {
+              "$ref": "#/$defs/ScreenTabReceipt"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The desktop cannot tell: possibly landed, never replayed.",
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/ScreenTabUnknownReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ScreenTabOutcomeOther",
+          "description": "An outcome kind from a newer desktop: treated as unknown (possibly landed)."
+        }
+      ],
+      "description": "How a request ended, tagged by kind."
+    },
+    "ScreenTabOutcomeOther": {
+      "additionalProperties": true,
+      "description": "An unrecognised outcome kind and its uninterpreted fields.",
+      "properties": {
+        "kind": {
+          "maxLength": 64,
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "ok",
+              "refused",
+              "unknown"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ScreenTabReceipt": {
+      "additionalProperties": false,
+      "description": "A port receipt for an effecting request (P3-B's ledger).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ScreenTabReceiptKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        }
+      },
+      "required": [
+        "kind",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    "ScreenTabReceiptKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "refused",
+            "dispatched",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenTabRef": {
+      "additionalProperties": false,
+      "description": "A tab on the desktop, as P3-B's port names it: the thread, the tab and its generation (a\nreplaced page gets the next generation; an older generation is stale).",
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "tabId",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "ScreenTabRefusalReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "stale_generation",
+            "user_in_control",
+            "tab_closed",
+            "devtools_open",
+            "lease_lost",
+            "not_owner",
+            "not_in_control",
+            "method_not_allowed",
+            "params_not_allowed",
+            "request_id_required",
+            "request_id_reused",
+            "tab_limit",
+            "no_history_entry",
+            "unavailable",
+            "redaction_refused",
+            "redaction_history_lost",
+            "disconnected",
+            "unsupported_op",
+            "version_unsupported",
+            "not_authorized"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenTabReset": {
+      "anyOf": [
+        {
+          "enum": [
+            "opened",
+            "navigated",
+            "guest_replaced",
+            "taken_over",
+            "returned",
+            "closed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenTabUnknownReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "lost_channel",
+            "not_in_ledger",
+            "epoch_changed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SecretReference": {
       "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
       "properties": {
@@ -5015,6 +5321,113 @@
         "purpose",
         "face",
         "modelSelection"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 1;\nany number is read so the host can say so; a client writes exactly 1). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/ScreenRelayEpoch"
+        },
+        "machine": {
+          "$ref": "#/$defs/ScreenRelayMachine"
+        },
+        "relayCredential": {
+          "$ref": "#/$defs/ScreenRelayCredential"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "desktop_screen_attach",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "version",
+        "epoch",
+        "relayCredential"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The desktop relay's answer to a [HostFrame::ScreenTabRequest] with the same id. Live\nonly. outcome refused = nothing sent; unknown or a newer kind = possibly landed, never\nreplayed.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ScreenTabOutcome"
+        },
+        "type": {
+          "const": "screen_tab_reply",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A desktop tab's state changed (P3-B's port state events), for the thread named by\nthreadKey. Live only. The host drops an event whose tabRef.threadId is not threadKey's\nthread. Optional fields are absent-only (null is invalid).",
+      "properties": {
+        "canGoBack": {
+          "type": "boolean"
+        },
+        "canGoForward": {
+          "type": "boolean"
+        },
+        "controller": {
+          "$ref": "#/$defs/ScreenTabController"
+        },
+        "kind": {
+          "$ref": "#/$defs/ScreenTabEventKind"
+        },
+        "navPhase": {
+          "$ref": "#/$defs/ScreenTabNavPhase"
+        },
+        "reset": {
+          "$ref": "#/$defs/ScreenTabReset"
+        },
+        "surfaceGeneration": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tabRef": {
+          "$ref": "#/$defs/ScreenTabRef"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ScreenRelayThreadKey"
+        },
+        "type": {
+          "const": "screen_tab_event",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "threadKey",
+        "tabRef",
+        "kind"
       ],
       "type": "object"
     }

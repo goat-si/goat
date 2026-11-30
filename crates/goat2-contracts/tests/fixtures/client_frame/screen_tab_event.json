@@ -1,0 +1,16 @@
+{
+  "type": "screen_tab_event",
+  "threadKey": "env-1:thread-1",
+  "tabRef": {
+    "threadId": "thread-1",
+    "tabId": "tab-9",
+    "generation": 3
+  },
+  "kind": "state",
+  "controller": "agent",
+  "reset": "opened",
+  "navPhase": "loading",
+  "canGoBack": false,
+  "canGoForward": false,
+  "surfaceGeneration": 1
+}

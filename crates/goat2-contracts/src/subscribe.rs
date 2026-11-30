@@ -2277,6 +2277,77 @@ pub enum ClientFrame {
         face: BotFace,
         model_selection: ModelSelection,
     },
+    /// Contains secrets: never log or persist this frame, including goat.jsonl and tracing.
+    /// Electron main attaches as this host's desktop screen relay (P3-S; see
+    /// [crate::screen_relay]). Live only. relayCredential is the separate credential the host
+    /// minted and wrote only to host.json. The host answers with a command_result for reqId:
+    /// ok, or an error whose reason is not_authorized (no or wrong credential, including a
+    /// connection that only holds the UI token) or version_unsupported (version other than 1;
+    /// any number is read so the host can say so; a client writes exactly 1). The frame is
+    /// never echoed and never kept in the idempotency cache. One attachment per host: a newer
+    /// one replaces the older, whose in-flight requests end unknown lost_channel.
+    #[serde(deserialize_with = "closed_desktop_screen_attach")]
+    #[schemars(extend("additionalProperties" = false))]
+    DesktopScreenAttach {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(serialize_with = "screen_relay_version_out")]
+        version: u8,
+        epoch: crate::screen_relay::ScreenRelayEpoch,
+        relay_credential: crate::screen_relay::ScreenRelayCredential,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayMachine")]
+        machine: Option<crate::screen_relay::ScreenRelayMachine>,
+    },
+    /// The desktop relay's answer to a [HostFrame::ScreenTabRequest] with the same id. Live
+    /// only. outcome refused = nothing sent; unknown or a newer kind = possibly landed, never
+    /// replayed.
+    #[serde(deserialize_with = "closed_screen_tab_reply")]
+    #[schemars(extend("additionalProperties" = false))]
+    ScreenTabReply {
+        id: crate::screen_relay::ScreenRelayRequestId,
+        outcome: crate::screen_relay::ScreenTabOutcome,
+    },
+    /// A desktop tab's state changed (P3-B's port state events), for the thread named by
+    /// threadKey. Live only. The host drops an event whose tabRef.threadId is not threadKey's
+    /// thread. Optional fields are absent-only (null is invalid).
+    #[serde(deserialize_with = "closed_screen_tab_event")]
+    #[schemars(extend("additionalProperties" = false))]
+    ScreenTabEvent {
+        thread_key: crate::screen_relay::ScreenRelayThreadKey,
+        tab_ref: crate::screen_relay::ScreenTabRef,
+        kind: crate::screen_relay::ScreenTabEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenTabController")]
+        controller: Option<crate::screen_relay::ScreenTabController>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenTabReset")]
+        reset: Option<crate::screen_relay::ScreenTabReset>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenTabNavPhase")]
+        nav_phase: Option<crate::screen_relay::ScreenTabNavPhase>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        can_go_back: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        can_go_forward: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::serde_util::safe_u64_opt"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64")]
+        surface_generation: Option<u64>,
+    },
 }
 
 impl ClientFrame {
@@ -3403,6 +3474,15 @@ pub enum HostFrame {
         #[ts(optional)]
         overflow: Option<bool>,
     },
+    /// Ask the attached desktop relay to act on a thread's tabs (P3-S; see
+    /// [crate::screen_relay]). Sent only to the connection that attached with the relay
+    /// credential. Live only: never logged, never in replay or resync. threadKey comes from the
+    /// screen cell's run, never from cell input.
+    ScreenTabRequest {
+        id: crate::screen_relay::ScreenRelayRequestId,
+        thread_key: crate::screen_relay::ScreenRelayThreadKey,
+        request: crate::screen_relay::ScreenTabRequest,
+    },
 }
 
 fn client_frame_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -3504,6 +3584,67 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+fn screen_relay_version_out<S: serde::Serializer>(version: &u8, s: S) -> Result<S::Ok, S::Error> {
+    if *version != crate::screen_relay::SCREEN_RELAY_VERSION {
+        return Err(serde::ser::Error::custom("invalid client frame"));
+    }
+    s.serialize_u8(*version)
+}
+closed_frame!(closed_desktop_screen_attach, (String, u8, crate::screen_relay::ScreenRelayEpoch, crate::screen_relay::ScreenRelayCredential, Option<crate::screen_relay::ScreenRelayMachine>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, version: u8, epoch: crate::screen_relay::ScreenRelayEpoch, relay_credential: crate::screen_relay::ScreenRelayCredential, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] machine: Option<crate::screen_relay::ScreenRelayMachine>
+}, |r: Raw| (r.req_id, r.version, r.epoch, r.relay_credential, r.machine));
+closed_frame!(closed_screen_tab_reply, (crate::screen_relay::ScreenRelayRequestId, crate::screen_relay::ScreenTabOutcome), {
+    id: crate::screen_relay::ScreenRelayRequestId, outcome: crate::screen_relay::ScreenTabOutcome
+}, |r: Raw| (r.id, r.outcome));
+#[allow(clippy::type_complexity)]
+fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        crate::screen_relay::ScreenRelayThreadKey,
+        crate::screen_relay::ScreenTabRef,
+        crate::screen_relay::ScreenTabEventKind,
+        Option<crate::screen_relay::ScreenTabController>,
+        Option<crate::screen_relay::ScreenTabReset>,
+        Option<crate::screen_relay::ScreenTabNavPhase>,
+        Option<bool>,
+        Option<bool>,
+        Option<u64>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        thread_key: crate::screen_relay::ScreenRelayThreadKey,
+        tab_ref: crate::screen_relay::ScreenTabRef,
+        kind: crate::screen_relay::ScreenTabEventKind,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        controller: Option<crate::screen_relay::ScreenTabController>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        reset: Option<crate::screen_relay::ScreenTabReset>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        nav_phase: Option<crate::screen_relay::ScreenTabNavPhase>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        can_go_back: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        can_go_forward: Option<bool>,
+        #[serde(default, deserialize_with = "crate::screen_relay::present_safe_u64")]
+        surface_generation: Option<u64>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((
+        r.thread_key,
+        r.tab_ref,
+        r.kind,
+        r.controller,
+        r.reset,
+        r.nav_phase,
+        r.can_go_back,
+        r.can_go_forward,
+        r.surface_generation,
+    ))
+}
 closed_frame!(closed_phones, (String, Vec<crate::PhoneRow>), {
     sub_id: String, #[serde(deserialize_with = "crate::phone::read_phones")] phones: Vec<crate::PhoneRow>
 }, |r: Raw| (r.sub_id, r.phones));

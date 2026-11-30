@@ -1,0 +1,602 @@
+//! Host <-> desktop tab relay (P3-S slice 2; design agreed with P3-B, contract owner P3-C).
+//!
+//! Electron main opens its own WebSocket to the host it is paired with and attaches as the
+//! desktop screen relay ([crate::subscribe::ClientFrame::DesktopScreenAttach]). The host then
+//! sends tab requests ([crate::subscribe::HostFrame::ScreenTabRequest]) on behalf of a screen
+//! cell, and the desktop answers each through P3-B's automation port
+//! (apps/desktop/src/preview/automation/AutomationPort.ts) with
+//! [crate::subscribe::ClientFrame::ScreenTabReply], plus tab state events
+//! ([crate::subscribe::ClientFrame::ScreenTabEvent]).
+//!
+//! Every frame here is LIVE ONLY: never logged, never in replay or resync, never in a
+//! goat.jsonl line. Effects follow ScreenRunResult: a refused outcome means nothing was sent;
+//! an unknown outcome (lost_channel, not_in_ledger, epoch_changed, or anything newer) means
+//! the effect may have landed and the request is never replayed.
+//!
+//! Forward tolerance: op, outcome kind, refusal and unknown reasons, and event fields are open,
+//! so an older desktop meeting a newer host keeps working; a desktop that receives an op it
+//! does not know answers refused unsupported_op. The frames themselves are closed.
+
+use crate::ThreadId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// The only relay protocol version.
+pub const SCREEN_RELAY_VERSION: u8 = 1;
+/// Longest request id ("<epoch>.host<attachSeq>:<seq>").
+pub const SCREEN_RELAY_ID_MAX: usize = 128;
+/// Longest url in a request.
+pub const SCREEN_RELAY_URL_MAX_CHARS: usize = 8192;
+/// Longest thread key ("<environmentId>:<threadId>").
+pub const SCREEN_RELAY_THREAD_KEY_MAX_CHARS: usize = 513;
+/// Longest tab id.
+pub const SCREEN_RELAY_TAB_ID_MAX_CHARS: usize = 256;
+/// Longest machine label in an attach.
+pub const SCREEN_RELAY_MACHINE_MAX_CHARS: usize = 256;
+/// Longest serialized reply value (observe / logs payloads); leaves room for the envelope
+/// under [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES].
+pub const SCREEN_RELAY_VALUE_MAX_BYTES: usize =
+    crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES - 64 * 1024;
+
+const FAIL: &str = "invalid screen relay value";
+
+/// An absent-only safe integer: absent reads as None, null is invalid.
+pub(crate) fn present_safe_u64<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u64>, D::Error> {
+    crate::serde_util::safe_u64::deserialize(d).map(Some)
+}
+
+fn is_hex_epoch(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_digits(text: &str) -> bool {
+    (1..=20).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn no_controls(text: &str) -> bool {
+    !text.chars().any(char::is_control)
+}
+
+/// A validated text value: built only through new() or deserialization, so a serialized value
+/// is always valid.
+macro_rules! relay_text {
+    ($(#[$meta:meta])* $name:ident, $check:expr, $($schema:tt)*) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Eq, Hash, Serialize, TS, JsonSchema)]
+        #[serde(transparent)]
+        #[ts(type = "string")]
+        pub struct $name(#[schemars($($schema)*)] String);
+
+        impl $name {
+            pub fn new(text: impl Into<String>) -> Option<Self> {
+                let text = text.into();
+                let check: fn(&str) -> bool = $check;
+                check(&text).then_some(Self(text))
+            }
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let text = String::deserialize(d).map_err(|_| serde::de::Error::custom(FAIL))?;
+                Self::new(text).ok_or_else(|| serde::de::Error::custom(FAIL))
+            }
+        }
+    };
+}
+
+relay_text!(
+    /// "<32 lowercase hex epoch>.host<attachSeq>:<seq>": the epoch is the desktop automation
+    /// port's (a new desktop process starts a new namespace), the client is this attachment.
+    #[derive(Debug)]
+    ScreenRelayRequestId,
+    |t| t.len() <= SCREEN_RELAY_ID_MAX
+        && t.split_once('.').is_some_and(|(epoch, rest)| {
+            is_hex_epoch(epoch)
+                && rest.strip_prefix("host").and_then(|r| r.split_once(':')).is_some_and(
+                    |(attach, seq)| is_digits(attach) && is_digits(seq),
+                )
+        }),
+    length(max = 128), regex(pattern = r"^[0-9a-f]{32}\.host[0-9]{1,20}:[0-9]{1,20}$")
+);
+
+relay_text!(
+    /// "<environmentId>:<threadId>": the thread whose automation port serves the request. The
+    /// host derives it from the cell's run, never from cell input.
+    #[derive(Debug)]
+    ScreenRelayThreadKey,
+    |t| t.chars().count() <= SCREEN_RELAY_THREAD_KEY_MAX_CHARS
+        && t.split_once(':').is_some_and(|(env, thread)| {
+            !env.is_empty()
+                && !thread.is_empty()
+                && !t.chars().any(|c| c.is_whitespace() || c == '\u{feff}')
+        })
+        && no_controls(t),
+    length(min = 3, max = 513), regex(pattern = r"^[^\s:]+:\S+$")
+);
+
+relay_text!(
+    /// A url for open / navigate, at most 8192 characters, no control characters.
+    #[derive(Debug)]
+    ScreenRelayUrl,
+    |t| (1..=SCREEN_RELAY_URL_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 8192)
+);
+
+relay_text!(
+    /// The desktop's tab id.
+    #[derive(Debug)]
+    ScreenRelayTabId,
+    |t| (1..=SCREEN_RELAY_TAB_ID_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 256)
+);
+
+relay_text!(
+    /// The desktop automation port's epoch (32 lowercase hex, random per desktop process).
+    #[derive(Debug)]
+    ScreenRelayEpoch,
+    is_hex_epoch,
+    length(min = 32, max = 32), regex(pattern = r"^[0-9a-f]{32}$")
+);
+
+relay_text!(
+    /// A label for the attaching machine (display only).
+    #[derive(Debug)]
+    ScreenRelayMachine,
+    |t| (1..=SCREEN_RELAY_MACHINE_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 256)
+);
+
+relay_text!(
+    /// The relay credential the host minted and wrote only to host.json (base64url of 32
+    /// random bytes). Secret: Debug prints a redaction; never log or persist it.
+    ScreenRelayCredential,
+    |t| t.len() == 43 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+    length(min = 43, max = 43), regex(pattern = r"^[A-Za-z0-9_-]{43}$")
+);
+
+impl std::fmt::Debug for ScreenRelayCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScreenRelayCredential(<redacted>)")
+    }
+}
+
+/// A tab on the desktop, as P3-B's port names it: the thread, the tab and its generation (a
+/// replaced page gets the next generation; an older generation is stale).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabRef {
+    pub thread_id: ThreadId,
+    pub tab_id: ScreenRelayTabId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub generation: u64,
+}
+
+/// Back or forward in a tab's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenTabHistoryDirection {
+    Back,
+    Forward,
+}
+
+/// Lowering-only caps for an observation (P3-B's observe() limits).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabObserveLimits {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32")]
+    pub elements: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32")]
+    pub total_chars: Option<u32>,
+}
+
+/// What the host asks the desktop to do with a thread's tabs, tagged by op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ScreenTabRequest {
+    /// Open an agent tab for the thread (port openAgentTab).
+    Open { url: ScreenRelayUrl },
+    /// Close an agent tab (closeAgentTab).
+    Close { tab_ref: ScreenTabRef },
+    /// Navigate a tab (navigate).
+    Navigate {
+        tab_ref: ScreenTabRef,
+        url: ScreenRelayUrl,
+    },
+    /// Go back or forward (history).
+    History {
+        tab_ref: ScreenTabRef,
+        direction: ScreenTabHistoryDirection,
+    },
+    /// Read the page (observe).
+    Observe {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabObserveLimits")]
+        limits: Option<ScreenTabObserveLimits>,
+    },
+    /// Read console and network logs after a sequence number (logs).
+    Logs {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "crate::serde_util::safe_u64_opt::serialize",
+            deserialize_with = "present_safe_u64"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64")]
+        since: Option<u64>,
+    },
+    /// Ask again for an earlier request's receipt after a lost reply (receipt).
+    Receipt { request_id: ScreenRelayRequestId },
+    /// An op from a newer host, preserved unchanged. The desktop answers refused
+    /// unsupported_op without doing anything.
+    #[serde(untagged)]
+    Unknown(ScreenTabRequestUnknown),
+}
+
+const KNOWN_OPS: [&str; 7] = [
+    "open", "close", "navigate", "history", "observe", "logs", "receipt",
+];
+
+/// An unrecognised op and its uninterpreted fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[schemars(transform = unknown_op_schema)]
+pub struct ScreenTabRequestUnknown {
+    #[ts(type = "string & { readonly __unknownScreenTabOp: unique symbol }")]
+    pub op: String,
+    #[serde(flatten)]
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+fn unknown_op_schema(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        properties.insert(
+            "op".into(),
+            serde_json::json!({"type":"string", "minLength":1, "maxLength":64, "not":{"enum": KNOWN_OPS}}),
+        );
+    }
+}
+
+impl<'de> Deserialize<'de> for ScreenTabRequestUnknown {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)
+            .map_err(|_| serde::de::Error::custom(FAIL))?;
+        let op = value
+            .remove("op")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|op| (1..=64).contains(&op.len()) && !KNOWN_OPS.contains(&op.as_str()))
+            .ok_or_else(|| serde::de::Error::custom(FAIL))?;
+        Ok(Self {
+            op,
+            fields: value.into_iter().collect(),
+        })
+    }
+}
+
+crate::open_enum! {
+    /// Why the desktop refused a request; nothing was sent. Mirrors P3-B's refusal reasons.
+    pub enum ScreenTabRefusalReason {
+        StaleGeneration => "stale_generation",
+        UserInControl => "user_in_control",
+        TabClosed => "tab_closed",
+        DevtoolsOpen => "devtools_open",
+        LeaseLost => "lease_lost",
+        NotOwner => "not_owner",
+        NotInControl => "not_in_control",
+        MethodNotAllowed => "method_not_allowed",
+        ParamsNotAllowed => "params_not_allowed",
+        RequestIdRequired => "request_id_required",
+        RequestIdReused => "request_id_reused",
+        TabLimit => "tab_limit",
+        NoHistoryEntry => "no_history_entry",
+        Unavailable => "unavailable",
+        RedactionRefused => "redaction_refused",
+        RedactionHistoryLost => "redaction_history_lost",
+        Disconnected => "disconnected",
+        UnsupportedOp => "unsupported_op",
+        VersionUnsupported => "version_unsupported",
+        NotAuthorized => "not_authorized",
+    }
+}
+
+crate::open_enum! {
+    /// Why the desktop cannot say whether a request took effect: it may have landed, and the
+    /// host never replays it.
+    pub enum ScreenTabUnknownReason {
+        LostChannel => "lost_channel",
+        NotInLedger => "not_in_ledger",
+        EpochChanged => "epoch_changed",
+    }
+}
+
+crate::open_enum! {
+    /// The kind of a port receipt.
+    pub enum ScreenTabReceiptKind {
+        Refused => "refused",
+        Dispatched => "dispatched",
+        LostTrack => "unknown",
+    }
+}
+
+/// A port receipt for an effecting request (P3-B's ledger).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabReceipt {
+    pub kind: ScreenTabReceiptKind,
+    pub request_id: ScreenRelayRequestId,
+}
+
+/// A bounded JSON payload (observe / logs results in P3-B's own schema). Its serialized size
+/// stays under [SCREEN_RELAY_VALUE_MAX_BYTES] on read and write. Debug prints only its size
+/// (page content and logs stay out of debug output).
+#[derive(Clone, PartialEq, Eq, TS, JsonSchema)]
+#[ts(type = "unknown")]
+#[schemars(transparent)]
+pub struct ScreenRelayValue(serde_json::Value);
+
+impl std::fmt::Debug for ScreenRelayValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let size = serde_json::to_vec(&self.0).map_or(0, |b| b.len());
+        write!(f, "ScreenRelayValue(<{size} bytes>)")
+    }
+}
+
+impl ScreenRelayValue {
+    pub fn new(value: serde_json::Value) -> Option<Self> {
+        // Absent means no value; a JSON null payload is not a second spelling of it.
+        if value.is_null() {
+            return None;
+        }
+        let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len());
+        (size <= SCREEN_RELAY_VALUE_MAX_BYTES).then_some(Self(value))
+    }
+    pub fn as_value(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
+impl Serialize for ScreenRelayValue {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScreenRelayValue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value =
+            serde_json::Value::deserialize(d).map_err(|_| serde::de::Error::custom(FAIL))?;
+        Self::new(value).ok_or_else(|| serde::de::Error::custom(FAIL))
+    }
+}
+
+/// How a request ended, tagged by kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ScreenTabOutcome {
+    /// Done. open answers the new tab's ref; observe and logs answer a value (truncated when
+    /// the desktop cut it to fit); effecting ops carry the port receipt.
+    Ok {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabRef")]
+        tab_ref: Option<ScreenTabRef>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayValue")]
+        value: Option<ScreenRelayValue>,
+        #[serde(default)]
+        truncated: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabReceipt")]
+        receipt: Option<ScreenTabReceipt>,
+    },
+    /// Refused before anything was sent.
+    Refused {
+        reason: ScreenTabRefusalReason,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabReceipt")]
+        receipt: Option<ScreenTabReceipt>,
+    },
+    /// The desktop cannot tell: possibly landed, never replayed.
+    Unknown { reason: ScreenTabUnknownReason },
+    /// An outcome kind from a newer desktop: treated as unknown (possibly landed).
+    #[serde(untagged)]
+    Other(ScreenTabOutcomeOther),
+}
+
+const KNOWN_OUTCOMES: [&str; 3] = ["ok", "refused", "unknown"];
+
+/// An unrecognised outcome kind and its uninterpreted fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[schemars(transform = unknown_outcome_schema)]
+pub struct ScreenTabOutcomeOther {
+    #[ts(type = "string & { readonly __unknownScreenTabOutcome: unique symbol }")]
+    pub kind: String,
+    #[serde(flatten)]
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+fn unknown_outcome_schema(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        properties.insert(
+            "kind".into(),
+            serde_json::json!({"type":"string", "minLength":1, "maxLength":64, "not":{"enum": KNOWN_OUTCOMES}}),
+        );
+    }
+}
+
+impl<'de> Deserialize<'de> for ScreenTabOutcomeOther {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)
+            .map_err(|_| serde::de::Error::custom(FAIL))?;
+        let kind = value
+            .remove("kind")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|k| (1..=64).contains(&k.len()) && !KNOWN_OUTCOMES.contains(&k.as_str()))
+            .ok_or_else(|| serde::de::Error::custom(FAIL))?;
+        Ok(Self {
+            kind,
+            fields: value.into_iter().collect(),
+        })
+    }
+}
+
+impl ScreenTabOutcome {
+    /// Only a refusal proves nothing was sent; every other outcome, including one from a newer
+    /// desktop, may have landed.
+    pub fn nothing_sent(&self) -> bool {
+        matches!(self, Self::Refused { .. })
+    }
+}
+
+crate::open_enum! {
+    /// What a tab event reports.
+    pub enum ScreenTabEventKind {
+        State => "state",
+        LeaseLost => "lease_lost",
+        Overflow => "overflow",
+    }
+}
+
+crate::open_enum! {
+    /// Who controls a tab (P3-B's controller).
+    pub enum ScreenTabController {
+        Agent => "agent",
+        Human => "human",
+        Nobody => "none",
+    }
+}
+
+crate::open_enum! {
+    /// Why a tab's state changed (P3-B's reset).
+    pub enum ScreenTabReset {
+        Opened => "opened",
+        Navigated => "navigated",
+        GuestReplaced => "guest_replaced",
+        TakenOver => "taken_over",
+        Returned => "returned",
+        Closed => "closed",
+    }
+}
+
+crate::open_enum! {
+    /// A tab's navigation phase (P3-B's AutomationNavState.phase).
+    pub enum ScreenTabNavPhase {
+        Idle => "idle",
+        Loading => "loading",
+        Loaded => "loaded",
+        Failed => "failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tab() -> serde_json::Value {
+        json!({"threadId":"t","tabId":"a","generation":1})
+    }
+
+    /// The hand-kept KNOWN_OPS / KNOWN_OUTCOMES lists match the variants' wire tags, and the
+    /// Unknown / Other fallbacks refuse every one of them.
+    #[test]
+    fn known_lists_match_the_variants_and_fallbacks_refuse_them() {
+        let ops = [
+            json!({"op":"open","url":"u"}),
+            json!({"op":"close","tabRef":tab()}),
+            json!({"op":"navigate","tabRef":tab(),"url":"u"}),
+            json!({"op":"history","tabRef":tab(),"direction":"forward"}),
+            json!({"op":"observe","tabRef":tab()}),
+            json!({"op":"logs","tabRef":tab()}),
+            json!({"op":"receipt","requestId":"0123456789abcdef0123456789abcdef.host1:1"}),
+        ];
+        assert_eq!(ops.len(), KNOWN_OPS.len());
+        for op in ops {
+            let request: ScreenTabRequest = serde_json::from_value(op.clone()).unwrap();
+            assert!(!matches!(request, ScreenTabRequest::Unknown(_)), "{op}");
+            let tag = serde_json::to_value(&request).unwrap()["op"].clone();
+            assert!(KNOWN_OPS.contains(&tag.as_str().unwrap()), "{tag}");
+            assert!(serde_json::from_value::<ScreenTabRequestUnknown>(json!({"op": tag})).is_err());
+        }
+        let outcomes = [
+            json!({"kind":"ok"}),
+            json!({"kind":"refused","reason":"tab_limit"}),
+            json!({"kind":"unknown","reason":"lost_channel"}),
+        ];
+        assert_eq!(outcomes.len(), KNOWN_OUTCOMES.len());
+        for outcome in outcomes {
+            let parsed: ScreenTabOutcome = serde_json::from_value(outcome.clone()).unwrap();
+            assert!(!matches!(parsed, ScreenTabOutcome::Other(_)), "{outcome}");
+            let tag = serde_json::to_value(&parsed).unwrap()["kind"].clone();
+            assert!(KNOWN_OUTCOMES.contains(&tag.as_str().unwrap()), "{tag}");
+            assert!(serde_json::from_value::<ScreenTabOutcomeOther>(json!({"kind": tag})).is_err());
+        }
+    }
+
+    #[test]
+    fn values_print_only_their_size_and_thread_keys_refuse_feff() {
+        let value = ScreenRelayValue::new(json!({"secret page text": "hunter2"})).unwrap();
+        let printed = format!("{value:?}");
+        assert!(
+            !printed.contains("hunter2") && printed.contains("bytes"),
+            "{printed}"
+        );
+        assert!(ScreenRelayThreadKey::new("a:\u{feff}b").is_none());
+        assert!(ScreenRelayThreadKey::new("a:b").is_some());
+    }
+}

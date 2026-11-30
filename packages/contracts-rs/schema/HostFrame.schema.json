@@ -7255,6 +7255,31 @@
       ],
       "type": "object"
     },
+    "ScreenRelayRequestId": {
+      "description": "\"<32 lowercase hex epoch>.host<attachSeq>:<seq>\": the epoch is the desktop automation\nport's (a new desktop process starts a new namespace), the client is this attachment.",
+      "maxLength": 128,
+      "pattern": "^[0-9a-f]{32}\\.host[0-9]{1,20}:[0-9]{1,20}$",
+      "type": "string"
+    },
+    "ScreenRelayTabId": {
+      "description": "The desktop's tab id.",
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ScreenRelayThreadKey": {
+      "description": "\"<environmentId>:<threadId>\": the thread whose automation port serves the request. The\nhost derives it from the cell's run, never from cell input.",
+      "maxLength": 513,
+      "minLength": 3,
+      "pattern": "^[^\\s:]+:\\S+$",
+      "type": "string"
+    },
+    "ScreenRelayUrl": {
+      "description": "A url for open / navigate, at most 8192 characters, no control characters.",
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRunStatus": {
       "anyOf": [
         {
@@ -7271,6 +7296,235 @@
           "type": "string"
         }
       ]
+    },
+    "ScreenTabHistoryDirection": {
+      "description": "Back or forward in a tab's history.",
+      "enum": [
+        "back",
+        "forward"
+      ],
+      "type": "string"
+    },
+    "ScreenTabObserveLimits": {
+      "additionalProperties": false,
+      "description": "Lowering-only caps for an observation (P3-B's observe() limits).",
+      "properties": {
+        "elements": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalChars": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ScreenTabRef": {
+      "additionalProperties": false,
+      "description": "A tab on the desktop, as P3-B's port names it: the thread, the tab and its generation (a\nreplaced page gets the next generation; an older generation is stale).",
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "tabId",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "ScreenTabRequest": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "Open an agent tab for the thread (port openAgentTab).",
+          "properties": {
+            "op": {
+              "const": "open",
+              "type": "string"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Close an agent tab (closeAgentTab).",
+          "properties": {
+            "op": {
+              "const": "close",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Navigate a tab (navigate).",
+          "properties": {
+            "op": {
+              "const": "navigate",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Go back or forward (history).",
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/ScreenTabHistoryDirection"
+            },
+            "op": {
+              "const": "history",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the page (observe).",
+          "properties": {
+            "limits": {
+              "$ref": "#/$defs/ScreenTabObserveLimits"
+            },
+            "op": {
+              "const": "observe",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read console and network logs after a sequence number (logs).",
+          "properties": {
+            "op": {
+              "const": "logs",
+              "type": "string"
+            },
+            "since": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ask again for an earlier request's receipt after a lost reply (receipt).",
+          "properties": {
+            "op": {
+              "const": "receipt",
+              "type": "string"
+            },
+            "requestId": {
+              "$ref": "#/$defs/ScreenRelayRequestId"
+            }
+          },
+          "required": [
+            "op",
+            "requestId"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ScreenTabRequestUnknown",
+          "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
+        }
+      ],
+      "description": "What the host asks the desktop to do with a thread's tabs, tagged by op."
+    },
+    "ScreenTabRequestUnknown": {
+      "additionalProperties": true,
+      "description": "An unrecognised op and its uninterpreted fields.",
+      "properties": {
+        "op": {
+          "maxLength": 64,
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "open",
+              "close",
+              "navigate",
+              "history",
+              "observe",
+              "logs",
+              "receipt"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
     },
     "SecretDelivery": {
       "anyOf": [
@@ -11900,6 +12154,31 @@
         "type",
         "subId",
         "directories"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Ask the attached desktop relay to act on a thread's tabs (P3-S; see\n[crate::screen_relay]). Sent only to the connection that attached with the relay\ncredential. Live only: never logged, never in replay or resync. threadKey comes from the\nscreen cell's run, never from cell input.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "request": {
+          "$ref": "#/$defs/ScreenTabRequest"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ScreenRelayThreadKey"
+        },
+        "type": {
+          "const": "screen_tab_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "threadKey",
+        "request"
       ],
       "type": "object"
     }
