@@ -1684,3 +1684,21 @@ test("Delete stays when the question is declined", async ({ page }) => {
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
   expect(await received(page, "delete_thread")).toEqual([]);
 });
+
+test("a delete answered late leaves whatever thread the person opened meanwhile", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.goto("/?fake=1NEM-1&latency=600");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  page.on("dialog", (dialog) => void dialog.accept());
+  const copy = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await copy.click();
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-copy");
+  await copy.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  // While the host has not answered yet, the person opens another thread.
+  const other = page.locator('[data-sidebar-row="goat2-local:t-mem"]').first();
+  await other.click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+  await expect(page.locator("[data-timeline]").first()).toHaveAttribute("data-timeline", "t-mem");
+});

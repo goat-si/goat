@@ -291,7 +291,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     setSidebarError(null);
     void client.command({ type: "delete_thread", threadId }).then((r) => {
       if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
-      if (ui.threadId === threadId) setUi({ threadId: null });
+      // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
+      setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
     });
   };
   const sidebar = ui.sidebarOpen ? (
