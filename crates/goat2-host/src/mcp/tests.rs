@@ -17,6 +17,9 @@ struct Fake {
     /// thread.start settles its own key (as a P5-M operation producer would).
     settles_own: bool,
     gate: tokio::sync::Notify,
+    deny_organize: std::sync::atomic::AtomicBool,
+    block_organize: std::sync::atomic::AtomicBool,
+    organize_started: tokio::sync::Notify,
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
 }
 #[async_trait]
@@ -210,11 +213,31 @@ impl McpHost for Fake {
             false,
         ))
     }
+    async fn authorize_thread_organize(
+        &self,
+        _: &api::Caller,
+        _: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(), api::SurfaceError> {
+        if self.deny_organize.load(Ordering::SeqCst) {
+            return Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_your_child",
+                "not your child",
+                false,
+            ));
+        }
+        Ok(())
+    }
     async fn thread_organize(
         &self,
         _: &api::Caller,
         _: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.organize");
+        if self.block_organize.load(Ordering::SeqCst) {
+            self.organize_started.notify_one();
+            self.gate.notified().await;
+        }
         SurfaceResult::ok(json!({}))
     }
     async fn handoff_create(
@@ -438,6 +461,9 @@ fn registry_examples_decode() {
         for example in e["examples"].as_array().unwrap() {
             let a = example["args"].clone();
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
+                "thread.organize" => {
+                    serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(a).map(|_| ())
+                }
                 "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
                 "workspace.list" => serde_json::from_value::<api::WorkspaceListArgs>(a).map(|_| ()),
@@ -582,6 +608,7 @@ fn registry_schema_fields_match_structs() {
     }
     for e in registry() {
         match e["path"].as_str().unwrap() {
+            "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
             "workspace.list" => fields::<api::WorkspaceListArgs>(e),
@@ -682,7 +709,8 @@ async fn every_canonical_example_reaches_a_handler() {
                     );
                     assert_eq!(&recorded[before..], &["thread.start"]);
                 }
-                "workspace.list"
+                "thread.organize"
+                | "workspace.list"
                 | "workspace.read"
                 | "project.list"
                 | "project.read"
@@ -1191,4 +1219,92 @@ async fn workspace_bad_args_never_reach_host() {
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
         assert_eq!(host.routes.lock().unwrap().len(), before);
     }
+}
+
+#[tokio::test]
+async fn organize_authorizes_before_completed_replay_and_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let args = json!({"action":"pin","threadId":"child","clientRequestId":"key"});
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":args}),
+        )
+    };
+    for bad in [
+        json!({"action":"pin"}),
+        json!({"action":"pin","clientRequestId":""}),
+    ] {
+        assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
+    let first = invoke(args.clone()).await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(invoke(args.clone()).await, first);
+    assert_eq!(
+        invoke(json!({"action":"unpin","threadId":"child","clientRequestId":"key"})).await["error"]
+            ["reason"],
+        "idempotency_mismatch"
+    );
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = invoke(args.clone()).await;
+    let fresh = invoke(json!({"action":"pin","threadId":"child","clientRequestId":"fresh"})).await;
+    assert_eq!(denied, fresh);
+    assert_eq!(
+        invoke(json!({"action":"unpin","threadId":"child","clientRequestId":"key"})).await,
+        fresh
+    );
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["thread.organize"]);
+    host.deny_organize.store(false, Ordering::SeqCst);
+    assert_eq!(invoke(args).await, first);
+    let nested = call(&url, "good", "goat_call", json!({"path":"surface.call","args":{"path":"thread.organize","args":{"action":"pin","clientRequestId":"nested"}}})).await;
+    assert_eq!(nested["status"], "ok");
+    assert_eq!(host.routes.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn organize_denial_does_not_wait_for_inflight_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    host.block_organize.store(true, Ordering::SeqCst);
+    let args = json!({"action":"pin","threadId":"child","clientRequestId":"key"});
+    let task_url = url.clone();
+    let task_args = args.clone();
+    let task = tokio::spawn(async move {
+        call(
+            &task_url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":task_args}),
+        )
+        .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        host.organize_started.notified(),
+    )
+    .await
+    .unwrap();
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let denied = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":args}),
+        ),
+    )
+    .await
+    .unwrap();
+    let fresh = call(&url, "good", "goat_call", json!({"path":"thread.organize","args":{"action":"pin","threadId":"child","clientRequestId":"fresh"}})).await;
+    assert_eq!(denied, fresh);
+    assert_eq!(denied["error"]["reason"], "not_your_child");
+    assert_eq!(host.routes.lock().unwrap().len(), 1);
+    host.gate.notify_one();
+    assert_eq!(task.await.unwrap()["status"], "ok");
 }
