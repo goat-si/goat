@@ -2492,6 +2492,14 @@ impl Actor {
         use crate::protocol::server::ThreadItem;
         use crate::subagents::{TurnStart, turn_status};
         match notification {
+            Notification::ThreadStarted {
+                thread_id,
+                agent_nickname: Some(nickname),
+            } => {
+                if let Some(emit) = self.subagents.nickname(&thread_id, &nickname) {
+                    self.emit_subagent(emit);
+                }
+            }
             Notification::TurnStarted(n) => {
                 match self.subagents.turn_started(&n.thread_id, &n.turn.id) {
                     TurnStart::Show(emit) => self.emit_subagent(emit),
@@ -3282,6 +3290,7 @@ impl Actor {
 /// The Codex thread a notification names when it carries turns or items of one.
 fn notification_thread(notification: &Notification) -> Option<&str> {
     match notification {
+        Notification::ThreadStarted { thread_id, .. } => Some(thread_id),
         Notification::ThreadStatusChanged { thread_id, .. } => Some(thread_id),
         Notification::TurnStarted(n) | Notification::TurnCompleted(n) => Some(&n.thread_id),
         Notification::ItemStarted(n) | Notification::ItemCompleted(n) => Some(&n.thread_id),

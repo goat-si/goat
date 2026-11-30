@@ -26,6 +26,7 @@ fn states(thread: &str, status: &str, message: Option<&str>) -> BTreeMap<String,
         CollabAgentState {
             status: status.into(),
             message: message.map(str::to_owned),
+            agent_nickname: None,
         },
     )])
 }
@@ -42,6 +43,81 @@ fn body(s: &Subagents, emit: &Emit) -> (TurnItemStatus, Option<String>, String) 
         TurnItemBody::Subagent { result, prompt, .. } => (p.item.status, result, prompt),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn collab_nickname_updates_a_spawned_agent() {
+    let mut agents = Subagents::default();
+    let initial = agents.register(spawn("child", "task")).unwrap();
+    let thread = ThreadId::new("goat-thread");
+    let frame = Frame {
+        thread_id: &thread,
+        codex_thread: "parent",
+        instance: "codex",
+    };
+    assert_eq!(
+        agents.project(&initial, &frame, 0).unwrap().item.title,
+        None
+    );
+    let states: BTreeMap<String, CollabAgentState> = serde_json::from_value(
+        serde_json::json!({"child": {"status": "running", "agentNickname": "Galileo"}}),
+    )
+    .unwrap();
+    let update = agents.states(&states);
+    assert_eq!(update, [Emit::Live("child".into())]);
+    assert_eq!(
+        agents
+            .project(&update[0], &frame, 0)
+            .unwrap()
+            .item
+            .title
+            .as_deref(),
+        Some("Galileo")
+    );
+}
+
+#[test]
+fn thread_started_nickname_before_spawn_and_missing_nickname() {
+    use goat2_engine_codex::protocol::server::{Notification, parse_notification};
+    let mut agents = Subagents::default();
+    let notification = parse_notification(
+        "thread/started",
+        serde_json::json!({"thread": {"id": "child", "agent_nickname": "Averroes"}}),
+    );
+    let Notification::ThreadStarted {
+        thread_id,
+        agent_nickname: Some(nickname),
+    } = notification
+    else {
+        panic!("nickname missing")
+    };
+    assert_eq!(agents.nickname(&thread_id, &nickname), None);
+    let update = agents.register(spawn("child", "task")).unwrap();
+    let thread = ThreadId::new("goat-thread");
+    let frame = Frame {
+        thread_id: &thread,
+        codex_thread: "parent",
+        instance: "codex",
+    };
+    assert_eq!(
+        agents
+            .project(&update, &frame, 0)
+            .unwrap()
+            .item
+            .title
+            .as_deref(),
+        Some("Averroes")
+    );
+    assert!(agents.states(&states("child", "running", None)).is_empty());
+    assert_eq!(
+        agents
+            .project(&update, &frame, 0)
+            .unwrap()
+            .item
+            .title
+            .as_deref(),
+        Some("Averroes")
+    );
 }
 
 #[test]

@@ -15,6 +15,7 @@ pub enum Notification {
     Error(ErrorNotification),
     ThreadStarted {
         thread_id: String,
+        agent_nickname: Option<String>,
     },
     ThreadStatusChanged {
         thread_id: String,
@@ -180,10 +181,18 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
         methods::THREAD_STARTED => {
             #[derive(Deserialize)]
             struct Started {
-                thread: super::client::ThreadInfo,
+                thread: StartedThread,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct StartedThread {
+                id: String,
+                #[serde(default, alias = "agent_nickname")]
+                agent_nickname: Option<String>,
             }
             decode::<Started>(params).map(|s| Notification::ThreadStarted {
                 thread_id: s.thread.id,
+                agent_nickname: s.thread.agent_nickname,
             })
         }
         methods::THREAD_STATUS_CHANGED => {
@@ -267,6 +276,8 @@ pub struct CollabAgentState {
     pub status: String,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default, rename = "agentNickname", alias = "agent_nickname")]
+    pub agent_nickname: Option<String>,
 }
 
 /// A Codex thread item. Item types this build does not know decode as `Unknown`.

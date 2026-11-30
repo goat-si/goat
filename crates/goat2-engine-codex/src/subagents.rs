@@ -138,6 +138,7 @@ pub struct Projected {
 pub struct Subagents {
     agents: HashMap<String, Agent>,
     pending: HashMap<String, Vec<String>>,
+    nicknames: HashMap<String, String>,
 }
 
 impl Subagents {
@@ -176,7 +177,10 @@ impl Subagents {
                 ordinal: spawn.ordinal,
                 started_ms: spawn.started_ms,
                 prompt: cut(spawn.prompt),
-                title: spawn.title.map(str::to_owned),
+                title: self
+                    .nicknames
+                    .remove(spawn.thread)
+                    .or_else(|| spawn.title.map(str::to_owned)),
                 status: TurnItemStatus::Running,
                 progress: None,
                 result: None,
@@ -187,6 +191,29 @@ impl Subagents {
             },
         );
         Some(Emit::Live(spawn.thread.to_owned()))
+    }
+
+    pub fn nickname(&mut self, thread: &str, nickname: &str) -> Option<Emit> {
+        if nickname.is_empty() {
+            return None;
+        }
+        let Some(agent) = self.agents.get_mut(thread) else {
+            if self.nicknames.len() < MAX_PENDING_THREADS {
+                self.nicknames
+                    .insert(thread.to_owned(), nickname.to_owned());
+            }
+            return None;
+        };
+        if agent.title.as_deref() == Some(nickname) {
+            return None;
+        }
+        agent.title = Some(nickname.to_owned());
+        agent.dirty = true;
+        if is_terminal(&agent.status) {
+            Self::finish(thread, agent)
+        } else {
+            Some(Emit::Live(thread.to_owned()))
+        }
     }
 
     /// A child thread's turn started: it works (again). A finished subagent reopens with its old
@@ -279,6 +306,11 @@ impl Subagents {
     pub fn states(&mut self, states: &BTreeMap<String, CollabAgentState>) -> Vec<Emit> {
         let mut out = Vec::new();
         for (thread, state) in states {
+            if let Some(nickname) = state.agent_nickname.as_deref()
+                && let Some(emit) = self.nickname(thread, nickname)
+            {
+                out.push(emit);
+            }
             let Some(agent) = self.agents.get_mut(thread) else {
                 continue;
             };
