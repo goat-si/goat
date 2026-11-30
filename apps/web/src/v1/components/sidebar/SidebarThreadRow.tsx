@@ -392,10 +392,6 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
-  // GOAT 2 adaptation (lane F, owner 2026-11-30, docs/DECISIONS.md; recorded in scripts/v1-lift.d/sidebar.txt): the card's
-  // content comes from GOAT 1's mobile ThreadListV2 card (seam ThreadListV2Card), given the row's own derived state; the
-  // row's surface, interaction and the rest stay v1's.
-  renderCard?: ((row: SidebarRowCardState) => ReactNode) | undefined;
   // The open subagent this row owns; subagents never get rows of their own.
   openSubagent: EnvironmentThreadShell | null;
   // A pending approval or question from one of this row's subagents.
@@ -501,23 +497,6 @@ function ThreadRenameInput(props: {
       className="-mx-1 min-w-0 flex-1 rounded-sm bg-card px-1 text-sm font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground"
     />
   );
-}
-
-/** What a GOAT 2 card renderer gets from the row (see SidebarThreadRowProps.renderCard). */
-export interface SidebarRowCardState {
-  readonly props: SidebarThreadRowProps;
-  readonly renameInput: ReactNode | null;
-  readonly status: ReturnType<typeof resolveSidebarRowStatus>;
-  readonly isUnread: boolean;
-  readonly isWoke: boolean;
-  readonly showPin: boolean;
-  readonly isRegeneratingTitle: boolean;
-  readonly onAcknowledgeWoke: (event: ReactMouseEvent) => void;
-  readonly onOpenPullRequest: (event: ReactMouseEvent<HTMLElement>) => void;
-  readonly pr: NonNullable<ReturnType<typeof useLinkedThreadPullRequest>>["pr"] | null;
-  readonly prProvider: NonNullable<ReturnType<typeof useLinkedThreadPullRequest>>["sourceControlProvider"] | undefined;
-  readonly providerEntry: SidebarProviderEntry | null;
-  readonly showInstanceBadge: boolean;
 }
 
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
@@ -1235,7 +1214,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             />
           }
         >
-          {props.renderCard ? props.renderCard({ props, renameInput: isRenaming ? title : null, status, isUnread, isWoke, showPin, isRegeneratingTitle, onAcknowledgeWoke: handleAcknowledgeWokeClick, onOpenPullRequest: handlePrClick, pr, prProvider: linkedPullRequestStatus?.sourceControlProvider, providerEntry, showInstanceBadge }) : (
           <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
             <div className="flex h-5 min-w-0 items-center gap-1.5">
               {providerEntry ? (
@@ -1477,7 +1455,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             </div>
           </div>
-          )}
           {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
         </TooltipTrigger>
         {detailsTooltip}

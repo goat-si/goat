@@ -14,7 +14,7 @@
 // and project settings shown disabled until their host commands land); launch summary dots in GOAT 2 colours
 // (sidebar.css). Rename (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
@@ -70,7 +70,6 @@ import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
-import { renderThreadListV2Card, ThreadListV2WorktreeKeys } from "./ThreadListV2Card.tsx";
 import "./sidebar.css";
 
 // v1 Sidebar.tsx:289-290.
@@ -316,10 +315,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     shells.push(shell);
     cardByKey.set(keyOf(shell), card);
   }
-  // The threads that run in a worktree, for the cards' worktree glyph (the shells keep worktreePath unset). Keyed by its
-  // contents so an unchanged set keeps its identity and the memoized rows are not re-rendered for it.
-  const worktreeKeyList = shells.filter((shell) => cardByKey.get(keyOf(shell))?.workspace?.worktreePath).map(keyOf).join("\n");
-  const worktreeKeys = useMemo(() => new Set(worktreeKeyList === "" ? [] : worktreeKeyList.split("\n")), [worktreeKeyList]);
   // mesh-30 (PRD perf.md #14, test-only): the commit that rendered this card map, with how many cards it shows: every
   // thread it lists, as a row or inside a fold's or the settled shelf's count (its shells; side chats live in their main
   // thread), so the gate can time cards on screen (host/perfHook.ts; nothing runs without the measuring page's hook).
@@ -528,7 +523,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         reorderable={false}
         dropPending={false}
         openSubagent={null}
-        renderCard={renderThreadListV2Card}
         childAttention={liftedChildAttention(fold.liftByKey.get(key))}
         launchGroup={
           children === undefined ? undefined : (
@@ -699,7 +693,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
     .join("\n");
   return (
-    <ThreadListV2WorktreeKeys value={worktreeKeys}>
     <InThreadSidebar value={true}>
     <DndContext>
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
@@ -775,7 +768,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     {/* v1 mounts the custom snooze dialog once (CustomSnoozeDialogHost); the row menu's Custom… asks it. */}
     <CustomSnoozeDialogHost />
     </InThreadSidebar>
-    </ThreadListV2WorktreeKeys>
   );
 });
 

@@ -15,6 +15,20 @@
   background-color: #00bc7d;
 }
 
-/* Rows are GOAT 1 mobile's ThreadListV2 card (ThreadListV2Card.tsx), which colours its own status labels: blue for what
-   needs you, grey otherwise. The bold title of an unread row comes from per-row rules the list writes for its unread
-   threads (ThreadSidebarList.tsx). */
+/* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
+   writes for its unread threads (ThreadSidebarList.tsx), whatever the status slot shows. */
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.size-2.rounded-full.bg-info {
+  display: none;
+}
+
+/* Needs you: a blue dot before the row's visible Approval / Input status (v1 shows only those two labels; its own
+   request or the one a folded child lifted, v1 withSidebarChildRequest), so a collapsed group is never silent. */
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.inline-flex.items-center.gap-1.font-medium:has(> span:last-child:not(.sr-only))::before {
+  content: "";
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: #0169cc;
+}
