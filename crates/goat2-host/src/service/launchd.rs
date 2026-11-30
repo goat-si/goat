@@ -443,7 +443,7 @@ mod manager {
                 problems.push("service-stopped");
             }
             Ok(
-                json!({"installed":snapshot.is_some(),"running":running,"state":if running {"running"} else if snapshot.is_none() {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"launchd","name":self.label,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
+                json!({"installed":snapshot.is_some(),"running":running,"state":if running {"running"} else if snapshot.is_none() {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"launchd","registeredExe":snapshot.as_ref().map(|s| &s.spec.exe),"name":self.label,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
             )
         }
         fn verify_running(&self, previous: Option<u64>) -> Result<Value, String> {
@@ -747,7 +747,14 @@ mod manager {
                     .to_owned(),
             )
         } else {
-            None
+            Some(
+                old_exe
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|v| v.to_str())
+                    .ok_or("installed version is not UTF-8")?
+                    .to_owned(),
+            )
         };
         let spec = Spec {
             exe: new_exe,
@@ -763,14 +770,18 @@ mod manager {
         if pid.is_none() {
             runner.ensure_host_absent(dir)?;
         }
-        if job.is_some() {
-            ctx.run_with_timeout(
-                "launchctl",
-                &["bootout", "--wait", &ctx.target()],
-                Duration::from_secs(120),
-            )?;
-        }
+        let mut stop_failed = false;
         let update_result = (|| {
+            if job.is_some() {
+                if let Err(error) = ctx.run_with_timeout(
+                    "launchctl",
+                    &["bootout", "--wait", &ctx.target()],
+                    Duration::from_secs(120),
+                ) {
+                    stop_failed = true;
+                    return Err(error);
+                }
+            }
             if !ctx.unchanged(&old) || ctx.loaded(Some(&old))?.is_some() {
                 return Err("service changed after stop; refusing replacement".into());
             }
@@ -795,33 +806,89 @@ mod manager {
         let Err(update_error) = update_result else {
             return update_result;
         };
-        let (Some(previous_pid), Some(old_version)) = (pid, old_version) else {
-            return Err(update_error);
-        };
+        let old_version = old_version.expect("old version was established before stopping");
         // Recovery gets its own deadline, but retains the same unit lock.
         let recovery = Context {
             deadline: Instant::now() + Duration::from_secs(180),
             ..ctx
         };
-        match rollback(&recovery, &old, body.as_bytes(), previous_pid, &old_version) {
+        if stop_failed && recovery.unchanged(&old) {
+            if let Ok(Some(current_job)) = recovery.loaded(Some(&old)) {
+                let host = recovery.runner.host_status(dir, Duration::from_secs(2));
+                if Some(&current_job) == job.as_ref()
+                    && pid.is_some()
+                    && host["running"] == true
+                    && host["owner"] == "service"
+                    && host["pid"].as_u64() == pid.map(u64::from)
+                    && host["dataDir"].as_str() == dir.to_str()
+                    && host["version"].as_str() == Some(&old_version)
+                {
+                    return Err(format!(
+                        "update failed: {update_error}; old service is still running unchanged"
+                    ));
+                }
+            }
+        }
+        let recovery_result = if stop_failed {
+            (|| {
+                if !recovery.unchanged(&old) {
+                    return Err("service definition changed after uncertain stop".into());
+                }
+                let job = recovery.loaded(Some(&old))?;
+                if !match &job {
+                    None => true,
+                    Some(job) => job.state == "not running" && job.pid.is_none(),
+                } {
+                    return Err("service state is uncertain after stop".into());
+                }
+                if recovery
+                    .runner
+                    .host_status(dir, recovery.remaining()?.min(Duration::from_secs(2)))["running"]
+                    != false
+                {
+                    return Err("host state is uncertain after stop".into());
+                }
+                recovery.runner.ensure_host_absent(dir)?;
+                rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+            })()
+        } else {
+            rollback(&recovery, &old, body.as_bytes(), pid, &old_version)
+        };
+        match recovery_result {
             Ok(()) => Err(format!(
                 "update failed: {update_error}; rolled back to {old_version}"
             )),
             Err(rollback_error) => {
-                let recovery_instructions = match recovery.temp(&old.bytes) {
-                    Ok(backup) => format!(
-                        "original plist saved at {}; after inspecting the job and confirming no foreign host is running, recovery commands: launchctl bootout --wait {}; cp {} {}; launchctl bootstrap {} {}; launchctl kickstart {}; then verify /health reports version {} and a new PID",
-                        backup.display(),
-                        shell_quote(&recovery.target()),
-                        shell_quote(&backup.to_string_lossy()),
-                        shell_quote(&recovery.plist.to_string_lossy()),
-                        shell_quote(&recovery.domain),
-                        shell_quote(&recovery.plist.to_string_lossy()),
-                        shell_quote(&recovery.target()),
-                        old_version
-                    ),
+                let backup = recovery.temp(&old.bytes);
+                let dir_arg = shell_quote(&dir.to_string_lossy());
+                let target = shell_quote(&recovery.target());
+                let plist = shell_quote(&recovery.plist.to_string_lossy());
+                let inspect = format!(
+                    "launchctl print {target}; goat2-host service status --data-dir {dir_arg}"
+                );
+                let recovery_instructions = match backup {
+                    Ok(backup) => {
+                        let restore = format!(
+                            "launchctl bootout --wait {target}; cp {} {plist}",
+                            shell_quote(&backup.to_string_lossy())
+                        );
+                        let start = if pid.is_some() {
+                            format!(
+                                "; launchctl bootstrap {} {plist}; goat2-host service restart --data-dir {dir_arg}",
+                                shell_quote(&recovery.domain)
+                            )
+                        } else {
+                            format!(
+                                "; to start later: goat2-host service restart --data-dir {dir_arg}"
+                            )
+                        };
+                        format!(
+                            "original plist saved at {}; after inspecting and confirming no foreign host is running, recovery commands: {inspect}; {restore}; goat2-host service status --data-dir {dir_arg}{start}",
+                            backup.display()
+                        )
+                    }
                     Err(e) => format!(
-                        "could not save original plist for manual recovery: {e}; original executable: {}",
+                        "could not save original plist for manual recovery: {e}; original executable: {}; inspect with: {inspect}; goat2-host service restart --data-dir {dir_arg}",
                         old.spec.exe.display()
                     ),
                 };
@@ -840,7 +907,7 @@ mod manager {
         ctx: &Context<'_>,
         old: &Snapshot,
         new_bytes: &[u8],
-        previous_pid: u32,
+        previous_pid: Option<u32>,
         old_version: &str,
     ) -> Result<(), String> {
         let current = ctx.snapshot()?.ok_or("plist disappeared during update")?;
@@ -895,6 +962,9 @@ mod manager {
             let tmp = ctx.temp(&old.bytes)?;
             ctx.replace(&tmp, Some(&current))?;
         }
+        let Some(previous_pid) = previous_pid else {
+            return Ok(());
+        };
         ctx.bootstrap()?;
         ctx.mutate("kickstart")?;
         let report = ctx.verify_running(Some(u64::from(previous_pid)))?;
@@ -1258,6 +1328,150 @@ mod manager {
                 },
             )
         }
+        #[test]
+        fn status_reports_owned_registration_executable() {
+            let (_tmp, dir, agents, _prefix, _new, spec, runner) = stopped_update_fixture();
+            let report =
+                execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).unwrap();
+            assert_eq!(report["registeredExe"].as_str(), spec.exe.to_str());
+            *runner.job.borrow_mut() = Some(
+                fake(&spec)
+                    .bootstrap_job
+                    .replace(spec.exe.to_str().unwrap(), "/foreign/goat2-host"),
+            );
+            assert!(execute_for(&runner, ServiceCommand::Status, &dir, &agents, &spec).is_err());
+        }
+
+        #[test]
+        fn failed_stopped_update_restores_bytes_and_stays_stopped() {
+            let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+            let original = std::fs::read(plist(&agents, &spec)).unwrap();
+            let runner = RollbackRunner {
+                inner,
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: false,
+            };
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"));
+            assert!(error.contains("rolled back to old"));
+            assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
+            assert!(runner.inner.job.borrow().is_none());
+            assert_eq!(runner.inner.host.borrow()["running"], false);
+            assert_eq!(*runner.bootstraps.borrow(), 1);
+        }
+
+        #[test]
+        fn failed_stopped_rollback_reports_both_errors_and_commands() {
+            let (_tmp, dir, agents, prefix, new, _spec, inner) = stopped_update_fixture();
+            let runner = RollbackRunner {
+                inner,
+                old_job: String::new(),
+                old_host: json!({}),
+                bootstraps: RefCell::new(0),
+                foreign_on_failure: true,
+            };
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("scripted bootstrap failure"));
+            assert!(error.contains("rollback failed"));
+            assert!(error.contains("refusing rollback stop"));
+            assert!(error.contains("launchctl print"));
+            assert!(error.contains("launchctl bootout"));
+            assert!(error.contains("goat2-host service status"));
+            assert!(error.contains("goat2-host service restart"));
+        }
+
+        struct LostStop {
+            inner: Fake,
+            accepted: bool,
+            inspect_timeout: bool,
+        }
+        impl ManagerRunner for LostStop {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+                timeout: Duration,
+            ) -> Result<Output, RunError> {
+                if program == "launchctl" && args.first() == Some(&"bootout") {
+                    self.inner
+                        .calls
+                        .borrow_mut()
+                        .push("launchctl bootout scripted".into());
+                    if self.accepted {
+                        *self.inner.job.borrow_mut() = None;
+                        *self.inner.host.borrow_mut() = json!({"running": false});
+                    }
+                    return Err(RunError::Timeout);
+                }
+                if program == "launchctl"
+                    && args.first() == Some(&"print")
+                    && self.inspect_timeout
+                    && self
+                        .inner
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|c| c == "launchctl bootout scripted")
+                {
+                    return Err(RunError::Timeout);
+                }
+                self.inner.run(program, args, timeout)
+            }
+            fn host_status(&self, _: &Path, _: Duration) -> Value {
+                self.inner.host.borrow().clone()
+            }
+            fn ensure_host_absent(&self, _: &Path) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        #[test]
+        fn uncertain_stop_recovers_if_accepted_and_reports_unknown_on_inspection_timeout() {
+            for inspect_timeout in [false, true] {
+                let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+                let original = std::fs::read(plist(&agents, &spec)).unwrap();
+                let runner = LostStop {
+                    inner,
+                    accepted: true,
+                    inspect_timeout,
+                };
+                let error =
+                    update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+                assert!(error.contains("Timeout"));
+                if inspect_timeout {
+                    assert!(error.contains("rollback failed"));
+                    assert!(error.contains("launchctl print"));
+                    assert!(error.contains("goat2-host service status"));
+                } else {
+                    assert!(error.contains("rolled back to old"));
+                }
+                assert_eq!(std::fs::read(plist(&agents, &spec)).unwrap(), original);
+            }
+        }
+        #[test]
+        fn uncertain_stop_with_running_unchanged_aborts() {
+            let (_tmp, dir, agents, prefix, new, spec, inner) = stopped_update_fixture();
+            *inner.job.borrow_mut() = Some(fake(&spec).bootstrap_job);
+            *inner.host.borrow_mut() =
+                json!({"running":true,"owner":"service","pid":42,"dataDir":dir,"version":"old"});
+            let runner = LostStop {
+                inner,
+                accepted: false,
+                inspect_timeout: false,
+            };
+            let error = update_with(&runner, &dir, &agents, &prefix, &new, "new", 501).unwrap_err();
+            assert!(error.contains("old service is still running unchanged"));
+            assert!(
+                !runner
+                    .inner
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|c| c.starts_with("launchctl bootstrap"))
+            );
+        }
+
         #[test]
         fn failed_update_restores_exact_running_definition() {
             let (_tmp, dir, agents, prefix, new, spec, runner) = running_rollback_fixture(false);

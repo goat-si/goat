@@ -709,6 +709,13 @@ pub fn run(options: &Options) -> Result<String, String> {
             target.display()
         ));
     }
+    if service_is_current(&status, &target, &version) {
+        switch()?;
+        return Ok(format!(
+            "Installed {version} at {}; service already current; launchers updated.",
+            target.display()
+        ));
+    }
     let old = status["server"]["version"]
         .as_str()
         .unwrap_or("its previous version");
@@ -769,6 +776,24 @@ pub fn run(options: &Options) -> Result<String, String> {
         "Installed {version} at {}; service restarted and launchers updated.",
         target.display()
     ))
+}
+
+fn service_is_current(status: &serde_json::Value, target: &Path, version: &str) -> bool {
+    if status["running"] != true || status["server"]["version"].as_str() != Some(version) {
+        return false;
+    }
+    let Some(registered) = status["registeredExe"].as_str() else {
+        return false;
+    };
+    let host = target.join(if cfg!(windows) {
+        "goat2-host.exe"
+    } else {
+        "goat2-host"
+    });
+    match (fs::canonicalize(registered), fs::canonicalize(host)) {
+        (Ok(a), Ok(b)) => a == b && Path::new(registered) == a,
+        _ => false,
+    }
 }
 
 fn restart_if_approved(
@@ -910,5 +935,35 @@ mod tests {
         assert_eq!(calls.get(), 0);
         assert!(restart_if_approved(true, false, ask, run).unwrap());
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn update_current_requires_matching_running_version_and_registered_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = dir.path().join("1");
+        let other = dir.path().join("2");
+        fs::create_dir(&version).unwrap();
+        fs::create_dir(&other).unwrap();
+        let name = if cfg!(windows) {
+            "goat2-host.exe"
+        } else {
+            "goat2-host"
+        };
+        fs::write(version.join(name), b"one").unwrap();
+        fs::write(other.join(name), b"two").unwrap();
+        let mut status = serde_json::json!({"running":true,"server":{"version":"1"},"registeredExe":fs::canonicalize(version.join(name)).unwrap()});
+        assert!(service_is_current(&status, &version, "1"));
+        status["server"]["version"] = "other".into();
+        assert!(!service_is_current(&status, &version, "1"));
+        status["server"]["version"] = "1".into();
+        status["registeredExe"] = other.join(name).to_string_lossy().to_string().into();
+        assert!(!service_is_current(&status, &version, "1"));
+        status["registeredExe"] = fs::canonicalize(version.join(name))
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+            .into();
+        status["running"] = false.into();
+        assert!(!service_is_current(&status, &version, "1"));
     }
 }

@@ -22,6 +22,24 @@ trait Manager: Runner {
     fn stop_host(&self, dir: &Path, pid: u32, timeout: Duration) -> Result<Value, String> {
         crate::server::request_stop_expecting(dir, pid, timeout)
     }
+    fn process_executable(&self, pid: u32, timeout: Duration) -> Result<PathBuf, String> {
+        let script = format!("$ErrorActionPreference='Stop'; (Get-Process -Id {pid}).Path");
+        let encoded = encode_script(&script);
+        let output = self.run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+            timeout,
+        )?;
+        if output.code != Some(0) {
+            return Err("cannot inspect running task executable".into());
+        }
+        let text = task::decode_output(&output.stdout)?;
+        let path = text.trim();
+        if path.is_empty() || path.lines().count() != 1 {
+            return Err("ambiguous running task executable".into());
+        }
+        Ok(PathBuf::from(path))
+    }
     fn stop_timeout(&self) -> Duration {
         Duration::from_secs(120)
     }
@@ -406,8 +424,18 @@ pub fn update(
 pub fn status_for_update(dir: &Path, prefix: &Path) -> Result<Value, (i32, String)> {
     let runner = task::ProcessRunner;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
+    status_for_update_with(&runner, dir, prefix, &account, &sid).map_err(|e| (1, e))
+}
+
+fn status_for_update_with(
+    runner: &dyn Manager,
+    dir: &Path,
+    prefix: &Path,
+    account: &str,
+    sid: &str,
+) -> Result<Value, String> {
     let mut ctx = Context {
-        runner: &runner,
+        runner,
         dir,
         spec: Spec {
             exe: PathBuf::new(),
@@ -416,19 +444,35 @@ pub fn status_for_update(dir: &Path, prefix: &Path) -> Result<Value, (i32, Strin
             path_env: String::new(),
         },
         name: super::windows_task_name(dir),
-        account,
-        sid,
+        account: account.into(),
+        sid: sid.into(),
         deadline: Instant::now() + Duration::from_secs(60),
     };
-    let Some(xml) = ctx.xml().map_err(|e| (1, e))? else {
+    let Some(xml) = ctx.xml()? else {
         return Ok(json!({"installed": false, "running": false}));
     };
-    let exe = task::task_executable(&xml).map_err(|e| (1, e))?;
-    if managed_exe(prefix, &exe, None).map_err(|e| (1, e))? != exe {
-        return Err((1, "installed executable path is not canonical".into()));
+    let exe = task::task_executable(&xml)?;
+    if managed_exe(prefix, &exe, None)? != exe {
+        return Err("installed executable path is not canonical".into());
     }
-    ctx.spec.exe = exe;
-    ctx.report().map_err(|e| (1, e))
+    ctx.spec.exe = exe.clone();
+    let mut report = ctx.report()?;
+    if report["running"] == true {
+        let pid = report["mainPid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .ok_or("invalid task pid")?;
+        let loaded =
+            runner.process_executable(pid, ctx.remaining()?.min(Duration::from_secs(10)))?;
+        if managed_exe(prefix, &loaded, None)? != exe || ctx.pid()? != Some(pid) {
+            return Err("running task executable or pid does not match registration".into());
+        }
+    }
+    if ctx.xml()?.as_deref() != Some(xml.as_str()) {
+        return Err("task definition changed during status inspection".into());
+    }
+    report["registeredExe"] = json!(exe);
+    Ok(report)
 }
 
 fn update_with(
@@ -464,6 +508,13 @@ fn update_with(
     if managed_exe(prefix, &old_exe, None)? != old_exe {
         return Err("installed executable path is not canonical; refusing update".into());
     }
+    let old_installed_version = old_exe
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.is_empty())
+        .ok_or("installed version is not UTF-8")?
+        .to_owned();
     let new_spec = ctx.spec.clone();
     ctx.spec.exe = old_exe;
     let old_spec = ctx.spec.clone();
@@ -618,7 +669,7 @@ fn update_with(
                 old_version.as_deref().unwrap()
             ),
             Ok(()) => format!(
-                "update failed: {error}; previous task definition restored, service remains stopped"
+                "update failed: {error}; rolled back to {old_installed_version}; service remains stopped"
             ),
             Err(e) => {
                 let encoded = base64::engine::general_purpose::STANDARD
@@ -663,6 +714,7 @@ mod tests {
         refuse_stop: bool,
         keep_pid: bool,
         scheduler_running: bool,
+        loaded_exe: Option<PathBuf>,
         absence_results: VecDeque<Result<(), String>>,
     }
     #[derive(Default)]
@@ -790,6 +842,13 @@ mod tests {
                 state.host_pid = 0;
             }
             Ok(json!({"stopped": true, "pid": pid}))
+        }
+        fn process_executable(&self, _: u32, _: Duration) -> Result<PathBuf, String> {
+            let state = self.0.borrow();
+            match &state.loaded_exe {
+                Some(path) => Ok(path.clone()),
+                None => task::task_executable(state.xml.as_ref().unwrap()),
+            }
         }
         fn stop_timeout(&self) -> Duration {
             if self.0.borrow().keep_pid {
@@ -1073,6 +1132,103 @@ mod tests {
                 .iter()
                 .any(|v| v == "graceful-stop" || v == "/End")
         );
+    }
+
+    #[test]
+    fn status_for_update_reports_only_verified_registered_executable() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, old, new) = update_fixture(tmp.path(), &fake);
+        let status = |fake: &Fake| {
+            status_for_update_with(fake, tmp.path(), &prefix, "S-1-5-21-123", "S-1-5-21-123")
+        };
+        assert_eq!(status(&fake).unwrap()["registeredExe"], json!(old));
+        fake.0.borrow_mut().loaded_exe = Some(new);
+        assert!(
+            status(&fake)
+                .unwrap_err()
+                .contains("does not match registration")
+        );
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+        }
+        assert_eq!(status(&fake).unwrap()["registeredExe"], json!(old));
+        fake.0.borrow_mut().xml = Some("<Task/>".into());
+        assert!(status(&fake).is_err());
+    }
+
+    #[test]
+    fn update_stopped_task_restores_exact_definition_after_start_failure() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let original = fake.0.borrow().xml.clone();
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+            state.run_failures.push_back(true);
+        }
+        let err = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains(
+                "update failed: scripted run failure; rolled back to old; service remains stopped"
+            ),
+            "{err}"
+        );
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, original);
+        assert_eq!(state.pid, None);
+        assert_eq!(state.host_pid, 0);
+        assert_eq!(state.calls.iter().filter(|v| *v == "/Run").count(), 1);
+        assert_eq!(state.calls.iter().filter(|v| *v == "/Create").count(), 2);
+    }
+
+    #[test]
+    fn update_stopped_task_reports_restore_failure_and_exact_recovery() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let original = fake.0.borrow().xml.clone().unwrap();
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+            state.run_failures.push_back(true);
+            state.create_failures.extend([false, true]);
+        }
+        let err = update_with(
+            &fake,
+            tmp.path(),
+            &prefix,
+            &new,
+            "new",
+            "S-1-5-21-123",
+            "S-1-5-21-123",
+        )
+        .unwrap_err();
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(super::super::task_xml_utf16(&original));
+        let path = tmp
+            .path()
+            .join("goat2-recovery-task.xml")
+            .to_string_lossy()
+            .replace('\'', "''");
+        let name = super::super::windows_task_name(tmp.path()).replace('\'', "''");
+        assert!(err.contains("update failed: scripted run failure; rollback refused or failed: scripted registration failure"), "{err}");
+        assert!(err.contains(&format!("[IO.File]::WriteAllBytes('{path}', [Convert]::FromBase64String('{encoded}'))\nschtasks.exe /Create /TN '{name}' /XML '{path}' /F")), "{err}");
+        assert!(!err.contains("schtasks.exe /Run"));
     }
 
     #[test]

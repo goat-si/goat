@@ -688,6 +688,27 @@ impl Context<'_> {
             && host["owner"] == "service"
             && host["pid"].as_u64() == Some(pid)
             && host["dataDir"].as_str() == self.dir.to_str();
+        // Only expose a path from a complete owned definition, and for a running
+        // job also prove that the manager loaded that exact definition.
+        let registered_exe = snapshot_unit(&self.unit_path, self.dir)
+            .ok()
+            .and_then(|snapshot| {
+                if (active || pid != 0)
+                    && (self.verify_fragment().is_err()
+                        || self.verify_loaded_values(&snapshot.body).is_err())
+                {
+                    return None;
+                }
+                if !displaced_matches(&self.unit_path, &snapshot, self.dir) {
+                    return None;
+                }
+                let exec = snapshot
+                    .body
+                    .lines()
+                    .find_map(|line| line.strip_prefix("ExecStart="))?;
+                let (exe, _) = unquote_first(exec)?;
+                Some(exe)
+            });
         let state = if running {
             "running"
         } else if host["running"] == true {
@@ -696,7 +717,7 @@ impl Context<'_> {
             "inactive"
         };
         Ok(
-            json!({"installed":true,"running":running,"state":state,"manager":"systemd","name":self.unit,"mainPid":pid,"enabled":enabled,"linger":linger,"problems":problems,"server":host}),
+            json!({"installed":true,"running":running,"state":state,"manager":"systemd","name":self.unit,"mainPid":pid,"registeredExe":registered_exe,"enabled":enabled,"linger":linger,"problems":problems,"server":host}),
         )
     }
     fn report(&self) -> Result<Value, String> {
@@ -895,7 +916,7 @@ fn update_with(
     user: &str,
 ) -> Result<Value, String> {
     let new_exe = managed_exe(prefix, exe, Some(version))?;
-    let ctx = Context {
+    let mut ctx = Context {
         runner,
         deadline: Instant::now() + Duration::from_secs(180),
         dir,
@@ -957,11 +978,61 @@ fn update_with(
         if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
             return Err("service changed before update; refusing stop".into());
         }
-        let stopped = runner.stop_host(dir, pid, ctx.remaining()?)?;
-        if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
-            return Err("service stop did not confirm the expected pid exited".into());
+        let stop = runner.stop_host(dir, pid, ctx.remaining()?);
+        let confirmed = stop.as_ref().is_ok_and(|stopped| {
+            stopped["stopped"] == true && stopped["pid"].as_u64() == Some(pid.into())
+        });
+        if !confirmed {
+            // A stop may consume the update deadline. Reinspection still needs its own budget.
+            ctx.deadline = Instant::now() + Duration::from_secs(180);
+            let error = match stop {
+                Err(error) => error,
+                Ok(value) => {
+                    format!("service stop did not confirm the expected pid exited: {value}")
+                }
+            };
+            let inspection = (|| -> Result<bool, String> {
+                ctx.verify_fragment()?;
+                ctx.verify_loaded_values(&old.body)?;
+                if !displaced_matches(&ctx.unit_path, &old, dir) {
+                    return Err("unit identity changed".into());
+                }
+                let report = ctx.report()?;
+                if report["running"] == true
+                    && report["mainPid"].as_u64() == Some(pid.into())
+                    && report["server"]["version"].as_str() == Some(&old_version)
+                {
+                    return Ok(true);
+                }
+                ctx.require_idle(true)?;
+                runner.ensure_host_absent(dir)?;
+                Ok(false)
+            })();
+            match inspection {
+                Ok(true) => {
+                    return Err(format!(
+                        "stop failed: {error}; old service remains running unchanged; update aborted"
+                    ));
+                }
+                Ok(false) => {}
+                Err(inspect_error) => {
+                    return Err(format!(
+                        "stop failed: {error}; service state uncertain: {inspect_error}; manual recovery after verifying no foreign host or unit is present: {}",
+                        recovery_commands(&ctx, &old.body, true)
+                    ));
+                }
+            }
         }
     }
+    let old_label = if old_version.is_empty() {
+        Path::new(&old_exe)
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|v| v.to_str())
+            .unwrap_or(&old_exe)
+    } else {
+        &old_version
+    };
     let mut replace_attempted = false;
     let mut replacement: Option<UnitSnapshot> = None;
     let result = (|| -> Result<Value, String> {
@@ -1038,28 +1109,48 @@ fn update_with(
             std::thread::sleep(Duration::from_millis(200).min(ctx.remaining()?));
         }
     })();
-    match (result, pid) {
-        (Err(update_error), Some(old_pid)) => {
+    match result {
+        Err(update_error) if pid.is_some() || replacement.is_some() || replace_attempted => {
+            // Retain the service lock while giving recovery a fresh deadline.
+            ctx.deadline = Instant::now() + Duration::from_secs(180);
+            if pid.is_some()
+                && replacement.is_none()
+                && !replace_attempted
+                && ctx.verify_fragment().is_ok()
+                && ctx.verify_loaded_values(&old.body).is_ok()
+                && displaced_matches(&ctx.unit_path, &old, dir)
+                && ctx.report().is_ok_and(|report| {
+                    report["running"] == true
+                        && report["mainPid"].as_u64() == pid.map(u64::from)
+                        && report["server"]["version"].as_str() == Some(&old_version)
+                })
+            {
+                return Err(format!(
+                    "update failed: {update_error}; old service remains running unchanged; update aborted"
+                ));
+            }
+
             let rollback = rollback_update(
                 &ctx,
                 &old,
                 &body,
                 replacement.as_ref(),
                 replace_attempted,
-                old_pid,
+                pid,
                 &old_version,
             );
             match rollback {
                 Ok(()) => Err(format!(
-                    "update failed: {update_error}; rolled back to {old_version}"
+                    "update failed: {update_error}; rolled back to {}",
+                    old_label
                 )),
                 Err(error) => Err(format!(
                     "update failed: {update_error}; rollback failed: {error}; manual recovery after verifying no foreign host or unit is present: {}",
-                    recovery_commands(&ctx, &old.body)
+                    recovery_commands(&ctx, &old.body, pid.is_some())
                 )),
             }
         }
-        (result, _) => result,
+        result => result,
     }
 }
 
@@ -1067,12 +1158,17 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn recovery_commands(ctx: &Context<'_>, old_body: &str) -> String {
+fn recovery_commands(ctx: &Context<'_>, old_body: &str, restart: bool) -> String {
     let unit = shell_quote(&ctx.unit);
     let path = shell_quote(&ctx.unit_path.to_string_lossy());
     let dir = shell_quote(&ctx.dir.to_string_lossy());
+    let action = if restart {
+        format!("goat2-host service restart --data-dir {dir}; ")
+    } else {
+        String::new()
+    };
     format!(
-        "systemctl --user status {unit}; goat2 service status --data-dir {dir}; printf '%s' {} > {path}; systemctl --user daemon-reload; systemctl --user start {unit}; goat2 service status --data-dir {dir}",
+        "systemctl --user status {unit}; goat2-host service status --data-dir {dir}; printf '%s' {} > {path}; systemctl --user daemon-reload; {action}goat2-host service status --data-dir {dir}",
         shell_quote(old_body)
     )
 }
@@ -1083,7 +1179,7 @@ fn rollback_update(
     new_body: &str,
     replacement: Option<&UnitSnapshot>,
     replace_attempted: bool,
-    old_pid: u32,
+    old_pid: Option<u32>,
     old_version: &str,
 ) -> Result<(), String> {
     // An unsuccessful exchange can leave an uncertain entry; never replace it again.
@@ -1184,6 +1280,14 @@ fn rollback_update(
     ctx.run("systemctl", &["--user", "daemon-reload"])?;
     ctx.require_idle(false)?;
     ctx.runner.ensure_host_absent(ctx.dir)?;
+    if old_pid.is_none() {
+        ctx.verify_fragment()?;
+        ctx.verify_loaded_values(&old.body)?;
+        ctx.unchanged(&old.body)?;
+        ctx.require_idle(false)?;
+        ctx.runner.ensure_host_absent(ctx.dir)?;
+        return Ok(());
+    }
     ctx.mutate("start")?;
     let until = Instant::now() + ctx.runner.verification_timeout();
     loop {
@@ -1191,7 +1295,7 @@ fn rollback_update(
         if report["running"] == true
             && report["mainPid"]
                 .as_u64()
-                .is_some_and(|pid| pid != u64::from(old_pid))
+                .is_some_and(|pid| Some(pid) != old_pid.map(u64::from))
         {
             if report["server"]["version"].as_str() != Some(old_version) {
                 return Err(format!(
@@ -1912,9 +2016,15 @@ mod tests {
         fail_first_start: Mutex<bool>,
         foreign_on_failure: Mutex<bool>,
         fail_first_reload: Mutex<bool>,
+        stop_failure: Mutex<Option<&'static str>>,
+        fail_manager_stop: Mutex<bool>,
     }
     impl ManagerRunner for UpdateFake {
         fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
+            if args.contains(&"stop") && *self.fail_manager_stop.lock().unwrap() {
+                *self.fail_manager_stop.lock().unwrap() = false;
+                return Err(RunError::Timeout);
+            }
             if args.contains(&"daemon-reload") && *self.fail_first_reload.lock().unwrap() {
                 *self.fail_first_reload.lock().unwrap() = false;
                 return Err(RunError::Failed("scripted reload failure".into()));
@@ -1973,7 +2083,13 @@ mod tests {
         }
         fn stop_host(&self, _: &Path, pid: u32, _: Duration) -> Result<Value, String> {
             self.stop_calls.lock().unwrap().push(pid);
-            *self.pid.lock().unwrap() = 0;
+            let failure = self.stop_failure.lock().unwrap().take();
+            if failure != Some("still-running") {
+                *self.pid.lock().unwrap() = 0;
+            }
+            if failure.is_some() {
+                return Err("scripted lost response".into());
+            }
             Ok(json!({"stopped":true,"pid":pid}))
         }
         fn verification_timeout(&self) -> Duration {
@@ -2018,10 +2134,101 @@ mod tests {
                 fail_first_start: Mutex::new(false),
                 foreign_on_failure: Mutex::new(false),
                 fail_first_reload: Mutex::new(false),
+                stop_failure: Mutex::new(None),
+                fail_manager_stop: Mutex::new(false),
             },
             prefix,
             new,
         )
+    }
+    #[test]
+    fn stopped_update_failure_restores_definition_and_stays_stopped() {
+        for failure in ["reload", "start", "version"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+            *r.pid.lock().unwrap() = 0;
+            let path = ctx(&r.base, f.path(), &dir).unit_path;
+            let old = std::fs::read(&path).unwrap();
+            match failure {
+                "reload" => *r.fail_first_reload.lock().unwrap() = true,
+                "start" => *r.fail_first_start.lock().unwrap() = true,
+                _ => *r.starts.lock().unwrap() = vec![(42, "wrong")],
+            }
+            let error = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap_err();
+            assert!(error.contains("rolled back to"), "{failure}: {error}");
+            assert_eq!(std::fs::read(path).unwrap(), old);
+            assert_eq!(*r.pid.lock().unwrap(), 0);
+        }
+    }
+    #[test]
+    fn stopped_restore_failure_reports_both_errors_and_recovery() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+        *r.pid.lock().unwrap() = 0;
+        *r.fail_first_start.lock().unwrap() = true;
+        *r.foreign_on_failure.lock().unwrap() = true;
+        let error = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap_err();
+        assert!(
+            error.contains("scripted start failure") && error.contains("rollback failed"),
+            "{error}"
+        );
+        assert!(
+            error.contains("systemctl --user status")
+                && error.contains("goat2-host service status")
+                && error.contains("printf '%s'")
+                && error.contains("daemon-reload")
+        );
+    }
+    #[test]
+    fn lost_stop_response_is_reinspected() {
+        for failure in ["stopped", "still-running"] {
+            let f = fixture();
+            let dir = f.path().join("data");
+            let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+            *r.stop_failure.lock().unwrap() = Some(failure);
+            let result = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test");
+            if failure == "stopped" {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .contains("old service remains running unchanged")
+                );
+                assert_eq!(*r.pid.lock().unwrap(), 41);
+            }
+        }
+    }
+    #[test]
+    fn manager_stop_timeout_recovers_old_service() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+        *r.fail_manager_stop.lock().unwrap() = true;
+        *r.starts.lock().unwrap() = vec![(43, "old")];
+        let error = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap_err();
+        assert!(
+            error.contains("Timeout") && error.contains("rolled back to old"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn report_registered_exe_requires_loaded_job_proof() {
+        let f = fixture();
+        let dir = f.path().join("data");
+        let (r, prefix, _) = update_fixture(f.path(), &dir, "service", "old", 42);
+        let c = Context {
+            runner: &r,
+            ..ctx(&r.base, f.path(), &dir)
+        };
+        assert_eq!(
+            c.report().unwrap()["registeredExe"],
+            prefix.join("versions/old/goat2-host").to_str().unwrap()
+        );
+        *r.base.loaded_binary.lock().unwrap() = Some("/bin/foreign".into());
+        assert!(c.report().unwrap()["registeredExe"].is_null());
     }
     #[test]
     fn update_verifies_host_and_version_and_replaces_unit() {
