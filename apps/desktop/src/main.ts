@@ -250,6 +250,7 @@ const hostEnv: NodeJS.ProcessEnv = {
   // The host makes the UI token per server start and writes it to host.json (0600); the
   // supervisor reads it there, for a host it started and for one it attaches to.
   GOAT2_HOST_OWNER: "app",
+  GOAT2_SHELL_ENV: "desktop",
   // This app's id (one per data dir, kept in its settings): the host records it (host.json, /health, server-owner.log), so a later
   // run of this app can prove a running host is its own before "Restart GOAT host" replaces it.
   GOAT2_APP_OWNER_ID: appOwnerId(),

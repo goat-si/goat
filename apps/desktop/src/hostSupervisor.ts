@@ -305,7 +305,13 @@ export class HostSupervisor {
           }
           this.#attach(probe.record, mismatch);
           if (mismatch && this.#opts.autoReplaceOwnerId && !this.#stopping && this.#state.mode === "attached") {
-            void this.replaceAttachedWhenIdle(this.#opts.autoReplaceOwnerId, false);
+            // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
+            // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
+            this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
+            void this.replaceAttachedWhenIdle(this.#opts.autoReplaceOwnerId, false).then((outcome) => {
+              const why = outcome.kind === "refused" ? `: ${outcome.reason}` : "";
+              this.#log(`automatic replacement of host pid=${probe.record.pid}: ${outcome.kind}${why}`);
+            });
           }
           return;
         }

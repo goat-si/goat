@@ -2973,3 +2973,10 @@ Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim vi
 | `apps/web/e2e/about.spec.ts` | none | new: version stamp, updates note, notices list/search/open, no-stamp page |
 | `apps/web/src/v1/seam/goat2/timeline/projectThread.ts` | `packages/contracts/src/chatAttachment.ts:148-186` @ `916b5ccc1b2` | seam | Projects GOAT 2 attachment metadata into v1's existing attachment schema; blob storage remains host-owned. |
 | `apps/web/src/v1/seam/assets/assetUrls.ts` (`withLocalMinimumLife`) | `apps/web/src/assets/assetUrls.ts` @ `916b5ccc1b2` | seam fix | A URL the host mints with an expiresAt already past by this clock (host clock behind, demo host fixed clock) gets 2 min of life here, so it shows and is minted again at most once a minute; before, each cache write re-ran the mint effect in a loop that froze the page. |
+## R-L2 S3: headless shell environment (@916b5ccc1b2)
+
+| GOAT 2 file | GOAT 1 source | How |
+|---|---|---|
+| `crates/goat2-host/src/shell_environment.rs` | `apps/server/src/os-jank.ts:25-112,137-150`, `packages/shared/src/shell.ts:180-241`, `packages/shared/src/shellEnvironmentCapture.ts:8-83,106-130`, `packages/shared/src/cliPath.ts:18-53`, `packages/shared/src/shellPathEntries.ts:1-23` | Ported to Rust; Windows headless probing remains unimplemented. |
+| `crates/goat2-host/src/main.rs` | `apps/server/src/os-jank.ts:112-150` | Adapted for single-threaded startup before the Tokio runtime. |
+| `apps/desktop/src/main.ts` | `apps/server/src/os-jank.ts:118-137` | Adapted: `GOAT2_SHELL_ENV=desktop` marks a desktop-prepared host environment. |
