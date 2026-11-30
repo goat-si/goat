@@ -1,0 +1,2898 @@
+//! Forge-local, lazy JSONL helper supervisor.
+//!
+//! The command and initialization parameters are trusted host configuration, never user-supplied
+//! protocol fields. Stderr is discarded; only fixed errors cross this boundary. Unix retires the
+//! process group. Windows can terminate only the direct child.
+
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[cfg(unix)]
+use std::io;
+
+use async_trait::async_trait;
+use goat2_contracts::PullRequestSummary;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+};
+
+use super::{
+    DispatchFence, ExecutionContext, ForgeBackend, ForgeBackendError, ForgeError, ForgeOperation,
+    ForgeRead, PullRequestRef, ScopedForgeBackend,
+    credentials::{
+        CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot,
+        CredentialSource,
+    },
+    protocol::{validate_detail, validate_providers},
+};
+use crate::secrets::SecretValue;
+use futures_util::{FutureExt, future::BoxFuture};
+
+static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
+
+const FRAME_MAX: usize = 1_048_576;
+const MAX_PENDING: usize = 64;
+const MAX_LATE: usize = 64;
+const MAX_ID: u64 = 9_007_199_254_740_991;
+const QUEUE_CAPACITY: usize = 64;
+const QUEUE_BYTES: usize = 64 * 1024 * 1024;
+// Only one empty-params shutdown frame can occupy the reserved control capacity.
+const SHUTDOWN_BYTES: usize = 128;
+
+/// Trusted launch configuration. Construction performs no I/O.
+#[derive(Clone, Debug)]
+pub struct HelperConfig {
+    /// Executable, normally an absolute path to Node.
+    pub program: PathBuf,
+    /// Arguments identifying the helper entry point.
+    pub args: Vec<OsString>,
+    /// Initialize params selected by the host, not by a protocol client.
+    pub initialize: Value,
+    /// Per-call deadline includes waiting for startup, admission, write and response.
+    pub timeout: Duration,
+    /// Maximum lifetime of a starting generation. `None` uses twice the per-call budget.
+    pub initialization_timeout: Option<Duration>,
+}
+
+/// A single lazily started supervisor shared by all calls to this backend.
+pub struct HelperBackend {
+    inner: Arc<Inner>,
+}
+
+/// Resolves glab's actual identity inside the helper before each cache/flight lookup.
+pub struct GitLabCliCredentialSource {
+    backend: Arc<HelperBackend>,
+    cwd: PathBuf,
+    origin: String,
+    account: Option<String>,
+}
+
+impl GitLabCliCredentialSource {
+    pub fn new(
+        backend: Arc<HelperBackend>,
+        cwd: PathBuf,
+        origin: String,
+        account: Option<String>,
+    ) -> Self {
+        Self {
+            backend,
+            cwd,
+            origin,
+            account,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GitLabCliReply {
+    provider: String,
+    origin: String,
+    account: String,
+    source_fingerprint: String,
+}
+
+#[async_trait]
+impl CredentialSource for GitLabCliCredentialSource {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+        let cwd = self
+            .cwd
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(CredentialError::Invalid)?;
+        let deadline = tokio::time::Instant::now() + self.backend.inner.config.timeout;
+        let result = tokio::time::timeout_at(deadline, async {
+            let generation = self.backend.inner.ready(deadline).await?;
+            generation
+                .call(
+                    "credential.gitlab_cli",
+                    json!({"cwd": cwd, "origin": self.origin, "account": self.account}),
+                    deadline,
+                )
+                .await
+        })
+        .await
+        .map_err(|_| CredentialError::Unavailable)?
+        .map_err(|_| CredentialError::Unavailable)?;
+        let reply: GitLabCliReply =
+            serde_json::from_value(result).map_err(|_| CredentialError::Unavailable)?;
+        if reply.provider != "gitlab"
+            || reply.origin != self.origin
+            || self.account.as_ref().is_some_and(|a| a != &reply.account)
+            || reply.account.is_empty()
+            || reply.account.len() > 128
+            || !reply.account.bytes().enumerate().all(|(i, b)| {
+                b.is_ascii_alphanumeric() || b == b'_' || (i > 0 && (b == b'.' || b == b'-'))
+            })
+        {
+            return Err(CredentialError::Unavailable);
+        }
+        CredentialSnapshot::gitlab_cli(
+            CredentialMetadata {
+                provider: reply.provider,
+                origin: reply.origin,
+                account: Some(reply.account),
+                secret_kind: None,
+            },
+            reply.source_fingerprint,
+        )
+    }
+}
+
+struct Inner {
+    config: HelperConfig,
+    machine: Mutex<Machine>,
+    changed: watch::Sender<u64>,
+    pauses: Mutex<HashMap<(CredentialIdentity, PauseMechanism), u64>>,
+}
+
+enum Machine {
+    Stopped,
+    Starting(Arc<Generation>),
+    Ready(Arc<Generation>),
+    Stopping(Arc<Generation>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Starting,
+    Ready,
+    Dead(ForgeError),
+}
+
+struct Generation {
+    owner: Weak<Inner>,
+    pending: Mutex<PendingState>,
+    writer: mpsc::Sender<Frame>,
+    frame_slots: Arc<Semaphore>,
+    frame_bytes: Arc<Semaphore>,
+    shutdown_slot: Arc<Semaphore>,
+    shutdown_bytes: Arc<Semaphore>,
+    status: watch::Sender<Status>,
+    stop: watch::Sender<bool>,
+    reader_done: watch::Sender<bool>,
+    retired: AtomicBool,
+    closing: AtomicBool,
+    timeout: Duration,
+}
+
+struct PendingState {
+    calls: HashMap<u64, Pending>,
+    late: HashMap<u64, Late>,
+}
+struct Late {
+    dispatched: bool,
+    expires: tokio::time::Instant,
+    kind: LateKind,
+}
+enum LateKind {
+    Request,
+    Cancel,
+}
+struct Pending {
+    answer: oneshot::Sender<Result<Value, ForgeError>>,
+    dispatched: bool,
+    shutdown: bool,
+    identity: Option<CredentialIdentity>,
+}
+struct Frame {
+    id: u64,
+    bytes: Vec<u8>,
+    cancellation: bool,
+    fence: Option<DispatchFence>,
+    deadline: tokio::time::Instant,
+    _slot: OwnedSemaphorePermit,
+    _bytes: OwnedSemaphorePermit,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Frame")
+            .field("id", &self.id)
+            .field("bytes", &"<redacted>")
+            .field("cancellation", &self.cancellation)
+            .finish_non_exhaustive()
+    }
+}
+
+struct PreparedFrame {
+    id: u64,
+    bytes: Vec<u8>,
+    fence: Option<DispatchFence>,
+    identity: Option<CredentialIdentity>,
+}
+impl std::fmt::Debug for PreparedFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedFrame")
+            .field("id", &self.id)
+            .field("bytes", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+fn next_id() -> Result<u64, ForgeError> {
+    NEXT_WIRE_ID
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+            (id <= MAX_ID).then_some(id + 1)
+        })
+        .map_err(|_| ForgeError::Transport)
+}
+
+type Spawned = (
+    Arc<Generation>,
+    Child,
+    ChildStdin,
+    ChildStdout,
+    mpsc::Receiver<Frame>,
+);
+
+impl HelperBackend {
+    /// Create a helper backend; no process is started until the first read.
+    pub fn new(config: HelperConfig) -> Self {
+        let (changed, _) = watch::channel(0);
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                machine: Mutex::new(Machine::Stopped),
+                changed,
+                pauses: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Drain and reap within the configured deadline. A timeout is reported while the
+    /// background reaper continues retiring the child.
+    pub async fn shutdown(&self) -> Result<(), ForgeError> {
+        let deadline = tokio::time::Instant::now() + self.inner.config.timeout;
+        let generation = {
+            let mut machine = self
+                .inner
+                .machine
+                .lock()
+                .expect("forge supervisor poisoned");
+            let generation = match &*machine {
+                Machine::Starting(g) | Machine::Ready(g) | Machine::Stopping(g) => Some(g.clone()),
+                Machine::Stopped => None,
+            };
+            if let Some(generation) = &generation {
+                generation.closing.store(true, Ordering::SeqCst);
+                *machine = Machine::Stopping(generation.clone());
+                self.inner.notify();
+            }
+            generation
+        };
+        if let Some(generation) = generation {
+            let drain = if generation.retired.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                tokio::time::timeout_at(deadline, generation.call("shutdown", json!({}), deadline))
+                    .await
+                    .map_err(|_| ForgeError::Timeout)
+                    .and_then(|result| result.map(|_| ()))
+            };
+            generation.retire(ForgeError::Transport);
+            let mut changed = self.inner.changed.subscribe();
+            tokio::time::timeout_at(deadline, async {
+                loop {
+                    if matches!(
+                        *self
+                            .inner
+                            .machine
+                            .lock()
+                            .expect("forge supervisor poisoned"),
+                        Machine::Stopped
+                    ) {
+                        break;
+                    }
+                    if changed.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .map_err(|_| ForgeError::Timeout)?;
+            drain?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let machine = self.machine.get_mut().expect("forge supervisor poisoned");
+        if let Machine::Starting(g) | Machine::Ready(g) | Machine::Stopping(g) = machine {
+            g.retire(ForgeError::Transport);
+        }
+    }
+}
+
+#[async_trait]
+impl ForgeBackend for HelperBackend {
+    async fn read_pull_request(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<PullRequestSummary, ForgeBackendError> {
+        let deadline = tokio::time::Instant::now() + self.inner.config.timeout;
+        let operation = async {
+            let generation = self.inner.ready(deadline).await?;
+            let cwd = request
+                .cwd
+                .to_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(ForgeError::Transport)?;
+            let result = generation
+                .call(
+                    "pr.get",
+                    json!({
+                        "cwd": cwd, "host": request.host, "repository": request.repository,
+                        "number": request.number.get()
+                    }),
+                    deadline,
+                )
+                .await?;
+            match validate_summary(result, request) {
+                Ok(summary) => Ok(summary),
+                Err(error) => {
+                    generation.retire(error);
+                    Err(error)
+                }
+            }
+        };
+        let result = tokio::time::timeout_at(deadline, operation)
+            .await
+            .unwrap_or(Err(ForgeError::Timeout));
+        result.map_err(|e| Box::new(e) as ForgeBackendError)
+    }
+}
+
+impl ScopedForgeBackend for HelperBackend {
+    fn dispatch(
+        &self,
+        _request: &PullRequestRef,
+        _context: &ExecutionContext,
+        _identity: &CredentialIdentity,
+        _value: &SecretValue,
+    ) -> Result<BoxFuture<'static, Result<PullRequestSummary, ForgeBackendError>>, ForgeBackendError>
+    {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+
+    fn dispatch_operation(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        let cwd = request
+            .cwd
+            .to_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(ForgeError::Transport)?;
+        let mut credential = json!({
+            "provider": identity.provider(), "origin": identity.origin(), "account": identity.account(),
+            "sourceFingerprint": identity.source_fingerprint()
+        });
+        if identity.is_gitlab_cli() {
+            if value.is_some() {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            credential["source"] = json!("glab-cli");
+        } else {
+            credential["value"] = json!(value.ok_or(ForgeError::Unavailable)?.expose());
+        }
+        if let Some(kind) = identity.secret_kind() {
+            credential["secretKind"] =
+                serde_json::to_value(kind).map_err(|_| ForgeError::Transport)?;
+        }
+        if let Some((id, generation)) = identity.configured() {
+            if generation > MAX_ID {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            credential["credentialId"] = json!(id.as_str());
+            credential["generation"] = json!(generation);
+        }
+        let (method, params) = match context.operation {
+            ForgeOperation::PullRequestSummary => (
+                "pr.get",
+                json!({"cwd":cwd, "host":request.host, "repository":request.repository, "number":request.number.get(), "credential":credential}),
+            ),
+            ForgeOperation::PullRequestDetail => (
+                "pr.detail",
+                json!({"cwd":cwd, "host":request.host, "repository":request.repository, "number":request.number.get(), "credential":credential}),
+            ),
+            ForgeOperation::ProviderStatus => (
+                "forge.providers",
+                json!({"cwd":cwd, "credential":credential}),
+            ),
+        };
+        // This serialization runs synchronously inside CredentialSnapshot::if_current.
+        let id = next_id()?;
+        let bytes = encode(id, method, params)?;
+        let frame = PreparedFrame {
+            id,
+            bytes,
+            fence: Some(fence),
+            identity: Some(identity.clone()),
+        };
+        let inner = self.inner.clone();
+        let request = request.clone();
+        let operation = context.operation;
+        let deadline = tokio::time::Instant::now() + inner.config.timeout;
+        Ok(async move {
+            let result = tokio::time::timeout_at(deadline, async {
+                let generation = inner.ready(deadline).await?;
+                let frame = inner.restore_frame(frame)?;
+                let value = generation.call_prepared(frame, false, deadline).await?;
+                let result = match operation {
+                    ForgeOperation::PullRequestSummary => {
+                        validate_summary(value, &request).map(ForgeRead::Summary)
+                    }
+                    ForgeOperation::PullRequestDetail => {
+                        validate_detail(value, &request).map(ForgeRead::Detail)
+                    }
+                    ForgeOperation::ProviderStatus => {
+                        validate_providers(value).map(ForgeRead::Providers)
+                    }
+                };
+                if result.is_err() {
+                    generation.retire(ForgeError::Transport);
+                }
+                result
+            })
+            .await
+            .unwrap_or(Err(ForgeError::Timeout));
+            result.map_err(|error| Box::new(error) as ForgeBackendError)
+        }
+        .boxed())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PauseMechanism {
+    PrimaryQuotaReserve,
+    RateLimitBackoff,
+}
+impl PauseMechanism {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "primary-quota-reserve" => Some(Self::PrimaryQuotaReserve),
+            "rate-limit-backoff" => Some(Self::RateLimitBackoff),
+            _ => None,
+        }
+    }
+    fn wire(self) -> &'static str {
+        match self {
+            Self::PrimaryQuotaReserve => "primary-quota-reserve",
+            Self::RateLimitBackoff => "rate-limit-backoff",
+        }
+    }
+}
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(MAX_ID as u128) as u64
+}
+fn wire_identity(identity: &CredentialIdentity) -> Value {
+    let mut value = json!({"provider": identity.provider(), "origin": identity.origin(), "account": identity.account(), "sourceFingerprint": identity.source_fingerprint()});
+    if let Some((id, generation)) = identity.configured() {
+        value["credentialId"] = json!(id.as_str());
+        value["generation"] = json!(generation);
+    }
+    value
+}
+impl Inner {
+    fn restore_frame(&self, mut frame: PreparedFrame) -> Result<PreparedFrame, ForgeError> {
+        let Some(identity) = &frame.identity else {
+            return Ok(frame);
+        };
+        let mut pauses = self.pauses.lock().expect("forge pauses poisoned");
+        pauses.retain(|_, until| *until > epoch_ms());
+        let updates: Vec<_> = pauses
+            .iter()
+            .filter(|((key, _), _)| key == identity)
+            .map(|((_, mechanism), until)| json!({"mechanism":mechanism.wire(),"until":until}))
+            .collect();
+        if !updates.is_empty() {
+            let mut value: Value =
+                serde_json::from_slice(&frame.bytes).map_err(|_| ForgeError::Transport)?;
+            value["params"]["pauses"] = json!(updates);
+            let mut bytes = serde_json::to_vec(&value).map_err(|_| ForgeError::Transport)?;
+            if bytes.len() > FRAME_MAX {
+                return Err(ForgeError::Transport);
+            }
+            bytes.push(b'\n');
+            frame.bytes = bytes;
+        }
+        Ok(frame)
+    }
+    async fn ready(
+        self: &Arc<Self>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Arc<Generation>, ForgeError> {
+        let mut changed = self.changed.subscribe();
+        let generation = loop {
+            let candidate = {
+                let mut machine = self.machine.lock().expect("forge supervisor poisoned");
+                match &*machine {
+                    Machine::Ready(g) | Machine::Starting(g)
+                        if !g.retired.load(Ordering::SeqCst) =>
+                    {
+                        Some(g.clone())
+                    }
+                    Machine::Ready(_) | Machine::Starting(_) => None,
+                    Machine::Stopping(_) => None,
+                    Machine::Stopped => {
+                        let (generation, child, stdin, stdout, receiver) = self.spawn()?;
+                        *machine = Machine::Starting(generation.clone());
+                        // Initialization belongs to the generation, not the read that happened
+                        // to start it. By default two request budgets let a caller joining
+                        // during the first budget keep its own deadline, while bounding startup.
+                        let initialize_deadline = tokio::time::Instant::now()
+                            + self
+                                .config
+                                .initialization_timeout
+                                .unwrap_or_else(|| self.config.timeout.saturating_mul(2));
+                        launch_tasks(
+                            generation.clone(),
+                            child,
+                            stdin,
+                            stdout,
+                            receiver,
+                            self.config.initialize.clone(),
+                            initialize_deadline,
+                        );
+                        Some(generation)
+                    }
+                }
+            };
+            if let Some(generation) = candidate {
+                break generation;
+            }
+            tokio::time::timeout_at(deadline, changed.changed())
+                .await
+                .map_err(|_| ForgeError::Timeout)?
+                .map_err(|_| ForgeError::Transport)?;
+        };
+        let mut status = generation.status.subscribe();
+        loop {
+            let current = *status.borrow_and_update();
+            match current {
+                Status::Ready => return Ok(generation),
+                Status::Dead(error) => return Err(error),
+                Status::Starting => tokio::time::timeout_at(deadline, status.changed())
+                    .await
+                    .map_err(|_| ForgeError::Timeout)?
+                    .map_err(|_| ForgeError::Transport)?,
+            }
+        }
+    }
+
+    fn spawn(self: &Arc<Self>) -> Result<Spawned, ForgeError> {
+        let mut command = Command::new(&self.config.program);
+        command
+            .args(&self.config.args)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        for key in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "LANG",
+            "LC_ALL",
+            "SYSTEMROOT",
+            "WINDIR",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        #[cfg(unix)]
+        {
+            command.process_group(0);
+            // getpriority is read in the forked child so an already-niced calling thread is respected.
+            // SAFETY: the closure invokes only async-signal-safe libc calls and constructs an OS error on failure.
+            unsafe {
+                command.pre_exec(|| {
+                    *errno_location() = 0;
+                    let inherited = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    if inherited == -1 && *errno_location() != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::setpriority(libc::PRIO_PROCESS, 0, (inherited + 10).min(19)) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut child = command.spawn().map_err(|_| ForgeError::Unavailable)?;
+        let stdin = child.stdin.take().ok_or(ForgeError::Transport)?;
+        let stdout = child.stdout.take().ok_or(ForgeError::Transport)?;
+        let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
+        let (status, _) = watch::channel(Status::Starting);
+        let (stop, _) = watch::channel(false);
+        let (reader_done, _) = watch::channel(false);
+        let generation = Arc::new(Generation {
+            owner: Arc::downgrade(self),
+            pending: Mutex::new(PendingState {
+                calls: HashMap::new(),
+                late: HashMap::new(),
+            }),
+            writer,
+            frame_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
+            frame_bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+            shutdown_slot: Arc::new(Semaphore::new(1)),
+            shutdown_bytes: Arc::new(Semaphore::new(SHUTDOWN_BYTES)),
+            status,
+            stop,
+            reader_done,
+            retired: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            timeout: self.config.timeout,
+        });
+        Ok((generation, child, stdin, stdout, receiver))
+    }
+    fn notify(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
+fn launch_tasks(
+    generation: Arc<Generation>,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    receiver: mpsc::Receiver<Frame>,
+    initialize: Value,
+    deadline: tokio::time::Instant,
+) {
+    tokio::spawn(writer_task(generation.clone(), stdin, receiver));
+    tokio::spawn({
+        let generation = generation.clone();
+        async move {
+            reader_task(generation.clone(), stdout).await;
+            generation.reader_done.send_replace(true);
+        }
+    });
+    tokio::spawn(child_task(generation.clone(), child));
+    tokio::spawn(late_cleanup(generation.clone()));
+    tokio::spawn(initialize_generation(generation, initialize, deadline));
+}
+
+async fn initialize_generation(
+    generation: Arc<Generation>,
+    initialize: Value,
+    deadline: tokio::time::Instant,
+) {
+    let expected_driver = initialize
+        .get("driver")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let response = tokio::time::timeout_at(
+        deadline,
+        generation.call("initialize", initialize, deadline),
+    )
+    .await;
+    let valid = matches!(response, Ok(Ok(ref v)) if v.as_object().is_some_and(|m|
+        m.len() == 2 && m.get("protocol") == Some(&json!(1)) && m.get("driver").and_then(Value::as_str) == expected_driver.as_deref()));
+    if !valid {
+        generation.retire(match response {
+            Err(_) => ForgeError::Timeout,
+            Ok(Err(e)) => e,
+            _ => ForgeError::Transport,
+        });
+        return;
+    }
+    if let Some(owner) = generation.owner.upgrade() {
+        let mut machine = owner.machine.lock().expect("forge supervisor poisoned");
+        if matches!(&*machine, Machine::Starting(g) if Arc::ptr_eq(g, &generation))
+            && !generation.retired.load(Ordering::SeqCst)
+        {
+            *machine = Machine::Ready(generation.clone());
+            generation.status.send_replace(Status::Ready);
+            owner.notify();
+        }
+    }
+}
+
+impl Generation {
+    async fn call(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, ForgeError> {
+        let id = next_id()?;
+        let bytes = encode(id, method, params)?;
+        self.call_prepared(
+            PreparedFrame {
+                id,
+                bytes,
+                fence: None,
+                identity: None,
+            },
+            method == "shutdown",
+            deadline,
+        )
+        .await
+    }
+
+    async fn call_prepared(
+        self: &Arc<Self>,
+        frame: PreparedFrame,
+        shutdown: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value, ForgeError> {
+        let PreparedFrame {
+            id,
+            bytes,
+            fence,
+            identity,
+        } = frame;
+        let rx = {
+            let mut pending = self.pending.lock().expect("forge pending poisoned");
+            if self.retired.load(Ordering::SeqCst)
+                || (!shutdown && self.closing.load(Ordering::SeqCst))
+            {
+                return Err(ForgeError::Transport);
+            }
+            if (shutdown && pending.calls.values().any(|call| call.shutdown))
+                || (!shutdown
+                    && pending.calls.values().filter(|call| !call.shutdown).count() >= MAX_PENDING)
+            {
+                return Err(ForgeError::Busy);
+            }
+            if shutdown && bytes.len() > SHUTDOWN_BYTES {
+                return Err(ForgeError::Transport);
+            }
+            let (answer, rx) = oneshot::channel();
+            pending.calls.insert(
+                id,
+                Pending {
+                    answer,
+                    dispatched: false,
+                    shutdown,
+                    identity,
+                },
+            );
+            rx
+        };
+        let mut guard = CallGuard {
+            generation: self.clone(),
+            id,
+            armed: true,
+        };
+        let (_slot, _bytes) = self.reserve(bytes.len(), shutdown).await?;
+        if self
+            .writer
+            .send(Frame {
+                id,
+                bytes,
+                cancellation: false,
+                fence,
+                deadline,
+                _slot,
+                _bytes,
+            })
+            .await
+            .is_err()
+        {
+            self.retire(ForgeError::Transport);
+            return Err(ForgeError::Transport);
+        }
+        let result = rx.await.unwrap_or(Err(ForgeError::Transport));
+        guard.armed = false;
+        result
+    }
+
+    fn cancel(self: &Arc<Self>, id: u64) {
+        let cancel = {
+            let mut pending = self.pending.lock().expect("forge pending poisoned");
+            let Some(call) = pending.calls.remove(&id) else {
+                return;
+            };
+            if !call.dispatched || self.retired.load(Ordering::SeqCst) {
+                return;
+            }
+            if pending.late.len() + 2 > MAX_LATE {
+                drop(pending);
+                self.retire(ForgeError::Transport);
+                return;
+            }
+            let Ok(cancel_id) = next_id() else {
+                drop(pending);
+                self.retire(ForgeError::Transport);
+                return;
+            };
+            let Ok(bytes) = encode(cancel_id, "cancel", json!({"targetId": id})) else {
+                drop(pending);
+                self.retire(ForgeError::Transport);
+                return;
+            };
+            let expires = tokio::time::Instant::now() + self.timeout;
+            pending.late.insert(
+                id,
+                Late {
+                    dispatched: true,
+                    expires,
+                    kind: LateKind::Request,
+                },
+            );
+            pending.late.insert(
+                cancel_id,
+                Late {
+                    dispatched: false,
+                    expires,
+                    kind: LateKind::Cancel,
+                },
+            );
+            (cancel_id, bytes)
+        };
+        let Some((_slot, _bytes)) = self.try_reserve(cancel.1.len()) else {
+            self.retire(ForgeError::Transport);
+            return;
+        };
+        if self
+            .writer
+            .try_send(Frame {
+                id: cancel.0,
+                bytes: cancel.1,
+                cancellation: true,
+                fence: None,
+                deadline: tokio::time::Instant::now() + self.timeout,
+                _slot,
+                _bytes,
+            })
+            .is_err()
+        {
+            self.retire(ForgeError::Transport);
+        }
+    }
+
+    async fn reserve(
+        &self,
+        bytes: usize,
+        shutdown: bool,
+    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), ForgeError> {
+        let (slots, budget) = if shutdown {
+            (&self.shutdown_slot, &self.shutdown_bytes)
+        } else {
+            (&self.frame_slots, &self.frame_bytes)
+        };
+        let mut stop = self.stop.subscribe();
+        if *stop.borrow() {
+            return Err(ForgeError::Transport);
+        }
+        let slot = tokio::select! {
+            _ = stop.changed() => return Err(ForgeError::Transport),
+            slot = slots.clone().acquire_owned() => slot.map_err(|_| ForgeError::Transport)?,
+        };
+        if *stop.borrow() {
+            return Err(ForgeError::Transport);
+        }
+        let bytes = tokio::select! {
+            _ = stop.changed() => return Err(ForgeError::Transport),
+            permit = budget.clone().acquire_many_owned(bytes as u32) => permit.map_err(|_| ForgeError::Transport)?,
+        };
+        if *stop.borrow() {
+            return Err(ForgeError::Transport);
+        }
+        Ok((slot, bytes))
+    }
+
+    fn try_reserve(&self, bytes: usize) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+        let slot = self.frame_slots.clone().try_acquire_owned().ok()?;
+        let bytes = self
+            .frame_bytes
+            .clone()
+            .try_acquire_many_owned(bytes as u32)
+            .ok()?;
+        Some((slot, bytes))
+    }
+
+    fn retire(&self, error: ForgeError) {
+        if self.retired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Publish Stopping before waking the reaper: a fast child exit must not complete
+        // retirement while this generation is still recorded as Ready/Starting.
+        if let Some(owner) = self.owner.upgrade() {
+            let mut machine = owner.machine.lock().expect("forge supervisor poisoned");
+            match &*machine {
+                Machine::Starting(g) | Machine::Ready(g) if std::ptr::eq(Arc::as_ptr(g), self) => {
+                    *machine = Machine::Stopping(g.clone());
+                    owner.notify();
+                }
+                _ => {}
+            }
+        }
+        let calls = {
+            let mut pending = self.pending.lock().expect("forge pending poisoned");
+            pending.late.clear();
+            std::mem::take(&mut pending.calls)
+        };
+        for (_, call) in calls {
+            let _ = call.answer.send(Err(error));
+        }
+        self.status.send_replace(Status::Dead(error));
+        self.stop.send_replace(true);
+    }
+}
+
+struct CallGuard {
+    generation: Arc<Generation>,
+    id: u64,
+    armed: bool,
+}
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.generation.cancel(self.id);
+        }
+    }
+}
+fn encode(id: u64, method: &str, params: Value) -> Result<Vec<u8>, ForgeError> {
+    let mut bytes = serde_json::to_vec(&json!({"id": id, "method": method, "params": params}))
+        .map_err(|_| ForgeError::Transport)?;
+    if bytes.len() > FRAME_MAX {
+        return Err(ForgeError::Transport);
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+async fn writer_task<W: AsyncWrite + Unpin>(
+    generation: Arc<Generation>,
+    mut stdin: W,
+    mut receiver: mpsc::Receiver<Frame>,
+) {
+    let mut stop = generation.stop.subscribe();
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        let frame = tokio::select! {
+            _ = stop.changed() => break,
+            frame = receiver.recv() => match frame { Some(frame) => frame, None => break },
+        };
+        if let Some(fence) = &frame.fence {
+            // Poll the first OS write while the credential record lock is held. If the pipe is
+            // not writable, release it and check the fence again on the next poll. Once a byte
+            // is written the operation is in flight and completion is fenced by ForgeService.
+            let first = tokio::select! {
+                _ = stop.changed() => break,
+                result = tokio::time::timeout_at(frame.deadline, std::future::poll_fn(|cx| {
+                    match fence.run(|| {
+                        let mut pending = generation.pending.lock().expect("forge pending poisoned");
+                        let Some(call) = pending.calls.get_mut(&frame.id) else {
+                            return std::task::Poll::Ready(Err(ForgeError::Cancelled));
+                        };
+                        match std::pin::Pin::new(&mut stdin).poll_write(cx, &frame.bytes) {
+                            std::task::Poll::Ready(Ok(0)) | std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(ForgeError::Transport)),
+                            std::task::Poll::Ready(Ok(count)) => {
+                                call.dispatched = true;
+                                std::task::Poll::Ready(Ok(count))
+                            }
+                            std::task::Poll::Pending => std::task::Poll::Pending,
+                        }
+                    }) {
+                        Ok(result) => result,
+                        Err(error) => std::task::Poll::Ready(Err(error)),
+                    }
+                })) => result.unwrap_or(Err(ForgeError::Timeout)),
+            };
+            match first {
+                Ok(count) => {
+                    let rest = tokio::select! {
+                        _ = stop.changed() => break,
+                        result = tokio::time::timeout_at(frame.deadline, stdin.write_all(&frame.bytes[count..])) => result,
+                    };
+                    if !matches!(rest, Ok(Ok(()))) {
+                        generation.retire(ForgeError::Transport);
+                        break;
+                    }
+                }
+                Err(ForgeError::Transport) => {
+                    generation.retire(ForgeError::Transport);
+                    break;
+                }
+                Err(error) => {
+                    let call = generation
+                        .pending
+                        .lock()
+                        .expect("forge pending poisoned")
+                        .calls
+                        .remove(&frame.id);
+                    if let Some(call) = call {
+                        let _ = call.answer.send(Err(error));
+                    }
+                }
+            }
+            continue;
+        }
+        if frame.cancellation {
+            let mut pending = generation.pending.lock().expect("forge pending poisoned");
+            let Some(late) = pending.late.get_mut(&frame.id) else {
+                continue;
+            };
+            if tokio::time::Instant::now() >= frame.deadline {
+                drop(pending);
+                generation.retire(ForgeError::Transport);
+                break;
+            }
+            late.dispatched = true;
+        } else {
+            let mut pending = generation.pending.lock().expect("forge pending poisoned");
+            let Some(call) = pending.calls.get_mut(&frame.id) else {
+                continue;
+            };
+            if tokio::time::Instant::now() >= frame.deadline {
+                let call = pending.calls.remove(&frame.id).expect("call just found");
+                drop(pending);
+                let _ = call.answer.send(Err(ForgeError::Timeout));
+                continue;
+            }
+            call.dispatched = true;
+        }
+        let result = tokio::select! {
+            _ = stop.changed() => break,
+            result = tokio::time::timeout_at(frame.deadline, stdin.write_all(&frame.bytes)) => result,
+        };
+        if !matches!(result, Ok(Ok(()))) {
+            generation.retire(ForgeError::Transport);
+            break;
+        }
+    }
+}
+
+async fn late_cleanup(generation: Arc<Generation>) {
+    let mut stop = generation.stop.subscribe();
+    let period = generation
+        .timeout
+        .min(Duration::from_secs(1))
+        .max(Duration::from_millis(10));
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = tokio::time::sleep(period) => {
+                let failed = {
+                    let mut pending = generation.pending.lock().expect("forge pending poisoned");
+                    let now = tokio::time::Instant::now();
+                    let failed = pending.late.values().any(|entry| !entry.dispatched && entry.expires <= now);
+                    pending.late.retain(|_, entry| entry.expires > now);
+                    failed
+                };
+                if failed { generation.retire(ForgeError::Transport); return; }
+            }
+        }
+    }
+}
+
+async fn reader_task<R: AsyncRead + Unpin>(generation: Arc<Generation>, mut stdout: R) {
+    let mut frame = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut oversized = false;
+    loop {
+        let count = match stdout.read(&mut chunk).await {
+            Ok(n) => n,
+            Err(_) => {
+                generation.retire(ForgeError::Transport);
+                return;
+            }
+        };
+        if count == 0 {
+            if !frame.is_empty() && !receive_drained_frame(&generation, &frame) {
+                generation.retire(ForgeError::Transport);
+            }
+            generation.retire(ForgeError::Transport);
+            return;
+        }
+        for &byte in &chunk[..count] {
+            if byte == b'\n' {
+                if oversized {
+                    oversized = false;
+                    frame.clear();
+                    continue;
+                }
+                if frame.last() == Some(&b'\r') {
+                    frame.pop();
+                }
+                if !receive_drained_frame(&generation, &frame) {
+                    generation.retire(ForgeError::Transport);
+                }
+                frame.clear();
+            } else if !oversized {
+                frame.push(byte);
+                if frame.len() > FRAME_MAX {
+                    generation.retire(ForgeError::Transport);
+                    frame.clear();
+                    oversized = true;
+                }
+            }
+        }
+    }
+}
+
+fn receive_drained_frame(generation: &Generation, bytes: &[u8]) -> bool {
+    if generation.retired.load(Ordering::SeqCst)
+        && let Ok(value) = serde_json::from_slice::<Value>(bytes)
+        && value.is_object()
+    {
+        return true;
+    }
+    receive_frame(generation, bytes)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+unsafe fn errno_location() -> *mut libc::c_int {
+    unsafe { libc::__error() }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+unsafe fn errno_location() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
+fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if !(object.len() == 2 || (object.len() == 3 && object.contains_key("pauses")))
+        || !object.contains_key("id")
+    {
+        return false;
+    }
+    let Some(id) = object
+        .get("id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id > 0 && *id <= MAX_ID)
+    else {
+        return false;
+    };
+    let result = if let Some(result) = object.get("result") {
+        Ok(result.clone())
+    } else if let Some(error) = object.get("error").and_then(Value::as_object) {
+        let code = error.get("code").and_then(Value::as_str);
+        if error.get("message").and_then(Value::as_str).is_none()
+            || !(error.len() == 2
+                || (error.len() == 3
+                    && code == Some("rate_limited")
+                    && error.contains_key("retryAt")))
+        {
+            return false;
+        }
+        let retry_at = match error.get("retryAt") {
+            None => None,
+            Some(value) => match value
+                .as_u64()
+                .filter(|value| *value > 0 && *value <= MAX_ID)
+            {
+                Some(value) => Some(value),
+                None => return false,
+            },
+        };
+        match code {
+            Some("unavailable") => Err(ForgeError::Unavailable),
+            Some("not_found") => Err(ForgeError::NotFound),
+            Some("cancelled") => Err(ForgeError::Cancelled),
+            Some("busy") => Err(ForgeError::Busy),
+            Some("rate_limited") => Err(ForgeError::RateLimited { retry_at }),
+            Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
+            Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
+            Some("transport" | "bad_request") => Err(ForgeError::Transport),
+            _ => return false,
+        }
+    } else {
+        return false;
+    };
+    let answer = {
+        let mut pending = generation.pending.lock().expect("forge pending poisoned");
+        if let Some(call) = pending.calls.get(&id) {
+            if !call.dispatched {
+                return false;
+            }
+            if let Some(updates) = object.get("pauses") {
+                let Some(identity) = call.identity.as_ref() else {
+                    return false;
+                };
+                let Some(updates) = updates.as_array().filter(|items| items.len() <= 2) else {
+                    return false;
+                };
+                let mut parsed = Vec::new();
+                for update in updates {
+                    let Some(update) = update.as_object().filter(|item| item.len() == 3) else {
+                        return false;
+                    };
+                    if update.get("identity") != Some(&wire_identity(identity)) {
+                        return false;
+                    }
+                    let Some(mechanism) = update
+                        .get("mechanism")
+                        .and_then(Value::as_str)
+                        .and_then(PauseMechanism::parse)
+                    else {
+                        return false;
+                    };
+                    let Some(until) = update
+                        .get("until")
+                        .and_then(Value::as_u64)
+                        .filter(|value| *value > 0 && *value <= MAX_ID)
+                    else {
+                        return false;
+                    };
+                    if parsed.iter().any(|(previous, _)| *previous == mechanism) {
+                        return false;
+                    }
+                    parsed.push((mechanism, until));
+                }
+                let Some(owner) = generation.owner.upgrade() else {
+                    return false;
+                };
+                let mut pauses = owner.pauses.lock().expect("forge pauses poisoned");
+                pauses.retain(|_, until| *until > epoch_ms());
+                if generation.retired.load(Ordering::SeqCst) {
+                    return false;
+                }
+                let additional = parsed
+                    .iter()
+                    .filter(|(mechanism, until)| {
+                        *until > epoch_ms() && !pauses.contains_key(&(identity.clone(), *mechanism))
+                    })
+                    .count();
+                if pauses.len() + additional > 64 {
+                    return false;
+                }
+                for (mechanism, until) in parsed {
+                    if until > epoch_ms() {
+                        let entry = pauses.entry((identity.clone(), mechanism)).or_insert(until);
+                        *entry = (*entry).max(until);
+                    }
+                }
+            }
+            Some(pending.calls.remove(&id).expect("pending call").answer)
+        } else if let Some(late) = pending.late.remove(&id) {
+            if object.contains_key("pauses") || !late.dispatched {
+                return false;
+            }
+            if matches!(late.kind, LateKind::Cancel)
+                && !matches!(&result, Ok(value) if value.as_object().is_some_and(|object| object.is_empty()))
+            {
+                return false;
+            }
+            None
+        } else {
+            return false;
+        }
+    };
+    if let Some(answer) = answer {
+        let _ = answer.send(result);
+    }
+    true
+}
+
+// Observe exit without reaping: a zombie still pins the helper's group ID until
+// the group has been signalled. Never poll Child::wait before that signal.
+#[cfg(unix)]
+fn child_exited_unreaped(pid: u32) -> io::Result<bool> {
+    // SAFETY: zero is a valid initial value for siginfo_t; waitid fills it for our child.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: the PID is our child and info points to valid writable storage.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    // SAFETY: waitid initialized info, and a zero si_pid means no waitable exit.
+    Ok(unsafe { info.si_pid() } != 0)
+}
+
+#[cfg(unix)]
+async fn signal_then_reap<F>(child: &mut Child, pid: u32, signal: F)
+where
+    F: FnOnce(u32),
+{
+    // If ownership has unexpectedly been lost, do not signal a possibly reused ID.
+    if child_exited_unreaped(pid).is_ok() {
+        signal(pid);
+    }
+    let _ = child.wait().await;
+}
+
+async fn child_task(generation: Arc<Generation>, mut child: Child) {
+    let pid = child.id();
+    let mut stop = generation.stop.subscribe();
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        while !*stop.borrow() {
+            match child_exited_unreaped(pid) {
+                Ok(true) | Err(_) => {
+                    generation.retire(ForgeError::Transport);
+                    break;
+                }
+                Ok(false) => {}
+            }
+            tokio::select! {
+                _ = stop.changed() => {},
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    if !*stop.borrow() {
+        tokio::select! {
+            _ = stop.changed() => {},
+            _ = child.wait() => { generation.retire(ForgeError::Transport); },
+        }
+    }
+    // Another task may have begun retirement while the direct child exited. Wait until that
+    // task has published Stopping and settled its pending calls before making it Stopped.
+    let mut status = generation.status.subscribe();
+    loop {
+        if matches!(*status.borrow_and_update(), Status::Dead(_)) {
+            break;
+        }
+        if status.changed().await.is_err() {
+            return;
+        }
+    }
+    // Signal while the unreaped leader still pins the numeric process group ID.
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        signal_then_reap(&mut child, pid, |pid| {
+            // SAFETY: the unreaped child is the leader of this helper's group.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        })
+        .await;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    let mut reader_done = generation.reader_done.subscribe();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while !*reader_done.borrow_and_update() {
+            if reader_done.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+    if let Some(owner) = generation.owner.upgrade() {
+        let mut machine = owner.machine.lock().expect("forge supervisor poisoned");
+        if matches!(&*machine, Machine::Stopping(g) if Arc::ptr_eq(g, &generation)) {
+            *machine = Machine::Stopped;
+            owner.notify();
+        }
+    }
+}
+
+pub(super) fn validate_summary(
+    value: Value,
+    request: &PullRequestRef,
+) -> Result<PullRequestSummary, ForgeError> {
+    let object = value.as_object().ok_or(ForgeError::Transport)?;
+    const FIELDS: &[&str] = &[
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "updatedAt",
+        "syncedAt",
+        "author",
+        "additions",
+        "deletions",
+        "changedFiles",
+        "reviewDecision",
+        "checksState",
+        "mergeability",
+        "rebaseRequired",
+    ];
+    if object.keys().any(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(ForgeError::Transport);
+    }
+    for key in [
+        "host",
+        "repository",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "syncedAt",
+    ] {
+        if !object.get(key).is_some_and(Value::is_string) {
+            return Err(ForgeError::Transport);
+        }
+    }
+    if !["host", "repository"].iter().all(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    }) || !object.get("isDraft").is_some_and(Value::is_boolean)
+        || !object
+            .get("updatedAt")
+            .is_some_and(|v| v.is_null() || v.is_string())
+        || object
+            .get("number")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0 && *n <= u32::MAX as u64)
+            .is_none()
+    {
+        return Err(ForgeError::Transport);
+    }
+    for key in ["additions", "deletions", "changedFiles"] {
+        if object
+            .get(key)
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n > u32::MAX as u64))
+        {
+            return Err(ForgeError::Transport);
+        }
+    }
+    for key in ["reviewDecision", "checksState", "mergeability"] {
+        if object.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(ForgeError::Transport);
+        }
+    }
+    if object
+        .get("rebaseRequired")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(ForgeError::Transport);
+    }
+    if let Some(author) = object.get("author") {
+        let author = author.as_object().ok_or(ForgeError::Transport)?;
+        if author
+            .keys()
+            .any(|key| !["login", "name", "avatarUrl", "isBot"].contains(&key.as_str()))
+            || !author.get("login").is_some_and(Value::is_string)
+            || !["name", "avatarUrl"].iter().all(|key| {
+                author
+                    .get(*key)
+                    .is_some_and(|v| v.is_null() || v.is_string())
+            })
+            || author.get("isBot").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(ForgeError::Transport);
+        }
+    }
+    let summary: PullRequestSummary =
+        serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
+    if summary.host != request.host
+        || summary.repository != request.repository
+        || summary.number != request.number
+    {
+        return Err(ForgeError::Transport);
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::poll;
+
+    fn generation() -> (Arc<Generation>, mpsc::Receiver<Frame>) {
+        let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
+        let (status, _) = watch::channel(Status::Starting);
+        let (stop, _) = watch::channel(false);
+        (
+            Arc::new(Generation {
+                owner: Weak::new(),
+                pending: Mutex::new(PendingState {
+                    calls: HashMap::new(),
+                    late: HashMap::new(),
+                }),
+                writer,
+                frame_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
+                frame_bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+                shutdown_slot: Arc::new(Semaphore::new(1)),
+                shutdown_bytes: Arc::new(Semaphore::new(SHUTDOWN_BYTES)),
+                status,
+                stop,
+                reader_done: watch::channel(false).0,
+                retired: AtomicBool::new(false),
+                closing: AtomicBool::new(false),
+                timeout: Duration::from_secs(5),
+            }),
+            receiver,
+        )
+    }
+
+    #[test]
+    fn obsolete_process_group_frames_are_rejected() {
+        let (generation, _) = generation();
+        assert!(!receive_frame(
+            &generation,
+            br#"{"processGroup":{"state":"start","pgid":42}}"#
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helper_group_is_signalled_while_exited_leader_is_unreaped() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "printf ready; read line"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut ready = [0; 5];
+        tokio::time::timeout(Duration::from_secs(10), stdout.read_exact(&mut ready))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&ready, b"ready");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"exit\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !child_exited_unreaped(pid).unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut signalled = false;
+        signal_then_reap(&mut child, pid, |id| {
+            assert_eq!(id, pid);
+            assert!(
+                child_exited_unreaped(id).unwrap(),
+                "leader must remain unreaped at signal"
+            );
+            signalled = true;
+        })
+        .await;
+        assert!(signalled);
+        assert_eq!(
+            child_exited_unreaped(pid).unwrap_err().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
+
+    #[tokio::test]
+    async fn helper_pending_limit_and_pre_dispatch_drop_are_bounded() {
+        let (generation, mut receiver) = generation();
+        let mut calls: Vec<_> = (0..MAX_PENDING)
+            .map(|_| {
+                Box::pin(generation.call(
+                    "pr.get",
+                    json!({}),
+                    tokio::time::Instant::now() + generation.timeout,
+                ))
+            })
+            .collect();
+        for call in &mut calls {
+            assert!(poll!(call.as_mut()).is_pending());
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while receiver.len() < MAX_PENDING {
+                for call in &mut calls {
+                    assert!(poll!(call.as_mut()).is_pending());
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            generation
+                .call(
+                    "pr.get",
+                    json!({}),
+                    tokio::time::Instant::now() + generation.timeout
+                )
+                .await,
+            Err(ForgeError::Busy)
+        );
+        assert_eq!(generation.pending.lock().unwrap().calls.len(), MAX_PENDING);
+        drop(calls);
+        assert!(generation.pending.lock().unwrap().calls.is_empty());
+        assert!(generation.pending.lock().unwrap().late.is_empty());
+        let mut queued = 0;
+        while receiver.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(queued, MAX_PENDING);
+    }
+
+    #[tokio::test]
+    async fn shutdown_has_reserved_pending_frame_and_byte_capacity() {
+        let (generation, mut receiver) = generation();
+        let deadline = tokio::time::Instant::now() + generation.timeout;
+        let mut reads: Vec<_> = (0..MAX_PENDING)
+            .map(|_| Box::pin(generation.call("pr.get", json!({}), deadline)))
+            .collect();
+        for read in &mut reads {
+            assert!(poll!(read.as_mut()).is_pending());
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while receiver.len() < QUEUE_CAPACITY {
+                for read in &mut reads {
+                    assert!(poll!(read.as_mut()).is_pending());
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(receiver.len(), QUEUE_CAPACITY);
+        let remaining = generation.frame_bytes.available_permits();
+        let _ordinary_bytes = generation
+            .frame_bytes
+            .clone()
+            .try_acquire_many_owned(remaining as u32)
+            .unwrap();
+        assert_eq!(generation.frame_bytes.available_permits(), 0);
+        assert_eq!(generation.frame_slots.available_permits(), 0);
+
+        let mut shutdown = Box::pin(generation.call("shutdown", json!({}), deadline));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while receiver.len() < QUEUE_CAPACITY + 1 {
+                assert!(poll!(shutdown.as_mut()).is_pending());
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            generation.pending.lock().unwrap().calls.len(),
+            MAX_PENDING + 1
+        );
+        assert_eq!(receiver.len(), QUEUE_CAPACITY + 1);
+        assert_eq!(generation.shutdown_slot.available_permits(), 0);
+        assert!(generation.shutdown_bytes.available_permits() < SHUTDOWN_BYTES);
+        assert_eq!(
+            generation.call("shutdown", json!({}), deadline).await,
+            Err(ForgeError::Busy)
+        );
+        assert_eq!(
+            generation.call("pr.get", json!({}), deadline).await,
+            Err(ForgeError::Busy)
+        );
+
+        for _ in 0..QUEUE_CAPACITY {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&receiver.recv().await.unwrap().bytes).unwrap()["method"],
+                "pr.get"
+            );
+        }
+        let frame = receiver.recv().await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame.bytes).unwrap()["method"],
+            "shutdown"
+        );
+        drop(shutdown);
+        drop(reads);
+        assert!(generation.pending.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_drains_sixty_four_held_reads_in_order() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let backend = Arc::new(HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+        }));
+        let (mut generation, receiver) = generation();
+        Arc::get_mut(&mut generation).unwrap().owner = Arc::downgrade(&backend.inner);
+        generation.status.send_replace(Status::Ready);
+        *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+        let (writer, peer) = tokio::io::duplex(16_384);
+        let mut peer = BufReader::new(peer);
+        let (reader, mut replies) = tokio::io::duplex(16_384);
+        let writer_task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+        let reader_task = tokio::spawn(reader_task(generation.clone(), reader));
+        // Stand in for child_task's reaper; the wire and supervisor tasks are real.
+        let reaper = tokio::spawn({
+            let owner = backend.inner.clone();
+            let generation = generation.clone();
+            async move {
+                let mut stop = generation.stop.subscribe();
+                while !*stop.borrow_and_update() {
+                    stop.changed().await.unwrap();
+                }
+                let mut machine = owner.machine.lock().unwrap();
+                assert!(matches!(&*machine, Machine::Stopping(g) if Arc::ptr_eq(g, &generation)));
+                *machine = Machine::Stopped;
+                owner.notify();
+            }
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut reads: Vec<_> = (0..MAX_PENDING)
+            .map(|_| Box::pin(generation.call("pr.get", json!({}), deadline)))
+            .collect();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                for read in &mut reads {
+                    assert!(poll!(read.as_mut()).is_pending());
+                }
+                let all_dispatched = {
+                    let pending = generation.pending.lock().unwrap();
+                    pending.calls.len() == MAX_PENDING
+                        && pending.calls.values().all(|call| call.dispatched)
+                };
+                if all_dispatched {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("all held reads must reach the writer");
+
+        let mut ids = Vec::new();
+        for _ in 0..MAX_PENDING {
+            let mut line = String::new();
+            peer.read_line(&mut line).await.unwrap();
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(frame["method"], "pr.get");
+            ids.push(frame["id"].as_u64().unwrap());
+        }
+        let shutdown = tokio::spawn({
+            let backend = backend.clone();
+            async move { backend.shutdown().await }
+        });
+        let mut line = String::new();
+        let count = tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut line))
+            .await
+            .expect("shutdown must reach the writer with 64 reads held")
+            .unwrap();
+        assert!(count > 0, "writer closed before shutdown was sent");
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["method"], "shutdown");
+        let shutdown_id = frame["id"].as_u64().unwrap();
+
+        let mut wire = Vec::new();
+        for id in ids {
+            serde_json::to_writer(&mut wire, &json!({"id":id,"result":{"ok":true}})).unwrap();
+            wire.push(b'\n');
+        }
+        serde_json::to_writer(&mut wire, &json!({"id":shutdown_id,"result":{}})).unwrap();
+        wire.push(b'\n');
+        replies.write_all(&wire).await.unwrap();
+        for result in futures_util::future::join_all(reads).await {
+            assert_eq!(result, Ok(json!({"ok":true})));
+        }
+        assert_eq!(shutdown.await.unwrap(), Ok(()));
+        reaper.await.unwrap();
+        writer_task.await.unwrap();
+        drop(replies);
+        reader_task.await.unwrap();
+    }
+
+    #[test]
+    fn writer_budget_counts_frame_delimiters_and_active_writes() {
+        let (generation, _receiver) = generation();
+        let permits: Vec<_> = (0..63)
+            .map(|_| generation.try_reserve(FRAME_MAX + 1).unwrap())
+            .collect();
+        assert!(generation.try_reserve(FRAME_MAX + 1).is_none());
+        assert_eq!(generation.frame_slots.available_permits(), 1);
+        assert_eq!(generation.frame_bytes.available_permits(), FRAME_MAX - 63);
+        drop(permits);
+        assert_eq!(generation.frame_slots.available_permits(), QUEUE_CAPACITY);
+        assert_eq!(generation.frame_bytes.available_permits(), QUEUE_BYTES);
+    }
+
+    #[tokio::test]
+    async fn dispatched_cancellation_has_distinct_ids_and_late_replies_settle_once() {
+        let (generation, mut receiver) = generation();
+        let mut call = Box::pin(generation.call(
+            "pr.get",
+            json!({}),
+            tokio::time::Instant::now() + generation.timeout,
+        ));
+        assert!(poll!(call.as_mut()).is_pending());
+        let frame = receiver.recv().await.unwrap();
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&frame.id)
+            .unwrap()
+            .dispatched = true;
+        drop(call);
+        let cancel = receiver.recv().await.unwrap();
+        assert_ne!(cancel.id, frame.id);
+        let wire: Value = serde_json::from_slice(&cancel.bytes).unwrap();
+        assert_eq!(wire["params"]["targetId"], frame.id);
+        // A reply for an undispatched cancellation is a protocol violation.
+        let unsolicited = serde_json::to_vec(&json!({"id":cancel.id,"result":{}})).unwrap();
+        assert!(!receive_frame(&generation, &unsolicited));
+        generation.pending.lock().unwrap().late.insert(
+            cancel.id,
+            Late {
+                dispatched: true,
+                expires: tokio::time::Instant::now() + Duration::from_secs(1),
+                kind: LateKind::Cancel,
+            },
+        );
+        let cancelled = serde_json::to_vec(
+            &json!({"id":frame.id,"error":{"code":"cancelled","message":"untrusted"}}),
+        )
+        .unwrap();
+        assert!(receive_frame(&generation, &cancelled));
+        assert!(receive_frame(&generation, &unsolicited));
+        assert!(!receive_frame(&generation, &cancelled));
+        assert!(generation.pending.lock().unwrap().late.is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_cancel_queue_and_late_limit_retire_generation() {
+        for late_full in [false, true] {
+            let (generation, _receiver) = generation();
+            if late_full {
+                let mut pending = generation.pending.lock().unwrap();
+                for id in 100..100 + MAX_LATE as u64 {
+                    pending.late.insert(
+                        id,
+                        Late {
+                            dispatched: true,
+                            expires: tokio::time::Instant::now() + Duration::from_secs(1),
+                            kind: LateKind::Request,
+                        },
+                    );
+                }
+            } else {
+                for id in 100..100 + QUEUE_CAPACITY as u64 {
+                    let (_slot, _bytes) = generation.try_reserve(0).unwrap();
+                    generation
+                        .writer
+                        .try_send(Frame {
+                            id,
+                            bytes: vec![],
+                            cancellation: false,
+                            fence: None,
+                            deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+                            _slot,
+                            _bytes,
+                        })
+                        .unwrap();
+                }
+            }
+            let (answer, receiver) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                1,
+                Pending {
+                    answer,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: None,
+                },
+            );
+            let (other, other_receiver) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                2,
+                Pending {
+                    answer: other,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: None,
+                },
+            );
+            generation.cancel(1);
+            assert!(generation.retired.load(Ordering::SeqCst));
+            assert!(receiver.await.is_err());
+            assert_eq!(other_receiver.await.unwrap(), Err(ForgeError::Transport));
+            let pending = generation.pending.lock().unwrap();
+            assert!(pending.calls.is_empty());
+            assert!(pending.late.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_writer_expires_and_retires_pending_calls() {
+        let (generation, receiver) = generation();
+        let (writer, _unread) = tokio::io::duplex(8);
+        let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+        let (answer, result) = oneshot::channel();
+        generation.pending.lock().unwrap().calls.insert(
+            1,
+            Pending {
+                answer,
+                dispatched: false,
+                shutdown: false,
+                identity: None,
+            },
+        );
+        let (_slot, _bytes) = generation.try_reserve(4096).unwrap();
+        generation
+            .writer
+            .send(Frame {
+                id: 1,
+                bytes: vec![b'x'; 4096],
+                cancellation: false,
+                fence: None,
+                deadline: tokio::time::Instant::now() + Duration::from_millis(50),
+                _slot,
+                _bytes,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), result)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(ForgeError::Transport)
+        );
+        task.await.unwrap();
+        assert!(generation.retired.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn blocked_shutdown_write_retires_the_generation_at_its_deadline() {
+        let (generation, receiver) = generation();
+        let (writer, _unread) = tokio::io::duplex(1);
+        let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+        let (answer, other) = oneshot::channel();
+        generation.pending.lock().unwrap().calls.insert(
+            100,
+            Pending {
+                answer,
+                dispatched: true,
+                shutdown: false,
+                identity: None,
+            },
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            generation.call(
+                "shutdown",
+                json!({}),
+                tokio::time::Instant::now() + Duration::from_millis(50),
+            ),
+        )
+        .await
+        .expect("blocked control write must finish");
+        assert_eq!(result, Err(ForgeError::Transport));
+        assert_eq!(other.await.unwrap(), Err(ForgeError::Transport));
+        task.await.unwrap();
+        assert!(generation.retired.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn expired_queued_request_is_skipped_without_retiring_writer() {
+        let (generation, receiver) = generation();
+        let (writer, mut peer) = tokio::io::duplex(128);
+        let (expired_answer, expired_result) = oneshot::channel();
+        let (live_answer, live_result) = oneshot::channel();
+        {
+            let mut pending = generation.pending.lock().unwrap();
+            pending.calls.insert(
+                1,
+                Pending {
+                    answer: expired_answer,
+                    dispatched: false,
+                    shutdown: false,
+                    identity: None,
+                },
+            );
+            pending.calls.insert(
+                2,
+                Pending {
+                    answer: live_answer,
+                    dispatched: false,
+                    shutdown: false,
+                    identity: None,
+                },
+            );
+        }
+        for (id, bytes, deadline) in [
+            (1, b"expired\n".to_vec(), tokio::time::Instant::now()),
+            (
+                2,
+                b"live\n".to_vec(),
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            ),
+        ] {
+            let (_slot, _bytes) = generation.try_reserve(bytes.len()).unwrap();
+            generation
+                .writer
+                .send(Frame {
+                    id,
+                    bytes,
+                    cancellation: false,
+                    fence: None,
+                    deadline,
+                    _slot,
+                    _bytes,
+                })
+                .await
+                .unwrap();
+        }
+        let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+        assert_eq!(expired_result.await.unwrap(), Err(ForgeError::Timeout));
+        let mut bytes = [0; 5];
+        tokio::time::timeout(Duration::from_secs(1), peer.read_exact(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&bytes, b"live\n");
+        assert!(receive_frame(&generation, br#"{"id":2,"result":{}}"#));
+        assert_eq!(live_result.await.unwrap(), Ok(json!({})));
+        assert!(!generation.retired.load(Ordering::SeqCst));
+        generation.retire(ForgeError::Transport);
+        task.await.unwrap();
+    }
+
+    async fn delayed_start_with_blocked_writer(cancel_before_deadline: bool) {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let timeout = Duration::from_secs(2);
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout,
+            initialization_timeout: None,
+        });
+        let (mut generation, receiver) = generation();
+        let state = Arc::get_mut(&mut generation).unwrap();
+        state.owner = Arc::downgrade(&backend.inner);
+        state.timeout = timeout;
+        *backend.inner.machine.lock().unwrap() = Machine::Starting(generation.clone());
+        let (writer, peer) = tokio::io::duplex(128);
+        let mut peer = BufReader::new(peer);
+        let (reader, mut responses) = tokio::io::duplex(128);
+        let writer_task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+        let reader_task = tokio::spawn(reader_task(generation.clone(), reader));
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: format!("owner/{}", "r".repeat(1024)),
+            number: std::num::NonZeroU32::new(1).unwrap(),
+        };
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut first = Box::pin(backend.read_pull_request(&request));
+        assert!(poll!(first.as_mut()).is_pending());
+        let initialize = tokio::spawn(initialize_generation(
+            generation.clone(),
+            json!({"protocol": 1, "driver": "fake"}),
+            deadline,
+        ));
+        let mut frame = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), peer.read_until(b'\n', &mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        let init: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(init["method"], "initialize");
+        let mut status = generation.status.subscribe();
+
+        // Hold the actual initialize response for half the budget, then block a larger
+        // request on the bounded in-process pipe. The second call gets its own budget.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut reply = serde_json::to_vec(&json!({
+            "id": init["id"], "result": {"protocol": 1, "driver": "fake"}
+        }))
+        .unwrap();
+        reply.push(b'\n');
+        responses.write_all(&reply).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                if matches!(*status.borrow_and_update(), Status::Ready) {
+                    break;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("initialize response must make the generation ready");
+        assert!(poll!(first.as_mut()).is_pending());
+        tokio::time::timeout(Duration::from_secs(1), peer.read_exact(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut second = Box::pin(backend.read_pull_request(&request));
+        assert!(poll!(second.as_mut()).is_pending());
+        assert_eq!(generation.pending.lock().unwrap().calls.len(), 2);
+
+        let second = if cancel_before_deadline {
+            drop(first);
+            {
+                let pending = generation.pending.lock().unwrap();
+                assert_eq!(pending.late.len(), 2);
+                assert_eq!(pending.calls.len(), 1);
+            }
+            tokio::time::timeout(Duration::from_millis(1500), second).await
+        } else {
+            let (first, second) = tokio::join!(
+                first,
+                tokio::time::timeout(Duration::from_millis(1500), second)
+            );
+            assert!(matches!(
+                first.unwrap_err().downcast_ref::<ForgeError>(),
+                Some(ForgeError::Timeout | ForgeError::Transport)
+            ));
+            second
+        };
+        assert_eq!(
+            second
+                .expect("the first writer deadline must unblock the second call")
+                .unwrap_err()
+                .downcast_ref::<ForgeError>(),
+            Some(&ForgeError::Transport)
+        );
+        assert!(generation.retired.load(Ordering::SeqCst));
+        assert!(generation.pending.lock().unwrap().late.is_empty());
+        writer_task.await.unwrap();
+        drop(responses);
+        reader_task.await.unwrap();
+        initialize.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delayed_start_does_not_extend_a_blocked_writer_deadline() {
+        delayed_start_with_blocked_writer(false).await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_delayed_start_does_not_trap_other_calls() {
+        delayed_start_with_blocked_writer(true).await;
+    }
+
+    async fn cancelled_call() -> (Arc<Generation>, u64, u64) {
+        let (generation, mut receiver) = generation();
+        generation.status.send_replace(Status::Ready);
+        let mut call = Box::pin(generation.call(
+            "pr.get",
+            json!({}),
+            tokio::time::Instant::now() + generation.timeout,
+        ));
+        assert!(poll!(call.as_mut()).is_pending());
+        let request = receiver.recv().await.unwrap();
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&request.id)
+            .unwrap()
+            .dispatched = true;
+        drop(call);
+        let cancel = receiver.recv().await.unwrap();
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .late
+            .get_mut(&cancel.id)
+            .unwrap()
+            .dispatched = true;
+        (generation, request.id, cancel.id)
+    }
+
+    async fn assert_bad_cancel_ack_retires(response: Value) {
+        let (generation, _request_id, cancel_id) = cancelled_call().await;
+        let (answer, result) = oneshot::channel();
+        generation.pending.lock().unwrap().calls.insert(
+            100,
+            Pending {
+                answer,
+                dispatched: true,
+                shutdown: false,
+                identity: None,
+            },
+        );
+        let (reader, mut peer) = tokio::io::duplex(1024);
+        let reader_task = tokio::spawn(reader_task(generation.clone(), reader));
+        let mut frame = json!({"id": cancel_id});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(response.as_object().unwrap().clone());
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.push(b'\n');
+        peer.write_all(&bytes).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(300), result)
+                .await
+                .expect("bad cancellation acknowledgement must retire the generation")
+                .unwrap(),
+            Err(ForgeError::Transport)
+        );
+        drop(peer);
+        reader_task.await.unwrap();
+        assert!(generation.retired.load(Ordering::SeqCst));
+        assert!(matches!(
+            *generation.status.borrow(),
+            Status::Dead(ForgeError::Transport)
+        ));
+    }
+
+    #[tokio::test]
+    async fn invalid_cancel_ack_retires_generation() {
+        for result in [json!(null), json!([]), json!("bad"), json!({"extra": true})] {
+            assert_bad_cancel_ack_retires(json!({"result": result})).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_cancel_ack_retires_generation() {
+        for code in ["busy", "transport", "not_found"] {
+            assert_bad_cancel_ack_retires(json!({"error": {"code": code, "message": "fixed"}}))
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn valid_cancel_ack_and_late_get_leave_generation_ready() {
+        let (generation, request_id, cancel_id) = cancelled_call().await;
+        let (answer, result) = oneshot::channel();
+        generation.pending.lock().unwrap().calls.insert(
+            100,
+            Pending {
+                answer,
+                dispatched: true,
+                shutdown: false,
+                identity: None,
+            },
+        );
+        let (reader, mut peer) = tokio::io::duplex(1024);
+        let reader_task = tokio::spawn(reader_task(generation.clone(), reader));
+        for frame in [
+            json!({"id": request_id, "result": {"old": "read"}}),
+            json!({"id": cancel_id, "result": {}}),
+            json!({"id": 100, "result": "still usable"}),
+        ] {
+            let mut bytes = serde_json::to_vec(&frame).unwrap();
+            bytes.push(b'\n');
+            peer.write_all(&bytes).await.unwrap();
+        }
+        assert_eq!(result.await.unwrap(), Ok(json!("still usable")));
+        assert!(matches!(*generation.status.borrow(), Status::Ready));
+        assert!(!generation.retired.load(Ordering::SeqCst));
+        assert!(generation.pending.lock().unwrap().late.is_empty());
+        generation.retire(ForgeError::Transport);
+        drop(peer);
+        reader_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reader_accepts_exact_byte_cap_and_retires_on_oversize_or_bad_utf8() {
+        for invalid in [false, true] {
+            let (generation, receiver) = generation();
+            drop(receiver);
+            let (reader, mut peer) = tokio::io::duplex(8192);
+            let task = tokio::spawn(reader_task(generation.clone(), reader));
+            if !invalid {
+                let (answer, result) = oneshot::channel();
+                generation.pending.lock().unwrap().calls.insert(
+                    1,
+                    Pending {
+                        answer,
+                        dispatched: true,
+                        shutdown: false,
+                        identity: None,
+                    },
+                );
+                let prefix = b"{\"id\":1,\"result\":\"";
+                let suffix = b"\"}";
+                let mut frame = prefix.to_vec();
+                frame.resize(FRAME_MAX - suffix.len(), b'x');
+                frame.extend_from_slice(suffix);
+                assert_eq!(frame.len(), FRAME_MAX);
+                frame.push(b'\n');
+                peer.write_all(&frame).await.unwrap();
+                assert!(result.await.unwrap().is_ok());
+                let _ = peer.write_all(&vec![b'x'; FRAME_MAX + 1]).await;
+            } else {
+                peer.write_all(&[b'{', 0xff, b'}', b'\n']).await.unwrap();
+            }
+            drop(peer);
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(generation.retired.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn helper_error_message_is_never_exposed() {
+        let (generation, _receiver) = generation();
+        let (answer, result) = oneshot::channel();
+        generation.pending.lock().unwrap().calls.insert(
+            1,
+            Pending {
+                answer,
+                dispatched: true,
+                shutdown: false,
+                identity: None,
+            },
+        );
+        let frame = serde_json::to_vec(
+            &json!({"id":1,"error":{"code":"transport","message":"credential-canary"}}),
+        )
+        .unwrap();
+        assert!(receive_frame(&generation, &frame));
+        let error = result.await.unwrap().unwrap_err();
+        assert_eq!(error, ForgeError::Transport);
+        assert!(!format!("{error:?} {error}").contains("credential-canary"));
+    }
+}
+
+#[cfg(test)]
+mod credential_writer_tests {
+    use super::*;
+    use crate::forge::credentials::{
+        CredentialMaterial, CredentialMetadata, CredentialSource, CredentialStore, SecretKind,
+    };
+    use futures_util::poll;
+    use tokio::io::AsyncReadExt;
+
+    fn generation() -> (Arc<Generation>, mpsc::Receiver<Frame>) {
+        let (writer, receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
+        let (status, _) = watch::channel(Status::Ready);
+        let (stop, _) = watch::channel(false);
+        (
+            Arc::new(Generation {
+                owner: Weak::new(),
+                pending: Mutex::new(PendingState {
+                    calls: HashMap::new(),
+                    late: HashMap::new(),
+                }),
+                writer,
+                frame_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
+                frame_bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+                shutdown_slot: Arc::new(Semaphore::new(1)),
+                shutdown_bytes: Arc::new(Semaphore::new(SHUTDOWN_BYTES)),
+                status,
+                stop,
+                reader_done: watch::channel(false).0,
+                retired: AtomicBool::new(false),
+                closing: AtomicBool::new(false),
+                timeout: Duration::from_secs(5),
+            }),
+            receiver,
+        )
+    }
+    fn metadata() -> CredentialMetadata {
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://github.com".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        }
+    }
+    fn scratch() -> tempfile::TempDir {
+        let path =
+            PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/goat2/scratch/forge");
+        std::fs::create_dir_all(&path).unwrap();
+        tempfile::Builder::new()
+            .prefix("writer-")
+            .tempdir_in(path)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn cli_source_and_read_frames_never_carry_token() {
+        let (generation, mut receiver) = generation();
+        let backend = Arc::new(HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+        }));
+        *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+        let source = GitLabCliCredentialSource::new(
+            backend.clone(),
+            "/repo".into(),
+            "https://example.test".into(),
+            None,
+        );
+        let mut lookup = Box::pin(source.snapshot());
+        assert!(poll!(lookup.as_mut()).is_pending());
+        let frame = receiver.recv().await.unwrap();
+        let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(request["method"], "credential.gitlab_cli");
+        assert!(!String::from_utf8_lossy(&frame.bytes).contains("CANARY-cli"));
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&frame.id)
+            .unwrap()
+            .dispatched = true;
+        let fingerprint = format!("glab-cli:{}", "a".repeat(64));
+        assert!(receive_frame(&generation, serde_json::to_vec(&json!({"id":frame.id,"result":{
+            "provider":"gitlab", "origin":"https://example.test", "account":"alice", "sourceFingerprint":fingerprint
+        }})).unwrap().as_slice()));
+        let snapshot = lookup.await.unwrap();
+        assert!(snapshot.value().is_none());
+        assert!(!format!("{snapshot:?}").contains("glab-cli:"));
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "example.test".into(),
+            repository: "team/repo".into(),
+            number: 1.try_into().unwrap(),
+        };
+        let context = ExecutionContext {
+            execution: "machine".into(),
+            operation: ForgeOperation::PullRequestSummary,
+        };
+        let fence = DispatchFence {
+            snapshot: snapshot.clone(),
+            state: Arc::new(Mutex::new(super::super::State::default())),
+            invalidated: Arc::new(AtomicBool::new(false)),
+        };
+        let mut read = backend
+            .dispatch_operation(
+                &request,
+                &context,
+                snapshot.identity(),
+                snapshot.value(),
+                fence,
+            )
+            .unwrap();
+        assert!(poll!(read.as_mut()).is_pending());
+        let frame = receiver.recv().await.unwrap();
+        let json: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(json["params"]["credential"]["source"], "glab-cli");
+        assert!(json["params"]["credential"].get("value").is_none());
+        assert!(!format!("{frame:?}").contains("CANARY-cli"));
+        assert!(!String::from_utf8_lossy(&frame.bytes).contains("CANARY-cli"));
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&frame.id)
+            .unwrap()
+            .dispatched = true;
+        assert!(receive_frame(
+            &generation,
+            serde_json::to_vec(
+                &json!({"id":frame.id,"error":{"code":"unavailable","message":"CANARY-cli"}})
+            )
+            .unwrap()
+            .as_slice()
+        ));
+        let error = read.await.unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("CANARY-cli"));
+    }
+
+    #[tokio::test]
+    async fn bitbucket_kind_is_serialized_on_the_private_frame() {
+        let (generation, mut receiver) = generation();
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+        });
+        *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+        for kind in [SecretKind::ApiToken, SecretKind::AccessToken] {
+            let snapshot = CredentialSnapshot::external(
+                CredentialMetadata {
+                    provider: "bitbucket".into(),
+                    origin: "https://example.test".into(),
+                    account: Some("same@example.test".into()),
+                    secret_kind: Some(kind),
+                },
+                SecretValue::new("CANARY-kind"),
+            )
+            .unwrap();
+            let request = PullRequestRef {
+                cwd: "/repo".into(),
+                host: "example.test".into(),
+                repository: "team/repo".into(),
+                number: 1.try_into().unwrap(),
+            };
+            let context = ExecutionContext {
+                execution: "machine".into(),
+                operation: ForgeOperation::PullRequestSummary,
+            };
+            let fence = DispatchFence {
+                snapshot: snapshot.clone(),
+                state: Arc::new(Mutex::new(super::super::State::default())),
+                invalidated: Arc::new(AtomicBool::new(false)),
+            };
+            let mut read = backend
+                .dispatch_operation(
+                    &request,
+                    &context,
+                    snapshot.identity(),
+                    snapshot.value(),
+                    fence,
+                )
+                .unwrap();
+            assert!(poll!(read.as_mut()).is_pending());
+            let frame = receiver.recv().await.unwrap();
+            let json: Value = serde_json::from_slice(&frame.bytes).unwrap();
+            assert_eq!(
+                json["params"]["credential"]["secretKind"],
+                serde_json::to_value(kind).unwrap()
+            );
+            generation
+                .pending
+                .lock()
+                .unwrap()
+                .calls
+                .get_mut(&frame.id)
+                .unwrap()
+                .dispatched = true;
+            assert!(receive_frame(
+                &generation,
+                serde_json::to_vec(
+                    &json!({"id":frame.id,"error":{"code":"unavailable","message":"fixed"}})
+                )
+                .unwrap()
+                .as_slice()
+            ));
+            assert!(read.await.is_err());
+        }
+    }
+
+    struct GatedWriter {
+        ready: Arc<AtomicBool>,
+        entered: Arc<tokio::sync::Notify>,
+        waker: Arc<Mutex<Option<std::task::Waker>>>,
+        received: Arc<Mutex<Vec<u8>>>,
+    }
+    impl AsyncWrite for GatedWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            bytes: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if !self.ready.load(Ordering::SeqCst) {
+                *self.waker.lock().unwrap() = Some(cx.waker().clone());
+                self.entered.notify_one();
+                return std::task::Poll::Pending;
+            }
+            self.received.lock().unwrap().extend_from_slice(bytes);
+            std::task::Poll::Ready(Ok(bytes.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_first_write_rechecks_rotation_and_disconnect_before_sending_any_byte() {
+        for disconnect in [false, true] {
+            let dir = scratch();
+            let store = CredentialStore::open(dir.path().join("credentials")).unwrap();
+            let id = store
+                .create(
+                    metadata(),
+                    CredentialMaterial::Value(SecretValue::new("CANARY-blocked")),
+                )
+                .unwrap();
+            let snapshot = store.source(id.clone(), None).snapshot().await.unwrap();
+            let fence = DispatchFence {
+                snapshot,
+                state: Arc::new(Mutex::new(super::super::State::default())),
+                invalidated: Arc::new(AtomicBool::new(false)),
+            };
+            let (generation, receiver) = generation();
+            let wire_id = next_id().unwrap();
+            let frame = PreparedFrame {
+                id: wire_id,
+                bytes: encode(
+                    wire_id,
+                    "pr.get",
+                    json!({"credential": {"value":"CANARY-blocked"}}),
+                )
+                .unwrap(),
+                fence: Some(fence),
+                identity: None,
+            };
+            let mut call = Box::pin(generation.call_prepared(
+                frame,
+                false,
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            ));
+            assert!(poll!(call.as_mut()).is_pending());
+            let ready = Arc::new(AtomicBool::new(false));
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let waker = Arc::new(Mutex::new(None));
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let writer = GatedWriter {
+                ready: ready.clone(),
+                entered: entered.clone(),
+                waker: waker.clone(),
+                received: received.clone(),
+            };
+            let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+            entered.notified().await;
+            if disconnect {
+                store.disconnect(&id).unwrap();
+            } else {
+                store
+                    .rotate(
+                        &id,
+                        metadata(),
+                        CredentialMaterial::Value(SecretValue::new("new")),
+                    )
+                    .unwrap();
+            }
+            ready.store(true, Ordering::SeqCst);
+            waker.lock().unwrap().take().unwrap().wake();
+            assert_eq!(call.await, Err(ForgeError::Invalidated));
+            assert!(received.lock().unwrap().is_empty());
+            generation.retire(ForgeError::Transport);
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_fences_current_rotated_and_disconnected_snapshots_and_redacts_debug() {
+        for mode in ["current", "rotate", "disconnect"] {
+            let dir = scratch();
+            let store = CredentialStore::open(dir.path().join("credentials")).unwrap();
+            let id = store
+                .create(
+                    metadata(),
+                    CredentialMaterial::Value(SecretValue::new("CANARY-writer-secret")),
+                )
+                .unwrap();
+            let snapshot = store.source(id.clone(), None).snapshot().await.unwrap();
+            let state = Arc::new(Mutex::new(super::super::State::default()));
+            let fence = DispatchFence {
+                snapshot,
+                state,
+                invalidated: Arc::new(AtomicBool::new(false)),
+            };
+            let (generation, receiver) = generation();
+            let wire_id = next_id().unwrap();
+            let bytes = encode(
+                wire_id,
+                "pr.get",
+                json!({"credential":{"value":"CANARY-writer-secret"}}),
+            )
+            .unwrap();
+            let prepared = PreparedFrame {
+                id: wire_id,
+                bytes,
+                fence: Some(fence),
+                identity: None,
+            };
+            assert!(!format!("{prepared:?}").contains("CANARY-writer-secret"));
+            let (slot, byte_permit) = generation.try_reserve(prepared.bytes.len()).unwrap();
+            let queued = Frame {
+                id: wire_id,
+                bytes: prepared.bytes.clone(),
+                cancellation: false,
+                fence: None,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+                _slot: slot,
+                _bytes: byte_permit,
+            };
+            assert!(!format!("{queued:?}").contains("CANARY-writer-secret"));
+            drop(queued);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut call = Box::pin(generation.call_prepared(prepared, false, deadline));
+            assert!(poll!(call.as_mut()).is_pending());
+            if mode == "rotate" {
+                store
+                    .rotate(
+                        &id,
+                        metadata(),
+                        CredentialMaterial::Value(SecretValue::new("rotated")),
+                    )
+                    .unwrap();
+            } else if mode == "disconnect" {
+                store.disconnect(&id).unwrap();
+            }
+            let (writer, mut reader) = tokio::io::duplex(4096);
+            let task = tokio::spawn(writer_task(generation.clone(), writer, receiver));
+            if mode == "current" {
+                let mut bytes = vec![0; 4096];
+                let n = reader.read(&mut bytes).await.unwrap();
+                assert!(
+                    std::str::from_utf8(&bytes[..n])
+                        .unwrap()
+                        .contains("CANARY-writer-secret")
+                );
+                assert!(receive_frame(
+                    &generation,
+                    serde_json::to_string(&json!({"id":wire_id,"result":{}}))
+                        .unwrap()
+                        .as_bytes()
+                ));
+                assert_eq!(call.await, Ok(json!({})));
+            } else {
+                let mut probe = [0u8; 4096];
+                let result = tokio::select! {
+                    result = &mut call => result,
+                    read = reader.read(&mut probe) => panic!("{mode} wrote {} bytes before its fence", read.unwrap()),
+                };
+                assert_eq!(result, Err(ForgeError::Invalidated));
+                generation.retire(ForgeError::Transport);
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes).await.unwrap();
+                assert!(bytes.is_empty(), "{mode} wrote bytes");
+            }
+            generation.retire(ForgeError::Transport);
+            task.await.unwrap();
+            assert!(!format!("{:?}", ForgeError::Invalidated).contains("CANARY-writer-secret"));
+        }
+    }
+
+    #[test]
+    fn pause_updates_are_bounded_identity_bound_and_never_shorten() {
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(5),
+            initialization_timeout: None,
+        });
+        let (mut generation, _receiver) = generation();
+        Arc::get_mut(&mut generation).unwrap().owner = Arc::downgrade(&backend.inner);
+        let snapshot =
+            CredentialSnapshot::external(metadata(), SecretValue::new("CANARY-pause-secret"))
+                .unwrap();
+        let identity = snapshot.identity().clone();
+        let long = epoch_ms() + 120_000;
+        let short = long - 30_000;
+        let update = |until: u64| json!({"identity": wire_identity(&identity), "mechanism": "rate-limit-backoff", "until": until});
+        let pending = |id: u64| {
+            let (answer, _rx) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                id,
+                Pending {
+                    answer,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: Some(identity.clone()),
+                },
+            );
+        };
+        let receive = |id: u64, pauses: Value| {
+            receive_frame(
+                &generation,
+                &serde_json::to_vec(&json!({"id":id, "result":{}, "pauses":pauses})).unwrap(),
+            )
+        };
+        pending(1);
+        assert!(receive(1, json!([update(long)])));
+        pending(2);
+        assert!(receive(2, json!([update(short)])));
+        assert_eq!(
+            backend
+                .inner
+                .pauses
+                .lock()
+                .unwrap()
+                .get(&(identity.clone(), PauseMechanism::RateLimitBackoff)),
+            Some(&long)
+        );
+        for (id, malformed) in [
+            (3, json!([update(long), update(long)])),
+            (4, json!([update(long), update(long), update(long)])),
+            (
+                5,
+                json!([{"identity":wire_identity(&identity),"mechanism":"unknown","until":long}]),
+            ),
+            (
+                6,
+                json!([{"identity":wire_identity(&identity),"mechanism":"rate-limit-backoff","until":-1}]),
+            ),
+            (
+                7,
+                json!([{"identity":{"provider":"forged"},"mechanism":"rate-limit-backoff","until":long}]),
+            ),
+            (
+                8,
+                json!([{"identity":wire_identity(&identity),"mechanism":"rate-limit-backoff","until":long,"value":"CANARY-pause-secret"}]),
+            ),
+        ] {
+            pending(id);
+            assert!(!receive(id, malformed));
+        }
+        generation.retired.store(true, Ordering::SeqCst);
+        pending(9);
+        assert!(!receive(9, json!([update(short)])));
+        assert_eq!(
+            backend
+                .inner
+                .pauses
+                .lock()
+                .unwrap()
+                .get(&(identity.clone(), PauseMechanism::RateLimitBackoff)),
+            Some(&long)
+        );
+        assert!(
+            !format!("{:?} {:?}", identity, backend.inner.pauses.lock().unwrap())
+                .contains("CANARY-pause-secret")
+        );
+    }
+}

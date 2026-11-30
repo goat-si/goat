@@ -1,0 +1,1707 @@
+import { makeGitLabAwards } from "./gitLabAwards.ts";
+import { makeGitLabPullRequestStats } from "./gitLabPullRequestStats.ts";
+import {
+  decodeMergeRequestWatchFingerprintJson,
+  MERGE_REQUEST_WATCH_FINGERPRINT_GRAPHQL_QUERY,
+} from "./gitLabMergeRequestWatchFingerprint.ts";
+import { makeGitLabProjectUsers, makeReviewerCandidates } from "./gitLabProjectUsers.ts";
+import { makeReferenceSearch } from "./gitLabReferenceSearch.ts";
+export { referenceSearches } from "./gitLabReferenceSearch.ts";
+import { makeGitLabRequestChanges } from "./gitLabRequestChanges.ts";
+import type {
+  GitLabDiscussionThreads,
+  GitLabMergeRequestListBatch,
+  GitLabMergeRequestDiffSlice,
+} from "./gitLabCliTypes.ts";
+export type {
+  GitLabDiscussionThreads,
+  GitLabMergeRequestListBatch,
+  GitLabMergeRequestDiffSlice,
+} from "./gitLabCliTypes.ts";
+import { makeGitLabViewer } from "./gitLabViewer.ts";
+import { makeGitLabGraphqlSupport } from "./gitLabGraphqlSupport.ts";
+import { makeGitLabListReads } from "./gitLabListReads.ts";
+import { stateParam, involvementParams, filterParams, searchParams, query } from "./gitLabQuery.ts";
+import {
+  GitLabMergeRequestReadError,
+  GitLabMutationRefusedError,
+  GitLabViewerUnavailableError,
+  GitLabDiffCursorError,
+  GitLabDiffCommitError,
+  GitLabDiffCommitParentUnavailableError,
+  GitLabDiffFileContentsUnavailableError,
+  GitLabUnknownLabelError,
+} from "./gitLabPullRequestErrors.ts";
+export * from "./gitLabPullRequestErrors.ts";
+import {
+  encodeLabelWrite,
+  diffCursorPage,
+  isCommitSha,
+  projectPath,
+  gitLabReviewPositionLines,
+} from "./gitLabInput.ts";
+import { gitLabActionSummary } from "./gitLabActionSummary.ts";
+import { makeRevertMergeRequest } from "./gitLabRevert.ts";
+import {
+  gitLabLineRange,
+  gitLabPatchCovering,
+  gitLabRangedFileHeaders,
+} from "./gitLabLineRange.ts";
+import { actionArgs } from "./gitLabActionArgs.ts";
+import { decodeMergeMessagesJson, MERGE_MESSAGES_GRAPHQL_QUERY } from "./gitLabMergeMessages.ts";
+import {
+  GitLabDiffRefsUnavailableError,
+  GitLabRevertUnavailableError,
+  GitLabPinnedRebaseError,
+  GitLabPinnedAutoMergeError,
+} from "./gitLabPullRequestActionErrors.ts";
+import { removeAgentCredits } from "@goat/source-control-core/server/mergeMessage";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { VcsProcessExitError } from "@goat/contracts";
+import type {
+  PullRequestAction,
+  PullRequestActor,
+  PullRequestCheck,
+  PullRequestComment,
+  PullRequestCommit,
+  PullRequestInvolvement,
+  PullRequestLabel,
+  PullRequestLabelCandidateList,
+  PullRequestListFilters,
+  PullRequestListState,
+  PullRequestMergeCapabilities,
+  PullRequestMergeMethod,
+  PullRequestReaction,
+  PullRequestReactionContent,
+  PullRequestReviewCommentDraft,
+  PullRequestConversationThread,
+  PullRequestReviewVerdict,
+  PullRequestReviewerCandidateList,
+} from "@goat/contracts";
+
+import * as GitLabCli from "./GitLabCli.ts";
+import {
+  AWARD_EMOJI_GRAPHQL_QUERY,
+  decodeAwardEmojiJson,
+  decodeCommitDiffRefsJson,
+  decodeCommitsJson,
+  decodeDiffRefsJson,
+  decodeDiscussionsJson,
+  decodeLabelNameJson,
+  decodeMergeRequestDetailJson,
+  decodeMergeRequestDiffsJson,
+  decodeMergeRequestChangesJson,
+  decodeMergeRequestListJson,
+  decodeNotesJson,
+  decodeProjectMergeCapabilitiesJson,
+  decodeRepositoryBlobsJson,
+  decodeTriggerJobChecksJson,
+  REPOSITORY_BLOBS_GRAPHQL_QUERY,
+  type GitLabDiffRefs,
+  type GitLabMergeRequestDetail,
+  type GitLabMergeRequestListItem,
+  type GitLabMergeRequestListState,
+} from "./gitLabMergeRequestJson.ts";
+import { decodeProjectLabelsJson } from "./gitLabProjectLabels.ts";
+import type {
+  ProviderChangeRequestSummary,
+  ProviderChangeRequestWatchFingerprint,
+  ProviderFileStats,
+  ProviderListCursor,
+} from "@goat/source-control-core/server/PullRequestProvider";
+
+export type GitLabPullRequestCliError =
+  | GitLabCli.GitLabCliError
+  | GitLabPinnedRebaseError
+  | GitLabPinnedAutoMergeError
+  | GitLabMergeRequestReadError
+  | GitLabUnknownLabelError
+  | GitLabDiffCursorError
+  | GitLabDiffCommitError
+  | GitLabDiffCommitParentUnavailableError
+  | GitLabDiffFileContentsUnavailableError
+  | GitLabDiffRefsUnavailableError
+  | GitLabRevertUnavailableError
+  | GitLabViewerUnavailableError
+  | import("./gitLabPullRequestErrors.ts").GitLabMutationRefusedError;
+
+/** GitLab's `per_page` limit. */
+const MAX_PAGE_SIZE = 100;
+const COMMIT_PAGE_SIZE = 100;
+/**
+ * GitLab 15.7 through 17.10 answer the merge request `/diffs` endpoint with a 500 for any
+ * `per_page` above 30 (fixed in 17.11), so those pages stay at a size every version accepts.
+ * A commit's own diff endpoint never had that bug and keeps the full page.
+ */
+const MERGE_REQUEST_DIFF_PAGE_SIZE = 30;
+const diffPageSize = (commit: string | undefined) =>
+  commit === undefined ? MERGE_REQUEST_DIFF_PAGE_SIZE : MAX_PAGE_SIZE;
+const CONVERSATION_PAGES = 10;
+const DIFF_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const DIFF_TIMEOUT_MS = 60_000;
+const isVcsProcessExitError = Schema.is(VcsProcessExitError);
+const DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
+export class GitLabPullRequestCli extends Context.Service<
+  GitLabPullRequestCli,
+  {
+    readonly getViewerUsername: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+    }) => Effect.Effect<string, GitLabPullRequestCliError>;
+    readonly listMergeRequests: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly state: PullRequestListState;
+      readonly involvement: PullRequestInvolvement;
+      readonly viewer: string;
+      readonly limit: number;
+      readonly query?: string | undefined;
+      readonly cursor?: ProviderListCursor | undefined;
+      readonly filters?: PullRequestListFilters | undefined;
+      /**
+       * Read a first page through GraphQL, which narrows more filters; see `supportsGraphqlList`.
+       * A cursor keeps the API that handed it out.
+       */
+      readonly graphql?: boolean;
+    }) => Effect.Effect<GitLabMergeRequestListBatch, GitLabPullRequestCliError>;
+    /** Whether this host's GraphQL list takes every filter the REST list does. */
+    readonly supportsGraphqlList: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+    }) => Effect.Effect<boolean, GitLabPullRequestCliError>;
+
+    readonly getMergeRequestDetail: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      /** `false` skips the stage and trigger job reads, as write permission checks do. */
+      readonly downstreamChecks?: boolean;
+      readonly maintainerEdits?: boolean;
+    }) => Effect.Effect<GitLabMergeRequestDetail, GitLabPullRequestCliError>;
+
+    /** Approval and head pipeline state, read in one GraphQL request per 100 merge requests. */
+    readonly getListStates: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly numbers: ReadonlyArray<number>;
+    }) => Effect.Effect<
+      ReadonlyMap<number, GitLabMergeRequestListState>,
+      GitLabPullRequestCliError
+    >;
+
+    /** Line counts for the given merge requests; one with no answer is left out. */
+    readonly listMergeRequestStats: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly changeRequests: ReadonlyArray<{
+        readonly repository: string;
+        readonly number: number;
+      }>;
+    }) => Effect.Effect<
+      ReadonlyArray<{
+        readonly repository: string;
+        readonly number: number;
+        readonly additions: number;
+        readonly deletions: number;
+      }>,
+      GitLabPullRequestCliError
+    >;
+
+    readonly getMergeRequestFileStats: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<ProviderFileStats, GitLabPullRequestCliError>;
+
+    readonly getMergeRequestWatchFingerprint: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<ProviderChangeRequestWatchFingerprint | null, GitLabPullRequestCliError>;
+
+    readonly listNotes: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<
+      { readonly comments: ReadonlyArray<PullRequestComment>; readonly truncated: boolean },
+      GitLabPullRequestCliError
+    >;
+
+    readonly listCommits: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<ReadonlyArray<PullRequestCommit>, GitLabPullRequestCliError>;
+
+    readonly getMergeRequestDiff: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly cursor?: string | undefined;
+      readonly commit?: string | undefined;
+    }) => Effect.Effect<GitLabMergeRequestDiffSlice, GitLabPullRequestCliError>;
+
+    readonly getMergeRequestDiffFileContents: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly commit?: string | undefined;
+      readonly changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted";
+      readonly oldPath: string;
+      readonly newPath: string;
+    }) => Effect.Effect<
+      { readonly oldContents: string; readonly newContents: string },
+      GitLabPullRequestCliError
+    >;
+
+    readonly getProjectMergeCapabilities: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+    }) => Effect.Effect<PullRequestMergeCapabilities, GitLabPullRequestCliError>;
+
+    readonly getFileRevisions: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly paths: ReadonlyArray<string>;
+    }) => Effect.Effect<ReadonlyMap<string, string>, GitLabPullRequestCliError>;
+
+    readonly listReviewerCandidates: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly query?: string | undefined;
+    }) => Effect.Effect<PullRequestReviewerCandidateList, GitLabPullRequestCliError>;
+
+    readonly listProjectLabels: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly search?: string | undefined;
+    }) => Effect.Effect<
+      { readonly items: ReadonlyArray<PullRequestLabel>; readonly truncated: boolean },
+      GitLabPullRequestCliError
+    >;
+
+    readonly listLabelCandidates: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<PullRequestLabelCandidateList, GitLabPullRequestCliError>;
+
+    readonly setLabels: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly labels: ReadonlyArray<string>;
+      readonly applied: boolean;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly listProjectUsers: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly search?: string | undefined;
+    }) => Effect.Effect<
+      { readonly items: ReadonlyArray<PullRequestActor>; readonly truncated: boolean },
+      GitLabPullRequestCliError
+    >;
+
+    readonly searchProjectReferences: ReturnType<typeof makeReferenceSearch>;
+
+    readonly setReviewerRequest: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly reviewers: ReadonlyArray<{ readonly id: string }>;
+      readonly requested: boolean;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly runMergeRequestAction: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly action: PullRequestAction;
+      readonly headSha?: string;
+      readonly mergeMethod?: PullRequestMergeMethod;
+      readonly removeAgentCreditsOnMerge?: boolean;
+    }) => Effect.Effect<ProviderChangeRequestSummary | void, GitLabPullRequestCliError>;
+
+    readonly updateMergeRequest: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly title?: string | undefined;
+      readonly description?: string | undefined;
+      readonly allowCollaboration?: boolean | undefined;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly commentOnMergeRequest: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly body: string;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly updateNote: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly noteId: string;
+      readonly body: string;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly listDiscussions: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<GitLabDiscussionThreads, GitLabPullRequestCliError>;
+
+    readonly submitReview: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly verdict: PullRequestReviewVerdict;
+      readonly body: string;
+      readonly comments: ReadonlyArray<PullRequestReviewCommentDraft>;
+      /** The head the caller reviewed; an approval refuses any other. */
+      readonly expectedHeadSha?: string;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly replyToDiscussion: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly discussionId: string;
+      readonly body: string;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly setDiscussionResolution: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly discussionId: string;
+      readonly resolved: boolean;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+
+    readonly listReactions: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+    }) => Effect.Effect<
+      {
+        readonly reactions: ReadonlyArray<PullRequestReaction>;
+        readonly reactionsByNoteId: ReadonlyMap<string, ReadonlyArray<PullRequestReaction>>;
+        readonly editedAtByNoteId: ReadonlyMap<string, string>;
+        readonly botLogins: ReadonlySet<string>;
+      },
+      GitLabPullRequestCliError
+    >;
+
+    readonly setReaction: (input: {
+      readonly cwd: string;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly number: number;
+      readonly noteId?: string | undefined;
+      readonly content: PullRequestReactionContent;
+      readonly reacted: boolean;
+    }) => Effect.Effect<void, GitLabPullRequestCliError>;
+  }
+>()("@goat/source-control-gitlab/server/GitLabPullRequestCli") {}
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const gitlab = yield* GitLabCli.GitLabCli;
+
+  const api = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly path: string;
+    readonly method?: string;
+    readonly stdin?: string;
+    readonly maxOutputBytes?: number;
+    readonly timeoutMs?: number;
+  }) =>
+    gitlab.execute({
+      cwd: input.cwd,
+      host: input.host,
+      args: [
+        "api",
+        input.path,
+        ...(input.method === undefined ? [] : ["--method", input.method]),
+        // glab --input keeps payloads out of argv/logs but omits GitLab's required Content-Type.
+        ...(input.stdin === undefined
+          ? []
+          : ["--input", "-", "--header", "Content-Type: application/json"]),
+      ],
+      ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
+      ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    });
+
+  const listPage = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly state: PullRequestListState;
+    readonly involvement: PullRequestInvolvement;
+    readonly viewer: string;
+    readonly limit: number;
+    readonly query?: string | undefined;
+    readonly cursor?: ProviderListCursor | undefined;
+    readonly filters?: PullRequestListFilters | undefined;
+    readonly page: number;
+    readonly collected: ReadonlyArray<GitLabMergeRequestListItem>;
+    readonly cursorAdvance: number;
+  }): Effect.Effect<GitLabMergeRequestListBatch, GitLabPullRequestCliError> => {
+    // GitLab's timestamp filter can repeat equal-time pages forever; use offsets.
+    const delivered = input.cursor?.delivered ?? 0;
+    const perPage = Math.min(input.limit + 1, MAX_PAGE_SIZE);
+    const firstPage = Math.floor(delivered / perPage) + 1;
+    const skipOnFirstPage = input.page === firstPage ? delivered % perPage : 0;
+    // Bound raw pages to stop recursion on entirely malformed results.
+    const lastPage = Math.floor((delivered + input.limit) / perPage) + 1;
+    return api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/merge_requests?${query([
+        ["state", stateParam(input.state)],
+        ...involvementParams(input),
+        ...searchParams(input.query),
+        ...filterParams(input),
+        ["order_by", "updated_at"],
+        ["sort", "desc"],
+        ["per_page", String(perPage)],
+        ["page", String(input.page)],
+      ])}`,
+      maxOutputBytes: 16 * 1024 * 1024,
+    }).pipe(
+      Effect.flatMap((result) => {
+        const raw = result.stdout.trim();
+        if (raw.length === 0) {
+          return Effect.succeed({
+            items: input.collected,
+            truncated: false,
+            cursorAdvance: input.cursorAdvance,
+          });
+        }
+        const decoded = decodeMergeRequestListJson(raw);
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "listMergeRequests",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        const pageItems: GitLabMergeRequestListItem[] = [];
+        const pageRawIndexes: number[] = [];
+        for (const [index, item] of decoded.success.items.entries()) {
+          const rawIndex = decoded.success.rawIndexes[index]!;
+          if (rawIndex < skipOnFirstPage) continue;
+          pageItems.push(item);
+          pageRawIndexes.push(rawIndex);
+        }
+        const remaining = input.limit - input.collected.length;
+        const lastItemRawIndex = pageRawIndexes[remaining - 1];
+        if (lastItemRawIndex !== undefined) {
+          const consumed = lastItemRawIndex + 1 - skipOnFirstPage;
+          return Effect.succeed({
+            items: [...input.collected, ...pageItems.slice(0, remaining)],
+            truncated:
+              lastItemRawIndex + 1 < decoded.success.rawCount ||
+              decoded.success.rawCount === perPage,
+            cursorAdvance: input.cursorAdvance + consumed,
+          });
+        }
+        const collected = [...input.collected, ...pageItems];
+        const consumed = Math.max(0, decoded.success.rawCount - skipOnFirstPage);
+        // Count malformed rows to avoid ending pagination early.
+        const exhausted = decoded.success.rawCount < perPage;
+        if (exhausted) {
+          return Effect.succeed({
+            items: collected,
+            truncated: false,
+            cursorAdvance: input.cursorAdvance + consumed,
+          });
+        }
+        if (input.page >= lastPage) {
+          return Effect.succeed({
+            items: collected,
+            truncated: true,
+            cursorAdvance: input.cursorAdvance + consumed,
+          });
+        }
+        return listPage({
+          ...input,
+          page: input.page + 1,
+          collected,
+          cursorAdvance: input.cursorAdvance + consumed,
+        });
+      }),
+    );
+  };
+
+  const diffPage = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+    readonly page: number;
+    readonly commit?: string | undefined;
+  }): Effect.Effect<GitLabMergeRequestDiffSlice, GitLabPullRequestCliError> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/${
+        input.commit === undefined
+          ? `merge_requests/${input.number}/diffs`
+          : `repository/commits/${input.commit}/diff`
+      }?${query([
+        ["per_page", String(diffPageSize(input.commit))],
+        ["page", String(input.page)],
+      ])}`,
+      maxOutputBytes: DIFF_MAX_OUTPUT_BYTES,
+      timeoutMs: DIFF_TIMEOUT_MS,
+    }).pipe(
+      Effect.map((result) => ({ result, legacy: false })),
+      Effect.catchTags({
+        GitLabCliCommandError: (error) => {
+          if (
+            input.commit !== undefined ||
+            input.page !== 1 ||
+            !isVcsProcessExitError(error.cause) ||
+            error.cause.failureKind !== "not-found"
+          ) {
+            return Effect.fail(error);
+          }
+          // GitLab before 15.7 has no /diffs endpoint. /changes returns one complete slice.
+          return api({
+            cwd: input.cwd,
+            host: input.host,
+            path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/changes?access_raw_diffs=true`,
+            maxOutputBytes: DIFF_MAX_OUTPUT_BYTES,
+            timeoutMs: DIFF_TIMEOUT_MS,
+          }).pipe(Effect.map((result) => ({ result, legacy: true })));
+        },
+      }),
+      Effect.flatMap(({ result, legacy }) => {
+        // Returning no cursor for byte-truncated JSON would lose subsequent pages.
+        if (result.stdoutTruncated) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "getMergeRequestDiff",
+              cause: new Error(
+                `Page ${input.page} of the merge request diff was too large to read.`,
+              ),
+            }),
+          );
+        }
+        const decoded = (legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson)(
+          result.stdout.trim(),
+        );
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "getMergeRequestDiff",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        const patch = decoded.success.patch;
+        // Counted before decoding, so a page whose files all failed to decode still moves on
+        // rather than pointing the reader back at the page it just read.
+        const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
+        return Effect.succeed({
+          // Terminate slices so a hunkless header cannot run into the next slice.
+          patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
+          truncated: decoded.success.truncated,
+          nextCursor: morePages ? String(input.page + 1) : null,
+        });
+      }),
+    );
+
+  const notesPage = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+    readonly page: number;
+    readonly collected: ReadonlyArray<PullRequestComment>;
+  }): Effect.Effect<
+    { readonly comments: ReadonlyArray<PullRequestComment>; readonly truncated: boolean },
+    GitLabPullRequestCliError
+  > =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/notes?${query(
+        [
+          ["per_page", String(MAX_PAGE_SIZE)],
+          ["page", String(input.page)],
+          ["order_by", "created_at"],
+          ["sort", "asc"],
+        ],
+      )}`,
+    }).pipe(
+      Effect.flatMap((result) => {
+        const decoded = decodeNotesJson(result.stdout.trim());
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "listNotes",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        const collected = [...input.collected, ...decoded.success.comments];
+        if (decoded.success.rawCount < MAX_PAGE_SIZE) {
+          return Effect.succeed({ comments: collected, truncated: false });
+        }
+        return input.page >= CONVERSATION_PAGES
+          ? Effect.succeed({ comments: collected, truncated: true })
+          : notesPage({ ...input, page: input.page + 1, collected });
+      }),
+    );
+
+  const discussionsPage = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+    readonly page: number;
+    readonly collected: ReadonlyArray<PullRequestConversationThread>;
+    readonly collectedDiffRefs: ReadonlyMap<string, GitLabDiffRefs>;
+    readonly collectedFindingIds: ReadonlyArray<string>;
+  }): Effect.Effect<GitLabDiscussionThreads, GitLabPullRequestCliError> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/discussions?${query(
+        [
+          ["per_page", String(MAX_PAGE_SIZE)],
+          ["page", String(input.page)],
+        ],
+      )}`,
+    }).pipe(
+      Effect.flatMap((result) => {
+        const decoded = decodeDiscussionsJson(result.stdout.trim());
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "listDiscussions",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        const collected = [...input.collected, ...decoded.success.threads];
+        const collectedDiffRefs = new Map([
+          ...input.collectedDiffRefs,
+          ...decoded.success.diffRefsByThreadId,
+        ]);
+        const collectedFindingIds = [
+          ...input.collectedFindingIds,
+          ...decoded.success.overviewFindingIds,
+        ];
+        const read = (truncated: boolean) => ({
+          threads: collected,
+          diffRefsByThreadId: collectedDiffRefs,
+          overviewFindingIds: collectedFindingIds,
+          truncated,
+        });
+        // Plain notes count toward the page size even when no positioned threads survive decoding.
+        if (decoded.success.rawCount < MAX_PAGE_SIZE) return Effect.succeed(read(false));
+        return input.page >= CONVERSATION_PAGES
+          ? Effect.succeed(read(true))
+          : discussionsPage({
+              ...input,
+              page: input.page + 1,
+              collected,
+              collectedDiffRefs,
+              collectedFindingIds,
+            });
+      }),
+    );
+
+  const revertMergeRequest = makeRevertMergeRequest(api);
+
+  const getDiffRefs = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+  }): Effect.Effect<GitLabDiffRefs, GitLabPullRequestCliError> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}`,
+    }).pipe(
+      Effect.flatMap((result): Effect.Effect<GitLabDiffRefs, GitLabPullRequestCliError> => {
+        const decoded = decodeDiffRefsJson(result.stdout.trim());
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "getDiffRefs",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        return decoded.success === null
+          ? Effect.fail(
+              new GitLabDiffRefsUnavailableError({
+                command: "glab",
+                cwd: input.cwd,
+                number: input.number,
+              }),
+            )
+          : Effect.succeed(decoded.success);
+      }),
+    );
+
+  const getCommitDiffRefs = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly commit: string;
+    readonly allowRoot: boolean;
+  }): Effect.Effect<GitLabDiffRefs, GitLabPullRequestCliError> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/repository/commits/${input.commit}`,
+    }).pipe(
+      Effect.flatMap((result): Effect.Effect<GitLabDiffRefs, GitLabPullRequestCliError> => {
+        const decoded = decodeCommitDiffRefsJson(result.stdout.trim());
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "getMergeRequestDiffFileContents",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        return decoded.success === null
+          ? input.allowRoot
+            ? Effect.succeed({
+                baseSha: "",
+                headSha: input.commit,
+                startSha: "",
+              })
+            : Effect.fail(
+                new GitLabDiffCommitParentUnavailableError({
+                  command: "glab",
+                  cwd: input.cwd,
+                  commit: input.commit,
+                }),
+              )
+          : Effect.succeed(decoded.success);
+      }),
+    );
+
+  const mergeRequestDetail = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+  }): Effect.Effect<GitLabMergeRequestDetail, GitLabPullRequestCliError> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}?${query([
+        ["include_diverged_commits_count", "true"],
+      ])}`,
+    }).pipe(
+      Effect.flatMap((result) => {
+        const decoded = decodeMergeRequestDetailJson(result.stdout.trim());
+        return Result.isSuccess(decoded)
+          ? Effect.succeed(decoded.success)
+          : Effect.fail(
+              new GitLabMergeRequestReadError({
+                command: "glab",
+                cwd: input.cwd,
+                operation: "getMergeRequestDetail",
+                cause: decoded.failure,
+              }),
+            );
+      }),
+    );
+
+  const triggerJobChecks = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly pipeline: { readonly id: number; readonly projectId: number };
+  }): Effect.Effect<ReadonlyArray<PullRequestCheck>> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      // `bridges` rather than `trigger_jobs`: GitLab 19.2 deprecates it but still serves it, and
+      // older self-managed installs know no other name.
+      path: `projects/${input.pipeline.projectId}/pipelines/${input.pipeline.id}/bridges?${query([
+        ["per_page", String(MAX_PAGE_SIZE)],
+      ])}`,
+    }).pipe(
+      Effect.map((result) => {
+        const decoded = decodeTriggerJobChecksJson(result.stdout.trim());
+        return Result.isSuccess(decoded) && decoded.success.rawCount < MAX_PAGE_SIZE
+          ? decoded.success.checks
+          : [];
+      }),
+      Effect.orElseSucceed((): ReadonlyArray<PullRequestCheck> => []),
+    );
+
+  const projectUsers = makeGitLabProjectUsers(api);
+
+  const awardsPage = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+    readonly cursor: string | null;
+    readonly page: number;
+    readonly collected: {
+      readonly reactions: ReadonlyArray<PullRequestReaction>;
+      readonly reactionsByNoteId: Map<string, ReadonlyArray<PullRequestReaction>>;
+      readonly editedAtByNoteId: Map<string, string>;
+      readonly botLogins: Set<string>;
+    } | null;
+  }): Effect.Effect<
+    {
+      readonly reactions: ReadonlyArray<PullRequestReaction>;
+      readonly reactionsByNoteId: ReadonlyMap<string, ReadonlyArray<PullRequestReaction>>;
+      readonly editedAtByNoteId: ReadonlyMap<string, string>;
+      readonly botLogins: ReadonlySet<string>;
+    },
+    GitLabPullRequestCliError
+  > =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: "graphql",
+      method: "POST",
+      stdin: JSON.stringify({
+        query: AWARD_EMOJI_GRAPHQL_QUERY,
+        variables: {
+          fullPath: input.repository,
+          iid: String(input.number),
+          cursor: input.cursor,
+        },
+      }),
+    }).pipe(
+      Effect.flatMap((result) => {
+        const decoded = decodeAwardEmojiJson(result.stdout.trim());
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new GitLabMergeRequestReadError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "listReactions",
+              cause: decoded.failure,
+            }),
+          );
+        }
+        const collected = input.collected ?? {
+          reactions: decoded.success.reactions,
+          reactionsByNoteId: new Map<string, ReadonlyArray<PullRequestReaction>>(),
+          editedAtByNoteId: new Map<string, string>(),
+          botLogins: new Set<string>(),
+        };
+        for (const [id, reactions] of decoded.success.reactionsByNoteId)
+          collected.reactionsByNoteId.set(id, reactions);
+        for (const [id, editedAt] of decoded.success.editedAtByNoteId)
+          collected.editedAtByNoteId.set(id, editedAt);
+        for (const login of decoded.success.botLogins) collected.botLogins.add(login);
+        return decoded.success.nextCursor === null || input.page >= CONVERSATION_PAGES
+          ? Effect.succeed(collected)
+          : awardsPage({
+              ...input,
+              cursor: decoded.success.nextCursor,
+              page: input.page + 1,
+              collected,
+            });
+      }),
+    );
+
+  /** The stats connection hands back one page, so a repository's rows are asked for 100 at a time. */
+
+  const projectLabels = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly search?: string | undefined;
+  }) =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: `projects/${projectPath(input.repository)}/labels?${query([
+        ["per_page", String(MAX_PAGE_SIZE)],
+        ["include_ancestor_groups", "true"],
+        ...searchParams(input.search),
+      ])}`,
+    }).pipe(
+      Effect.flatMap((result) => {
+        const decoded = decodeProjectLabelsJson(result.stdout.trim());
+        return Result.isSuccess(decoded)
+          ? Effect.succeed({
+              labels: decoded.success.labels,
+              truncated: decoded.success.rawCount >= MAX_PAGE_SIZE,
+            })
+          : Effect.fail(
+              new GitLabMergeRequestReadError({
+                command: "glab",
+                cwd: input.cwd,
+                operation: "listProjectLabels",
+                cause: decoded.failure,
+              }),
+            );
+      }),
+    );
+
+  const graphqlRead = <A>(input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly operation: string;
+    readonly query: string;
+    readonly variables: Record<string, unknown>;
+    readonly decode: (raw: string) => Result.Result<A, unknown>;
+  }) =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: "graphql",
+      method: "POST",
+      stdin: JSON.stringify({ query: input.query, variables: input.variables }),
+    }).pipe(
+      Effect.flatMap((result) => {
+        const decoded = input.decode(result.stdout.trim());
+        return Result.isSuccess(decoded)
+          ? Effect.succeed(decoded.success)
+          : Effect.fail(
+              new GitLabMergeRequestReadError({
+                command: "glab",
+                cwd: input.cwd,
+                operation: input.operation,
+                cause: decoded.failure,
+              }),
+            );
+      }),
+    );
+
+  const { graphqlListPage, listStatesOf } = makeGitLabListReads(graphqlRead);
+
+  const { labelPermission, maintainerEditsPermission, supportsGraphqlList, pipelineStageChecks } =
+    makeGitLabGraphqlSupport(graphqlRead);
+
+  const { listMergeRequestStats, getMergeRequestFileStats } =
+    makeGitLabPullRequestStats(graphqlRead);
+
+  // GitLab charges by path count and returns one connection page; respect both limits.
+  const BLOB_PATHS_PER_REQUEST = 100;
+
+  const blobsAt = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly ref: string;
+    readonly paths: ReadonlyArray<string>;
+  }): Effect.Effect<ReadonlyMap<string, string> | null, GitLabPullRequestCliError> =>
+    api({
+      cwd: input.cwd,
+      host: input.host,
+      path: "graphql",
+      method: "POST",
+      stdin: JSON.stringify({
+        query: REPOSITORY_BLOBS_GRAPHQL_QUERY,
+        variables: { fullPath: input.repository, ref: input.ref, paths: input.paths },
+      }),
+    }).pipe(
+      Effect.flatMap(
+        (result): Effect.Effect<ReadonlyMap<string, string> | null, GitLabPullRequestCliError> => {
+          const decoded = decodeRepositoryBlobsJson(result.stdout.trim());
+          return Result.isSuccess(decoded)
+            ? Effect.succeed(decoded.success)
+            : Effect.fail(
+                new GitLabMergeRequestReadError({
+                  command: "glab",
+                  cwd: input.cwd,
+                  operation: "getFileRevisions",
+                  cause: decoded.failure,
+                }),
+              );
+        },
+      ),
+    );
+
+  const fileRevisions = (input: {
+    readonly cwd: string;
+    readonly host?: string | undefined;
+    readonly repository: string;
+    readonly number: number;
+    readonly paths: ReadonlyArray<string>;
+  }): Effect.Effect<ReadonlyMap<string, string>, GitLabPullRequestCliError> =>
+    input.paths.length === 0
+      ? Effect.succeed(new Map())
+      : getDiffRefs(input).pipe(
+          Effect.flatMap((refs) => {
+            const batches: Array<ReadonlyArray<string>> = [];
+            for (let at = 0; at < input.paths.length; at += BLOB_PATHS_PER_REQUEST) {
+              batches.push(input.paths.slice(at, at + BLOB_PATHS_PER_REQUEST));
+            }
+            return Effect.forEach(
+              batches,
+              (paths) =>
+                blobsAt({ ...input, ref: refs.headSha, paths }).pipe(
+                  Effect.map((page) => ({ paths, page })),
+                ),
+              { concurrency: 2 },
+            ).pipe(
+              Effect.map((pages) => {
+                const revisions = new Map<string, string>();
+                for (const { paths, page } of pages) {
+                  // Unanswered paths are unknown; omit them to preserve viewed marks.
+                  if (page === null) continue;
+                  for (const [path, oid] of page) revisions.set(path, oid);
+                  for (const path of paths) {
+                    if (!revisions.has(path)) revisions.set(path, "");
+                  }
+                }
+                return revisions as ReadonlyMap<string, string>;
+              }),
+            );
+          }),
+        );
+
+  const viewerUsername = makeGitLabViewer(api);
+  const requestChanges = makeGitLabRequestChanges(graphqlRead, viewerUsername);
+  const { setReaction } = makeGitLabAwards(api, viewerUsername);
+
+  return GitLabPullRequestCli.of({
+    getViewerUsername: viewerUsername,
+
+    listMergeRequests: Effect.fn("GitLabPullRequestCli.listMergeRequests")(function (input) {
+      const perPage = Math.min(input.limit + 1, MAX_PAGE_SIZE);
+      const page = Math.floor((input.cursor?.delivered ?? 0) / perPage) + 1;
+      const rest = Effect.suspend(() =>
+        listPage({ ...input, page, collected: [], cursorAdvance: 0 }),
+      );
+      // A cursor's offset means something only to the API that handed it out.
+      const viaGraphql =
+        input.cursor === undefined
+          ? input.graphql === true
+          : input.cursor.resumeAfter !== undefined;
+      if (!viaGraphql) return rest;
+      const graphql = graphqlListPage({
+        ...input,
+        after: input.cursor?.resumeAfter,
+        collected: [],
+        states: new Map(),
+        cursorAdvance: 0,
+        reads: Math.ceil(input.limit / MAX_PAGE_SIZE) + 1,
+      });
+      // GraphQL counts only filtered rows, so its `delivered` is no REST offset once resumed.
+      if (input.cursor !== undefined) return graphql;
+      return graphql.pipe(
+        Effect.catchIf(
+          (cause) =>
+            cause._tag !== "GitLabCliUnavailableError" &&
+            cause._tag !== "GitLabCliAuthenticationError" &&
+            cause._tag !== "GitLabCliRateLimitError",
+          (cause) =>
+            Effect.logWarning("GitLab GraphQL merge request list failed; reading REST instead", {
+              repository: input.repository,
+              reason: cause._tag,
+            }).pipe(Effect.andThen(rest)),
+        ),
+      );
+    }),
+
+    supportsGraphqlList,
+
+    getMergeRequestDetail: Effect.fn("GitLabPullRequestCli.getMergeRequestDetail")(
+      function* (input) {
+        const [read, viewerCanEditLabels] = yield* Effect.all(
+          [mergeRequestDetail(input), labelPermission(input)],
+          { concurrency: 2 },
+        );
+        const detail =
+          read.state === "open" &&
+          read.maintainerCanModify !== undefined &&
+          input.maintainerEdits !== false
+            ? {
+                ...read,
+                viewerCanEditLabels,
+                viewerCanEditMaintainerEdits: yield* maintainerEditsPermission(input),
+              }
+            : { ...read, viewerCanEditLabels };
+        if (input.downstreamChecks === false || detail.headPipeline === undefined) return detail;
+        const stages = yield* pipelineStageChecks({ ...input, url: detail.url });
+        if (stages !== null) return { ...detail, checks: stages };
+        const downstream = yield* triggerJobChecks({
+          ...input,
+          pipeline: detail.headPipeline,
+        });
+        return downstream.length === 0
+          ? detail
+          : { ...detail, checks: [...detail.checks, ...downstream] };
+      },
+    ),
+
+    getListStates: Effect.fn("GitLabPullRequestCli.getListStates")(function (input) {
+      const batches: Array<ReadonlyArray<number>> = [];
+      for (let at = 0; at < input.numbers.length; at += MAX_PAGE_SIZE) {
+        batches.push(input.numbers.slice(at, at + MAX_PAGE_SIZE));
+      }
+      return Effect.forEach(batches, (numbers) => listStatesOf({ ...input, numbers }), {
+        concurrency: 2,
+      }).pipe(Effect.map((pages) => new Map(pages.flatMap((page) => [...page]))));
+    }),
+
+    listMergeRequestStats,
+
+    getMergeRequestFileStats,
+
+    getMergeRequestWatchFingerprint: Effect.fn(
+      "GitLabPullRequestCli.getMergeRequestWatchFingerprint",
+    )((input) =>
+      graphqlRead({
+        cwd: input.cwd,
+        host: input.host,
+        operation: "getMergeRequestWatchFingerprint",
+        query: MERGE_REQUEST_WATCH_FINGERPRINT_GRAPHQL_QUERY,
+        variables: { fullPath: input.repository, iid: String(input.number) },
+        decode: decodeMergeRequestWatchFingerprintJson,
+      }),
+    ),
+
+    listNotes: Effect.fn("GitLabPullRequestCli.listNotes")(function (input) {
+      return notesPage({ ...input, page: 1, collected: [] });
+    }),
+
+    listReactions: Effect.fn("GitLabPullRequestCli.listReactions")(function (input) {
+      return awardsPage({ ...input, cursor: null, page: 1, collected: null });
+    }),
+
+    getFileRevisions: fileRevisions,
+
+    setReaction,
+
+    listCommits: Effect.fn("GitLabPullRequestCli.listCommits")(function (input) {
+      return api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/commits?${query(
+          [
+            ["per_page", String(COMMIT_PAGE_SIZE)],
+            ["with_stats", "true"],
+          ],
+        )}`,
+      }).pipe(
+        Effect.flatMap((result) => {
+          const decoded = decodeCommitsJson(result.stdout.trim());
+          return Result.isSuccess(decoded)
+            ? Effect.succeed(decoded.success)
+            : Effect.fail(
+                new GitLabMergeRequestReadError({
+                  command: "glab",
+                  cwd: input.cwd,
+                  operation: "listCommits",
+                  cause: decoded.failure,
+                }),
+              );
+        }),
+      );
+    }),
+
+    getMergeRequestDiff: Effect.fn("GitLabPullRequestCli.getMergeRequestDiff")(function* (input) {
+      if (input.commit !== undefined && !isCommitSha(input.commit)) {
+        return yield* new GitLabDiffCommitError({ command: "glab", cwd: input.cwd });
+      }
+      const target = {
+        cwd: input.cwd,
+        host: input.host,
+        repository: input.repository,
+        number: input.number,
+        ...(input.commit === undefined ? {} : { commit: input.commit }),
+      };
+      if (input.cursor === undefined) {
+        return yield* diffPage({ ...target, page: 1 });
+      }
+      const page = diffCursorPage(input.cursor);
+      if (page === null)
+        return yield* new GitLabDiffCursorError({ command: "glab", cwd: input.cwd });
+      return yield* diffPage({ ...target, page });
+    }),
+
+    getMergeRequestDiffFileContents: Effect.fn(
+      "GitLabPullRequestCli.getMergeRequestDiffFileContents",
+    )(function* (input) {
+      if (input.commit !== undefined && !isCommitSha(input.commit)) {
+        return yield* new GitLabDiffCommitError({ command: "glab", cwd: input.cwd });
+      }
+      const refs = yield* input.commit === undefined
+        ? getDiffRefs(input)
+        : getCommitDiffRefs({
+            cwd: input.cwd,
+            host: input.host,
+            repository: input.repository,
+            commit: input.commit,
+            allowRoot: input.changeType === "new",
+          });
+
+      const readFile = (revision: string, filePath: string) =>
+        api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `projects/${projectPath(input.repository)}/repository/files/${encodeURIComponent(
+            filePath,
+          )}/raw?ref=${encodeURIComponent(revision)}`,
+          maxOutputBytes: DIFF_FILE_MAX_OUTPUT_BYTES,
+          timeoutMs: DIFF_TIMEOUT_MS,
+        }).pipe(
+          Effect.flatMap((result) =>
+            result.stdoutTruncated ||
+            result.stdout.includes("\0") ||
+            result.stdoutInvalidUtf8 === true
+              ? Effect.fail(
+                  new GitLabDiffFileContentsUnavailableError({
+                    command: "glab",
+                    cwd: input.cwd,
+                    path: filePath,
+                    reason: result.stdoutTruncated ? "oversized" : "binary",
+                  }),
+                )
+              : Effect.succeed(result.stdout),
+          ),
+        );
+
+      const [oldContents, newContents] = yield* Effect.all(
+        [
+          input.changeType === "new" ? Effect.succeed("") : readFile(refs.baseSha, input.oldPath),
+          input.changeType === "deleted"
+            ? Effect.succeed("")
+            : readFile(refs.headSha, input.newPath),
+        ],
+        { concurrency: 2 },
+      );
+      return { oldContents, newContents };
+    }),
+
+    getProjectMergeCapabilities: Effect.fn("GitLabPullRequestCli.getProjectMergeCapabilities")(
+      function (input) {
+        return api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `projects/${projectPath(input.repository)}?license=false`,
+        }).pipe(
+          Effect.flatMap((result) => {
+            const decoded = decodeProjectMergeCapabilitiesJson(result.stdout.trim());
+            return Result.isSuccess(decoded)
+              ? Effect.succeed(decoded.success)
+              : Effect.fail(
+                  new GitLabMergeRequestReadError({
+                    command: "glab",
+                    cwd: input.cwd,
+                    operation: "getProjectMergeCapabilities",
+                    cause: decoded.failure,
+                  }),
+                );
+          }),
+        );
+      },
+    ),
+
+    listProjectLabels: Effect.fn("GitLabPullRequestCli.listProjectLabels")(function (input) {
+      return projectLabels(input).pipe(
+        Effect.map(({ labels, truncated }) => ({
+          items: labels.map(({ name, color }) => ({ name, color })),
+          truncated,
+        })),
+      );
+    }),
+
+    listLabelCandidates: Effect.fn("GitLabPullRequestCli.listLabelCandidates")(function* (input) {
+      const [mergeRequest, project] = yield* Effect.all(
+        [mergeRequestDetail(input), projectLabels(input)],
+        { concurrency: 2 },
+      );
+      const applied = new Set(mergeRequest.labels.map((label) => label.name));
+      const listed = new Set(project.labels.map((label) => label.name));
+      return {
+        // GitLab's own picker hides archived labels. Applied ones stay so they can be removed,
+        // as do applied labels past the project's first page.
+        candidates: [
+          ...mergeRequest.labels
+            .filter((label) => !listed.has(label.name))
+            .map((label) => ({ ...label, description: null, isApplied: true })),
+          ...project.labels
+            .filter((label) => !label.archived || applied.has(label.name))
+            .map(({ archived: _archived, ...label }) => ({
+              ...label,
+              isApplied: applied.has(label.name),
+            })),
+        ],
+        truncated: project.truncated,
+      };
+    }),
+
+    setLabels: Effect.fn("GitLabPullRequestCli.setLabels")(function* (input) {
+      if (input.applied) {
+        // GitLab creates any label it is asked to add that the project does not have yet.
+        const found = yield* Effect.forEach(
+          input.labels,
+          (label) =>
+            api({
+              cwd: input.cwd,
+              host: input.host,
+              path: `projects/${projectPath(input.repository)}/labels/${encodeURIComponent(label)}?${query(
+                [["include_ancestor_groups", "true"]],
+              )}`,
+            }).pipe(
+              // The lookup also matches a numeric id, so the returned name must be the one asked for.
+              Effect.map((result) => {
+                const decoded = decodeLabelNameJson(result.stdout.trim());
+                return Result.isSuccess(decoded) && decoded.success === label;
+              }),
+              Effect.catchTags({
+                GitLabCliCommandError: (error) =>
+                  isVcsProcessExitError(error.cause) && error.cause.failureKind === "not-found"
+                    ? Effect.succeed(false)
+                    : Effect.fail(error),
+              }),
+            ),
+          { concurrency: 4 },
+        );
+        const unknown = input.labels.filter((_, index) => !found[index]);
+        if (unknown.length > 0) {
+          return yield* new GitLabUnknownLabelError({
+            command: "glab",
+            cwd: input.cwd,
+            labels: unknown,
+          });
+        }
+      }
+      yield* api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}`,
+        method: "PUT",
+        // GitLab label names cannot contain a comma.
+        stdin: encodeLabelWrite({
+          [input.applied ? "add_labels" : "remove_labels"]: input.labels.join(","),
+        }),
+      });
+    }),
+
+    listProjectUsers: Effect.fn("GitLabPullRequestCli.listProjectUsers")(function (input) {
+      return projectUsers(input).pipe(
+        Effect.map(({ candidates, rawCount }) => ({
+          items: candidates.map(({ login, name, avatarUrl }) => ({ login, name, avatarUrl })),
+          truncated: rawCount >= MAX_PAGE_SIZE,
+        })),
+      );
+    }),
+
+    searchProjectReferences: makeReferenceSearch(api),
+
+    listReviewerCandidates: makeReviewerCandidates(mergeRequestDetail, projectUsers),
+
+    setReviewerRequest: Effect.fn("GitLabPullRequestCli.setReviewerRequest")(function (input) {
+      return mergeRequestDetail(input).pipe(
+        Effect.flatMap((mergeRequest) => {
+          // GitLab replaces reviewer_ids wholesale.
+          const ids = new Set(mergeRequest.reviewerIds);
+          for (const reviewer of input.reviewers) {
+            const id = Number(reviewer.id);
+            if (!Number.isSafeInteger(id) || id <= 0) continue;
+            if (input.requested) ids.add(id);
+            else ids.delete(id);
+          }
+          return api({
+            cwd: input.cwd,
+            host: input.host,
+            path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}`,
+            method: "PUT",
+            stdin: JSON.stringify({ reviewer_ids: [...ids] }),
+          });
+        }),
+        Effect.asVoid,
+      );
+    }),
+
+    runMergeRequestAction: Effect.fn("GitLabPullRequestCli.runMergeRequestAction")(
+      function* (input) {
+        if (input.headSha !== undefined && input.action === "enable-auto-merge") {
+          return yield* new GitLabPinnedAutoMergeError();
+        }
+        if (
+          input.headSha !== undefined &&
+          (input.mergeMethod === "rebase" || !["merge", "enable-auto-merge"].includes(input.action))
+        ) {
+          return yield* new GitLabPinnedRebaseError({ number: input.number });
+        }
+        // `glab mr merge` arms auto-merge and never disarms it, so the one direction the CLI has
+        // no flag for is asked of GitLab directly through the same `api` passthrough the rest of
+        // this module writes with.
+        if (input.action === "disable-auto-merge") {
+          const result = yield* api({
+            cwd: input.cwd,
+            host: input.host,
+            path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/cancel_merge_when_pipeline_succeeds`,
+            method: "POST",
+          });
+          // The other actions run `glab mr`, which prints prose rather than the merge request.
+          return gitLabActionSummary(result.stdout);
+        }
+        if (input.action === "revert") return yield* revertMergeRequest(input);
+        const executeMr = (subcommand: string, ...flags: ReadonlyArray<string>) =>
+          gitlab.execute({
+            cwd: input.cwd,
+            host: input.host,
+            args: ["mr", subcommand, String(input.number), "--repo", input.repository, ...flags],
+          });
+        const [subcommand, ...flags] = actionArgs(input.action, input.mergeMethod);
+        if (input.action === "merge" || input.action === "enable-auto-merge") {
+          if (input.mergeMethod === "rebase") {
+            // A rebase changes the source SHA, so wait for it before reading the merge guard.
+            yield* executeMr("rebase");
+          }
+          const headSha = input.headSha ?? (yield* getDiffRefs(input)).headSha;
+          flags.push("--sha", headSha);
+          if (input.removeAgentCreditsOnMerge === true) {
+            // Read after the SHA guard, so a push since then fails the merge instead of
+            // merging commits whose credits these messages don't cover.
+            const messages = yield* graphqlRead({
+              cwd: input.cwd,
+              host: input.host,
+              operation: "getMergeMessages",
+              query: MERGE_MESSAGES_GRAPHQL_QUERY,
+              variables: { fullPath: input.repository, iid: String(input.number) },
+              decode: decodeMergeMessagesJson,
+            });
+            // glab drops an empty message, which would bring the credits back.
+            const clean = (message: string) => {
+              const cleaned = removeAgentCredits(message);
+              return cleaned.trim() === "" ? (messages.title ?? message) : cleaned;
+            };
+            const merge = messages.merge === null ? null : clean(messages.merge);
+            if (merge !== null && merge !== messages.merge) flags.push("--message", merge);
+            const squashes = input.mergeMethod === "squash" || messages.squashOnMerge;
+            const squash = messages.squash === null || !squashes ? null : clean(messages.squash);
+            if (squash !== null && squash !== messages.squash) {
+              // glab takes a squash message only alongside --squash, which changes nothing here.
+              if (!flags.includes("--squash")) flags.push("--squash");
+              flags.push("--squash-message", squash);
+            }
+          }
+        }
+        yield* executeMr(subcommand!, ...flags);
+      },
+    ),
+
+    updateMergeRequest: Effect.fn("GitLabPullRequestCli.updateMergeRequest")(function (input) {
+      return api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}`,
+        method: "PUT",
+        // Omitted fields remain unchanged; empty values clear them.
+        stdin: JSON.stringify({
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(input.description === undefined ? {} : { description: input.description }),
+          ...(input.allowCollaboration === undefined
+            ? {}
+            : { allow_collaboration: input.allowCollaboration }),
+        }),
+      }).pipe(Effect.asVoid);
+    }),
+
+    commentOnMergeRequest: Effect.fn("GitLabPullRequestCli.commentOnMergeRequest")(
+      function (input) {
+        return api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/notes`,
+          method: "POST",
+          // JSON avoids glab's coercion of numeric/boolean comment bodies.
+          stdin: JSON.stringify({ body: input.body }),
+        }).pipe(Effect.asVoid);
+      },
+    ),
+
+    updateNote: Effect.fn("GitLabPullRequestCli.updateNote")(function (input) {
+      return api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/notes/${encodeURIComponent(
+          input.noteId,
+        )}`,
+        method: "PUT",
+        stdin: JSON.stringify({ body: input.body }),
+      }).pipe(Effect.asVoid);
+    }),
+
+    listDiscussions: Effect.fn("GitLabPullRequestCli.listDiscussions")(function (input) {
+      return discussionsPage({
+        ...input,
+        page: 1,
+        collected: [],
+        collectedDiffRefs: new Map(),
+        collectedFindingIds: [],
+      });
+    }),
+
+    submitReview: Effect.fn("GitLabPullRequestCli.submitReview")(function* (input) {
+      const project = projectPath(input.repository);
+      const mergeRequest = `projects/${project}/merge_requests/${input.number}`;
+      let prefetchedRefs: Effect.Success<ReturnType<typeof getDiffRefs>> | undefined;
+      if (input.comments.length > 0 && input.expectedHeadSha !== undefined) {
+        prefetchedRefs = yield* getDiffRefs(input);
+        if (prefetchedRefs.headSha !== input.expectedHeadSha) {
+          return yield* new GitLabMutationRefusedError({
+            command: "glab",
+            cwd: input.cwd,
+            operation: "submitReview",
+            reasons: [`the head is now ${prefetchedRefs.headSha}, not ${input.expectedHeadSha}`],
+          });
+        }
+      }
+      if (input.verdict === "request-changes") {
+        yield* requestChanges(input);
+      }
+      if (input.comments.length > 0) {
+        const refs = prefetchedRefs ?? (yield* getDiffRefs(input));
+        // Line codes only steer GitLab's highlight of a range, so an unreadable diff falls back
+        // to codes without the other side's counter rather than blocking the review.
+        const patch = yield* gitLabPatchCovering(
+          (page) => diffPage({ ...input, page }),
+          gitLabRangedFileHeaders(input.comments),
+        ).pipe(Effect.orElseSucceed(() => ""));
+        yield* Effect.forEach(
+          input.comments,
+          (comment) =>
+            gitLabLineRange(patch, comment).pipe(
+              Effect.flatMap((lineRange) =>
+                api({
+                  cwd: input.cwd,
+                  host: input.host,
+                  path: `${mergeRequest}/discussions`,
+                  method: "POST",
+                  stdin: JSON.stringify({
+                    body: comment.body,
+                    position: {
+                      base_sha: refs.baseSha,
+                      head_sha: refs.headSha,
+                      start_sha: refs.startSha,
+                      position_type: "text",
+                      // Both paths are sent because GitLab resolves a position against both
+                      // sides of the diff. They differ only for a renamed file, which is why the
+                      // draft carries the name the file had before the change.
+                      old_path: comment.oldPath ?? comment.path,
+                      new_path: comment.path,
+                      ...gitLabReviewPositionLines(comment.position),
+                      ...lineRange,
+                    },
+                  }),
+                }),
+              ),
+            ),
+          { discard: true },
+        );
+      }
+      if (input.body.trim().length > 0) {
+        yield* api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `${mergeRequest}/notes`,
+          method: "POST",
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          stdin: JSON.stringify({ body: input.body }),
+        });
+      }
+      if (input.verdict === "approve") {
+        yield* api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `${mergeRequest}/approve`,
+          method: "POST",
+          // GitLab answers 409 when `sha` is no longer the merge request's head.
+          ...(input.expectedHeadSha === undefined
+            ? {}
+            : // @effect-diagnostics-next-line preferSchemaOverJson:off
+              { stdin: JSON.stringify({ sha: input.expectedHeadSha }) }),
+        });
+      }
+    }),
+
+    replyToDiscussion: Effect.fn("GitLabPullRequestCli.replyToDiscussion")(function (input) {
+      return api({
+        cwd: input.cwd,
+        host: input.host,
+        path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/discussions/${encodeURIComponent(
+          input.discussionId,
+        )}/notes`,
+        method: "POST",
+        stdin: JSON.stringify({ body: input.body }),
+      }).pipe(Effect.asVoid);
+    }),
+
+    setDiscussionResolution: Effect.fn("GitLabPullRequestCli.setDiscussionResolution")(
+      function (input) {
+        return api({
+          cwd: input.cwd,
+          host: input.host,
+          path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/discussions/${encodeURIComponent(
+            input.discussionId,
+          )}`,
+          method: "PUT",
+          stdin: JSON.stringify({ resolved: input.resolved }),
+        }).pipe(Effect.asVoid);
+      },
+    ),
+  });
+});
+
+export const layer = Layer.effect(GitLabPullRequestCli, make);

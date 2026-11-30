@@ -1,0 +1,225 @@
+# forge-helper private stdio protocol (v1)
+
+`@goat2/forge-helper` is a machine-local Node >=22.18 process for the Rust forge supervisor.
+Only trusted test fixtures inject a fake; no protocol request can enable it in production.
+
+## Framing and lifecycle
+
+Requests and responses are UTF-8 JSON objects separated by LF. The maximum frame is **1,048,576
+UTF-8 bytes excluding LF**; a CR before LF counts toward that limit and is accepted. U+2028 and
+U+2029 are ordinary string characters. Input is read as bytes: split multibyte sequences are
+reassembled, malformed or incomplete UTF-8 is discarded, and an oversized frame is discarded
+through the next LF. An unterminated final input frame is accepted. Empty lines are ignored.
+An oversized or unserializable response becomes a small `transport` error for that id.
+
+stdout carries responses only. Console and stray stdout writes from the production entry go to
+stderr. Diagnostics emitted by the helper use fixed strings and never echo input, credentials,
+provider exceptions or malformed frames; third-party stderr is untrusted. Invalid JSON or a frame
+without a nonnegative safe-integer numeric id is dropped with a fixed diagnostic. Requests and
+responses have closed envelopes; request fields other than `id`, `method` and optional `params`
+are rejected. An invalid request with a usable id receives `bad_request`.
+
+IDs must be distinct among outstanding calls and must never be reused within a supervisor
+process generation. A duplicate outstanding id gets `bad_request` without cancelling or replacing
+the original request; because the caller reused an id, both replies necessarily carry that id.
+Requests may run concurrently and replies may arrive out of order. `initialize` must succeed once
+before any read. Each valid request gets one `{id, result}` or `{id, error: {code, message}}`.
+
+At most 64 helper calls (including canceled work still settling) are admitted. Additional calls get
+`busy` before driver dispatch. The response writer retains at most 64 frames and 64 MiB including
+LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
+complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
+`pr.get`, `pr.detail`, `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
+the cancel. An already settled or unknown target is acknowledged without changing its outcome.
+Canceled driver work remains counted until it actually settles, and a late completion emits no
+second response. The supervisor must retire the process if it cannot queue a required cancellation.
+
+On Unix each provider request has a separate process group. A fixed credential-free shell starts
+an in-group watcher and a launch wrapper. The watcher acknowledges readiness over a control pipe
+then waits for EOF on a lifeline whose only write end belongs to the helper. Only after readiness
+does the helper send the complete command, arguments and environment on a separate launch pipe;
+EOF or incomplete launch data cannot start the CLI. The launch pipe is distinct from CLI stdin.
+On direct child exit, cancellation, timeout or helper death, the lifeline closes and the watcher
+kills its own current process group. The helper drains output and waits boundedly for live group
+members to stop before settling a request. The Rust supervisor signals the helper's own group
+before reaping its leader. No provider group IDs are announced or signalled by the supervisor.
+
+Accepted residuals: a descendant that creates its own group or session can escape; killing the
+watcher independently of the helper removes the lifeline; after complete handoff the CLI may start
+before the watcher handles helper death, so cleanup is eventual and does not guarantee zero provider
+effect. On Windows cleanup is direct-child-only.
+
+`shutdown` stops input, waits for accepted work and driver disposal and response flushes, returns `{}` and exits 0.
+Frames already in the current input chunk after shutdown receive `bad_request`. EOF also drains,
+without a shutdown response. One five-second deadline covers both work and all writes, including the
+shutdown reply. At expiry, unfinished work is aborted and receives a fixed `transport` error if the
+writer can accept it; a blocked writer causes exit 1 rather than an unbounded shutdown. Responses
+already blocked in the operating system cannot be guaranteed delivered.
+
+| method | params | result |
+|---|---|---|
+| `initialize` | `{protocol: 1, driver, fake?, settings?}` | `{protocol: 1, driver}` if an injected driver is available |
+| `credential.gitlab_cli` | `{cwd, origin, account}` | `{provider: "gitlab", origin, account, sourceFingerprint}` |
+| `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
+| `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
+| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
+| `cancel` | `{targetId}` | `{}` |
+| `shutdown` | `{}` or omitted | `{}`, then exit |
+
+All parameter and result objects below, including nested objects, are closed. A `?` field may be
+omitted but may not be null unless specifically declared nullable. The `fake` seed is valid only
+for driver `fake`; `settings` is accepted only for driver `v1` and is validated by that driver.
+The fake seed contains optional `pullRequests: PullRequestSummary[]` and
+`failures: ["transport", ...]`. It cannot contain credentials. A fake may return `unavailable`
+for status and detail. Existing credentialless fake `pr.get` requests continue to work.
+
+`cwd`, `host` and `repository` must be nonempty strings. PR numbers
+are integers in `1..=4_294_967_295`. Summary fields follow `@goat2/contracts-rs`: host, repository,
+number, url, state, title, headBranch, baseBranch, isDraft, updatedAt and syncedAt are required;
+updatedAt is a string or null. Optional author, counts, reviewDecision, checksState, mergeability and
+rebaseRequired may be absent but not null. Author requires string login and nullable-string name and
+avatarUrl, with optional boolean isBot. Counts are integers in `0..=4_294_967_295`. Unknown summary
+or author fields are rejected. Open enum values remain strings, allowing future values. The helper
+rejects a summary or detail whose summary host, repository or number differs from the request.
+
+### CredentialSnapshot
+
+`{provider, origin, account, sourceFingerprint, credentialId?, generation?, secretKind?, value}` is supplied
+with the individual request, never at helper initialization or via the helper environment. `provider`
+is a lowercase ASCII letters/digits/underscore/hyphen identifier, at most 512 UTF-8 bytes. `origin`
+is a normalized HTTP(S) origin, e.g. `https://example.test` or `https://example.test:8443`:
+lowercase canonical host, no userinfo, path, trailing slash, default port, query or fragment.
+`account` is null when unknown or a trimmed, nonempty string of at most 512 UTF-8 bytes, without
+control characters. `sourceFingerprint` is an opaque, trimmed nonempty string with the same limit
+and control-character restriction. Configured records provide **both** `credentialId` (canonical
+lowercase UUID v4) and `generation` (positive safe integer, maximum `9_007_199_254_740_991`);
+external identities omit both. `secretKind` is required for Bitbucket and is one of `accessToken`
+(bearer) or `apiToken` (basic); all other providers reject it. It participates in cache identity.
+`value` is a nonempty secret string. Total size remains subject to
+the frame cap. For a PR read, the request `host` must equal the credential origin's authority,
+including non-default port (host comparison is case-insensitive).
+
+The alternate GitLab CLI-held form is `{provider: "gitlab", origin, account, sourceFingerprint,
+source: "glab-cli"}`; it omits value, configured id, generation, and secretKind. Account is
+required and the fingerprint is `glab-cli:` followed by 64 lowercase hex digits. Before cache or
+flight lookup the host calls `credential.gitlab_cli` with exact normalized HTTPS origin and cwd;
+the helper reads the selected glab token, verifies its account, and returns only this identity.
+Immediately before credentialed child launches, the helper rereads the token and checks the
+fingerprint. Missing CLI, unsafe token read, failed redirect proof or changed token fail closed.
+The CLI token does not cross the Rust boundary. For this helper generation an in-memory fence retains
+the most recently read CLI token for each host, all in-flight request values, and every CLI token
+read by an operation until that operation actually settles, including after cancellation. A
+CLI-backed request also holds all still-known CLI values for its host from admission through
+settlement, including while it waits for its first reread. Every provider's successful response is checked against all these values before it leaves the helper; a
+match refuses the whole response. Rotation replaces the current value but does not release a value
+still held by a reader. The fence admits at most 64 current hosts and 256 value holds or reserved
+reads, including admission holds; it reserves capacity before reading a token
+and refuses admission or a read when full.
+The retained values are discarded at shutdown. A
+Rust result cached before the helper first reads a particular CLI token is not rechecked against it.
+
+Reads without a snapshot reach the selected driver, which decides whether to allow them.
+Every driver call receives an explicit request context and AbortSignal. The credential value is
+non-enumerable on the admitted context to avoid ordinary object inspection or spreads; adapters must
+not log, format, serialize, cache or retain it beyond its operation, nor fall back to a different
+account or ambient credential. Identity, including fingerprint and configured id/generation, belongs
+to that operation. Unknown account must not be guessed. An adapter may report `auth.status: "unknown"`
+with null account when identity cannot be verified. Before serialization or return, every string
+in a complete successful credentialed result is inspected. Any occurrence of the admitted value
+refuses the whole response with fixed `transport`; no partial redacted success is sent. Provider
+exception messages and child stdout/stderr are never incorporated in errors or helper diagnostics.
+Real adapters must capture their own process output and avoid logging sensitive values; the production
+entry currently routes stray console/stdout to stderr and cannot sanitize arbitrary third-party logs.
+
+### PullRequestDetail
+
+`{summary, body?, headSha?, reviewers?, checks?, mergeCapabilities?}` is private to this helper.
+`summary` is the summary above. `body` is a string (including empty); `headSha` is a trimmed,
+nonempty string. `reviewers` is an array of summary-shaped actors, with nullable `name` and
+`avatarUrl`. `checks` is an array of closed `{name, status, description, url, required?,
+placeholder?}`. `name` is a trimmed nonempty string; `status` is `pending`, `action-required`,
+`success`, `failure`, `skipped`, `neutral` or `cancelled`; `description` and `url` are required
+nullable strings; the optional fields are booleans. `mergeCapabilities` is a closed object with
+required boolean `merge`, `squash`, `rebase` and optional boolean `fast-forward`.
+
+### ForgeProviderStatus
+
+`forge.providers` returns an array of closed objects
+`{kind, label, executable?, status, version, installHint, detail, auth}`. `kind` is a lowercase
+provider identifier, `label` and `installHint` are trimmed nonempty strings, `executable` is an
+optional trimmed nonempty string, `status` is `available` or `missing`, and `version` and `detail`
+are required strings or null. `auth` is closed: `{status, account, host, detail, accounts?}`;
+its status is `authenticated`, `unauthenticated` or `unknown`, account and host are required
+nullable trimmed nonempty strings, and detail is a required nullable string. An unknown auth status
+requires a null account and no accounts (or an empty accounts array). Each optional `accounts` entry
+is closed: `{host, account, active, authenticated, error?, environmentVariable?}` with trimmed
+nonempty string host/account, boolean active/authenticated, and optional trimmed nonempty strings
+for error/environmentVariable. These fields adapt v1 discovery's useful status and account fields;
+they do not assert the helper can perform discovery without an injected driver.
+
+Errors use only the following fixed code/message pairs:
+
+| code | message |
+|---|---|
+| `bad_request` | `Invalid request` |
+| `unavailable` | `Forge driver unavailable` |
+| `not_found` | `Pull request not found` |
+| `transport` | `Forge request failed` |
+| `cancelled` | `Forge request cancelled` |
+| `busy` | `Forge helper busy` |
+| `rate_limited` | `Forge rate limit reached` |
+| `payload_too_large` | `This GitLab list is too large to load at once; narrow it with filters` |
+| `origin_viewer_unavailable` | `Cursor Origin pull request lists are unavailable until the account can be verified.` |
+
+## Trusted integration fixtures
+
+`test/fixtures/supervised-main.ts` injects the fake. Its optional `--config '<JSON>'` argument accepts
+`eventFile`, `delayMs`, `initializeDelayMs`, `initializeReleaseFile`, `crashOnGet` (boolean or PR
+number), and `holdStdoutMs`. `eventFile` receives JSONL spawn, initialize, call and cancel events with
+PID; call/cancel events also carry the PR number. `initializeReleaseFile` holds the initialization
+response until that file exists. `initialize.fake` can seed `pullRequests` and scripted `failures`;
+these seed fields and controls never activate the fake in production.
+
+`test/fixtures/raw-main.ts --mode '<modes>'` bypasses response validation for supervisor tests. Its
+comma-separated per-call modes are `wrong_identity`, `missing_updated_at`, `null_author`,
+`unknown_field`, `invalid_author`, `unknown_author`, `count_negative`, `count_fractional`,
+`count_overflow`, `count_max`, `null_count`, `missing_title`, `malformed_json`, `invalid_utf8`,
+`oversized`, `unknown_envelope`, `wrong_id` and `valid`; the final mode repeats. Optional
+`--state-file <path>` persists the call index across fixture restarts, so an invalid response can be
+followed by a valid response from a replacement process. These fixtures are trusted test executables,
+not production protocol extensions.
+
+## Reference and provenance
+
+The LF-only framing and stdout redirection are adapted from GOAT 2
+`apps/engine-helper/src/main.ts`; the LF rule also follows GOAT v1
+`packages/provider-pi/src/server/rpc.ts` at `25cd07b7ba5`. This slice's stateful fake is new.
+GOAT v1 `packages/source-control-testing/src/fakeSourceControlDriver.ts` at `25cd07b7ba5`, lines
+26–28 and 56–70, explicitly holds nothing: its default list is empty, unsupplied reads die,
+and writes succeed without storing state. Its `fakeSourceControlProvider` defaults every operation
+to an unexpected-operation failure (lines 76–93). The new fake is not a port of a stateful v1 fake.
+Private detail fields are adapted from `packages/contracts/src/pullRequest.ts:87-122,339-346,645-689`
+and `packages/source-control-core/src/server/PullRequestProvider.ts:208-225` at
+`25cd07b7ba54d311791dc9ecbb012c6f181357a0`. Provider status adapts
+`packages/contracts/src/sourceControl.ts:115-166` at the same pin.
+
+### Rate-limit recovery
+
+`rate_limited` has the fixed message `Forge rate limit reached` and may carry a positive safe
+integer `retryAt` in epoch milliseconds. Provider error text never crosses the wire.
+
+Credentialed `pr.get`, `pr.detail` and `forge.providers` requests may carry `pauses`, a closed array
+of at most two `{mechanism, until}` objects, with one entry per mechanism. `mechanism` is
+`primary-quota-reserve` or `rate-limit-backoff`; `until` is a positive safe integer epoch
+millisecond timestamp. The helper restores active pauses under the current request's exact credential
+scope before invoking the provider. A recovered reserve conservatively blocks both supported GitHub
+resources until its deadline; it does not restore provider header values or arbitrary resource text.
+
+Successful or failed credentialed responses may carry `pauses`, a closed array of at most two
+`{identity, mechanism, until}` objects. Identity contains only `provider`, `origin`, `account`,
+`sourceFingerprint`, and paired optional `credentialId`/`generation`, copied from the admitted
+credential. It never contains `value`. The host checks identity against the request, rejects malformed
+or excess updates, keeps at most 64 active identity/mechanism entries, and only extends deadlines.
+Expired entries are pruned. Updates from a retired generation cannot alter state. If the helper dies
+before a response is received the host retains the longest previously observed pause and invents none;
+a quota change that was never reported cannot be recovered. No pause state survives host restart.

@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.FORGE_ORIGIN_TEST_LOG, `${process.argv.slice(2).join(" ")}\n`);
+if (process.argv.slice(2).join(" ") === "--version") { console.log("origin test"); process.exit(0); }
+process.exit(7);
