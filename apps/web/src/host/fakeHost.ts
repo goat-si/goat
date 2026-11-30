@@ -536,10 +536,15 @@ export class FakeHost implements Transport {
         return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
       }
       case "send_input": {
-        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
+        if (frame.workspaceStrategy !== undefined) {
+          // As P5-W's host (goat2 ef82434, core/commands.rs): only a thread's first message chooses its workspace.
+          if (t.card.workspace || t.lines.some((l) => l.type === "input.accepted")) return this.fail("not_allowed", "The workspace is chosen with a thread's first message; this thread already has one.");
+          t.card.workspace = demoWorkspace(t.card.engine.cwd, frame.workspaceStrategy, t.card.id);
+          t.card.engine = { ...t.card.engine, cwd: t.card.workspace.worktreePath ?? t.card.workspace.root };
+        }
         const inputId = `in-${frame.clientRequestId}`;
         // As the host: with no active run and nothing older waiting the input is admitted to start the next run
         // (startsRun); a person's input runs alone, so behind a run or a start in flight it waits in the queue.
@@ -753,7 +758,6 @@ export class FakeHost implements Transport {
       }
       case "start_thread": {
         if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
-        if (frame.workspaceStrategy !== undefined && !frame.cwd) return this.fail("invalid_request", "A workspace strategy needs the project folder (cwd).");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
         if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
@@ -764,8 +768,9 @@ export class FakeHost implements Transport {
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });
         if (main) card.sideChatOf = main.id;
         card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
-        if (frame.workspaceStrategy !== undefined && frame.cwd) {
-          card.workspace = demoWorkspace(frame.cwd, frame.workspaceStrategy, id);
+        if (frame.workspaceStrategy !== undefined) {
+          // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
+          card.workspace = demoWorkspace(card.engine.cwd, frame.workspaceStrategy, id);
           card.engine = { ...card.engine, cwd: card.workspace.worktreePath ?? card.workspace.root };
         }
         const t: FakeThread = { card, lines: [] };
@@ -1008,8 +1013,9 @@ export function blankCard(id: string, kind: ThreadCard["kind"], title: string, a
 }
 
 /** The workspace P5-W's host gives a thread started with a strategy (goat2 9fbe006: crates/goat2-host/src/worktree), the
- * demo's way: a managed worktree on goat/<hex> (unless a branch is given) is ready at once, root only records the branch
- * (no checkout, v1 launchBranch.ts), an existing worktree is attached unmanaged. */
+ * demo's way: the host prepares a managed worktree or attaches an existing one (preparation "preparing", then "ready";
+ * prepare.rs) and the demo skips straight to ready: a managed worktree on goat/<hex> (unless a branch is given), an
+ * existing worktree attached unmanaged; root only records the branch (no checkout, v1 launchBranch.ts). */
 function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadId: string): ThreadWorkspace {
   if (strategy.type === "worktree") {
     const hex = Array.from(threadId).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, "0").slice(0, 8);
@@ -1017,7 +1023,7 @@ function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadId: stri
     return { mode: "worktree", root, worktreePath: `/Users/you/.goat2/worktrees/${name}-${hex}`, branch: strategy.branch ?? `goat/${hex}`, baseRef: strategy.baseRef, managed: true, preparation: "ready" };
   }
   if (strategy.type === "existing_worktree") {
-    return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
+    return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: "ready" };
   }
   return { mode: "local", root, worktreePath: null, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
 }

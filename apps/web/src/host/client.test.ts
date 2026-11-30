@@ -34,17 +34,35 @@ describe("client + fake host", () => {
     expect(root.workspace).toMatchObject({ mode: "local", worktreePath: null, branch: "release", managed: false });
     expect(root.engine.cwd).toBe("/Users/you/api-server");
     const existing = await start({ type: "existing_worktree", worktreePath: "/Users/you/wt/a", branch: "a" });
-    expect(existing.workspace).toMatchObject({ mode: "worktree", worktreePath: "/Users/you/wt/a", managed: false });
+    expect(existing.workspace).toMatchObject({ mode: "worktree", worktreePath: "/Users/you/wt/a", managed: false, preparation: "ready" });
     expect(existing.engine.cwd).toBe("/Users/you/wt/a");
-    // A strategy needs the project folder.
-    expect(await client.command({ type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy: { type: "root" } } as CommandBody)).toMatchObject({ ok: false, error: { reason: "invalid_request" } });
+    // Without a cwd the host's default folder takes the strategy (commands.rs), as here.
+    const noCwd = await client.command({ type: "start_thread", kind: "user", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy: { type: "root", branch: "main" } } as CommandBody);
+    expect(noCwd.ok).toBe(true);
+    expect(fake.world.threads[(noCwd as { value: { threadId: string } }).value.threadId]!.card.workspace).toMatchObject({ mode: "local", branch: "main" });
+  });
+  it("a thread's first message chooses its workspace; a later one with a strategy is refused (P5-W ef82434)", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const started = await client.command({ type: "start_thread", kind: "user", cwd: "/Users/you/api-server", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } } as CommandBody);
+    const threadId = (started as { value: { threadId: string } }).value.threadId;
+    const first = await client.command({ type: "send_input", threadId, text: "go", mode: "followup", workspaceStrategy: { type: "worktree", baseRef: "HEAD" } } as CommandBody);
+    expect(first.ok).toBe(true);
+    const card = fake.world.threads[threadId]!.card;
+    expect(card.workspace).toMatchObject({ mode: "worktree", managed: true, preparation: "ready" });
+    expect(card.engine.cwd).toBe(card.workspace!.worktreePath);
+    expect(await client.command({ type: "send_input", threadId, text: "again", mode: "followup", workspaceStrategy: { type: "root" } } as CommandBody))
+      .toMatchObject({ ok: false, error: { reason: "not_allowed", message: "The workspace is chosen with a thread's first message; this thread already has one." } });
+    // A thread whose first message chose none: refused too, and the workspace stays unset.
+    expect((await client.command({ type: "send_input", threadId: "t-main", text: "plain first", mode: "followup" } as CommandBody)).ok).toBe(true);
+    expect(await client.command({ type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } } as CommandBody)).toMatchObject({ ok: false, error: { reason: "not_allowed" } });
+    expect(fake.world.threads["t-main"]!.card.workspace ?? null).toBeNull();
   });
   it("refuses unavailable workspace commands without changing the world", async () => {
     const { client, fake } = setup();
     await tick(5);
     const before = JSON.stringify(fake.world);
     const requests = [
-      { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
       { type: "retry_thread", threadId: "t-main" },
       { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
       { type: "handoff_worktree", threadId: "t-main", branch: "feature" },
