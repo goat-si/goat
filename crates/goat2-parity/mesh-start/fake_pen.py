@@ -115,6 +115,7 @@ async def serve_cards(r, w, log, member, ident, i, state):
                 state['subscribed'] = True
                 event(log, 'subscribe_cards', member=member, streamId=ident, frame=frame)
                 await ws_send(w, dict(type='cards_caught_up', subId=frame['subId'], cursor=dict(epoch=f'fake-epoch-{i}', cardSeq=0)))
+                event(log, 'cards_caught_up', member=member, streamId=ident)
             else:
                 event(log, 'client_frame', member=member, streamId=ident, frame=frame)
 

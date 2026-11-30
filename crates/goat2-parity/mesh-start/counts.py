@@ -52,7 +52,7 @@ def gates(sample):
     }
 
 
-def relay_counts(relay, remote, members, observed, cutoff_wall):
+def relay_counts(relay, remote, members, observed, cutoff_wall, host_start_wall=None):
     """Count observed relay traffic; member windows are upper bounds, not RTTs."""
     starts = [e for e in relay if e.get('ev') == 'start']
     if len(starts) != 1:
@@ -75,10 +75,10 @@ def relay_counts(relay, remote, members, observed, cutoff_wall):
         dial = [e['ts_ms'] for e in services if e['to'] == node]
         caught = [e['at'] - origin for e in remote if e['member'] == str(index) and e['kind'] == 'cards_caught_up']
         if dial and caught:
-            start, end = min(dial), min(caught)
+            start, end = ((host_start_wall - origin) if host_start_wall is not None else min(dial)), min(caught)
             bounds[str(index)] = {'messagesUpperBound': sum(e['node'] == node and start <= e['ts_ms'] <= end for e in msgs),
                                   'startRelayMs': start, 'endRelayMs': end,
-                                  'label': 'all member-node messages during dial window; upper bound, not round trips'}
+                                  'label': 'all member-node messages from host start to caught-up; upper bound, not round trips'}
     return {'relayMessages': len(msgs), 'relayMessagesPerMember': per_member,
             'meshSessionsOpenedByObserved': len(mesh), 'serviceStreamsOpenedByObserved': len(services),
             'serviceStreamsClosedByObserved': len(closed), 'serviceCloseResults': result,
