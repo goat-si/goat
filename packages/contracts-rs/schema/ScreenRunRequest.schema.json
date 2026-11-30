@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "ScreenRunLimitsInput": {
+      "additionalProperties": false,
+      "description": "Lower one or more runtime ceilings. All present values must be positive and at most the ceiling.",
+      "properties": {
+        "activeChildren": {
+          "format": "uint32",
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "argBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "callsPerCell": {
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "cellWallMs": {
+          "format": "uint32",
+          "maximum": 30000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "consoleBytes": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "heapBytes": {
+          "format": "uint32",
+          "maximum": 16777216,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "imageBytes": {
+          "format": "uint32",
+          "maximum": 2097152,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "journalEntries": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pendingCalls": {
+          "format": "uint32",
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "returnBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sourceBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "stackBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "treeBytes": {
+          "format": "uint32",
+          "maximum": 131072,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "MCP request. The invocation token is deliberately redacted from Debug output.",
+  "properties": {
+    "code": {
+      "description": "JavaScript source, at most 65536 UTF-8 bytes. Serde enforces the byte limit; JSON Schema\ncounts Unicode characters and may accept a multibyte source that serde refuses.",
+      "maxLength": 65536,
+      "minLength": 1,
+      "type": "string"
+    },
+    "invocationToken": {
+      "maxLength": 50,
+      "minLength": 50,
+      "pattern": "^scrnv1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/ScreenRunLimitsInput"
+    },
+    "reset": {
+      "type": "boolean"
+    },
+    "title": {
+      "maxLength": 80,
+      "not": {
+        "pattern": "[\\r\\n\\x0B\\x0C  ]"
+      },
+      "pattern": "[^\\t\\r\\n\\x0B\\x0C    -     　﻿]",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code"
+  ],
+  "title": "ScreenRunRequest",
+  "type": "object"
+}

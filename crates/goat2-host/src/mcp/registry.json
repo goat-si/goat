@@ -1398,5 +1398,25 @@
     "idempotencyReason": "The first escalation of an item is stored with its route; later calls find it recorded and change nothing.",
     "capability": "none",
     "capabilityReason": "Restricted to the asking thread's local parent agent; it records a hand-off and grants nothing."
+  },
+  {
+    "path": "screen.run",
+    "listing": "screen",
+    "name": "goat_screen_run",
+    "summary": "Run a bounded screen cell when the runtime is ready",
+    "description": "Run one bounded JavaScript cell against GOAT screen targets. The screen runtime is not ready yet. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Runs a cell only against the calling thread's own screen targets, behind the engine capability gate and per-target admission.",
+    "requires": "thread",
+    "examples": [
+      {
+        "title": "A screen cell",
+        "args": {"code":"return 1"}
+      }
+    ],
+    "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. The token is optional while the runtime is not ready. A valid request returns not-ready and a next step until execution is available.",
+    "idempotencyReason": "A cell may contain input; after an unknown outcome observe before acting again. Never automatically replay the cell.",
+    "annotations": {"idempotentHint": false, "openWorldHint": true}
   }
 ]

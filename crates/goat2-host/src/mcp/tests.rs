@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
+    screen_calls: std::sync::Mutex<Vec<(api::Caller, goat2_contracts::ScreenRunRequest)>>,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
     merge_source: std::sync::Mutex<Option<ThreadId>>,
@@ -177,16 +178,30 @@ impl McpHost for Fake {
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
-            "good" | "inactive" | "parent" | "worker" => Some(McpGrant {
+            "good" | "untrusted" | "inactive" | "stale-host" | "stale-process" | "parent"
+            | "worker" => Some(McpGrant {
                 thread_id: ThreadId::from(token),
                 process_generation: 1,
                 host_generation: 1,
+                screen_capable: token != "untrusted",
             }),
             _ => None,
         }
     }
     async fn caller(&self, g: &McpGrant) -> Result<api::Caller, api::SurfaceError> {
         self.caller_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(reason) = match g.thread_id.as_str() {
+            "stale-host" => Some("stale_host_generation"),
+            "stale-process" => Some("stale_process_generation"),
+            _ => None,
+        } {
+            return Err(api::SurfaceError::new(
+                ErrorCode::Unauthenticated,
+                reason,
+                "Stale token",
+                false,
+            ));
+        }
         if g.thread_id.as_str() == "inactive" {
             return Err(api::SurfaceError::new(
                 ErrorCode::FailedPrecondition,
@@ -206,6 +221,25 @@ impl McpHost for Fake {
                 ThreadKind::Worker
             },
         })
+    }
+    async fn screen_run(
+        &self,
+        caller: &api::Caller,
+        args: goat2_contracts::ScreenRunRequest,
+        _screen_capable: bool,
+    ) -> SurfaceResult {
+        self.screen_calls
+            .lock()
+            .unwrap()
+            .push((caller.clone(), args));
+        let mut error = api::SurfaceError::new(
+            ErrorCode::Unavailable,
+            "screen_runtime_not_ready",
+            "No cell was created or run",
+            false,
+        );
+        error.details = Some(json!({"nextStep":"Wait for the screen runtime"}));
+        error.into()
     }
     async fn thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.start");
@@ -577,7 +611,7 @@ async fn http_surface_auth_and_dispatch() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["goat_describe", "goat_call"]);
+    assert_eq!(names, vec!["goat_describe", "goat_call", "goat_screen_run"]);
     assert_eq!(
         call(&url, "good", "goat_describe", json!({})).await["value"]["depth"],
         "surface"
@@ -639,6 +673,251 @@ async fn http_surface_auth_and_dispatch() {
     assert_eq!(refused["error"]["reason"], "no_active_run");
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn untrusted_engine_cannot_discover_or_call_screen_run() {
+    let (url, host) = serve().await;
+    let list = rpc(&url, "untrusted", "tools/list", json!({})).await;
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["goat_describe", "goat_call"]);
+    let search = call(
+        &url,
+        "untrusted",
+        "goat_describe",
+        json!({"query":"screen.run"}),
+    )
+    .await;
+    assert!(
+        search["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["path"] != "screen.run")
+    );
+    for (name, args) in [
+        ("goat_describe", json!({"paths":["screen.run"]})),
+        (
+            "goat_call",
+            json!({"path":"surface.describe", "args":{"query":"screen.run"}}),
+        ),
+    ] {
+        let result = call(&url, "untrusted", name, args).await;
+        assert!(
+            result["value"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["path"] != "screen.run")
+        );
+    }
+    for (name, args) in [
+        ("goat_screen_run", json!({"code":"return 1"})),
+        (
+            "goat_screen_run",
+            json!({"code":"SOURCE_CANARY", "invocationToken":"invalid"}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"screen.run", "args":{"code":"return 1"}}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"return 1"}}}),
+        ),
+    ] {
+        let result = call(&url, "untrusted", name, args).await;
+        assert_eq!(result["error"]["reason"], "screen_engine_not_ready");
+    }
+    assert!(host.screen_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
+    let (url, host) = serve().await;
+    let args = json!({
+        "code": "return 1",
+        "reset": true,
+        "title": "Inspect the page",
+        "limits": {"callsPerCell": 3, "cellWallMs": 1000},
+        "invocationToken": format!("scrnv1_{}", "A".repeat(43)),
+    });
+    let direct = call(&url, "good", "goat_screen_run", args.clone()).await;
+    let nested = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"screen.run", "args":args}),
+    )
+    .await;
+    assert_eq!(direct, nested);
+    assert_eq!(direct["error"]["code"], "unavailable");
+    assert_eq!(direct["error"]["reason"], "screen_runtime_not_ready");
+    assert!(direct["error"]["details"]["nextStep"].as_str().is_some());
+    {
+        let seen = host.screen_calls.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], seen[1]);
+    }
+
+    for bad in [
+        json!({}),
+        json!({"code":"x", "clientRequestId":"id"}),
+        json!({"code":"x", "limits":{"callsPerCell":17}}),
+        json!({"code":"x", "limits":{"unknown":1}}),
+        json!({"code":"x", "invocationToken":"wrong"}),
+        json!({"code":"a".repeat(65537)}),
+        json!({"code":"x", "UNKNOWN_CANARY":true}),
+        json!({"code":"SOURCE_CANARY", "title":"TITLE_CANARY\n", "invocationToken":"TOKEN_CANARY"}),
+    ] {
+        for direct in [true, false] {
+            let (name, payload) = if direct {
+                ("goat_screen_run", bad.clone())
+            } else {
+                ("goat_call", json!({"path":"screen.run", "args":bad}))
+            };
+            let answer = call(&url, "good", name, payload).await;
+            assert_eq!(answer["error"]["reason"], "invalid_params");
+            assert_eq!(answer["error"]["message"], "invalid screen run arguments");
+            for canary in [
+                "UNKNOWN_CANARY",
+                "SOURCE_CANARY",
+                "TITLE_CANARY",
+                "TOKEN_CANARY",
+            ] {
+                assert!(!answer.to_string().contains(canary));
+            }
+        }
+    }
+    for (token, reason) in [
+        ("inactive", "no_active_run"),
+        ("stale-host", "stale_host_generation"),
+        ("stale-process", "stale_process_generation"),
+    ] {
+        for direct in [true, false] {
+            let (name, payload) = if direct {
+                ("goat_screen_run", json!({"code":"return 1"}))
+            } else {
+                (
+                    "goat_call",
+                    json!({"path":"screen.run", "args":{"code":"return 1"}}),
+                )
+            };
+            assert_eq!(
+                call(&url, token, name, payload).await["error"]["reason"],
+                reason
+            );
+        }
+    }
+    for auth in [None, Some("wrong")] {
+        let mut request = reqwest::Client::new().post(&url).json(&json!({
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":"goat_screen_run", "arguments":{"code":"return 1"}}
+        }));
+        if let Some(token) = auth {
+            request = request.bearer_auth(token);
+        }
+        assert_eq!(request.send().await.unwrap().status(), 401);
+    }
+    assert_eq!(host.screen_calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn real_host_screen_not_ready_does_not_record_a_cell_or_key() {
+    use crate::{
+        core::{Host, HostOptions},
+        engine::fake::{FakeEngine, FakeScript},
+        stall::StallRecorder,
+        store::LaneAStore,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let (store, _) = LaneAStore::open(path).unwrap();
+    let host = Arc::new(
+        Host::open(
+            HostOptions::new(path.to_path_buf(), 7, "ui".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(path).unwrap(),
+        )
+        .unwrap(),
+    );
+    let thread = ThreadId::from("screen-test-thread");
+    let run = RunId::from("screen-test-run");
+    host.runtime_update(&thread, |rt| {
+        rt.kind = Some(ThreadKind::User);
+        rt.process_generation = 3;
+        rt.session_alive = true;
+        rt.active_run = Some(run.clone());
+    });
+    let bearer = host.issue_token(&thread, 3, true);
+    let grant = host.grant(&bearer).unwrap();
+    let caller = host.caller(&grant).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, router(host.clone())).into_future());
+    let url = format!("http://{address}/mcp");
+    let args = json!({"code":"CELL_CANARY", "title":"TITLE_CANARY", "invocationToken":format!("scrnv1_{}", "A".repeat(43))});
+    let direct = call(&url, &bearer, "goat_screen_run", args.clone()).await;
+    let nested = call(
+        &url,
+        &bearer,
+        "goat_call",
+        json!({"path":"screen.run", "args":args.clone()}),
+    )
+    .await;
+    assert_eq!(direct, nested);
+    assert_eq!(direct["error"]["code"], "unavailable");
+    assert_eq!(direct["error"]["reason"], "screen_runtime_not_ready");
+    assert_eq!(direct["error"]["retryable"], false);
+    assert!(direct["error"]["details"]["nextStep"].as_str().is_some());
+    assert!(!direct.to_string().contains("CANARY"));
+    assert!(!path.join("threads").join(thread.as_str()).exists());
+    let db_path = path.join("mcp-keys/mcp-keys.sqlite");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM mcp_keys", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    for file in [
+        db_path.clone(),
+        db_path.with_file_name("mcp-keys.sqlite-wal"),
+    ] {
+        if file.exists() {
+            let bytes = std::fs::read(file).unwrap();
+            for canary in [
+                "CELL_CANARY",
+                "TITLE_CANARY",
+                args["invocationToken"].as_str().unwrap(),
+            ] {
+                assert!(
+                    !bytes
+                        .windows(canary.len())
+                        .any(|part| part == canary.as_bytes())
+                );
+            }
+        }
+    }
+    host.runtime_update(&thread, |rt| rt.active_run = None);
+    let result = host
+        .screen_run(&caller, serde_json::from_value(args).unwrap(), true)
+        .await;
+    let value = serde_json::to_value(result).unwrap();
+    assert_eq!(value["error"]["reason"], "no_active_run");
+    assert_eq!(
+        call(&url, &bearer, "goat_screen_run", json!({"code":"x"})).await["error"]["reason"],
+        "no_active_run"
+    );
+    host.runtime_update(&thread, |rt| rt.process_generation = 4);
+    assert_eq!(
+        call(&url, &bearer, "goat_screen_run", json!({"code":"x"})).await["error"]["reason"],
+        "stale_process_generation"
+    );
+}
 #[test]
 fn registry_examples_decode() {
     for e in registry() {
@@ -681,6 +960,9 @@ fn registry_examples_decode() {
                 }
                 "user.send" => serde_json::from_value::<api::UserSendArgs>(a).map(|_| ()),
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
+                "screen.run" => {
+                    serde_json::from_value::<goat2_contracts::ScreenRunRequest>(a).map(|_| ())
+                }
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
                 "handoff.create" => {
@@ -884,6 +1166,11 @@ fn registry_schema_fields_match_structs() {
             "operation.read" => fields::<operations::ReadArgs>(e),
             "operation.wait" => fields::<operations::WaitArgs>(e),
             "operation.cancel" => fields::<operations::CancelArgs>(e),
+            // Generated from the contract struct itself; examples omit optional fields.
+            "screen.run" => assert_eq!(
+                e["inputSchema"],
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>()
+            ),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
@@ -916,6 +1203,13 @@ async fn every_canonical_example_reaches_a_handler() {
             .await;
             let recorded = host.routes.lock().unwrap();
             match path {
+                "screen.run" => {
+                    assert_eq!(
+                        result["error"]["reason"], "screen_runtime_not_ready",
+                        "{path}: {result}"
+                    );
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
                 "operation.read" | "operation.wait" | "operation.cancel" => {
                     assert_eq!(result["error"]["reason"], "not_found", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[] as &[&str]);

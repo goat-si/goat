@@ -29,7 +29,17 @@ mod catalog;
 pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
-    VALUE.get_or_init(|| catalog::load(catalog::SOURCES).expect("valid embedded registry"))
+    VALUE.get_or_init(|| {
+        let mut entries = catalog::load(catalog::SOURCES).expect("valid embedded registry");
+        let screen = entries
+            .iter_mut()
+            .find(|e| e["path"] == "screen.run")
+            .expect("registry has screen.run");
+        // The contracts generator is the single owner of the public request schema.
+        screen["inputSchema"] =
+            goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>();
+        entries
+    })
 }
 fn entry(name: &str) -> Option<&'static Value> {
     registry()
@@ -55,28 +65,29 @@ use tests::unlisted;
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
-fn nearest(name: &str) -> Vec<&'static str> {
+fn nearest(name: &str, screen_capable: bool) -> Vec<&'static str> {
     let first = name.split(['.', '_']).next().unwrap_or("");
     registry()
         .iter()
         .filter_map(|e| e["path"].as_str())
+        .filter(|p| screen_capable || *p != "screen.run")
         .filter(|p| !first.is_empty() && p.contains(first))
         .take(3)
         .collect()
 }
-fn describe(args: &Value) -> SurfaceResult {
+fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
     let entries = registry();
     if let Some(paths) = args.get("paths").and_then(Value::as_array) {
         let mut found = Vec::new();
         let mut missing = Vec::new();
         for p in paths {
             if let Some(s) = p.as_str() {
-                if let Some(e) = entry(s) {
+                if let Some(e) = entry(s).filter(|e| screen_capable || e["path"] != "screen.run") {
                     if !found.contains(e) {
                         found.push(e.clone());
                     }
                 } else {
-                    missing.push(json!({"path":s,"nearest":nearest(s)}));
+                    missing.push(json!({"path":s,"nearest":nearest(s, screen_capable)}));
                 }
             }
         }
@@ -86,6 +97,9 @@ fn describe(args: &Value) -> SurfaceResult {
         let words: Vec<_> = q.split_whitespace().map(str::to_lowercase).collect();
         let mut matches = Vec::new();
         for e in entries {
+            if !screen_capable && e["path"] == "screen.run" {
+                continue;
+            }
             if let Some(resource) = args.get("path").and_then(Value::as_str)
                 && e["path"]
                     .as_str()
@@ -192,12 +206,15 @@ fn describe(args: &Value) -> SurfaceResult {
         return SurfaceResult::ok(result);
     }
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        if let Some(e) = entry(path) {
+        if let Some(e) = entry(path).filter(|e| screen_capable || e["path"] != "screen.run") {
             return SurfaceResult::ok(json!({"depth":"path","entry":e}));
         }
         let selected: Vec<_> = entries
             .iter()
             .filter(|e| {
+                if !screen_capable && e["path"] == "screen.run" {
+                    return false;
+                }
                 e["path"]
                     .as_str()
                     .is_some_and(|p| p.split('.').next() == Some(path))
@@ -207,6 +224,9 @@ fn describe(args: &Value) -> SurfaceResult {
     }
     let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in entries {
+        if !screen_capable && e["path"] == "screen.run" {
+            continue;
+        }
         if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
             resources.entry(r).or_default().push(v);
         }
@@ -391,12 +411,20 @@ macro_rules! decode {
 async fn dispatch(
     service: &Service,
     caller: &api::Caller,
+    screen_capable: bool,
     path: &str,
     args: Value,
     e: &Value,
 ) -> SurfaceResult {
     let host = service.host.as_ref();
     match path {
+        "screen.run" => {
+            let request = match serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args) {
+                Ok(request) => request,
+                Err(_) => return invalid(e, "invalid screen run arguments".into()),
+            };
+            host.screen_run(caller, request, screen_capable).await
+        }
         "operation.read" => {
             let a = decode!(args, e, operations::ReadArgs);
             service
@@ -557,6 +585,7 @@ async fn dispatch(
             )
             .await
         }
+        "surface.describe" => describe(&args, screen_capable),
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
@@ -584,7 +613,6 @@ async fn dispatch(
             host.queued_run_start(caller, decode!(args, e, api::QueuedRunStartArgs))
                 .await
         }
-        "surface.describe" => describe(&args),
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "unknown_path",
@@ -606,6 +634,7 @@ impl Service {
     async fn execute(
         &self,
         caller: api::Caller,
+        screen_capable: bool,
         path: &str,
         args: Value,
         e: &'static Value,
@@ -632,11 +661,14 @@ impl Service {
             return self
                 .operations
                 .start(kind, &principal, self.host.clone(), settled, async move {
-                    dispatch(&svc, &caller, &path, args, e).await
+                    dispatch(&svc, &caller, screen_capable, &path, args, e).await
                 })
                 .await;
         }
-        (dispatch(self, &caller, path, args, e).await, None)
+        (
+            dispatch(self, &caller, screen_capable, path, args, e).await,
+            None,
+        )
     }
     async fn call(&self, grant: McpGrant, path: &str, args: Value) -> SurfaceResult {
         #[cfg(test)]
@@ -655,8 +687,23 @@ impl Service {
             );
         };
         let path = e["path"].as_str().unwrap_or("");
+        if path == "screen.run" && !grant.screen_capable {
+            if let Err(error) = self.host.caller(&grant).await {
+                return error.into();
+            }
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "screen_engine_not_ready",
+                "This engine cannot run screen cells yet.",
+                false,
+            );
+        }
         // Decode before reserving: invalid calls must never hold a key.
         let valid = match path {
+            "screen.run" => {
+                serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone())
+                    .map(|_| ())
+            }
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartArgs>(args.clone()).map(|_| ())
             }
@@ -750,7 +797,12 @@ impl Service {
             _ => Ok(()),
         };
         if let Err(err) = valid {
-            return invalid(e, err.to_string());
+            let message = if path == "screen.run" {
+                "invalid screen run arguments".into()
+            } else {
+                err.to_string()
+            };
+            return invalid(e, message);
         }
         if path == "workspace.search" {
             let a: api::WorkspaceSearchArgs =
@@ -860,6 +912,8 @@ impl Service {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        // Bound to the engine when its process started; never taken from the caller's arguments.
+        let screen_capable = grant.screen_capable;
         if path == "workspace.write" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
@@ -1086,7 +1140,14 @@ impl Service {
                 let held_args = args.clone();
                 let settled = Arc::new(tokio::sync::Notify::new());
                 let (result, operation) = svc
-                    .execute(caller, &path, args, e, Some(settled.clone()))
+                    .execute(
+                        caller,
+                        screen_capable,
+                        &path,
+                        args,
+                        e,
+                        Some(settled.clone()),
+                    )
                     .await;
                 let settle = if let Some(mut operation) = operation {
                     // Publish the accepted handle immediately; keep the durable reservation and
@@ -1199,7 +1260,9 @@ impl Service {
                 }
             }
         }
-        self.execute(caller, path, args, e, None).await.0
+        self.execute(caller, screen_capable, path, args, e, None)
+            .await
+            .0
     }
 }
 fn listed_tools(entries: &[Value]) -> Vec<Tool> {
@@ -1226,9 +1289,29 @@ impl ServerHandler for Service {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = listed_tools(registry());
+        let screen_capable = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+            .is_some_and(|g| g.screen_capable);
+        let mut tools = listed_tools(registry());
+        // goat_screen_run is listed after the core pair, only for engines that may run cells.
+        if screen_capable {
+            tools.extend(
+                registry()
+                    .iter()
+                    .filter(|e| e["listing"] == "screen")
+                    .map(|e| {
+                        Tool::new(
+                            e["name"].as_str().unwrap_or("").to_owned(),
+                            e["description"].as_str().unwrap_or("").to_owned(),
+                            e["inputSchema"].as_object().cloned().unwrap_or_default(),
+                        )
+                    }),
+            );
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
@@ -1244,8 +1327,9 @@ impl ServerHandler for Service {
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
         let args = Value::Object(req.arguments.unwrap_or_default());
         let result = match req.name.as_ref() {
+            "goat_screen_run" => self.call(grant, "screen.run", args).await,
             "goat_describe" => match self.host.caller(&grant).await {
-                Ok(_) => describe(&args),
+                Ok(_) => describe(&args, grant.screen_capable),
                 Err(e) => e.into(),
             },
             "goat_call" => {

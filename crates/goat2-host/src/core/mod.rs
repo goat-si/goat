@@ -397,6 +397,7 @@ pub(crate) struct Inner {
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
     pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
+    pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
     /// of that run stops them even after the wait call timed out (v1 task mode).
@@ -628,6 +629,9 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
+                approval_values: Arc::new(
+                    crate::secrets::approval_values::ApprovalValues::default(),
+                ),
                 waiters: Mutex::new(HashMap::new()),
                 wait_mode: Mutex::new(HashMap::new()),
                 child_reservations: Mutex::new(HashMap::new()),
@@ -1273,6 +1277,41 @@ impl Host {
         self.append_with(id, events, false)
     }
 
+    /// Called under the approval registry's publication guard, before store and live delivery.
+    fn redact_approval_events(&self, events: &mut [LogEvent]) {
+        for event in events {
+            match event {
+                LogEvent::RequestOpened(opened)
+                    if opened.kind == goat2_contracts::RequestKind::Approval =>
+                {
+                    opened.summary = self.inner.approval_values.redact(&opened.summary);
+                    if let Some(context) = &mut opened.context {
+                        *context = self.inner.approval_values.redact(context);
+                    }
+                    if let Some(item) = &mut opened.item {
+                        actor::redact_approval_item(self, item);
+                    }
+                    if let Some(options) = &mut opened.options {
+                        for option in options {
+                            option.label = self.inner.approval_values.redact(&option.label);
+                            option.consequence =
+                                self.inner.approval_values.redact(&option.consequence);
+                        }
+                    }
+                }
+                LogEvent::ItemCompleted(done)
+                    if matches!(
+                        done.item.body,
+                        goat2_contracts::TurnItemBody::ApprovalRequest { .. }
+                    ) =>
+                {
+                    actor::redact_approval_item(self, &mut done.item);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Append, flush to disk, then broadcast (the send boundary `run.started`).
     pub(crate) fn append_durable(
         &self,
@@ -1285,13 +1324,15 @@ impl Host {
     fn append_with(
         &self,
         id: &ThreadId,
-        events: Vec<LogEvent>,
+        mut events: Vec<LogEvent>,
         durable: bool,
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.redact_approval_events(&mut events);
         let appended = self.inner.store.append(id, events)?;
         self.publish(id, &appended);
         Ok(appended)
@@ -1327,10 +1368,12 @@ impl Host {
         &self,
         id: &ThreadId,
         expected: &ThreadCursor,
-        events: Vec<LogEvent>,
+        mut events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
+        let _publication = self.inner.approval_values.publication();
+        self.redact_approval_events(&mut events);
         let appended = self.inner.store.append_if(id, expected, events)?;
         if let Some(appended) = &appended {
             self.publish(id, appended);
@@ -1347,7 +1390,13 @@ impl Host {
     ) -> StoreResult<Option<Appended>> {
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
-        let appended = self.inner.store.append_decided(id, &mut build)?;
+        let _publication = self.inner.approval_values.publication();
+        let mut safe_build = |card: &goat2_contracts::ThreadCard| {
+            let mut events = build(card);
+            self.redact_approval_events(&mut events);
+            events
+        };
+        let appended = self.inner.store.append_decided(id, &mut safe_build)?;
         if let Some(appended) = &appended {
             self.publish(id, appended);
         }
@@ -1387,8 +1436,10 @@ impl Host {
     }
 
     /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.
-    pub(crate) fn item_started(&self, id: &ThreadId, item: Box<goat2_contracts::TurnItem>) {
+    pub(crate) fn item_started(&self, id: &ThreadId, mut item: Box<goat2_contracts::TurnItem>) {
         const MAX_RUNNING_ITEMS: usize = 4096;
+        let _publication = self.inner.approval_values.publication();
+        actor::redact_approval_item(self, &mut item);
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         if entry.running_items.len() >= MAX_RUNNING_ITEMS
@@ -1830,7 +1881,12 @@ impl Host {
     }
 
     /// Issue a new MCP token for a thread's next engine process and revoke the old ones.
-    pub(crate) fn issue_token(&self, id: &ThreadId, process_generation: u64) -> String {
+    pub(crate) fn issue_token(
+        &self,
+        id: &ThreadId,
+        process_generation: u64,
+        screen_capable: bool,
+    ) -> String {
         let token = crate::util::new_token();
         let mut tokens = self.inner.tokens.lock().expect("tokens");
         tokens.retain(|_, g| &g.thread_id != id);
@@ -1840,6 +1896,7 @@ impl Host {
                 thread_id: id.clone(),
                 process_generation,
                 host_generation: self.inner.opts.host_generation,
+                screen_capable,
             },
         );
         token
@@ -1851,6 +1908,23 @@ impl Host {
             .lock()
             .expect("tokens")
             .retain(|_, g| &g.thread_id != id);
+    }
+
+    /// Register a live value for exact-match removal from approval text. The issuer retains the
+    /// returned guard until that value is no longer live; empty values are refused.
+    pub fn register_approval_value(
+        &self,
+        value: &str,
+    ) -> Option<crate::secrets::approval_values::ApprovalValueRegistration> {
+        self.inner.approval_values.register(value)
+    }
+
+    /// The future screen token issuer must expose only this registered wrapper.
+    pub fn register_screen_invocation_token(
+        &self,
+        value: String,
+    ) -> Option<crate::secrets::approval_values::RegisteredScreenToken> {
+        self.inner.approval_values.register_screen_token(value)
     }
 
     /// The bot profiles now.

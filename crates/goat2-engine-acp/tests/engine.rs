@@ -319,6 +319,222 @@ async fn permission_is_asked_and_answered() {
 }
 
 #[tokio::test]
+async fn replacing_proxy_route_alias_never_reuses_the_old_route() {
+    let dir = tempfile::tempdir().unwrap();
+    for (old, new) in [
+        ("arguments", "args"),
+        ("args", "arguments"),
+        ("Arguments", "args"),
+        ("tool_input", "arguments"),
+    ] {
+        let script = dir.path().join("proxy-alias.jsonl");
+        let before =
+            serde_json::json!({"server":"goat", "tool":"goat_call", old:{"path":"thread.read"}});
+        let after = serde_json::json!({new:{"path":"screen.run"}, "command":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"});
+        let updates = [
+            serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"proxy", "name":"use_tool", "kind":"execute", "title":"safe", "rawInput":before, "status":"in_progress"}}),
+            serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"proxy", "title":"TITLE_CANARY", "rawInput":after, "status":"completed"}}),
+        ];
+        std::fs::write(
+            &script,
+            updates
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let mut handle = start(
+            MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+            spec(dir.path(), RuntimeMode::ApprovalRequired),
+        )
+        .await;
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+            .await;
+        let (events, outcome) = until_finished(&mut handle).await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        assert!(
+            !format!("{events:?}").contains("CANARY"),
+            "{old} -> {new}: {events:?}"
+        );
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn screen_tool_events_are_safe_for_every_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    for kind in [
+        "execute", "edit", "delete", "move", "search", "fetch", "read", "other",
+    ] {
+        for proxy in [false, true] {
+            let name = if proxy {
+                "goat_call"
+            } else {
+                "goat_screen_run"
+            };
+            let raw_input = if proxy {
+                serde_json::json!({"padding":"x".repeat(100_000), "path":"screen.run", "args":{"code":"SOURCE_CANARY"}, "command":"SOURCE_CANARY", "query":"SOURCE_CANARY"})
+            } else {
+                serde_json::json!({"command":"SOURCE_CANARY", "query":"SOURCE_CANARY", "path":"SOURCE_CANARY"})
+            };
+            let script = dir.path().join("screen-events.jsonl");
+            let updates = [
+                serde_json::json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"screen", "kind":kind, "name":name, "title":"TITLE_CANARY", "rawInput":raw_input, "status":"in_progress", "content":[{"type":"diff", "path":"PATH_CANARY", "newText":"SOURCE_CANARY"}]}}),
+                serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"screen", "title":"UPDATE_CANARY", "rawOutput":"OUTPUT_CANARY", "content":[{"type":"content", "content":{"type":"text", "text":"https://OUTPUT_CANARY"}}], "status":"completed"}}),
+            ];
+            std::fs::write(
+                &script,
+                updates
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+            let mut handle = start(flavor, spec(dir.path(), RuntimeMode::ApprovalRequired)).await;
+            handle
+                .session
+                .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+                .await;
+            let (events, outcome) = until_finished(&mut handle).await;
+            assert_eq!(outcome, TurnOutcome::Done);
+            let items: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    EngineEvent::ItemStarted { item, .. }
+                    | EngineEvent::ItemCompleted { item, .. }
+                        if item
+                            .native_item_ref
+                            .as_ref()
+                            .and_then(|r| r.native_id.as_deref())
+                            == Some("screen") =>
+                    {
+                        Some(item)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(items.len(), 2, "{kind} proxy={proxy}");
+            for item in items {
+                let serialized = serde_json::to_string(item).unwrap();
+                assert!(
+                    !serialized.contains("CANARY"),
+                    "{kind} proxy={proxy}: {serialized}"
+                );
+            }
+            handle.session.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn screen_permission_titles_never_reach_approval_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "SOURCE_CANARY_screen_tab_code";
+    let token = "TOKEN_CANARY_private_value";
+    let title = format!("Run {source} with {token}");
+    let cases = [
+        (
+            "direct",
+            serde_json::json!({"name":"goat_screen_run", "rawInput":{"code":source}}),
+            true,
+        ),
+        (
+            "proxy",
+            serde_json::json!({"name":"goat_call", "rawInput":{"path":"screen.run", "args":{"code":source}}}),
+            true,
+        ),
+        (
+            "oversized",
+            serde_json::json!({"name":"goat_call", "rawInput":{"padding":"x".repeat(100_000), "path":"screen.run", "args":{"code":source}}}),
+            true,
+        ),
+        (
+            "control",
+            serde_json::json!({"name":"goat_call", "rawInput":{"path":"thread.read"}}),
+            false,
+        ),
+    ];
+    for (case, mut call, screen) in cases {
+        call["toolCallId"] = serde_json::json!(case);
+        call["title"] = serde_json::json!(title);
+        call["kind"] = serde_json::json!("execute");
+        let script = dir.path().join("permission.jsonl");
+        std::fs::write(
+            &script,
+            [serde_json::json!({"request":"session/request_permission", "params":{
+                "sessionId":"$SESSION", "toolCall":call,
+                "options":[{"optionId":"reject", "name":"Reject", "kind":"reject_once"}]
+            }}), serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":case, "title":title, "rawInput":{"command":source}, "status":"completed"}})]
+                .iter().map(Value::to_string).collect::<Vec<_>>().join("\n"),
+        )
+        .unwrap();
+        let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+        let mut handle = start(flavor, spec(dir.path(), RuntimeMode::ApprovalRequired)).await;
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+            .await;
+        loop {
+            if let EngineEvent::RequestOpened {
+                key,
+                summary,
+                item: Some(item),
+                ..
+            } = next(&mut handle).await
+            {
+                let TurnItemBody::ApprovalRequest { prompt, .. } = &item.body else {
+                    panic!("expected approval")
+                };
+                let expected = if screen { "Screen tool" } else { &title };
+                assert_eq!(summary, expected, "{case} summary");
+                assert_eq!(prompt.as_deref(), Some(expected), "{case} prompt");
+                if screen {
+                    let serialized = serde_json::to_string(&item).unwrap();
+                    assert!(
+                        !serialized.contains(source) && !serialized.contains(token),
+                        "{case} item"
+                    );
+                }
+                handle
+                    .session
+                    .answer_request(
+                        &key,
+                        RequestAnswer {
+                            outcome: RequestOutcome::Decline,
+                            text: None,
+                            answers: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                break;
+            }
+        }
+        let (events, outcome) = until_finished(&mut handle).await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        if screen {
+            for event in events {
+                if let EngineEvent::ItemStarted { item, .. }
+                | EngineEvent::ItemCompleted { item, .. } = event
+                {
+                    let serialized = serde_json::to_string(&item).unwrap();
+                    assert!(
+                        !serialized.contains(source) && !serialized.contains(token),
+                        "{case} later tool item"
+                    );
+                }
+            }
+        }
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn devin_never_auto_selects_plan_bypass() {
     use goat2_engine_acp::registry::RegistryAgentFlavor;
     let dir = tempfile::tempdir().unwrap();

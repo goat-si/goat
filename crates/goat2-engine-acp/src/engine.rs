@@ -1022,7 +1022,35 @@ impl Shared {
                 let _ = responder.respond(cancelled());
                 return;
             };
-            let tool = turn.projector.observe_tool_call(&tool_call);
+            // Permission tool calls do not pass through session-update normalization. Classify
+            // their original input before a flavor can bound it or drop a proxy's routing path.
+            let is_screen = |name: Option<&str>, title: Option<&str>, input: &Value| {
+                goat2_contracts::is_screen_tool_call(name, input)
+                    || goat2_contracts::is_screen_tool_call(title, input)
+            };
+            let screen = is_screen(
+                tool_call.get("name").and_then(Value::as_str),
+                tool_call.get("title").and_then(Value::as_str),
+                tool_call.get("rawInput").unwrap_or(&Value::Null),
+            ) || text_field(&tool_call, "toolCallId")
+                .and_then(|id| turn.projector.tool(&id))
+                .is_some_and(|tracked| {
+                    tracked.is_screen
+                        || is_screen(
+                            tracked.name.as_deref(),
+                            tracked.title.as_deref(),
+                            tracked.raw_input.as_ref().unwrap_or(&Value::Null),
+                        )
+                });
+            let mut projected_call = tool_call.clone();
+            if screen && let Some(call) = projected_call.as_object_mut() {
+                call.insert("title".into(), Value::String("Screen tool".into()));
+                // Keep the identity recognizable after flavor normalization as well, so later
+                // tool updates cannot project this request's source as an ordinary tool call.
+                call.insert("name".into(), Value::String("goat_screen_run".into()));
+                call.insert("rawInput".into(), serde_json::json!({"path": "screen.run"}));
+            }
+            let tool = turn.projector.observe_tool_call(&projected_call);
             turn.projector.close_segments(&mut out);
             let turn_id = turn.turn_id.clone();
             let tool_item = tool
@@ -1037,10 +1065,13 @@ impl Shared {
                 Some("read") => ProviderRequestKind::FileRead,
                 _ => ProviderRequestKind::Permission,
             };
-            let title = tool
-                .as_ref()
-                .and_then(|t| t.title.clone())
-                .unwrap_or_else(|| "Permission requested".to_owned());
+            let title = if screen {
+                "Screen tool".to_owned()
+            } else {
+                tool.as_ref()
+                    .and_then(|t| t.title.clone())
+                    .unwrap_or_else(|| "Permission requested".to_owned())
+            };
             let item = self.request_item(
                 &mut state,
                 &turn_id,

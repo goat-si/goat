@@ -154,7 +154,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, vec!["goat_describe", "goat_call"]);
+    assert_eq!(names, vec!["goat_describe", "goat_call", "goat_screen_run"]);
     let (_, sent) = mcp(&ready.mcp_url, &token, "tools/call", json!({"name":"goat_call","arguments":{"path":"user.send","args":{"kind":"ack","text":"on it"}}})).await;
     assert_eq!(
         sent["result"]["structuredContent"]["status"], "ok",
@@ -181,6 +181,98 @@ async fn ui_and_agent_paths_through_the_real_server() {
         .join("threads")
         .join(&thread_id)
         .join("goat.jsonl");
+    // Provider-shaped tool items must be scrubbed before live publication and persistence.
+    let mut screen_earlier = Vec::new();
+    let source = format!("SOURCE_CANARY{}", "a".repeat(65536 - "SOURCE_CANARY".len()));
+    for (id, name, input) in [
+        (
+            "screen-direct",
+            "mcp__goat__goat_screen_run",
+            json!({"code":source,"invocationToken":"TOKEN_CANARY"}),
+        ),
+        (
+            "screen-nested",
+            "mcp__goat__goat_call",
+            json!({"path":"goat_screen_run","args":{"code":source,"invocationToken":"TOKEN_CANARY"}}),
+        ),
+        (
+            "screen-acp",
+            "Run mcp_goat_goat_screen_run?",
+            json!({"code":"SOURCE_CANARY"}),
+        ),
+        (
+            "screen-grok-direct",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_screen_run","arguments":{"code":source,"invocationToken":"TOKEN_CANARY"}}),
+        ),
+        (
+            "screen-grok-dispatch",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_call","arguments":{"path":"screen.run","args":{"code":source,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
+        (
+            "screen-antigravity-dispatch",
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat","ToolName":"goat_call","Arguments":{"path":"screen.run","args":{"code":source,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
+    ] {
+        let item_id = goat2_contracts::ItemId::from(id);
+        let mut item = goat2_host::engine::fake::assistant_item(&tid, &item_id, &turn, "unused");
+        item.title = Some("TITLE_CANARY".into());
+        item.body = goat2_contracts::TurnItemBody::DynamicTool {
+            tool_name: Some(name.into()),
+            input,
+            output: Some(json!("OUTPUT_CANARY")),
+            output_omitted: None,
+            tool_summary: Some("SUMMARY_CANARY".into()),
+            output_meta: None,
+        };
+        assert!(fake.emit(
+            &tid,
+            goat2_engine_api::EngineEvent::ItemStarted {
+                turn_id: turn.clone(),
+                item: Box::new(item.clone())
+            }
+        ));
+        let (live, preceding) = until(&mut ws, |f| {
+            f["type"] == "item_started" && f["item"]["id"] == id
+        })
+        .await;
+        screen_earlier.extend(preceding);
+        assert!(fake.emit(
+            &tid,
+            goat2_engine_api::EngineEvent::ItemCompleted {
+                turn_id: turn.clone(),
+                item: Box::new(item),
+                locator: None
+            }
+        ));
+        let (stored, preceding) = until(&mut ws, |f| {
+            f["type"] == "thread_event"
+                && f["line"]["type"] == "item.completed"
+                && f["line"]["item"]["id"] == id
+        })
+        .await;
+        screen_earlier.extend(preceding);
+        for value in [
+            live.to_string(),
+            stored.to_string(),
+            std::fs::read_to_string(&log_path).unwrap(),
+        ] {
+            for canary in [
+                "SOURCE_CANARY",
+                "TOKEN_CANARY",
+                "TITLE_CANARY",
+                "OUTPUT_CANARY",
+                "SUMMARY_CANARY",
+            ] {
+                assert!(
+                    !value.contains(canary),
+                    "screen content reached a live frame or log"
+                );
+            }
+        }
+    }
     // Running items reach current and late subscribers, without touching the log.
     let before_started = std::fs::read(&log_path).unwrap();
     let live_id = goat2_contracts::ItemId::from("tool-live");
@@ -193,6 +285,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         }
     ));
     let (frame, mut live_earlier) = until(&mut ws, |f| f["type"] == "item_started").await;
+    live_earlier.extend(screen_earlier);
     assert_eq!(frame["item"]["id"], "tool-live");
     // The borrowed live frame has the contract's shape (lane E review note).
     assert!(matches!(

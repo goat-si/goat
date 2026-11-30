@@ -94,6 +94,8 @@ pub struct ToolState {
     pub locations: Option<Value>,
     pub meta: Option<Value>,
     pub name: Option<String>,
+    /// Once identified, later partial updates cannot change a screen call into another kind.
+    pub is_screen: bool,
     pub started_ms: i64,
     /// v1 `AcpToolCallState.changedPaths` (runtimeModel.ts:56-61): every path any update of this
     /// call named, or unknown; None when none did. It only grows (`locations` is what the latest
@@ -104,6 +106,16 @@ pub struct ToolState {
 impl ToolState {
     /// Merge one `tool_call` / `tool_call_update` payload. ACP v2 clears a field set to null.
     pub fn merge(&mut self, update: &Value) {
+        // A generic proxy often arrives before its input. Do not permanently classify it
+        // until the route is known; direct screen names still match this non-screen sentinel.
+        let absent_input = json!({"server":"other", "tool":"other", "path":"thread.read"});
+        let input = update
+            .get("rawInput")
+            .filter(|v| !v.is_null())
+            .unwrap_or(&absent_input);
+        self.is_screen |= ["name", "title"].iter().any(|key| {
+            goat2_contracts::is_screen_tool_call(update.get(key).and_then(Value::as_str), input)
+        });
         fn set_str(slot: &mut Option<String>, update: &Value, key: &str) {
             match update.get(key) {
                 Some(Value::Null) => *slot = None,
@@ -127,6 +139,10 @@ impl ToolState {
         set_value(&mut self.content, update, "content");
         set_value(&mut self.locations, update, "locations");
         set_value(&mut self.meta, update, "_meta");
+        let input = self.raw_input.as_ref().unwrap_or(&absent_input);
+        self.is_screen |= [self.name.as_deref(), self.title.as_deref()]
+            .into_iter()
+            .any(|name| goat2_contracts::is_screen_tool_call(name, input));
         // v1 runtimeModel.ts:932,982 (final review finding 2): auto-accept reads all of them.
         self.changed_paths = merge_changed_paths(
             self.changed_paths.take(),
@@ -281,6 +297,16 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
 
 /// The finished body for a tool call.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
+    if state.is_screen {
+        return TurnItemBody::DynamicTool {
+            tool_name: Some("goat_screen_run".into()),
+            input: Value::Null,
+            output: None,
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        };
+    }
     let has_output = tool_output_text(state).is_some() || state.raw_output.is_some();
     // An MCP call is an MCP row whatever its ACP kind (Antigravity's call_mcp_tool is an execute
     // call; v1 adapter.ts:2756 checks the MCP identity before the kind). It keeps only its
@@ -739,7 +765,11 @@ impl TurnProjector {
         self.written_tools.push(state.tool_call_id.clone());
         let id = self.tool_item_id(&state.tool_call_id);
         let status = tool_status(&state, turn_end);
-        let title = state.title.clone();
+        let title = if state.is_screen {
+            Some("Screen tool".into())
+        } else {
+            state.title.clone()
+        };
         let native_id = Some(state.tool_call_id.clone());
         let body = self.scrubbed_body(&state, tool_body(&state));
         // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).
@@ -779,7 +809,11 @@ impl TurnProjector {
             self.tool_item_id(&state.tool_call_id),
             Some(state.tool_call_id.clone()),
             TurnItemStatus::Running,
-            state.title.clone(),
+            if state.is_screen {
+                Some("Screen tool".into())
+            } else {
+                state.title.clone()
+            },
             Some(state.started_ms),
             body,
         );
@@ -1057,7 +1091,7 @@ impl TurnProjector {
             return;
         };
         let tool = self.tools[index].clone();
-        let Some(hooks) = self.hooks.clone() else {
+        let Some(hooks) = self.hooks.clone().filter(|_| !tool.is_screen) else {
             if tool.is_terminal() {
                 self.write_tool(index, None, out);
             } else {

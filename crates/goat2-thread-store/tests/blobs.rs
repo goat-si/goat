@@ -132,6 +132,76 @@ fn tool_output_is_never_stored() {
 }
 
 #[test]
+fn screen_tool_payload_is_removed_before_size_checks_and_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "q"), started("r1", &["i1"])])
+        .unwrap();
+    let code = format!("SOURCE_CANARY{}", "a".repeat(65536 - "SOURCE_CANARY".len()));
+    for (id, name, args) in [
+        (
+            "direct",
+            "mcp__goat__goat_screen_run",
+            json!({"code":code,"invocationToken":"TOKEN_CANARY"}),
+        ),
+        (
+            "nested",
+            "mcp__goat__goat_call",
+            json!({"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}),
+        ),
+        (
+            "grok-direct",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_screen_run","arguments":{"code":code,"invocationToken":"TOKEN_CANARY"}}),
+        ),
+        (
+            "grok-dispatch",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_call","arguments":{"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
+        (
+            "antigravity-dispatch",
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat","ToolName":"goat_call","Arguments":{"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
+    ] {
+        let event = item(
+            "r1",
+            id,
+            json!({"type":"dynamic_tool", "toolName":name, "input":args, "output":"OUTPUT_CANARY", "toolSummary":"SUMMARY_CANARY", "title":"TITLE_CANARY"}),
+        );
+        let appended = store
+            .append(&t, vec![event])
+            .expect("screen item fits after redaction");
+        let text = serde_json::to_string(&appended.lines).unwrap();
+        for canary in [
+            "SOURCE_CANARY",
+            "TOKEN_CANARY",
+            "OUTPUT_CANARY",
+            "SUMMARY_CANARY",
+            "TITLE_CANARY",
+        ] {
+            assert!(!text.contains(canary));
+        }
+    }
+    let text = log_text(dir.path(), "t");
+    for canary in [
+        "SOURCE_CANARY",
+        "TOKEN_CANARY",
+        "OUTPUT_CANARY",
+        "SUMMARY_CANARY",
+        "TITLE_CANARY",
+    ] {
+        assert!(!text.contains(canary));
+    }
+}
+
+#[test]
 fn an_oversized_item_without_a_blob_field_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

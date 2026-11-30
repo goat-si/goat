@@ -232,7 +232,7 @@ pub(crate) async fn fork_thread(
         .last()
         .map(|line| line.seq)
         .ok_or_else(|| command_error(Reason::Internal, "fork source has no log lines"))?;
-    let (factory, target_instance) = host
+    let (factory, target_instance, _driver) = host
         .inner
         .providers
         .factory_for_start(card.engine.provider_instance_id.as_str())

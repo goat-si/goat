@@ -1,0 +1,319 @@
+use goat2_contracts::{ScreenRunLimitsInput, ScreenRunRequest, TurnItem, codegen};
+use serde_json::{Value, json};
+
+fn parity(value: Value, expected: bool) {
+    let schema = codegen::schema_value::<ScreenRunRequest>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let decoded = serde_json::from_value::<ScreenRunRequest>(value.clone()).is_ok();
+    assert_eq!(decoded, expected, "serde: {value}");
+    let source = value.get("code").and_then(Value::as_str).unwrap_or("");
+    assert_eq!(
+        validator.is_valid(&value),
+        expected,
+        "schema disagrees with serde for source of {} bytes and {} Unicode characters",
+        source.len(),
+        source.chars().count(),
+    );
+}
+
+#[test]
+fn fixtures_and_closed_fields() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/screen_run_request/example.json")).unwrap();
+    parity(fixture, true);
+    parity(json!({"code":"return 1"}), true);
+    for value in [
+        json!({}),
+        json!({"code":""}),
+        json!({"code":"x","clientRequestId":"id"}),
+        json!({"code":"x","source":"x"}),
+        json!({"code":"x","limits":{"extra":1}}),
+        json!({"code":"x","reset":null}),
+        json!({"code":"x","title":null}),
+        json!({"code":"x","limits":null}),
+        json!({"code":"x","invocationToken":null}),
+    ] {
+        parity(value, false);
+    }
+}
+
+#[test]
+fn source_boundaries_agree_where_schema_can_express_them() {
+    for (source, ok) in [
+        ("a".repeat(65536), true),
+        ("a".repeat(65537), false),
+        ("é".repeat(32768), true),
+        ("😀".repeat(16384), true),
+        ("a".repeat(65532) + "😀", true),
+    ] {
+        parity(json!({"code":source}), ok);
+    }
+    let source = "\u{0000}".repeat(65536);
+    assert!(serde_json::to_vec(&json!({"code":source})).unwrap().len() > 393_000);
+}
+
+#[test]
+fn source_schema_counts_characters_but_serde_enforces_utf8_bytes() {
+    let schema = codegen::schema_value::<ScreenRunRequest>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for source in [
+        "é".repeat(32768) + "a",
+        "😀".repeat(16384) + "a",
+        "a".repeat(65533) + "😀",
+    ] {
+        assert_eq!(source.len(), 65537);
+        let value = json!({"code":source});
+        assert!(
+            validator.is_valid(&value),
+            "schema counts Unicode characters"
+        );
+        assert!(
+            serde_json::from_value::<ScreenRunRequest>(value).is_err(),
+            "serde enforces UTF-8 bytes"
+        );
+    }
+}
+
+#[test]
+fn title_and_token_boundaries_match_schema_and_debug_redacts() {
+    let schema = codegen::schema_value::<ScreenRunRequest>();
+    let title_schema = &schema["properties"]["title"];
+    for pattern in [&title_schema["pattern"], &title_schema["not"]["pattern"]] {
+        assert!(
+            !pattern.as_str().unwrap().contains("\\u"),
+            "the advertised title patterns must also work with Go RE2"
+        );
+    }
+    for (title, ok) in [
+        ("".into(), false),
+        (" \t\u{a0}\u{feff}".into(), false),
+        ("\u{1680}\u{2007}\u{202f}\u{205f}\u{3000}".into(), false),
+        (" a ".into(), true),
+        ("a".repeat(80), true),
+        ("a".repeat(81), false),
+        ("😀".repeat(80), true),
+        ("line\nline".into(), false),
+        ("line\n".into(), false),
+        ("line\rline".into(), false),
+        ("line\u{b}line".into(), false),
+        ("line\u{c}line".into(), false),
+        ("line\u{85}line".into(), false),
+        ("line\u{2028}line".into(), false),
+        ("line\u{2029}line".into(), false),
+    ] {
+        parity(json!({"code":"x", "title":title}), ok);
+    }
+    let token = format!("scrnv1_{}", "A".repeat(43));
+    for (candidate, ok) in [
+        (token.clone(), true),
+        (format!("scrnv1_{}", "A".repeat(42)), false),
+        (format!("scrnv1_{}B", "A".repeat(42)), false),
+        (format!("scrnv2_{}", "A".repeat(43)), false),
+        (format!("scrnv1_{}!", "A".repeat(42)), false),
+    ] {
+        parity(json!({"code":"x", "invocationToken":candidate}), ok);
+    }
+    let request: ScreenRunRequest = serde_json::from_value(
+        json!({"code":"CODE_CANARY", "title":"TITLE_CANARY", "invocationToken":token}),
+    )
+    .unwrap();
+    let debug = format!("{request:?}");
+    for canary in [token.as_str(), "CODE_CANARY", "TITLE_CANARY"] {
+        assert!(!debug.contains(canary));
+    }
+}
+
+#[test]
+fn every_limit_has_matching_positive_lowering_only_bounds() {
+    let fields = [
+        ("sourceBytes", 65536),
+        ("argBytes", 65536),
+        ("returnBytes", 65536),
+        ("consoleBytes", 16384),
+        ("heapBytes", 16777216),
+        ("stackBytes", 1048576),
+        ("cellWallMs", 30000),
+        ("callsPerCell", 16),
+        ("pendingCalls", 4),
+        ("treeBytes", 131072),
+        ("imageBytes", 2097152),
+        ("journalEntries", 64),
+        ("activeChildren", 4),
+    ];
+    for (field, max) in fields {
+        for (value, ok) in [
+            (json!(1), true),
+            (json!(1.0), true),
+            (json!(max), true),
+            (json!(0), false),
+            (json!(-1), false),
+            (json!(max + 1), false),
+            (json!(1.5), false),
+            (Value::Null, false),
+        ] {
+            let request = json!({"code":"x", "limits":{field:value}});
+            parity(request, ok);
+        }
+    }
+    let limits = ScreenRunLimitsInput {
+        calls_per_cell: Some(17),
+        ..ScreenRunLimitsInput::default()
+    };
+    assert!(serde_json::to_value(limits).is_err());
+}
+
+#[test]
+fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
+    fn item(name: Option<&str>, input: Value) -> TurnItem {
+        serde_json::from_value(json!({
+            "id":"item", "threadId":"thread", "runId":null,
+            "providerThreadId":null, "providerTurnId":null, "nativeItemRef":null,
+            "parentItemId":null, "ordinal":1, "status":"running", "title":"TITLE_CANARY",
+            "startedAt":null, "completedAt":null, "updatedAt":"2026-11-30T00:00:00Z",
+            "type":"dynamic_tool", "toolName":name, "input":input,
+            "output":"OUTPUT_CANARY", "toolSummary":"SUMMARY_CANARY",
+            "outputMeta":{"futureField":"META_CANARY"}
+        }))
+        .unwrap()
+    }
+    let cases = [
+        ("goat_screen_run", json!({"code":"SOURCE_CANARY"})),
+        (
+            "mcp__goat__goat_screen_run",
+            json!({"code":"SOURCE_CANARY"}),
+        ),
+        (
+            "Run mcp_goat_goat_screen_run?",
+            json!({"code":"SOURCE_CANARY"}),
+        ),
+        (
+            "mcp__goat__goat_call",
+            json!({"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"goat_screen_run", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}),
+        ),
+        (
+            "goat_call",
+            json!("{\"path\":\"screen.run\",\"args\":{\"code\":\"SOURCE_CANARY\"}}"),
+        ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}),
+        ),
+        (
+            "MCP Tool",
+            json!({"ServerName":"goat", "ToolName":"goat_screen_run", "Arguments":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat", "ToolName":"goat_call"}),
+        ),
+        ("goat_call", json!("{incomplete SOURCE_CANARY")),
+        (
+            "use_tool",
+            json!({"tool_name":"goat__goat_call", "tool_input":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}),
+        ),
+        ("use_tool", json!({"tool_input":{"code":"SOURCE_CANARY"}})),
+        (
+            "call_mcp_tool",
+            json!({"ServerName":"goat", "Arguments":{"code":"SOURCE_CANARY"}}),
+        ),
+    ];
+    for (name, input) in cases {
+        let mut item = item(Some(name), input);
+        item.redact_screen_tool();
+        let redacted = serde_json::to_string(&item).unwrap();
+        for canary in [
+            "SOURCE_CANARY",
+            "TITLE_CANARY",
+            "OUTPUT_CANARY",
+            "SUMMARY_CANARY",
+            "META_CANARY",
+        ] {
+            assert!(!redacted.contains(canary), "{name}");
+        }
+        let once = item.clone();
+        item.redact_screen_tool();
+        assert_eq!(item, once, "redaction is idempotent");
+    }
+    for (name, input) in [
+        ("other_tool", json!({"code":"SOURCE_CANARY"})),
+        (
+            "mcp__goat__goat_call",
+            json!({"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"other", "ToolName":"goat_call", "Arguments":{"path":"screen.run"}}),
+        ),
+        (
+            "MCP Tool",
+            json!({"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"thread.read"}}),
+        ),
+        (
+            "use_tool",
+            json!({"tool_name":"other__read", "tool_input":{"code":"SOURCE_CANARY"}}),
+        ),
+    ] {
+        let mut item = item(Some(name), input);
+        let original = item.clone();
+        item.redact_screen_tool();
+        assert_eq!(item, original, "non-screen items remain unchanged");
+    }
+    for name in [None, Some("use_tool")] {
+        for input in [
+            json!({"server":"goat", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
+            json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}}),
+        ] {
+            let mut item = item(name, input);
+            item.redact_screen_tool();
+            assert!(!serde_json::to_string(&item).unwrap().contains("CANARY"));
+        }
+        for input in [
+            json!({"server":"other", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
+            json!({"server":"goat", "tool":"other", "arguments":{"path":"screen.run", "code":"SOURCE_CANARY"}}),
+            json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}}),
+        ] {
+            let mut item = item(name, input);
+            let original = item.clone();
+            item.redact_screen_tool();
+            assert_eq!(item, original);
+        }
+    }
+}
+
+/// A dispatcher call naming its target through any v1 spelling keeps its ordinary projection; a
+/// screen target in any spelling, or no resolvable target, is redacted.
+#[test]
+fn dispatcher_targets_in_every_v1_spelling_are_classified() {
+    use goat2_contracts::is_screen_tool_call;
+    use serde_json::json;
+    let call = Some("mcp__goat__goat_call");
+    for ordinary in [
+        json!({"path": "thread.send"}),
+        json!({"name": "thread.send"}),
+        json!({"tool": "thread.send"}),
+        json!({"resource": "thread", "verb": "send", "input": {"message": "x"}}),
+        json!({"path": "surface.call", "args": {"resource": "html", "verb": "render"}}),
+        json!({"path": "surface.call", "arguments": {"path": "html.render"}}),
+    ] {
+        assert!(!is_screen_tool_call(call, &ordinary), "{ordinary}");
+    }
+    for screen in [
+        json!({"path": "screen.run"}),
+        json!({"resource": "screen", "verb": "run"}),
+        json!({"path": "html.render", "tool": "screen.run"}),
+        json!({"path": "surface.call", "input": {"name": "goat_screen_run"}}),
+        json!({"path": "surface.call"}),
+        json!({"args": {"code": "1"}}),
+        json!("not json"),
+    ] {
+        assert!(is_screen_tool_call(call, &screen), "{screen}");
+    }
+}

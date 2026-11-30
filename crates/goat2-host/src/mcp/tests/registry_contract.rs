@@ -238,6 +238,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             "handoff.create" if mode == Some("domain") && e.get("keyRequired").is_none() => {}
             "handoff.withdraw" | "decision.answer" | "decision.escalate" if mode.is_none() => {}
+            // A screen cell may contain input: it is never replayed from a key (P3-S, v1 parity).
+            "screen.run" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),
             _ => {
                 return Err(format!(

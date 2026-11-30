@@ -1282,6 +1282,36 @@ impl McpHost for Host {
         })
     }
 
+    async fn screen_run(
+        &self,
+        caller: &Caller,
+        _args: goat2_contracts::ScreenRunRequest,
+        screen_capable: bool,
+    ) -> SurfaceResult {
+        let _guard = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(error) => return *error,
+        };
+        if !screen_capable {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "screen_engine_not_ready",
+                "This engine cannot run screen cells yet.",
+                false,
+            );
+        }
+        let mut error = SurfaceError::new(
+            ErrorCode::Unavailable,
+            "screen_runtime_not_ready",
+            "The screen runtime is not ready; no cell was created or run.",
+            false,
+        );
+        error.details = Some(json!({
+            "nextStep": "Wait for screen runtime support, then make a new request using the current runtime-supplied invocation token."
+        }));
+        error.into()
+    }
+
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult {
         if caller.kind == ThreadKind::Worker {
             return err(

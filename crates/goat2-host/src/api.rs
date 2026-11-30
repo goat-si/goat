@@ -356,6 +356,8 @@ pub struct McpGrant {
     pub thread_id: ThreadId,
     pub process_generation: u64,
     pub host_generation: u64,
+    /// Bound when this process starts; only drivers with trustworthy approval identity may run cells.
+    pub screen_capable: bool,
 }
 
 /// The caller of an MCP tool: the run active in the token's thread at call time.
@@ -719,6 +721,13 @@ pub trait McpHost: Send + Sync + 'static {
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
+    /// Admit one screen request from the active caller. The runtime is not available yet.
+    async fn screen_run(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ScreenRunRequest,
+        screen_capable: bool,
+    ) -> SurfaceResult;
     async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
     async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;

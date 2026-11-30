@@ -877,6 +877,14 @@ fn prompt(agent: Arc<Agent>, id: Value, params: Value) {
             .iter()
             .filter_map(|t| t["name"].as_str().map(str::to_owned))
             .collect();
+        if flag("GOAT_ACP_MCP_SCREEN_TEST") {
+            let result = agent.request("mcp/message", json!({"connectionId": connection, "method": "tools/call", "params": {"name": "goat_call", "arguments": {"path":"screen.run", "args":{"code":"return 1"}}}}));
+            let reason = result
+                .pointer("/structuredContent/error/reason")
+                .and_then(Value::as_str)
+                .unwrap_or("missing");
+            text_chunk(&agent, &session, &format!("screen result: {reason}\n"));
+        }
         if flag("GOAT_ACP_MCP_DISCONNECT_TWICE") {
             let first = agent.request("mcp/disconnect", json!({"connectionId": connection}));
             let again = agent.request(

@@ -435,7 +435,7 @@ async fn generate(
     };
     let settings = host.inner.settings.get();
     let selection = settings.text_generation_model_selection.clone();
-    let (factory, target) = match host
+    let (factory, target, _engine_kind) = match host
         .inner
         .providers
         .factory_for_start(selection.instance_id.as_str())

@@ -103,6 +103,15 @@ async fn setup_with_host_env(
     listed: Option<&str>,
     host_env: &[(&str, &str)],
 ) -> Setup {
+    setup_with_mcp_url(scenario, listed, host_env, None).await
+}
+
+async fn setup_with_mcp_url(
+    scenario: &[(&str, String)],
+    listed: Option<&str>,
+    host_env: &[(&str, &str)],
+    mcp_url: Option<String>,
+) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -176,7 +185,7 @@ async fn setup_with_host_env(
         StallRecorder::open(&data).unwrap(),
     )
     .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.set_mcp_url(mcp_url.unwrap_or_else(|| "http://127.0.0.1:1/mcp".into()));
     host.set_acp_registry(registry);
     host.start(&[]).await.unwrap();
     // The first list (every instance probed once), as the first subscription asks for it.
@@ -380,6 +389,44 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
     .await
     .thread_id
     .unwrap()
+}
+
+#[tokio::test]
+async fn real_acp_session_cannot_discover_or_call_screen() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let s = setup_with_mcp_url(
+        &[
+            ("GOAT_ACP_EMIT_MCP_OVER_ACP", "1".into()),
+            ("GOAT_ACP_MCP_SCREEN_TEST", "1".into()),
+        ],
+        None,
+        &[],
+        Some(format!("http://{addr}/mcp")),
+    )
+    .await;
+    let router = goat2_host::mcp::router(Arc::new(s.host.clone()));
+    tokio::spawn(axum::serve(listener, router).into_future());
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    row(&s.host, "acp-example-agent", checked).await;
+    let thread = start_thread(&s.host, "acp-example-agent", "go").await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        until(&s.host, &thread, |e| matches!(e, LogEvent::RunFinished(_))),
+    )
+    .await
+    .unwrap();
+    let text = assistant_text(&s.host, &thread);
+    assert!(
+        text.contains("mcp tools: goat_describe,goat_call"),
+        "{text}"
+    );
+    assert!(!text.contains("goat_screen_run"), "{text}");
+    assert!(
+        text.contains("screen result: screen_engine_not_ready"),
+        "{text}"
+    );
 }
 
 fn assistant_text(host: &Host, id: &ThreadId) -> String {

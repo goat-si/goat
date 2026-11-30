@@ -403,6 +403,147 @@ pub struct TurnItem {
     pub body: TurnItemBody,
 }
 
+impl TurnItem {
+    /// Keep screen source, input, output and provider-supplied labels out of GOAT frames and logs.
+    /// Other tool calls retain their existing representation.
+    pub fn redact_screen_tool(&mut self) {
+        let TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            output,
+            output_omitted,
+            tool_summary,
+            output_meta,
+        } = &mut self.body
+        else {
+            return;
+        };
+        if !is_screen_tool_call(tool_name.as_deref(), input) {
+            return;
+        }
+        self.title = Some("Screen tool".into());
+        *tool_name = Some("goat_screen_run".into());
+        *input = serde_json::Value::Null;
+        *output = None;
+        *output_omitted = None;
+        *tool_summary = None;
+        *output_meta = None;
+    }
+}
+
+/// Classify before provider payloads are bounded: truncation can discard the nested path.
+pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    let name = name.unwrap_or_default();
+    let parts = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    let direct = parts.clone().any(|part| {
+        matches!(
+            part,
+            "goat_screen_run" | "mcp__goat__goat_screen_run" | "mcp_goat_goat_screen_run"
+        )
+    });
+    let dispatcher = parts.clone().any(|part| {
+        matches!(
+            part,
+            "goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
+        )
+    });
+    let proxy = parts
+        .clone()
+        .any(|part| matches!(part, "use_tool" | "call_mcp_tool"));
+    if let Some(raw_name) = input.get("tool_name").and_then(serde_json::Value::as_str) {
+        if let Some(tool) = raw_name.strip_prefix("goat__") {
+            return match tool {
+                "goat_screen_run" => true,
+                "goat_call" => input.get("tool_input").is_none_or(screen_call_input),
+                _ => direct,
+            };
+        }
+        if raw_name.contains("__") {
+            return direct;
+        }
+    }
+    let server = input
+        .get("server")
+        .or_else(|| input.get("ServerName"))
+        .and_then(serde_json::Value::as_str);
+    let tool = input
+        .get("tool")
+        .or_else(|| input.get("ToolName"))
+        .and_then(serde_json::Value::as_str);
+    if server.is_some_and(|s| s != "goat") && tool.is_some() {
+        return direct;
+    }
+    let args = input
+        .get("arguments")
+        .or_else(|| input.get("Arguments"))
+        .or_else(|| input.get("args"));
+    let wrapped = match tool {
+        Some("goat_screen_run") => true,
+        Some("goat_call") => args.is_none_or(screen_call_input),
+        _ => false,
+    };
+    direct
+        || wrapped
+        // A dispatcher's own arguments may spell the target as `tool` (v1); only the wrapper
+        // names goat_call / goat_screen_run mean the provider's MCP wrapper instead.
+        || (dispatcher
+            && !matches!(tool, Some("goat_call" | "goat_screen_run"))
+            && screen_call_input(input))
+        || (proxy && tool.is_none() && server.is_none_or(|s| s == "goat"))
+}
+
+/// Whether a dispatcher call's arguments may route to the screen tool. Every v1 spelling of the
+/// target counts (`path`, `name`, `tool`, or `resource` with `verb`; v1 callArguments.ts); a
+/// nested dispatcher is followed through `args`, `arguments` or `input`. Missing or unparseable
+/// routes stay screen (fail closed); a resolved non-screen route keeps its ordinary projection.
+fn screen_call_input(input: &serde_json::Value) -> bool {
+    fn routes(value: &serde_json::Value, depth: usize) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        if let Some(text) = value.as_str() {
+            return match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(parsed) => routes(&parsed, depth + 1),
+                Err(_) => true,
+            };
+        }
+        let mut targets: Vec<String> = ["path", "name", "tool"]
+            .into_iter()
+            .filter_map(|key| value.get(key).and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        if let (Some(resource), Some(verb)) = (
+            value.get("resource").and_then(serde_json::Value::as_str),
+            value.get("verb").and_then(serde_json::Value::as_str),
+        ) {
+            targets.push(format!("{resource}.{verb}"));
+        }
+        if targets.is_empty() {
+            return true;
+        }
+        if targets
+            .iter()
+            .any(|t| matches!(t.as_str(), "screen.run" | "goat_screen_run"))
+        {
+            return true;
+        }
+        if targets
+            .iter()
+            .any(|t| matches!(t.as_str(), "surface.call" | "goat_call"))
+        {
+            return match ["args", "arguments", "input"]
+                .into_iter()
+                .find_map(|key| value.get(key))
+            {
+                Some(inner) => routes(inner, depth + 1),
+                None => true,
+            };
+        }
+        false
+    }
+    routes(input, 0)
+}
+
 /// The `type`-tagged part of a [TurnItem].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
