@@ -84,20 +84,24 @@ const NO_PENDING: ReadonlySet<string> = new Set();
 /** Every v1 launcher surface except the pull request pair (see the header). */
 const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents">;
+type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
-  files: "panel-files",
-  file: "panel-files",
-  diff: "panel-diff",
   "pull-request": "panel-pull-requests",
   "pull-requests": "panel-pull-requests",
   device: "panel-device",
 };
 
-function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: PlannedKind | "terminal" }> }) {
-  // P3-T: a terminal tab is live; one kept from a thread that has no workspace folder now shows v1's reason.
+function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: PlannedKind | "terminal" | "files" | "file" | "diff" }> }) {
+  // P3-T / P3-F / P3-D: terminal, files, and diff tabs are live; one kept from a thread that lacks a workspace folder or
+  // thread id shows v1's disabled reason instead of a stale Planned shell.
   if (surface.kind === "terminal") {
     return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.terminal}</p>;
+  }
+  if (surface.kind === "files" || surface.kind === "file") {
+    return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.files}</p>;
+  }
+  if (surface.kind === "diff") {
+    return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.diff}</p>;
   }
   const id = PLANNED_BY_KIND[surface.kind];
   return (

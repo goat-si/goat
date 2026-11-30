@@ -497,7 +497,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
         <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
           {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
       </V1Boundary>}
-      menu={plannedProps("thread-details")} notes={<V1ThreadNotesButton />}
+      notes={<V1ThreadNotesButton />}
       bottom={btn("Toggle terminal drawer", terminalDrawer.toggle, {
         "aria-pressed": terminalDrawer.open, "aria-disabled": !terminalDrawer.available, "data-terminal-drawer-toggle": "",
         title: terminalDrawer.available ? `Toggle terminal drawer${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : "Terminal drawer is unavailable",

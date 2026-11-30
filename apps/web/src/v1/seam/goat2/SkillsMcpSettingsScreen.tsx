@@ -1,4 +1,4 @@
-// GOAT 2's Settings › Skills & MCP page (/settings/integrations, W4-3 Slice 1):
+// GOAT 2's Settings › Skills & MCP page (/settings/integrations, W4-3):
 // - AgentToolsSettings (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
 // - McpServersSettings (external MCP server validation & FileSecretStore-backed CRUD via upsert_mcp_server / remove_mcp_server)
 // - GlobalSkillsSettings (<dataDir>/skills rescan, enable/disable toggle, and symlink-safe remove)
@@ -67,13 +67,13 @@ import {
 const HOST_LOADING_MESSAGE = "Loading host settings…";
 const HOST_UNAVAILABLE_MESSAGE = "Connect to the GOAT host to manage Skills & MCP settings.";
 
-function SliceNotice({ children }: { readonly children: string }) {
+function HostInjectionNotice({ children }: { readonly children: string }) {
   return (
     <div
-      data-w4-3-slice-notice=""
+      data-mcp-injection-notice=""
       className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
     >
-      <Badge variant="outline">Saved on host · Engine injection in Slice 2</Badge>
+      <Badge variant="outline">Saved on host · Engine injection unavailable</Badge>
       <span>{children}</span>
     </div>
   );
@@ -105,11 +105,12 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="agent-tools" title="Agent tools">
-      {!host.externalMcpInjectionEnabled ? (
-        <SliceNotice>
-          Tool listing, theme-write, and built-in skill settings are saved to host settings now.
-          Engine session enforcement lands in W4-3 Slice 2.
-        </SliceNotice>
+      {isLive && !host.externalMcpInjectionEnabled ? (
+        <HostInjectionNotice>
+          Tool listing, theme-write, and built-in skill settings are saved on this host, but the
+          connected host does not currently enable engine session injection. They will take effect
+          when connected to a host with injection enabled.
+        </HostInjectionNotice>
       ) : null}
       {!isLive ? (
         <SettingsRow
@@ -242,12 +243,13 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="mcp-servers" title="MCP servers">
-      {!host.externalMcpInjectionEnabled ? (
-        <SliceNotice>
+      {isLive && !host.externalMcpInjectionEnabled ? (
+        <HostInjectionNotice>
           External MCP server configurations and secrets (stored in the owner-only host secret
-          store, 0600, never written to settings.json) are validated and saved on the host now.
-          Automatic injection into new agent sessions lands in W4-3 Slice 2.
-        </SliceNotice>
+          store, 0600, never written to settings.json) are validated and saved on this host, but the
+          connected host does not currently enable external MCP server injection into new agent
+          sessions.
+        </HostInjectionNotice>
       ) : null}
       {!isLive ? (
         <SettingsRow

@@ -8,6 +8,7 @@ import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
+import type { Transport } from "../../../host/transport.ts";
 import { SETTINGS_INTEGRATIONS_PATH } from "../../../settings/SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
 import { setGoat2Location } from "../npm/tanstack-react-router";
@@ -198,10 +199,57 @@ describe("SkillsMcpSettingsScreen", () => {
       await flushMicrotasks();
     });
     expect(container.textContent).toContain("Connect to the GOAT host to manage Skills & MCP settings.");
-    expect(container.textContent).toContain("Saved on host · Engine injection in Slice 2");
+    expect(container.querySelectorAll("[data-mcp-injection-notice]")).toHaveLength(0);
+    expect(container.textContent).not.toContain("Slice 2");
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it("hides the injection unavailable notice when the connected host advertises externalMcpInjectionEnabled", async () => {
+    const fake = new FakeHost(demoWorld());
+    const transport: Transport = {
+      get state() {
+        return fake.state;
+      },
+      send: (frame) => fake.send(frame),
+      onState: (cb) => fake.onState(cb),
+      onFrame: (cb) =>
+        fake.onFrame((frame) => {
+          cb(frame.type === "settings" ? { ...frame, externalMcpInjectionEnabled: true } : frame);
+        }),
+      close: () => fake.close(),
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            HostProvider,
+            {
+              value: {
+                client,
+                now: () => new Date("2026-11-30T09:00:00.000Z"),
+                desktop: false,
+                build: null,
+              },
+              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
+            },
+          ),
+        );
+        await flushMicrotasks();
+      });
+      expect(container.querySelectorAll("[data-mcp-injection-notice]")).toHaveLength(0);
+      expect(container.textContent).not.toContain("Slice 2");
+      expect(container.textContent).not.toContain("Engine injection unavailable");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      client.close();
+      fake.close();
+    }
   });
 
   it("supports AgentTools toggles, MCP server CRUD with reserved 'goat' inline rejection and secret sentinel preservation, and GlobalSkills rescan/toggle/remove", async () => {
@@ -242,8 +290,13 @@ describe("SkillsMcpSettingsScreen", () => {
         await flushMicrotasks();
       });
 
-      // 1. Slice-1 honesty notice & honest 0600 secret-store copy (never claims encryption)
-      expect(container.textContent).toContain("Saved on host · Engine injection in Slice 2");
+      // 1. Honest runtime injection status & honest 0600 secret-store copy (never claims encryption or stale Slice 2 roadmap jargon)
+      expect(container.querySelectorAll("[data-mcp-injection-notice]")).toHaveLength(2);
+      expect(container.textContent).toContain("Saved on host · Engine injection unavailable");
+      expect(container.textContent).toContain(
+        "the connected host does not currently enable external MCP server injection into new agent sessions",
+      );
+      expect(container.textContent).not.toContain("Slice 2");
       expect(container.textContent).toContain("owner-only host secret store");
       expect(container.textContent?.toLowerCase()).not.toContain("encrypted");
       expect(container.textContent).toContain("/demo/.goat/skills");
