@@ -1675,7 +1675,10 @@ pub enum ClientFrame {
     /// identity alert, on its next hello; the trusted node's alert clears and its next hello links it under that
     /// device id. The host answers code `conflict`, reason `identity_changed` when the node no longer claims that
     /// device id or the binding is no longer the one shown (a transfer never runs on stale information); code
-    /// `not_found`, reason `machine_not_found` when no identity alert exists for `penNodeId`; `not_available` (passing)
+    /// `not_found`, reason `machine_not_found` when no identity alert exists for `penNodeId`. `deviceId` must currently
+    /// be bound to another Pen node (the alert's `holder`); otherwise (the device id is unbound, or the alert has no
+    /// holder: a node that switched device ids, or a full table) the answer is `conflict` / `identity_changed`: such an
+    /// alert cannot be trusted, and the recovery is forget_machine on that machine's own device row; `not_available` (passing)
     /// on a host without the mesh. Success: command_result with an empty value. Deduplicated by clientRequestId.
     #[serde(deserialize_with = "closed_trust_machine")]
     #[schemars(extend("additionalProperties" = false))]

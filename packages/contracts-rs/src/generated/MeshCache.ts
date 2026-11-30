@@ -24,8 +24,9 @@ export type MeshCache = { machines: Array<MeshCacheEntry>,
  * access check and this table are the two places it plugs in.
  *
  * Recovery: a binding is dropped when its Pen node leaves the mesh membership (the same moment the machine's
- * cards go), so a reinstalled machine that rejoins binds afresh. A reinstall that keeps its Pen node key but
- * gets a new device id (or the reverse) needs the owner to forget it: R-E's "Forget device" in Machines sends
- * the forget_machine command (R-D), which drops the binding; until then that refusal persists.
+ * cards go), so a reinstalled machine that rejoins binds afresh. A machine that keeps its device id under a new Pen
+ * node key (refused: its device id is held) is moved by trust_machine after the person confirms the holder row;
+ * one that keeps its node key but gets a new device id (refused: the node named another one before) needs
+ * forget_machine on its old device row first. Until the person acts, the refusal persists.
  */
 bindings?: Array<MeshBinding>, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });

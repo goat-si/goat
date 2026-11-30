@@ -13,7 +13,12 @@ export type FleetSnapshot = { machines: Array<FleetMachine>,
  * `holder` is the machine this host has bound to the claimed device id (from its own list); `action` stays absent.
  * R-E shows the holder's row and asks for an explicit confirmation before sending trust_machine; "Forget device"
  * on a machine row sends forget_machine (device ids only, with its 5-minute hold). Absent when empty (null is invalid), at
- * most 256, sorted by key, keys unique, checked on read and on write. Kept in host memory only: an identity
- * alert clears when its binding is forgotten (R-E's "Forget device" in Machines, which sends forget_machine) or the node leaves the mesh.
+ * most 256, sorted by key, keys unique, checked on read and on write. Kept in host memory only. An identity alert
+ * clears when that node's next hello is accepted, when trust_machine moves the device id to it, or when the node
+ * leaves the mesh; forgetting a device clears no other node's alert (each is decided again on its next hello).
+ * `holder` is set only on identity alerts. The identity reasons and their fixed details:
+ * - device id held by another node: "Refused: the device id it named is bound to another Pen node", with holder;
+ * - node named another device id before: "Refused: this Pen node named a different device id before", no holder;
+ * - binding table full: "Refused: this host holds the most machines it can bind", no holder.
  */
 alerts?: Array<FleetAlert>, };

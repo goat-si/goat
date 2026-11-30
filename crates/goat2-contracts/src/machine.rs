@@ -32,9 +32,10 @@ pub struct MeshCache {
     /// access check and this table are the two places it plugs in.
     ///
     /// Recovery: a binding is dropped when its Pen node leaves the mesh membership (the same moment the machine's
-    /// cards go), so a reinstalled machine that rejoins binds afresh. A reinstall that keeps its Pen node key but
-    /// gets a new device id (or the reverse) needs the owner to forget it: R-E's "Forget device" in Machines sends
-    /// the forget_machine command (R-D), which drops the binding; until then that refusal persists.
+    /// cards go), so a reinstalled machine that rejoins binds afresh. A machine that keeps its device id under a new Pen
+    /// node key (refused: its device id is held) is moved by trust_machine after the person confirms the holder row;
+    /// one that keeps its node key but gets a new device id (refused: the node named another one before) needs
+    /// forget_machine on its old device row first. Until the person acts, the refusal persists.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -598,8 +599,13 @@ pub struct FleetSnapshot {
     /// `holder` is the machine this host has bound to the claimed device id (from its own list); `action` stays absent.
     /// R-E shows the holder's row and asks for an explicit confirmation before sending trust_machine; "Forget device"
     /// on a machine row sends forget_machine (device ids only, with its 5-minute hold). Absent when empty (null is invalid), at
-    /// most 256, sorted by key, keys unique, checked on read and on write. Kept in host memory only: an identity
-    /// alert clears when its binding is forgotten (R-E's "Forget device" in Machines, which sends forget_machine) or the node leaves the mesh.
+    /// most 256, sorted by key, keys unique, checked on read and on write. Kept in host memory only. An identity alert
+    /// clears when that node's next hello is accepted, when trust_machine moves the device id to it, or when the node
+    /// leaves the mesh; forgetting a device clears no other node's alert (each is decided again on its next hello).
+    /// `holder` is set only on identity alerts. The identity reasons and their fixed details:
+    /// - device id held by another node: "Refused: the device id it named is bound to another Pen node", with holder;
+    /// - node named another device id before: "Refused: this Pen node named a different device id before", no holder;
+    /// - binding table full: "Refused: this host holds the most machines it can bind", no holder.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
