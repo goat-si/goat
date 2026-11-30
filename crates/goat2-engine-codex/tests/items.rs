@@ -265,6 +265,53 @@ fn goat_call_keeps_its_target_and_the_page_it_rendered() {
 }
 
 #[test]
+fn nested_goat_calls_survive_screen_redaction_only_when_route_is_known_non_screen() {
+    let page = json!({"attachmentId": "att-1", "title": "Report", "height": 400});
+    let envelope = json!({"status": "ok", "value": {"htmlRender": page}});
+    let run = |arguments: Value| {
+        let item: ThreadItem = serde_json::from_value(json!({
+            "type": "mcpToolCall", "id": "m", "server": "goat", "tool": "goat_call", "status": "completed",
+            "arguments": arguments,
+            "result": {"structuredContent": envelope}
+        })).unwrap();
+        let thread = ThreadId::from("thread");
+        let context = ItemContext {
+            thread_id: &thread,
+            codex_thread_id: "codex-thread",
+            turn_id: "turn",
+            ordinal: 0,
+            started_at_ms: None,
+            completed_at_ms: 0,
+        };
+        let mut projected = completed_item(&item, &context).unwrap();
+        projected.redact_screen_tool();
+        serde_json::to_value(projected).unwrap()
+    };
+    let html = run(
+        json!({"path": "surface.call", "args": {"path": "html.render", "args": {"html": "private"}}}),
+    );
+    assert_eq!(html["toolName"], "goat.goat_call");
+    assert_eq!(html["input"], json!({"path": "html.render"}));
+    assert_eq!(html["outputMeta"], json!({"htmlRender": page}));
+    let aliased = run(
+        json!({"name": "goat_call", "arguments": {"resource": "surface", "verb": "call", "input": {"name": "html.render"}}}),
+    );
+    assert_eq!(aliased["input"], json!({"path": "html.render"}));
+    assert_eq!(aliased["outputMeta"], json!({"htmlRender": page}));
+    for arguments in [
+        json!({"path": "surface.call", "args": {"path": "screen.run", "args": {"code": "private"}}}),
+        json!({"path": "surface.call"}),
+        json!({"path": "surface.call", "args": {"path": "html.render", "name": "screen.run"}}),
+    ] {
+        let redacted = run(arguments);
+        assert_eq!(redacted["toolName"], "goat_screen_run");
+        assert_eq!(redacted["title"], "Screen tool");
+        assert!(redacted.get("outputMeta").is_none());
+        assert!(redacted["input"].is_null());
+    }
+}
+
+#[test]
 fn only_a_goat_call_to_goat_keeps_its_target_and_only_a_valid_one() {
     let input = |server: &str, tool: &str, arguments: Value| {
         project(json!({"type": "mcpToolCall", "id": "m", "server": server, "tool": tool, "status": "completed", "arguments": arguments}))["input"].clone()
