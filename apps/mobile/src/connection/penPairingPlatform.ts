@@ -34,7 +34,10 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
       return key;
     },
   });
-  try { return await readPhoneHello(socket); } finally { socket.close(1000, ""); }
+  try { return await readPhoneHello(socket); }
+  // readPhoneHello sees only the error event; the native error keeps ERR_PEN_REFUSED for a host that no longer lists this phone.
+  catch (error) { throw socket.failure ?? error; }
+  finally { socket.close(1000, ""); }
 }
 
 /** Call once for a pairing UI controller; views are delivered to the caller. */

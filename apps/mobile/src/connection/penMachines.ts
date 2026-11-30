@@ -12,6 +12,8 @@ export interface PenMachine {
   deviceId?: string;
   environmentId?: string;
   label?: string;
+  /** When the host refused this phone (4401) on an identity read: no longer listed; pair again or forget it. */
+  refusedAt?: number;
 }
 
 export type PenMachineStorage = SecureItems;
@@ -50,7 +52,8 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     const completed = await write(async () => {
       const machine = await read(nodeId);
       if (!machine) throw new Error("Pen machine is unavailable");
-      const next = { ...machine, relays: await filter(machine.relays), environmentId, label: identity.label };
+      const { refusedAt: _refused, ...rest } = machine;
+      const next = { ...rest, relays: await filter(machine.relays), environmentId, label: identity.label };
       await items.set(nodeId, JSON.stringify(next));
       return next;
     });
@@ -60,5 +63,10 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     }));
     return completed;
   };
-  return { list, load: read, put, completeMachineIdentity };
+  const markRefused = (nodeId: string, at: number) => write(async () => {
+    const machine = await read(nodeId);
+    if (!machine) throw new Error("Pen machine is unavailable");
+    await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
+  });
+  return { list, load: read, put, completeMachineIdentity, markRefused };
 }

@@ -167,6 +167,7 @@ describe("Pen mobile pairing", () => {
     const readIdentity = vi.fn(async () => ({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" }));
     const s = setup([new Error("network")], undefined, { readIdentity });
     expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    expect(await s.client.identified()).toBe("completed");
     const machine = await s.client.machines.load(nodeId);
     expect(readIdentity).toHaveBeenCalledWith({ nodeId, noisePub: machine!.noisePub, relays: [relay], phoneKeyRef: machine!.phoneKeyRef });
     expect(machine).toMatchObject({ environmentId: "env-1", label: "Mac" });
@@ -177,6 +178,7 @@ describe("Pen mobile pairing", () => {
     const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw new Error("closed"); });
     const s = setup([new Error("network")], undefined, { readIdentity });
     expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    expect(await s.client.identified()).toBe("pending");
     expect(await s.client.machines.load(nodeId)).not.toHaveProperty("environmentId");
     expect(s.targets).toHaveLength(0);
     expect(await s.client.recoverMachineIdentities()).toEqual([{ nodeId, outcome: "pending" }]);
@@ -185,6 +187,37 @@ describe("Pen mobile pairing", () => {
     expect(s.targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
     expect(await s.client.recoverMachineIdentities()).toEqual([]);
     expect(readIdentity).toHaveBeenCalledTimes(3);
+  });
+
+  it("records a 4401 refusal on the machine and stops dialling it until a new pairing", async () => {
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw refused(); });
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    await s.client.pair(qr);
+    expect(await s.client.identified()).toBe("refused");
+    expect(await s.client.machines.load(nodeId)).toMatchObject({ refusedAt: expect.any(Number) });
+    expect(await s.client.recoverMachineIdentities()).toEqual([]);
+    expect(readIdentity).toHaveBeenCalledTimes(1);
+    expect(s.targets).toHaveLength(0);
+  });
+
+  it("keeps a machine whose key item is gone pending, and recovery shares one run and never blocks a pairing", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { await gate; throw new Error("stored Pen key is missing"); });
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    await s.client.pair(qr);
+    release();
+    expect(await s.client.identified()).toBe("pending");
+    let again!: () => void;
+    readIdentity.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { again = resolve; }); throw new Error("closed"); });
+    const first = s.client.recoverMachineIdentities();
+    const second = s.client.recoverMachineIdentities();
+    expect(second).toBe(first);
+    await vi.waitFor(() => expect(readIdentity).toHaveBeenCalledTimes(2));
+    await expect(s.client.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" })).resolves.toMatchObject({ environmentId: "env-1" });
+    again();
+    expect(await first).toEqual([{ nodeId, outcome: "pending" }]);
+    expect(await s.client.machines.load(nodeId)).toMatchObject({ environmentId: "env-1", label: "Mac" });
   });
 
   it("retries an unissued probe and never passes unlisted relays to native", async () => {

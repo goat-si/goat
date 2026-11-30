@@ -9,6 +9,7 @@ import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 type NativePen = typeof import("@goat/mobile-pen-native");
 type Identity = { deviceId: string; environmentId: string; label: string };
 const pairingBusy = new WeakSet<SecureItems>();
+const recoveries = new WeakMap<SecureItems, Promise<Array<{ nodeId: string; outcome: "completed" | "pending" | "refused" }>>>();
 // Native rejects a node's 4401 refusal at dial with this code (penbridge RefusedCode, mapped by Swift and Kotlin).
 const refusedByNode = (error: unknown) =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_PEN_REFUSED";
@@ -246,47 +247,73 @@ export function createPenPairing(options: PenPairingOptions) {
     const knownIdentity = identity ?? (retained?.environmentId && retained.label
       ? { environmentId: retained.environmentId, label: retained.label }
       : undefined);
-    // A pairing whose 200 was lost: the probe proved the key, so ask the host for the machine's name directly.
-    const hello = knownIdentity ? undefined : await readIdentity({ nodeId, noisePub: current.server.noisePub, relays, phoneKeyRef });
-    const completed = knownIdentity ?? hello;
-    if (completed) await machines.completeMachineIdentity(nodeId, { environmentId: completed.environmentId, label: completed.label });
-    if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey, hello?.phoneId);
+    if (knownIdentity) {
+      await machines.completeMachineIdentity(nodeId, knownIdentity);
+      if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey);
+      options.show(view);
+      return view;
+    }
+    // A pairing whose 200 was lost: the probe proved the key, so the phone is paired now. The machine's name comes
+    // from the host's phone_hello afterwards, outside the pairing's busy flag (the write queues serialize it).
     options.show(view);
+    const issued = probedKey;
+    identifying = identify({ nodeId, noisePub: current.server.noisePub, relays, phoneKeyRef }, issued);
     return view;
   };
-  /** undefined when the host could not be asked (no hook, unreachable, refused or a bad first frame): the machine stays pending. */
-  const readIdentity = async (target: PenIdentityTarget): Promise<PenMachineIdentity | undefined> => {
-    if (!options.readIdentity) return undefined;
-    try { return await options.readIdentity(target); } catch { return undefined; }
+  type IdentityOutcome = "completed" | "pending" | "refused";
+  /**
+   * Asks the host for the machine's phone_hello and records the result: completed (identity stored, target
+   * registered), refused (the host refused this phone with 4401, so it is no longer listed: removed or replaced;
+   * recorded on the machine so recovery stops dialling it and the UI can offer to pair again) or pending
+   * (no hook, unreachable, a bad first frame or a store failure: retried on the next recovery).
+   */
+  const identify = async (target: PenIdentityTarget, issuedKey?: Uint8Array): Promise<IdentityOutcome> => {
+    let outcome: IdentityOutcome = "pending";
+    let phoneId: string | undefined;
+    if (options.readIdentity) {
+      try {
+        const hello = await options.readIdentity(target);
+        await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label });
+        phoneId = hello.phoneId;
+        outcome = "completed";
+      } catch (error) {
+        if (refusedByNode(error)) {
+          try { await machines.markRefused(target.nodeId, options.clock.now()); outcome = "refused"; } catch { /* stays pending */ }
+        }
+      }
+    }
+    if (issuedKey) {
+      // phone_hello.phoneId is the pairing 200's deviceId (R-D; contract subscribe.rs, phones.rs:776,821).
+      try { await noteSessionIssued({ store: pairingStore }, target.nodeId, issuedKey, phoneId); } catch { /* the next session notes it */ }
+    }
+    return outcome;
   };
+  let identifying: Promise<IdentityOutcome> | undefined;
   return {
     machines: {
       async list() { try { return await machines.list(); } catch { throw new Error("could not load Pen machines"); } },
       async load(nodeId: string) { try { return await machines.load(nodeId); } catch { throw new Error("could not load Pen machine"); } },
     },
     /**
-     * Asks each stored machine that still lacks its identity (saved after a lost 200) for its phone_hello, one at a time,
-     * and completes it. A machine the host does not answer stays pending; the result says which.
+     * Asks each stored machine that still lacks its identity (saved after a lost 200) and was not refused for its
+     * phone_hello, one at a time. It holds no busy flag (a pairing can start meanwhile); concurrent calls share one run.
      */
-    async recoverMachineIdentities(): Promise<Array<{ nodeId: string; outcome: "completed" | "pending" }>> {
-      if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
-      pairingBusy.add(options.storage);
-      try {
+    recoverMachineIdentities(): Promise<Array<{ nodeId: string; outcome: IdentityOutcome }>> {
+      const running = recoveries.get(options.storage);
+      if (running) return running;
+      const run = (async () => {
         let pending: Awaited<ReturnType<typeof machines.list>>;
-        try { pending = (await machines.list()).filter((machine) => !machine.environmentId || !machine.label); }
+        try { pending = (await machines.list()).filter((machine) => (!machine.environmentId || !machine.label) && machine.refusedAt === undefined); }
         catch { throw new Error("could not load Pen machines"); }
-        const results: Array<{ nodeId: string; outcome: "completed" | "pending" }> = [];
-        for (const machine of pending) {
-          const hello = await readIdentity(machine);
-          if (hello) {
-            try { await machines.completeMachineIdentity(machine.nodeId, { environmentId: hello.environmentId, label: hello.label }); }
-            catch { results.push({ nodeId: machine.nodeId, outcome: "pending" }); continue; }
-          }
-          results.push({ nodeId: machine.nodeId, outcome: hello ? "completed" : "pending" });
-        }
+        const results: Array<{ nodeId: string; outcome: IdentityOutcome }> = [];
+        for (const machine of pending) results.push({ nodeId: machine.nodeId, outcome: await identify(machine) });
         return results;
-      } finally { pairingBusy.delete(options.storage); }
+      })().finally(() => recoveries.delete(options.storage));
+      recoveries.set(options.storage, run);
+      return run;
     },
+    /** Settles once the identity read started by the last lost-200 pairing has finished (tests, and a UI that waits). */
+    async identified(): Promise<IdentityOutcome | undefined> { return identifying; },
     async pairingNodeIds() {
       try { return await pairingKeys.ids(); } catch { throw new Error("could not load Pen pairings"); }
     },

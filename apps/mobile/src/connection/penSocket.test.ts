@@ -11,8 +11,9 @@ import { PenSocket } from "./penSocket";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 function setup() {
   const dial = deferred<string>();
@@ -93,5 +94,13 @@ it("carries the host's phone_hello to readPhoneHello and leaves the socket open"
       hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "v" } }) });
     await expect(hello).resolves.toEqual({ environmentId: "env-1", label: "Mac", phoneId: "paaaaaaaaaaaaaaaaaaaaaaaaa" });
     expect(t.socket.readyState).toBe(1);
+  });
+it("keeps the native error that failed the dial, so a 4401 refusal stays recognisable", async () => {
+    const t = setup();
+    await t.started;
+    const hello = readPhoneHello(t.socket, { timeoutMs: 5000 });
+    t.dial.reject(Object.assign(new Error("ERR_PEN_REFUSED: refused"), { code: "ERR_PEN_REFUSED" }));
+    await expect(hello).rejects.toThrow("before phone_hello");
+    expect((t.socket.failure as { code?: string }).code).toBe("ERR_PEN_REFUSED");
   });
 });
