@@ -4,6 +4,8 @@
   scripts/paper-parts.py design/paper/part1 > apps/web/src/paper/parts.tsx   generate every part
   scripts/paper-parts.py --tree design/paper/part1/2R-1.jsx [maxDepth]       print the element tree with paths
   scripts/paper-parts.py --freeze apps/web/src/paper/parts.tsx              (re)write the frozen thread parts file
+  scripts/paper-parts.py --overlay-from apps/web/src/paper/parts.tsx        record value edits (theme tokens) in paper-parts.d/overlay.json
+  scripts/paper-parts.py --check apps/web/src/paper/parts.tsx               fail unless generation reproduces parts.tsx
 
 Thread-mode boards (FROZEN_BOARDS) are frozen: their parts come from scripts/paper-parts.d/frozen-thread.tsx, not
 from the boards (which were redrawn from GOAT v1 code and are a visual check only).
@@ -420,10 +422,79 @@ P("QueueRow", "1OXX-1", QB + ".0.2", "Also add a regression", "text: ReactNode; 
   texts={"Also add a regression test for the sidebar key change": "{text}", "Steer": "{steerLabel}"},
   attrs={"0.0": "{...grip}", "0.2.0": "{...edit}", "0.2.1": "{...steer}", "0.2.2": "{...remove}"})
 
+# Hand edits kept on top of the boards (owner rule 2026-12-01, dark-mode fix 6c24a11): theme tokens wrap board colours as
+# var(--goat2-*, <board value>) so html.dark can switch them. They live in paper-parts.d/overlay.json, one entry per
+# changed quoted value (part, the board's value, which occurrence of it in the part, its replacement), and every
+# generation applies them, so regenerating keeps them. A board change that moves a value makes the generator stop and
+# name the part (check the board, then --overlay-from). --check fails when parts.tsx is not what generation gives.
+OVERLAY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper-parts.d", "overlay.json")
+QUOTED = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
+
+def part_blocks(text):
+    marks = list(re.finditer(r"^export function (\w+)", text, re.M))
+    return {m.group(1): (m.start(), marks[i + 1].start() if i + 1 < len(marks) else len(text)) for i, m in enumerate(marks)}
+
+def quoted(block):
+    return [(m.start(), m.end(), m.group(0)) for m in QUOTED.finditer(block)]
+
+def build_overlay(raw, cur):
+    raw_blocks, cur_blocks = part_blocks(raw), part_blocks(cur)
+    if set(raw_blocks) != set(cur_blocks):
+        sys.exit("paper-parts: parts.tsx and the generated parts list different parts: " + ", ".join(sorted(set(raw_blocks) ^ set(cur_blocks))))
+    if raw[:min(raw_blocks.values())[0]] != cur[:min(cur_blocks.values())[0]]:
+        sys.exit("paper-parts: parts.tsx has a hand edit above the first part")
+    entries = []
+    for name, (s, e) in raw_blocks.items():
+        a = raw[s:e]; b = cur[cur_blocks[name][0]:cur_blocks[name][1]]
+        if a == b: continue
+        if QUOTED.sub("''", a) != QUOTED.sub("''", b):
+            sys.exit(f"paper-parts: {name} has a hand edit outside quoted values; only values may differ from the board")
+        seen = {}
+        for (_, _, va), (_, _, vb) in zip(quoted(a), quoted(b)):
+            n = seen.get(va, 0); seen[va] = n + 1
+            if va != vb: entries.append({"part": name, "find": va, "nth": n, "replace": vb})
+    return entries
+
+def apply_overlay(raw, entries):
+    blocks = part_blocks(raw); by_part = {}
+    for e in entries: by_part.setdefault(e["part"], []).append(e)
+    out = raw
+    for name in sorted(by_part, key=lambda n: -blocks.get(n, (0, 0))[0]):
+        if name not in blocks: sys.exit(f"paper-parts: overlay names part {name}, which is no longer generated")
+        s, e = blocks[name]; block = out[s:e]; values = quoted(block); where = {}
+        for i, (_, _, v) in enumerate(values): where.setdefault(v, []).append(i)
+        swap = {}
+        for en in by_part[name]:
+            at = where.get(en["find"], [])
+            if en["nth"] >= len(at):
+                sys.exit(f"paper-parts: overlay for {name} no longer matches the board ({en['find']} #{en['nth']}); check the board change, then run --overlay-from")
+            swap[at[en["nth"]]] = en["replace"]
+        pieces, last = [], 0
+        for i, (x, y, _) in enumerate(values):
+            if i in swap: pieces += [block[last:x], swap[i]]; last = y
+        pieces.append(block[last:]); out = out[:s] + "".join(pieces) + out[e:]
+    return out
+
+def load_overlay():
+    return json.load(open(OVERLAY_FILE)) if os.path.exists(OVERLAY_FILE) else []
+
+def generate_with_overlay(d):
+    return apply_overlay(generate(d) + "\n", load_overlay())
+
 if __name__ == "__main__":
+    exports = sys.argv[3] if len(sys.argv) > 3 else "design/paper/part1"
     if sys.argv[1] == "--tree":
         outline(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 6)
     elif sys.argv[1] == "--freeze":
         freeze(sys.argv[2])
+    elif sys.argv[1] == "--overlay-from":
+        raw = generate(exports) + "\n"; cur = open(sys.argv[2]).read(); entries = build_overlay(raw, cur)
+        if apply_overlay(raw, entries) != cur: sys.exit("paper-parts: the overlay does not reproduce " + sys.argv[2])
+        open(OVERLAY_FILE, "w").write(json.dumps(entries, indent=1, ensure_ascii=False) + "\n")
+        print(f"paper-parts: {len(entries)} overlay entries in {OVERLAY_FILE}")
+    elif sys.argv[1] == "--check":
+        if generate_with_overlay(exports) != open(sys.argv[2]).read():
+            sys.exit(f"paper-parts: {sys.argv[2]} is not what the boards + overlay generate (hand edit? run --overlay-from, or regenerate)")
+        print("paper-parts: parts.tsx matches the boards + overlay")
     else:
-        print(generate(sys.argv[1]))
+        sys.stdout.write(generate_with_overlay(sys.argv[1]))

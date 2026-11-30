@@ -31,7 +31,7 @@ built from clones of the SSOT board.
 
 1. Change Paper first. Code follows the board, not the other way round.
 2. Export the board: Paper `get_jsx` on the SSOT artboard with `includeNodeIds: false`.
-3. Generate the static parts: `scripts/paper-parts.py design/paper/part1 > apps/web/src/paper/parts.tsx` (the generator and its part list, PARTS, are one file).
+3. Generate the static parts: `scripts/paper-parts.py design/paper/part1 > apps/web/src/paper/parts.tsx` (the generator and its part list, PARTS, are one file). Value edits made on top of the boards (the theme tokens that switch dark mode, `var(--goat2-*, <board value>)`) live in `scripts/paper-parts.d/overlay.json` and every generation applies them; after editing values in parts.tsx by hand, run `scripts/paper-parts.py --overlay-from apps/web/src/paper/parts.tsx`. `--check` (run by apps/web src/paper/parts.test.ts) fails when generation would not reproduce parts.tsx.
    That file is generated. Do not edit it by hand. When the board's structure changes, fix the
    line ranges in the script.
 4. Interactive pieces (`BotHome.tsx`, `RuntimePicker.tsx`) copy their style values from the same

@@ -1,0 +1,1646 @@
+[
+ {
+  "part": "Frame",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-bg, #FFFFFF)'"
+ },
+ {
+  "part": "Frame",
+  "find": "'#FFFFFF'",
+  "nth": 1,
+  "replace": "'var(--goat2-bg, #FFFFFF)'"
+ },
+ {
+  "part": "Frame",
+  "find": "'#FFFFFF'",
+  "nth": 2,
+  "replace": "'var(--goat2-canvas, #FFFFFF)'"
+ },
+ {
+  "part": "Frame",
+  "find": "'#E2E2E2'",
+  "nth": 0,
+  "replace": "'var(--goat2-card-border, #E2E2E2)'"
+ },
+ {
+  "part": "Frame",
+  "find": "'#E2E2E2'",
+  "nth": 1,
+  "replace": "'var(--goat2-card-border, #E2E2E2)'"
+ },
+ {
+  "part": "Main",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-canvas, #FFFFFF)'"
+ },
+ {
+  "part": "NavButtons",
+  "find": "\"#0D0D0D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "NavButtons",
+  "find": "\"#0D0D0D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "NavButtons",
+  "find": "\"#0D0D0D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "NavButtons",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "NavButtons",
+  "find": "\"#BDBDBD\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-disabled-icon, #BDBDBD)\""
+ },
+ {
+  "part": "Bell",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "Bell",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "Bell",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TopTitle",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TopTitle",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#5D5D5D\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "'#F3F3F3'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#0D0D0D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "TopActions",
+  "find": "\"#0D0D0D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "Rail",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-rail, #FFFFFF)'"
+ },
+ {
+  "part": "Rail",
+  "find": "'#ECECEC'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "RailMainBot",
+  "find": "'#F3F3F3'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
+ },
+ {
+  "part": "RailBadge",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "RailBadge",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-primary-ink, #FFFFFF)'"
+ },
+ {
+  "part": "RailHome",
+  "find": "'#F3F3F3'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
+ },
+ {
+  "part": "RailHome",
+  "find": "\"#0D0D0D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "RailHome",
+  "find": "\"#0D0D0D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "RailMore",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMore",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMore",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailActivity",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailInbox",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailInbox",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailUsage",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailUsage",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailUsage",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailPulls",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailPulls",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailPulls",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailPulls",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 5,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 6,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMemory",
+  "find": "\"#5D5D5D\"",
+  "nth": 7,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailRoutines",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailRoutines",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailRoutines",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailRoutines",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailRoutines",
+  "find": "\"#5D5D5D\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailRoutines",
+  "find": "\"#5D5D5D\"",
+  "nth": 5,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMachines",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMachines",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMachines",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailMachines",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailSearch",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailSearch",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailSettings",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RailSettings",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "Sidebar",
+  "find": "'#F7F7F7'",
+  "nth": 0,
+  "replace": "'var(--goat2-sidebar, #F7F7F7)'"
+ },
+ {
+  "part": "Sidebar",
+  "find": "'#ECECEC'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "'#EDEDED'",
+  "nth": 0,
+  "replace": "'var(--goat2-input-bg, #EDEDED)'"
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "'#8F8F8F'",
+  "nth": 0,
+  "replace": "'var(--goat2-faint, #8F8F8F)'"
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "SidebarSearch",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "PinnedTile",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TileDot",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "TileDot",
+  "find": "'#F7F7F7 0px 0px 0px 2px'",
+  "nth": 0,
+  "replace": "'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px'"
+ },
+ {
+  "part": "SectionHeaderCount",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "SectionHeaderCount",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "SectionHeaderCount",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "SectionHeader",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRowNeeds",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRowNeeds",
+  "find": "'#0D0D0D'",
+  "nth": 1,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRowNeedsSelected",
+  "find": "'#E8E8E8'",
+  "nth": 0,
+  "replace": "'var(--goat2-selected-strong, #E8E8E8)'"
+ },
+ {
+  "part": "BotRowNeedsSelected",
+  "find": "'#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px'",
+  "nth": 0,
+  "replace": "'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)'"
+ },
+ {
+  "part": "BotRowNeedsSelected",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRowNeedsSelected",
+  "find": "'#0D0D0D'",
+  "nth": 1,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRow",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "BotRow",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "BotRow",
+  "find": "'#5D5D5D'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "RowDot",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "RowDot",
+  "find": "'#F7F7F7 0px 0px 0px 2px'",
+  "nth": 0,
+  "replace": "'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px'"
+ },
+ {
+  "part": "RowDotSelected",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "RowDotSelected",
+  "find": "'#E8E8E8 0px 0px 0px 2px'",
+  "nth": 0,
+  "replace": "'var(--goat2-selected-strong, #E8E8E8) 0px 0px 0px 2px'"
+ },
+ {
+  "part": "RoutineLine",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "BotMessage",
+  "find": "'#F0F0F0'",
+  "nth": 0,
+  "replace": "'var(--goat2-message-bot, #F0F0F0)'"
+ },
+ {
+  "part": "BotMessage",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "ChildRow",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ChildRow",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "AskedLine",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "AskedLine",
+  "find": "'#5D5D5D'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "Composer",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-composer, #FFFFFF)'"
+ },
+ {
+  "part": "Composer",
+  "find": "'#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px'",
+  "nth": 0,
+  "replace": "'var(--goat2-composer-shadow, #00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px)'"
+ },
+ {
+  "part": "Composer",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "Composer",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ComposerDockLine",
+  "find": "'#ECECEC'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "ModelChip",
+  "find": "'#0D0D0DCC'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink-soft, #0D0D0DCC)'"
+ },
+ {
+  "part": "ModelChip",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ComposerSend",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "ComposerSend",
+  "find": "\"#FFFFFF\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-primary-ink, #FFFFFF)\""
+ },
+ {
+  "part": "ComposerSend",
+  "find": "\"#FFFFFF\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-primary-ink, #FFFFFF)\""
+ },
+ {
+  "part": "Panel",
+  "find": "'#ECECEC'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "PanelHeader",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "PanelHeader",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "PanelEditIcon",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "PanelEditIcon",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "PanelTabs",
+  "find": "'#ECECEC'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "PanelTabs",
+  "find": "'#0D0D0D 0px -2px 0px inset'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D) 0px -2px 0px inset'"
+ },
+ {
+  "part": "PanelTabs",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "PanelTabs",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "PanelSection",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "PanelSectionCount",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "PanelSectionCount",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TaskRow",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TaskRow",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TaskDoneIcon",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TaskRunningIcon",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TaskRunningIcon",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RoutinesSection",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "RoutinesSection",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "RoutinesSection",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "NavButtonsCollapsed",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "NavButtonsCollapsed",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "NavButtonsCollapsed",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "NavButtonsCollapsed",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "NavButtonsCollapsed",
+  "find": "\"#BDBDBD\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-disabled-icon, #BDBDBD)\""
+ },
+ {
+  "part": "NavButtonsCollapsed",
+  "find": "\"#BDBDBD\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-disabled-icon, #BDBDBD)\""
+ },
+ {
+  "part": "SentMessage",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-message-user, #0D0D0D)'"
+ },
+ {
+  "part": "SentMessage",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-message-user-ink, #FFFFFF)'"
+ },
+ {
+  "part": "SentMessage",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#F7F7F7'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-subtle, #F7F7F7)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#0D0D0D'",
+  "nth": 1,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-primary-ink, #FFFFFF)'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#DFDFDF 0px 0px 0px 1px inset'",
+  "nth": 0,
+  "replace": "'var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset'"
+ },
+ {
+  "part": "AsleepCard",
+  "find": "'#0D0D0D'",
+  "nth": 2,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "NewBotBackdrop",
+  "find": "'#F2F2F3'",
+  "nth": 0,
+  "replace": "'var(--goat2-backdrop, #F2F2F3)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-popover, #FFFFFF)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px'",
+  "nth": 0,
+  "replace": "'var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#0B0B0C'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0B0B0C)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#8A8A90'",
+  "nth": 0,
+  "replace": "'var(--goat2-faint, #8A8A90)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#F7F7F8'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-subtle, #F7F7F8)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#ECECEE'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#111113'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #111113)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#ECECEE'",
+  "nth": 1,
+  "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#111113'",
+  "nth": 1,
+  "replace": "'var(--goat2-ink, #111113)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#5E5E64'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5E5E64)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#ECECEE'",
+  "nth": 2,
+  "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#5E5E64'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5E5E64)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#ECECEE'",
+  "nth": 3,
+  "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#5E5E64'",
+  "nth": 2,
+  "replace": "'var(--goat2-muted, #5E5E64)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#5E5E64'",
+  "nth": 3,
+  "replace": "'var(--goat2-muted, #5E5E64)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#ECECEE'",
+  "nth": 4,
+  "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#ECECEE'",
+  "nth": 5,
+  "replace": "'var(--goat2-border, #ECECEE)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#111113'",
+  "nth": 2,
+  "replace": "'var(--goat2-ink, #111113)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#111113'",
+  "nth": 3,
+  "replace": "'var(--goat2-ink, #111113)'"
+ },
+ {
+  "part": "NewBotDialog",
+  "find": "'#FFFFFF'",
+  "nth": 1,
+  "replace": "'var(--goat2-primary-ink, #FFFFFF)'"
+ },
+ {
+  "part": "ShapeOption",
+  "find": "'#F7F7F8'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-subtle, #F7F7F8)'"
+ },
+ {
+  "part": "ShapeOptionSelected",
+  "find": "'#E9E9EC'",
+  "nth": 0,
+  "replace": "'var(--goat2-selected-strong, #E9E9EC)'"
+ },
+ {
+  "part": "ShapeOptionSelected",
+  "find": "'#111113 0px 0px 0px 1.5px inset'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #111113) 0px 0px 0px 1.5px inset'"
+ },
+ {
+  "part": "ColorOptionSelected",
+  "find": "'#FFFFFF 0px 0px 0px 2px, #111113 0px 0px 0px 3.5px'",
+  "nth": 0,
+  "replace": "'var(--goat2-popover, #FFFFFF) 0px 0px 0px 2px, var(--goat2-ink, #111113) 0px 0px 0px 3.5px'"
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "'#ECECEC'",
+  "nth": 0,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#5D5D5D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "'#F3F3F3'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#0D0D0D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#0D0D0D\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#0D0D0D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#0D0D0D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-ink, #0D0D0D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#5D5D5D\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "\"#5D5D5D\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "ThreadPanel",
+  "find": "'#ECECEC'",
+  "nth": 1,
+  "replace": "'var(--goat2-border, #ECECEC)'"
+ },
+ {
+  "part": "PanelUserBubble",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-message-user, #0D0D0D)'"
+ },
+ {
+  "part": "PanelUserBubble",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-message-user-ink, #FFFFFF)'"
+ },
+ {
+  "part": "PanelAnswer",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "ThreadMain",
+  "find": "'#FFFFFF'",
+  "nth": 0,
+  "replace": "'var(--goat2-canvas, #FFFFFF)'"
+ },
+ {
+  "part": "TlUser",
+  "find": "'#F3F3F3'",
+  "nth": 0,
+  "replace": "'var(--goat2-surface-muted, #F3F3F3)'"
+ },
+ {
+  "part": "TlUser",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TlFold",
+  "find": "'#ECECEC99'",
+  "nth": 0,
+  "replace": "'var(--goat2-border-soft, #ECECEC99)'"
+ },
+ {
+  "part": "TlFold",
+  "find": "'#5D5D5DD9'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlFold",
+  "find": "\"rgb(93 93 93 / 85%)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted-soft, rgb(93 93 93 / 85%))\""
+ },
+ {
+  "part": "TlRowExplored",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowExplored",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowExplored",
+  "find": "'#5D5D5DD9'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowEdited",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowEdited",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowEdited",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowEdited",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowEdited",
+  "find": "'#5D5D5DD9'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowRan",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRan",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRan",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRan",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRan",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRan",
+  "find": "'#5D5D5DD9'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowFailed",
+  "find": "'#5D5D5DD9'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlAnswer",
+  "find": "'#0D0D0DEB'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink-body, #0D0D0DEB)'"
+ },
+ {
+  "part": "TlWorking",
+  "find": "'#ECECEC99'",
+  "nth": 0,
+  "replace": "'var(--goat2-border-soft, #ECECEC99)'"
+ },
+ {
+  "part": "TlWorking",
+  "find": "'#5D5D5DD9'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted-soft, #5D5D5DD9)'"
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlRowRunning",
+  "find": "'linear-gradient(in oklab 90deg, #00000000 0%, #0D0D0D 50%, #00000000 100%)'",
+  "nth": 0,
+  "replace": "'linear-gradient(in oklab 90deg, transparent 0%, var(--goat2-ink, #0D0D0D) 50%, transparent 100%)'"
+ },
+ {
+  "part": "ThreadModelChip",
+  "find": "'#0D0D0DCC'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink-soft, #0D0D0DCC)'"
+ },
+ {
+  "part": "ThreadHeader",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "ThreadHeader",
+  "find": "'#5D5D5D'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "ThreadHeader",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "ThreadHeader",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "ThreadSidebarSearch",
+  "find": "\"#747474\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #747474)\""
+ },
+ {
+  "part": "ThreadSidebarSearch",
+  "find": "\"#747474\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, #747474)\""
+ },
+ {
+  "part": "ThreadSidebarSearch",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "ThreadSidebarSearch",
+  "find": "\"#747474\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, #747474)\""
+ },
+ {
+  "part": "ThreadSidebarSearch",
+  "find": "\"#747474\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, #747474)\""
+ },
+ {
+  "part": "TlsSection",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TlsSectionThreads",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TlsRow",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TlsRow",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlsRowSelected",
+  "find": "'#E8E8E8'",
+  "nth": 0,
+  "replace": "'var(--goat2-selected-strong, #E8E8E8)'"
+ },
+ {
+  "part": "TlsRowSelected",
+  "find": "'#0D0D0D'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink, #0D0D0D)'"
+ },
+ {
+  "part": "TlsRowSelected",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlsApproval",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "TlsInput",
+  "find": "\"#0169CC\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-accent-blue, #0169CC)\""
+ },
+ {
+  "part": "TlsInput",
+  "find": "\"#0169CC\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-accent-blue, #0169CC)\""
+ },
+ {
+  "part": "TlsInput",
+  "find": "\"#0169CC\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-accent-blue, #0169CC)\""
+ },
+ {
+  "part": "TlsInput",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "TlsDot",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "TlsMachine",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlsWorkingHeader",
+  "find": "\"#5D5D5D\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, #5D5D5D)\""
+ },
+ {
+  "part": "TlsWorkingHeader",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlsWorkingHeader",
+  "find": "'#5D5D5D'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlsWorkingRow",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "TlsWorkingRow",
+  "find": "'#5D5D5D'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "UpdatingLine",
+  "find": "'#0169CC'",
+  "nth": 0,
+  "replace": "'var(--goat2-accent-blue, #0169CC)'"
+ },
+ {
+  "part": "UpdatingLine",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "'#FFFFFFEB'",
+  "nth": 0,
+  "replace": "'var(--goat2-queue-bg, #FFFFFFEB)'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "'#00000014'",
+  "nth": 0,
+  "replace": "'var(--goat2-queue-border, #00000014)'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 5,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueBanner",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "'#5D5D5D'",
+  "nth": 1,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "QueueBanner",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 6,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 0,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 1,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 2,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 3,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 4,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 5,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "'#0D0D0DCC'",
+  "nth": 0,
+  "replace": "'var(--goat2-ink-soft, #0D0D0DCC)'"
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 6,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 7,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "'#5D5D5D'",
+  "nth": 0,
+  "replace": "'var(--goat2-muted, #5D5D5D)'"
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 8,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ },
+ {
+  "part": "QueueRow",
+  "find": "\"rgb(93 93 93)\"",
+  "nth": 9,
+  "replace": "\"var(--goat2-muted, rgb(93 93 93))\""
+ }
+]
