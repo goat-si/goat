@@ -373,6 +373,19 @@ test("thread rows are GOAT 1 desktop's own two-line card (v1 SidebarThreadRow va
   expect(box!.height).toBeLessThan(60);
 });
 
+test("a working row shows v1 desktop's spinner alone: no visible Working text (v1 SidebarThreadRow.tsx:1288-1345, Jun 2026-11-30)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-run", title: "Long run", parent: null, status: "running", activeRunStartedAt: "2026-11-28T06:30:00Z" });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-run"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row).toBeVisible();
+  // The spinner is drawn; the status word is for screen readers only (v1 shows only Approval and Input as text).
+  await expect(row.locator("svg.motion-safe\\:visible-animate-sidebar-spin")).toHaveCount(1);
+  const visibleWorking = await row.evaluate((el) => [...el.querySelectorAll("*")].filter((n) => n.childElementCount === 0 && /Working/.test(n.textContent ?? "") && !n.closest(".sr-only")).length);
+  expect(visibleWorking).toBe(0);
+  // Nothing of the mobile card's status label is left (ThreadListV2Card was removed in 03e13d0).
+  await expect(row.locator("[data-card-status], [data-thread-card]")).toHaveCount(0);
+});
+
 test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-broke", title: "Broke overnight", parent: null, status: "failed", latestAnswerExcerpt: "", unread: true });
