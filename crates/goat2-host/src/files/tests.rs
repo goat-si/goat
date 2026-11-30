@@ -1236,16 +1236,12 @@ async fn an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not() {
     let (mut sub, mut rx) = svc.hub.subscribe();
     sub.set(svc.resolve_watch(&cwd, &["docs".into()]).0);
     // Settle first: macOS restarts its stream on a watch-set change and asks for a reread of the open
-    // folders, and FSEvents may still deliver the fixture's own creation.
-    let _ = drain(&mut rx, Duration::from_secs(1), Duration::from_secs(8)).await;
+    // folders, and FSEvents may still deliver the fixture's own creation, late under load (R-D gate on
+    // macbookpro2): 2 s quiet, at most 15 s.
+    let _ = drain(&mut rx, Duration::from_secs(2), Duration::from_secs(15)).await;
     // Reading touches nothing a subscriber shows.
     let _ = std::fs::read_to_string(root.join("docs/notes.md")).unwrap();
-    let quiet = drain(
-        &mut rx,
-        Duration::from_millis(300),
-        Duration::from_millis(600),
-    )
-    .await;
+    let quiet = drain(&mut rx, Duration::from_secs(1), Duration::from_secs(2)).await;
     assert!(quiet.is_empty(), "a read is not a change: {quiet:?}");
     let mut file = std::fs::OpenOptions::new()
         .append(true)
@@ -1253,25 +1249,20 @@ async fn an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not() {
         .unwrap();
     file.write_all(b"two\n").unwrap();
     drop(file);
-    let change = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let change = tokio::time::timeout(Duration::from_secs(30), rx.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(change, Change::Dirs(vec!["docs".into()]));
     // A size-only change (truncate) is a write too (review on f73186f93: the FSEvents edge).
-    let _ = drain(
-        &mut rx,
-        Duration::from_millis(300),
-        Duration::from_millis(600),
-    )
-    .await;
+    let _ = drain(&mut rx, Duration::from_secs(2), Duration::from_secs(15)).await;
     std::fs::OpenOptions::new()
         .write(true)
         .open(root.join("docs/notes.md"))
         .unwrap()
         .set_len(2)
         .unwrap();
-    let change = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    let change = tokio::time::timeout(Duration::from_secs(30), rx.recv())
         .await
         .unwrap()
         .unwrap();
