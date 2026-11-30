@@ -61,7 +61,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     return () => controller.abort()
   }, [agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, visible, loadDetail, attempt])
   const name = agentName(agent)
-  const reason = agent.origin === 'provider_native' ? (agent.lifecycle === 'done' ? 'This subagent has finished' : "Codex subagents can't take messages yet") : !agent.childThreadId || !sendMessage ? 'Messaging is unavailable' : null
+  const reason = agent.origin === 'provider_native' ? (agent.lifecycle === 'done' ? 'This subagent has finished' : "This agent can't take messages yet") : !agent.childThreadId || !sendMessage ? 'Messaging is unavailable' : null
   const submit = async () => {
     const text = draft.trim()
     if (!text || reason || !agent.childThreadId || !sendMessage) return

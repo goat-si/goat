@@ -60,7 +60,7 @@ it('retries failed history and restores exact counts without loading transcript'
     await vi.waitFor(() => expect(f.requests).toHaveLength(3))
     f.answer(2, 1, 100, false)
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 300'))
-    expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('300 shown of 300 represented')
+    expect(document.querySelector('[aria-label="Agents"]')?.textContent).not.toContain('shown of')
     expect(f.client.getSnapshot().state.threads['t-reviewer']).toBe(view)
     expect(f.requests).toHaveLength(3)
   } finally { f.cleanup() }
@@ -69,22 +69,20 @@ it('retries failed history and restores exact counts without loading transcript'
 it('recovers more than 256 native agents through the visible panel without loading old transcript', async () => {
   const f = await fixture()
   try {
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 256 loaded'))
-    expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('history partial')
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 256'))
+    expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Native history is incomplete.')
     expect(f.requests[0]).toMatchObject({ before: 301, limit: 256 })
     expect(f.requests).toHaveLength(1)
     const view = f.client.getSnapshot().state.threads['t-reviewer']
     f.answer(0, 101, 300, true)
     await vi.waitFor(() => expect(f.requests).toHaveLength(2))
     expect(f.requests[1]).toMatchObject({ before: 101, limit: 256 })
-    expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('history partial')
+    expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Native history is incomplete.')
     f.answer(1, 1, 100, false)
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Agents 300'))
-    expect(document.querySelector('[aria-label="Agents"]')?.textContent).not.toContain('history partial')
+    expect(document.querySelector('[aria-label="Agents"]')?.textContent).not.toContain('Native history is incomplete.')
     expect(f.client.getSnapshot().state.threads['t-reviewer']).toBe(view)
-    await userEvent.fill(page.getByRole('textbox', { name: 'Search agents' }), 'Task 1')
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('111 shown of 300 represented'))
-    expect(document.querySelector('[aria-label="Agents"]')?.textContent).toContain('Task 1')
+    expect(document.querySelector('[aria-label="Agents"]')?.querySelector('input, select')).toBeNull()
     expect(f.requests).toHaveLength(2)
   } finally { f.cleanup() }
 })
