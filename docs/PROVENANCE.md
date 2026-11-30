@@ -3065,3 +3065,22 @@ Verbatim lift of GOAT 1 `@916b5ccc1b2` diagnostic display/formatting primitives 
 | `scripts/install-goat2-server.ps1` | `scripts/install-goat-server.sh:1-20,64-179`, `scripts/install.sh:197-368` | Adapted the same flow for Windows; immutable executables and atomic command shims avoid live executable replacement. |
 | `apps/web/src/v1/components/chat/TimelineV2EventRow.tsx` | `apps/web/src/components/chat/agentSpawnSummary.ts` at `916b5ccc1b2` | Adapted the v1 spawn lead to the inline group. |
 | `apps/web/src/agents/AgentsVirtualList.tsx` | `apps/mobile/src/features/threads/ThreadAgentsSheet.tsx`, `SubagentRow.tsx` at `916b5ccc1b2` | Adapted mobile agent roster and per-row stop presentation to the web virtual list. |
+## Pen protocol specifications, rewritten clean-room (lane R-A, 2026-12-01, Jun's decision)
+
+`pen/protocol/CONTRACT.md` (Pen 2) and `packages/v1/pen-protocol/CONTRACT.md` (the lifted GOAT 1 client package) were
+rewritten clean-room on 2026-12-01 by Jun's decision, so GOAT 2 carries no text from another transport project. The earlier text of both
+files had been adapted from another project's transport document; no source code from it was ever included.
+
+- Method: two fresh agents, each given only this repository's code, tests and test vectors (Pen 2: `pen/internal/**`,
+  `pen/mobile`, `pen/protocol/vectors`; GOAT 1: `packages/v1/pen-protocol/src/**`, its vectors, and GOAT 1's Go Pen and
+  relay at `916b5ccc1b2` excluding its contract files), with rules not to open either old contract in any form, the
+  other project, or the private PRD. Each wrote Pen's behaviour in its own words and structure; the section names that
+  code comments cite were kept so references still resolve. On-wire values (frame layout, close codes such as 4400,
+  4401, 4402, 4429, 4430, labels, limits) are Pen's protocol and stay.
+- Check: shared 8-word sequences with the old text are 0.5% (Pen 2) and 0.8% (GOAT 1) of the new text; the longest
+  shared runs are literal protocol strings and phrases from our own code comments.
+- Source check (same day): no source code from the other project is in `pen/`, `crates/goat2-mesh`,
+  `packages/v1/pen-protocol`, or GOAT 1's `apps/pen`, `infra/pen-relay` and `packages/pen-protocol` at `916b5ccc1b2`:
+  zero shared runs of four normalized non-trivial lines; the few shared single lines are generic idioms (base64url
+  helpers, a type guard, test-server promises, Noise function names).
+- Also removed: the attribution lines in `pen/scripts/build.sh` (the generated NOTICE) and the entry in `NOTICE`.

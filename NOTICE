@@ -12,12 +12,6 @@ T3 Code — https://github.com/pingdotgg/t3code
 
 Pen (packages/pen-protocol, infra/pen-relay, apps/pen) contains material derived from the projects below.
 
-Doriterm — https://github.com/sisyphuslabs/doriterm
-  packages/pen-protocol/CONTRACT.md is adapted from Doriterm's transport contract v1.10 (docs/transport.md):
-  identities, session kinds, the relay and its mux frame, backpressure, close codes and the mesh record design.
-  Doriterm is licensed AGPL-3.0-only, Copyright the Doriterm authors. Its author permitted this adaptation for
-  GOAT. No Doriterm source code is included.
-
 Ovis — https://github.com/devswha/ovis
   Relay operating notes (one Durable Object per host, observability off). MIT License, Copyright the Ovis authors.
 

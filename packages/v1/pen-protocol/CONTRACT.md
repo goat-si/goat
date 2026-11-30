@@ -1,1076 +1,536 @@
-# Pen transport contract v1.3
+# Pen protocol, version 1: specification of the lifted client package
 
-The binding wire contract for every Pen component: the `pen` node (apps/pen, Go), the relay (infra/pen-relay,
-Cloudflare Worker + Durable Objects) and the shared constants and vectors (packages/pen-protocol). It is derived
-from the Doriterm transport contract v1.10 (sisyphuslabs/doriterm, docs/transport.md, AGPL-3.0, adapted with its
-author's permission; see NOTICE). Where Pen keeps a Doriterm rule unchanged this text says so; where it differs the
-difference is stated. A rule here wins over the code.
+This document is Pen's own specification, written from Pen's implementation: the TypeScript package `packages/v1/pen-protocol` (its sources, tests and test vectors) and, for the parts that package talks to, the GOAT 1 Go node (`apps/pen`) and relay worker (`infra/pen-relay`) at commit `916b5ccc1b2`. Every number, label, code and timeout below was read from that code. Where the client package and the node differ, both behaviours are stated. The package is the reference client for `apps/mobile`; it also carries the program side of a local service delivery, the caller side of `pen pipe`'s ready line, the snapshot watch, and the login proof builders.
 
-Layering, outermost first:
+Conventions used throughout:
 
-1. WebSocket, binary messages only. Pen nodes and clients never offer permessage-deflate (the relay's static-asset
-   router accepts it when a client offers it, so the rule sits with the dialer). The only text messages are listed under "Relay text".
-2. Relay mux header (between relay and node uplink only; clients never see it).
-3. Noise record layer: one WebSocket message = one Noise message.
-4. Stream plaintext, framed per stream (see "Streams").
+- **b64u** means base64url (RFC 4648 section 5) without padding. Decoders in this package accept only canonical text: the text must re-encode to itself, so trailing bits are zero and there is exactly one spelling per value.
+- **b32** means lowercase RFC 4648 base32 without padding (alphabet `abcdefghijklmnopqrstuvwxyz234567`).
+- **u32le**, **u16le**, **u64be** and so on name fixed-width integers and their byte order.
+- `||` is byte concatenation. Quoted labels are ASCII bytes with no terminator.
+- A "line" is bytes ending in one LF (0x0a). CR is never a line end.
 
 ## Identities
 
-- Node signing key: Ed25519. `nodeId` = lowercase base32 (RFC 4648 alphabet, no padding) of the first 16 bytes of
-  SHA-256(signPub): 26 characters (Doriterm's hostId rule).
-- Node Noise static key: X25519.
-- Fingerprint shown to people: first 20 bytes of SHA-256(noiseStaticPub), uppercase hex, 10 groups of 4.
-- Node name: 1 to 32 characters of `a-z 0-9 - _ .`, starting with a letter or digit (herdr machine-name rule).
-- Mesh id: lowercase base32 (no padding) of the first 16 bytes of SHA-256 of the founding record's body bytes.
-- Domain separation prefixes (ASCII): `pen-relay-v1` (uplink challenge), `pen/1` (Noise prologues),
-  `pen-mesh/1` (records), `pen-mesh/1 card` (member cards), `pen/1 join psk` (invite psk), `pen/1 invite` (invite id),
-  `pen/1 service psk` and `pen/1 service invite` (service invites, v1.3), `goat-pair/1 sas` (the pairing code, v1.3).
+A node has two key pairs: an Ed25519 signing key and an X25519 Noise static key.
+
+| Name | Definition | Text form |
+|---|---|---|
+| `signPub` | Ed25519 public key, 32 bytes (from a 32-byte RFC 8032 seed) | 43 b64u characters in JSON; hex in some vectors |
+| `noisePub` | X25519 public key, 32 bytes, of a 32-byte private key clamped per RFC 7748 | 43 b64u characters |
+| node id | b32 of the first 16 bytes of SHA-256(signPub) | exactly 26 characters matching `^[a-z2-7]{26}$` |
+| mesh id | same 26-character form (rule shared with node ids) | `^[a-z2-7]{26}$` |
+| fingerprint | first 20 bytes of SHA-256(noisePub), uppercase hex, ten groups of four separated by single spaces | e.g. `CFA5 70C6 ...` |
+| node name | 1 to 32 characters, `[a-z0-9]` first, then `[a-z0-9_.-]` | `^[a-z0-9][a-z0-9_.-]{0,31}$` |
+| service name | 1 to 32 characters, a letter first, then `[a-z0-9-]`, and never `pen` | `^[a-z][a-z0-9-]{0,31}$` minus `pen` |
+
+A 32-byte key in text is valid only as exactly 43 characters of `[A-Za-z0-9_-]` that decode to 32 bytes and re-encode to the same text.
+
+`vectors/identity.json` fixes one identity (sign seed 32 x 0x01, Noise private key 32 x 0x02) with its signPub, node id `gr2q7gf5lh6pzfdnurnkvputhm`, noisePub and fingerprint.
 
 ## Relay
 
-One Worker; one Durable Object per nodeId (`idFromName(nodeId)`), SQLite-backed class, WebSocket Hibernation API.
-Socket attachments carry `{role, sid, sent, acked, at, deadline}`; client sockets are tagged `s:<sid>` so a DATA frame finds its socket without a scan. The relay never decrypts, never logs payloads, enforces a
-1 MiB message cap (close 1009) and forwards at once. Worker observability stays off.
+A relay is a WebSocket server that joins clients to a node by node id. It never sees plaintext: everything a client and a node exchange inside a session is Noise ciphertext.
 
-- `GET /healthz` -> `{"ok":true,"version":"pen-relay/1.0"}`.
-- Uplink: `GET /v1/node/<nodeId>` (WebSocket). The relay sends a 32-byte random challenge as its first binary
-  message. The node answers `signPub (32) || Ed25519 signature (64)` over
-  `"pen-relay-v1" || relayOrigin || nodeId || challenge`, where relayOrigin is `wss://` (or `ws://` for a local relay) followed by the WHATWG `URL.host` of the URL the node
-  dialed (lowercase host, port omitted when it is the scheme default); the relay rebuilds it from its own request URL
-  (`https:` -> `wss://`, `http:` -> `ws://`). A wrong length,
-  signature, or a signPub whose nodeId is not the path's closes the uplink 4403; no answer within AUTH_TIMEOUT_MS
-  (10 s) closes 4403. One uplink per nodeId: a newer authenticated uplink replaces the old one, which closes 4409,
-  and the old uplink's client sessions close 4404. A node that gets 4409 must not reconnect on its own.
-- Client: `GET /v1/client/<nodeId>` (WebSocket). No relay-level auth (the Noise layer authenticates). With no
-  authenticated uplink the relay accepts and closes 4404.
-- A path whose nodeId is not 26 characters of `[a-z2-7]` is HTTP 400; a non-upgrade request to a WebSocket path is 426.
-- Mux frame on the uplink: `[type u8][sid u32 LE][payload]`.
-  - 1 OPEN (relay -> node): no payload. The relay assigns sid: a positive u32 from a per-node counter that
-    survives hibernation and uplink replacement. Past 0xffffffff the counter wraps to 1 and skips every sid still
-    live for that node, so a live sid is never handed out twice.
-  - 2 DATA (both ways): opaque bytes.
-  - 3 CLOSE (both ways): payload = u16 LE close code. Either side closing a session sends CLOSE; the relay closes the
-    client socket with that code; a client socket that closes produces CLOSE toward the node with the client's code
-    (1000 when the code is outside 1000..4999).
-  - Types 4-7 are reserved (Doriterm PAIR_SLOT, PAIR_SLOT_ACK, CREDIT, PASS) and close the uplink 4402 in v1.0.
-- Session admission: a session is pending until the node sends its first DATA on it; at most 8 pending per node,
-  each with PENDING_TIMEOUT_MS (10 s) to that first DATA, else 4408. A 9th client closes the oldest pending one 4429.
-  At most 32 active sessions; a pending session whose first node DATA would make a 33rd active one is closed 4429.
-- Backpressure (Doriterm v1.7.2/v1.7.3 rules): the DO keeps `sent - acked` per socket, counted in WebSocket message
-  bytes as sent on that socket (uplink frames include their 5-byte header). Toward a client: DATA that would take its
-  socket past 4 MiB unacked ends that session only (client 4408, CLOSE 4408 to the node). Toward the uplink, DATA
-  only: a session is light while its own unacked DATA on the uplink, the message in hand included, is at most 16 KiB,
-  and a light message may use the whole 4 MiB; a heavier one may fill the window only to 4 MiB minus 16 KiB for each
-  other open session (at least one). DATA that does not fit ends only its session with 4408. The relay's own frames
-  (OPEN, CLOSE) may use 64 KiB more; an uplink that leaves even those unacked is closed 4408. Acks are cumulative
-  `a:<n>` texts counting every binary message the socket received from the relay, the uplink's 32-byte challenge
-  included; a non-decimal, a decrease, or more than was sent closes the socket 4402. A receiver counts bytes as they arrive (never
-  held back for a slow consumer) and sends `a:<n>` once at least 64 KiB arrived since its last ack.
-- Deadlines: one alarm, always set to the earliest pending deadline (auth, pending, idle). Idle: a socket whose
-  auto-response timestamp (or accept time) is older than IDLE_TIMEOUT_MS (90 s) closes 4408.
-- `wrangler dev` overrides (each clamps to its default as a maximum): `PENDING_TIMEOUT_MS`, `IDLE_TIMEOUT_MS`,
-  `AUTH_TIMEOUT_MS`.
-- Deferred from Doriterm v1.10: typed-code pairing slots, relay passes, relay-level credit, per-source rate limits,
-  multi-socket dial racing. A Pen relay ignores their query parameters.
+### Endpoints
 
-### Relay text
+| Path | Meaning |
+|---|---|
+| `GET /healthz` | JSON `{"ok":true,"version":"pen-relay/1.0"}`, `cache-control: no-store` |
+| `/v1/node/<nodeId>` | the node's uplink (WebSocket) |
+| `/v1/client/<nodeId>` | one client session to that node (WebSocket) |
 
-| Message                    | Sender                                                                     | Meaning                         |
-| -------------------------- | -------------------------------------------------------------------------- | ------------------------------- |
-| `ping`                     | client or node, every 30 s                                                 | keepalive                       |
-| `pong`                     | relay via `setWebSocketAutoResponse`                                       | keepalive reply (no DO wake-up) |
-| `a:<total bytes received>` | receiver of relay traffic, after each 64 KiB received (counted on arrival) | cumulative ack                  |
+A path with a node id that is not 26 b32 characters gets HTTP 400; a matching path without `Upgrade: websocket` gets 426; any other path gets 404. The relay keeps one room per node id.
 
-Any other text closes the socket 1003.
+### Relay URLs and the relay origin
 
-A relay sends nothing when an uplink authenticates and answers `ping` on its own (the Worker even before it has
-handled the uplink's answer), so no message tells a node that clients now reach its uplink. A client that dials before
-the relay has handled the answer reaches the uplink being replaced, whose sessions close 4404 when it is replaced, or
-no uplink (4404). A node that needs a session on its new uplink at once (`pen relay check`) opens it again until its
-own side answers.
+Configured relay URLs are `https://` or `wss://` (`http://` or `ws://` only for loopback). The WebSocket URL is the relay URL with `https` mapped to `wss` and `http` to `ws`, any trailing `/` of the path dropped, and the endpoint path appended; query and fragment are removed.
+
+The **relay origin** is `wss://` (for https and wss) or `ws://` (for http and ws), followed by the WHATWG URL host: the host lowercased, IPv6 hosts in brackets, and the port kept only when it is not the scheme's default (443 or 80). `vectors/relay.json` lists five URLs and their origins, for example `wss://Pen-Relay.Example.workers.dev:443/v1/node/x` gives `wss://pen-relay.example.workers.dev` and `ws://localhost:80/v1/node/x` gives `ws://localhost`.
+
+The phone client dials a relay given as a bare origin and appends `/v1/client/<nodeId>`. It accepts only `wss://<host>` with `<host>` in `[a-z0-9.-]+` and no port, or `ws://` to `127.0.0.1`, `localhost` or `[::1]` with an optional port (test relays only). Anything else is refused before a socket exists (error `relay-url`), and so is a node id that is not 26 b32 characters (`node-id`).
+
+### Messages on any relay socket
+
+- Binary messages carry data. One binary message is at most 1 MiB (1,048,576 bytes); the relay closes a socket that sends a larger one with 1009.
+- Text `ping` is answered by the relay with text `pong`. Both node and clients send `ping` every 30 s.
+- Text `a:<n>` is a cumulative acknowledgement: `n` is the total number of binary payload bytes this side has received from the relay on this socket. It is decimal, without sign, leading zeros, fraction, exponent or spaces, and at most 2^53 - 1 (the parser accepts `a:0` and `a:9007199254740991`, refuses `a:`, `a:-1`, `a:01`, `a:1.5`, `a: 1`, `b:1`, `a:1e3` and `a:9007199254740992`; see `vectors/relay.json`). A receiver sends one each time 64 KiB (65,536 bytes) or more has arrived since its last ack.
+- The relay closes a socket with 1003 when it sends text that does not start with `a:` (other than the auto-answered `ping`), and with 4402 when an ack does not parse, goes backwards, or exceeds the bytes the relay actually sent on that socket.
+
+The relay limits what it has sent but not seen acked to a 4 MiB window per socket (4,194,304 bytes).
+
+### The uplink
+
+1. The node opens `/v1/node/<nodeId>`. The relay at once sends a 32-byte random challenge as one binary message. That message counts toward the uplink's acks.
+2. The node answers with one 96-byte binary message: `signPub (32) || signature (64)`, the Ed25519 signature over `"pen-relay-v1" || relayOrigin || nodeId || challenge`. The relay origin is computed from the URL the node dialed. `vectors/relay.json` gives a challenge (bytes 0x00 to 0x1f), its message, signature and answer.
+3. The relay checks that SHA-256(signPub) yields the node id in the path and that the signature verifies. A wrong answer, or no answer within 10 s, closes the uplink 4403. A valid answer makes this the room's uplink and closes any earlier authenticated uplink for the node with 4409.
+
+On the uplink every binary message is one mux frame: `type (u8) || sid (u32le) || payload`, five header bytes.
+
+| Type | Name | Payload | Direction |
+|---|---|---|---|
+| 1 | OPEN | empty | relay to node: a new client session `sid` |
+| 2 | DATA | one session message | both ways |
+| 3 | CLOSE | close code, u16le, exactly 2 bytes | both ways |
+
+Types 4 to 7 are reserved; the node closes the uplink 4402 on them, on an unknown type, on an OPEN with payload, on a CLOSE whose payload is not 2 bytes, and on an OPEN for a sid it already holds. The relay drops an uplink that sends anything but a well-formed DATA or CLOSE (an OPEN from the node included) with 4402. Frame vectors: `0101000000` (OPEN sid 1), `020200000068656c6c6f2070656e` (DATA sid 2, "hello pen"), `03030000003411` (CLOSE sid 3, code 4404), `02ffffffff00ff` (DATA sid 0xffffffff).
+
+Session ids are u32. The relay hands them out from a counter that survives restarts and uplink replacement; past 0xffffffff it wraps to 1, skips 0, and skips every id still live.
+
+The node holds at most 64 live sessions per uplink; an OPEN beyond that is answered with CLOSE 4429. The node treats an uplink on which it heard nothing for two ping intervals as dead and reconnects, with a backoff that starts at 0.5 s, doubles to 30 s, carries random jitter of up to half the delay, and resets after a connection that lasted more than 10 s.
+
+### Client sessions
+
+A client session is one WebSocket at `/v1/client/<nodeId>`. Every binary message the client sends reaches the node as one DATA frame for that session's sid, and every DATA frame the node sends for that sid reaches the client as one binary message. The client never sees mux frames.
+
+- If the room has no authenticated uplink, the relay accepts the socket and closes it at once with 4404.
+- Otherwise it assigns a sid, sends OPEN to the node, and marks the session **pending**. A session stays pending until the node sends its first DATA for it. Pending sessions time out after 10 s with 4408.
+- At most 8 sessions are pending per node. When a ninth arrives, the oldest pending sessions are closed with 4429 until 8 remain, counting the new one.
+- When a pending session would become active while 32 sessions are already active, it is closed with 4429.
+- A socket counts as idle 90 s after its accept or after the last `ping` the relay auto-answered, whichever is later, and is then closed 4408. Data does not reset this clock; only pings do, which is why clients ping every 30 s.
+- When the relay ends a session itself (4408, 4429), it closes the client with that code and sends CLOSE with the same code to the node.
+- When the client's socket closes or fails, the relay sends CLOSE to the node with the client's close code if that code is 1000 to 4999, else 1000 (a failure counts as 1006).
+- When the node sends CLOSE for a sid, the relay closes the client socket with that code if the code is 1000 or 3000 to 4999, else with 1000.
+- When the uplink goes away, every client session of the room is closed with 4404.
+
+Flow control on the uplink: a session is **light** while its own unacked DATA on the uplink is at most 16 KiB (16,384 bytes); a light session may fill the uplink's whole 4 MiB window. A heavier session may use only 4 MiB minus 16 KiB for each other client session (counting at least one). A client message that would overflow its allowance ends that session with 4408. The relay's own OPEN and CLOSE frames may use 64 KiB of headroom past the window; an uplink that leaves even that unacked is dropped with 4408. Toward a client, a node message that would push the client socket's unacked bytes past 4 MiB ends the session with 4408. Clients therefore must ack.
+
+### The client's relay socket (what this package enforces)
+
+The package talks to the relay through an injected socket factory. The factory must offer no WebSocket extension and no subprotocol, follow no redirect, verify TLS and the host, be able to send any close code from 1000 to 4999, and keep an accurate `bufferedAmount`. (React Native's global WebSocket keeps no `bufferedAmount`, so it is not a valid factory.) On top of that the link enforces:
+
+| Rule | Value | Outcome |
+|---|---|---|
+| socket negotiated an extension | any non-empty `extensions` | close 4402, dial fails (`relay-extension`) |
+| text from the relay other than `pong`, or non-binary data | | close 1003 |
+| inbound binary over the cap | > 1 MiB | close 1009 |
+| ack | `a:<total>` whenever received minus last-acked >= 64 KiB, counting every binary byte on arrival | |
+| keepalive | text `ping` every 30 s while open | |
+| messages held before a receiver attaches | 64 messages or 1 MiB | close 4408 |
+| outbound message | > 1 MiB | refused before the socket (`message-too-large`) |
+| writer wait | `bufferedAmount` >= 1 MiB | `writable()` waits; rechecked every 25 ms |
+| outbound overflow | `bufferedAmount` > 4 MiB, or >= 1 MiB for 30 s, or not a finite non-negative number | close 4408 |
+| socket events arriving reentrantly during a socket call | more than 64 queued | close 4408 |
+| a receiver callback throws | | close 1011, error reported to the platform |
+| the socket refuses a send | | link ends 1006, socket closed without a code |
+| an error event | | link ends 1006 |
+
+A link's close code is the socket's close code, the code this side sent, or 1006 when the close carried none. Abandoning a dial that has not opened closes the socket without a code; a dial that opens after its race was decided is closed with 1000.
 
 ## Sessions
 
-The first message a client sends on a session starts with one kind byte:
+A session is a Noise handshake followed by encrypted records, carried as the binary messages of one client socket (one message, one Noise message or record).
 
-| kind | Name    | Rest of the first message | Noise protocol                        | Prologue                      |
-| ---- | ------- | ------------------------- | ------------------------------------- | ----------------------------- |
-| 0x01 | session | Noise message 1           | Noise_IK_25519_ChaChaPoly_BLAKE2s     | `pen/1` \|\| nodeId \|\| 0x01 |
-| 0x03 | join    | Noise message 1           | Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s | `pen/1` \|\| nodeId \|\| 0x03 |
-| 0x04 | account | Noise message 1           | Noise_IK_25519_ChaChaPoly_BLAKE2s     | `pen/1` \|\| nodeId \|\| 0x04 |
+### Kinds and patterns
 
-nodeId is the responder's 26 ASCII characters. Any other kind byte, or a first message over 4096 bytes, closes 4400
-unanswered. Kind 0x02 (Doriterm's typed code) is not used.
+The first byte of the first message is the **kind**:
 
-- Join psk = HKDF-SHA256(ikm = invite secret (32 bytes), salt = empty,
-  info = `pen/1 join psk` || nodeId (26 ASCII) || noiseStaticPub (32), length 32).
-- The responder's first message is Noise message 2. The initiator's first transport record after message 2 has an
-  empty plaintext (key confirmation); the responder acts on the stream (dials a port, admits a card)
-  only after decrypting it.
-- Handshake payloads are one JSON line (UTF-8 object + LF, at most 256 bytes, `"v":1`). Message 1: `{"v":1,"stream":S,…}`.
-  Message 2: always `{"v":1}`. A responder that refuses after message 1 closes without answering; one that refuses
-  after confirmation (port refused, invite lost a race) sends CLOSE with the code. Nothing a replayed message 1 can
-  trigger depends on the stream's target, except that a `service-pair` message 1 spends one answer of its invite's
-  budget and takes a phone slot until the session ends ("Service invites"), and a listed client's kind 0x01 message 1
-  for its service takes a phone slot until the session ends ("Phone slots").
-- Admission: kind 0x01 admits only an initiator static key that is a current member's noisePub in the responder's
-  mesh view (4401 otherwise), and from v1.3 a listed client key for one service stream ("Service clients"). Kind 0x03
-  is valid only with `stream:"join"` and an `"invite"` member, or from v1.3 with `stream:"service-pair"` ("Service
-  invites"). For `join` the invite member is:
-  base64url (no padding) of SHA-256(`pen/1 invite` || secret)[0..12]. In IKpsk2 the message 1 payload is readable before
-  the psk is needed (psk2 is mixed in message 2), so the responder selects the live invite by that id and derives the
-  psk from its secret; an unknown or expired id closes 4401 unanswered.
-- A handshake not complete within 10 s closes 4408.
+| Kind | Name | Noise protocol name | Admitted keys |
+|---|---|---|---|
+| 0x01 | session | `Noise_IK_25519_ChaChaPoly_BLAKE2s` | members; listed client keys for `service` |
+| 0x03 | join | `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s` (psk at position 2) | holders of a single-use secret |
+| 0x04 | account | `Noise_IK_25519_ChaChaPoly_BLAKE2s` | any key, for an account join |
 
-## Record layer
+The hash is BLAKE2s (HASHLEN 32), HKDF is Noise's HKDF over HMAC-BLAKE2s, and the cipher is ChaCha20-Poly1305. The initiator is the client; the responder is the node, whose Noise static key the client must already know (IK).
 
-- Noise transport messages, ChaCha20-Poly1305, 64-bit counter nonces as Noise defines.
-- Maximum plaintext per message 65519 bytes. Rekey (Noise `REKEY()`) every 2^20 messages per direction; n is not reset.
-- Any decryption failure closes 4400. No reordering is tolerated (WebSocket is ordered).
-- Reconnect always runs a fresh handshake.
+The **prologue** is `"pen/1" || nodeId || kind`, where nodeId is the responder's 26 ASCII characters and kind one byte. For node `cc5gqlek2e2rhfy6rnliqgvlrm` and kind 0x01 it is hex `70656e2f3163633567716c656b3265327268667936726e6c697167766c726d01`.
+
+### Message 1
+
+On the wire: `kind (1) || e (32) || encrypted s (48) || encrypted payload`. The whole message is at most 4,096 bytes. The tokens are the standard IK first message `e, es, s, ss`; in the psk variant `e` is also mixed into the key, as Noise's psk modes require.
+
+The payload is one JSON object followed by LF, UTF-8, at most 256 bytes including the LF, with no other LF. Its members, in this order and omitted when empty:
+
+| Member | Type | Use |
+|---|---|---|
+| `v` | number | always 1 |
+| `stream` | string | what the session carries |
+| `port` | number | `tcp` only: 1 to 65535 |
+| `invite` | string | `join` and `service-pair`: the invite id |
+| `name` | string | `service`, `service-pair`: the service name; `join`, `account`: the node name |
+
+Streams the node recognises: kind 0x01 `tcp` (port), `mesh` and `service` (name) from members, and `service` from listed client keys (see "Service clients"); kind 0x03 `join` (invite, name) and `service-pair` (invite, name); kind 0x04 `account` (a valid node name). The package builds two payloads itself: `{"v":1,"stream":"service","name":<N>}` (kind 0x01) and `{"v":1,"stream":"service-pair","invite":<I>,"name":<N>}` (kind 0x03).
+
+The responder closes 4400 when message 1 is empty, over 4,096 bytes, has an unknown kind, fails to decrypt, or carries a payload that is not one JSON line with `v` = 1. When it does not admit the session it closes 4401 (or another code its admission picks, such as 4429 for full caps) and sends no message 2. For kind 0x03 it then sets the psk; a failure there also closes 4401.
+
+### Message 2
+
+Exactly 56 bytes: `e (32) || encrypted payload (8 + 16)`, tokens `e, ee, se` plus `psk` for kind 0x03. The only payload a responder sends, and the only one the initiator accepts, is the 8 bytes `{"v":1}` followed by LF. Any other length, a decryption failure, or a different plaintext is **bad-message-2**: the initiator closes 4400. Because a relay could forge message 2, a bad message 2 is not taken as the node's refusal (see "Several relays").
+
+After message 2 both sides Split: the initiator sends with the first cipher state and receives with the second; the responder the reverse. The **handshake hash** `h` is the Noise hash after message 2, equal at both ends.
+
+### Key confirmation
+
+The initiator's first transport record is the key confirmation: an empty plaintext, so 16 bytes of tag, at transport nonce 0. The responder waits for it, closes 4400 if it is not empty or does not decrypt, and opens the stream only after it. Each side bounds its handshake by 10 s, from message 1 to the verified message 2 (initiator) or to the key confirmation (responder); on expiry it closes 4408.
+
+`vectors/session.json` (generated by the Go node with flynn/noise) gives full transcripts with fixed ephemeral keys: kind 0x01 with payload `{"v":1,"stream":"tcp","port":22}` and kind 0x03 with a join payload and psk. Each lists prologue, message 1, message 2, handshake hash, key confirmation, and one record each way at nonce 1.
+
+### Record layer
+
+- Each record is ChaCha20-Poly1305 with an empty associated data and a 12-byte nonce of four zero bytes followed by the 64-bit counter `n` in little-endian.
+- A record carries at most 65,519 plaintext bytes, so at most 65,535 ciphertext bytes. A larger inbound record closes 4400.
+- After the record that makes `n` a multiple of 2^20 (1,048,576), the key is replaced by REKEY: the first 32 bytes of encrypting 32 zero bytes with the current key at nonce 2^64 - 1 and empty associated data. `n` keeps counting; it does not reset.
+- A record that fails to decrypt closes the session 4400. Records are processed strictly in order; there is no replay window.
+- This package stops at `n` = 2^53 - 1 (its safe-integer limit) and closes 4400 there.
+
+Once confirmed, the node raises its receive queue for the session from 1 MiB to 16 MiB of queued records (kind 0x04 sessions keep 1 MiB); overflowing the queue closes 4408. This package holds at most 64 records or 1 MiB of plaintext for a session before its stream attaches, and closes 4408 past either.
 
 ## Streams
 
-`stream` in message 1 selects what the plaintext carries.
+Every confirmed `tcp`, `service` and `service-pair` session carries one byte stream. Each record's plaintext is one stream record:
 
-- `tcp` (kind 0x01; extra member `"port"`: integer 1..65535): after key confirmation the responder dials
-  `127.0.0.1:<port>`; a failed dial sends CLOSE 4404 (port refused). It never dials before confirmation. Plaintext records carry an inner type byte:
-  - 0x00 DATA + bytes (at most 65518).
-  - 0x01 FIN: the sender will send no more DATA (TCP half-close). A session ends when both sides sent FIN, or on error.
-  - 0x02 CREDIT + u32 LE: the receiver consumed that many more DATA payload bytes.
-    Window: a sender keeps at most 512 KiB of DATA payload uncredited; a receiver sends CREDIT once at least 64 KiB has
-    been consumed since its last CREDIT, and on FIN. A receiver that gets DATA past the window closes 4408.
-- `mesh` (kind 0x01): mesh sync lines (see "Mesh").
-- `join` (kind 0x03; extra member `"name"`): the join exchange (see "Mesh").
-- `service` (kind 0x01; extra member `"name"`, v1.2): delivered to a local program that registered that name,
-  with `tcp`'s framing (see "Services").
-- `service-pair` (kind 0x03; extra members `"name"` and `"invite"`, v1.3): a pairing handshake delivered to the
-  program that holds the name, with `tcp`'s framing (see "Service invites").
+| Type byte | Name | Rest of the record |
+|---|---|---|
+| 0x00 | DATA | 0 to 65,518 bytes of stream data |
+| 0x01 | FIN | nothing: the record is exactly 1 byte |
+| 0x02 | CREDIT | u32le: bytes of DATA the sender has consumed |
 
-## Mesh
+Flow control: a sender may have at most 512 KiB (524,288 bytes) of DATA payload in flight, not yet returned by CREDIT. A receiver returns CREDIT for what it has consumed once at least 64 KiB has accumulated, and once more for any remainder when it reaches the peer's FIN. Empty DATA is allowed and changes nothing.
 
-A mesh is a set of nodes that trust each other fully. Mesh traffic is ordinary sessions; the relay learns which
-nodeIds open sessions to which, from which addresses and when, and nothing it can forge, replay or splice.
+A receiver closes the session:
 
-### Records
+| Condition | Code |
+|---|---|
+| empty record, or unknown type | 4400 |
+| FIN with extra bytes, or a second FIN | 4400 |
+| DATA after FIN | 4400 |
+| CREDIT that is not exactly 5 bytes | 4400 |
+| CREDIT for more than is in flight | 4400 |
+| uncredited DATA beyond 512 KiB | 4408 |
 
-- Record and card bodies are parsed with exact, case-sensitive member names; a body with a member name that differs
-  from a known one only by case, or with a duplicate name, is malformed.
-- A record is `{"body":"<base64url of body bytes>","sig":"<base64url Ed25519 sig>"}`; `sig` signs
-  `"pen-mesh/1" || SHA-256(body)` with the key `body.by`. Its hash is base64url (no padding) of SHA-256(body).
-- Body: I-JSON object, at most 2048 bytes: `v` (1, or 2 in a mesh of the shared epoch below), `mesh` (mesh id; `"-"` only in `found`), `type`, `by` (signer
-  signPub, base64url), `n` (signer counter, 1 for its first record), `prev` (hashes of the signer's current heads,
-  1 to 64; empty only in `found`), `at` (ms since epoch, display only), plus:
-  - `found`: `card` (the founder's own card).
-  - `admit`: `card` (the joiner's card, `card.mesh` = this mesh, `card.inviter` = signer nodeId).
-  - `revoke`: `subjects` (1 to 16 distinct signPubs), `compromised` (bool).
-  - `name`: `subject` (signPub), `name`.
-  - `hostkeys`: `keys` (0 to 8 OpenSSH public key lines of the signer's own sshd, from `/etc/ssh/ssh_host_*_key.pub`)
-    and optionally `user` (the login name of the account running pen there, `[a-z_][a-z0-9_.-]{0,31}`), which members use
-    as the SSH user for that node.
-    A node signs a new one when its sshd keys differ from its latest `hostkeys` record.
-- A member card is `{"body":"<b64url>","sig":"<b64url>"}` signed by its subject over `"pen-mesh/1 card" || SHA-256(body)`;
-  body `{"v":1,"mesh","inviter","nonce","nodeId","signPub","noisePub","name"}`. A card nonce admits once. The
-  founder's own card (in `found`) has `"mesh":"-"` and `"inviter":"-"`, so the mesh id (a hash of the `found` body)
-  is not circular.
-- A node stores a record only if it is well formed, its signature verifies, its card (if any) verifies and matches,
-  and it belongs to this mesh. A record whose `prev` is all present is stored at once only if its signer is the card
-  subject of a `found` or `admit` in its past (records signed by any other key are dropped), and a `revoke` only if
-  each of its subjects is too; it never enters the pool.
-  A record whose `prev` is not all present waits in an in-memory pool of at most 256 records and at most 16 per signer
-  key, the oldest dropped first; the pool is not persisted. A node's own records never enter the pool. A mesh holds at
-  most 4096 records: a record that is not a `revoke` is refused once 3840 are stored, and a `revoke` once 4096 are
-  stored, so a set full of other records can still revoke and every set fits a 4096-hash `have`. A node reloading its
-  own saved set applies no cap. A node that refuses a received record for a cap closes that sync 4508 without its
-  `done`, and one that cannot save what it received closes it 4507, so the sender learns the records were not taken.
-  Limit (version 1 meshes): no signer has a share of the record space, so one member can fill it with valid records
-  (ordinary ones to 3840, then revokes to 4096), after which every node refuses every new record, the revoke of that
-  member included; the remedy is a mesh of the shared epoch, which `pen` now founds (ADR-0026: in it, the caps and
-  "in its past" checks above are replaced by per-lineage shares and admission read from the kept admits).
+`vectors/stream.json` lists the four well-formed records (`0068656c6c6f`, `00`, `01`, `0200000100`) and these rejections as sequences sent to a fresh receiver that consumes nothing (the window case is nine 65,518-byte DATA records).
 
-### View
-
-Replay the record set in canonical order: Kahn's topological order over `prev` edges, smallest hash first among
-ready records, comparing the raw 32-byte SHA-256 values as unsigned bytes (not their base64url text). Start with no members. Own chain: a record with `n > 1` has no effect unless the signer's record with
-counter `n - 1` is in its past; a second record with the same signer and `n` (a fork) has no effect. `found` makes its card's subject a member. A record whose signer is not a
-member at its turn has no effect. `admit` makes the card subject a member unless that signPub is revoked, the card
-nonce was used, or the card's noisePub or nodeId already belongs to a member. `revoke` marks each subject revoked and removes it; with `compromised`, it also revokes every key
-the subject admitted, transitively, as of that point. `name` sets a current member's name; `hostkeys` replaces the signer's
-SSH host keys. Revoked keys never return. Known weakness: a stolen member key can choose `prev` and grind a
-record hash so its revoke of honest members sorts before its own revocation; the remedy is a new mesh. Every node computes the same view from the same set, whatever order records arrived in.
-
-### Join
-
-1. The inviter's `pen invite` creates an invite `{id, secret (32 random bytes), expiresAt}` (default 10 minutes, single use)
-   and prints a token: `pen1_` + base64url(no padding) of
-   `version (1) || signPub (32) || noisePub (32) || secret (32) || relayURL (UTF-8)`. An inviter with several relays
-   prints version 2 instead (see "Several relays"). The relay URL follows the version 2 scheme rule: `https` or `wss`,
-   `http` or `ws` only for a loopback host. An invite that expired is refused and removed from the inviter's store.
-2. The joiner dials `/v1/client/<inviter nodeId>` with kind 0x03, `{"v":1,"stream":"join","invite":"<id>","name":"<name>"}`.
-3. The inviter sends `{"t":"offer","mesh":"<id>","inviter":"<nodeId>","nonce":"<b64url 16 bytes>"}`. The joiner answers
-   `{"t":"card","card":{…}}` whose noisePub equals the key it authenticated with. The inviter burns the invite before
-   it signs (an atomic check-and-set under the state lock; the loser of a race gets CLOSE 4401; a bound invite first
-   refuses a card that is not its subject, "Bound invites"), signs an `admit`,
-   and sends the whole set as `records` lines of at most 64 records each, then `{"t":"done","mesh":"<id>"}`.
-4. The joiner checks the founding record against the mesh id and that the view makes it a member, then stores the set.
-   Any refusal is `{"t":"refused","reason":"…"}` then close 4401.
-
-### Sync
-
-Stream `mesh` lines are UTF-8 JSON objects with a string `t`, LF-terminated, at most 256 KiB. `{"t":"hello","have":[hashes]}`
-from each side (a `have` list longer than 4096 hashes is 4400); each answers with zero or more
-`{"t":"records","records":[…]}` lines of at most 64 records (the ones the peer's `have` lacks) and `{"t":"done"}`. A node pushes after every record it signs (dialing each online member), on its uplink's return, and
-every 10 minutes. Unknown `t` is ignored; a malformed or oversized line closes 4400. One session carries at most
-4352 records (4096 stored plus 256 waiting for their `prev`, all an honest member can hold); a side that receives more
-closes 4400.
-
-### Revocation and leave
-
-`pen revoke <member> [--compromised]` signs a `revoke` and pushes it; `--compromised` also accepts a key that is
-already revoked (a machine found stolen after it left). Every member closes the revoked keys' sessions
-(4401) and refuses them from then on; a session on which the revoke itself arrived is closed only after this side
-sent its `done`, so a leaving node learns its push was taken. `pen leave` signs a revoke of its own key, pushes it, stops its uplink and
-deletes its keys.
-
-## Several relays
-
-A node may use several relays at once. Each runs the contract in "Relay" on its own; relays do not talk to each other.
-
-- Uplink per relay: the node keeps one authenticated uplink on every relay in its list (`config.json` `relays`; a
-  v1 config's `relay` is a one-element list, and `relay` keeps naming the first relay for older binaries). Each
-  uplink reconnects, acks and stops on 4409 independently; sessions from all of them are handled alike.
-- Handshake race (kind 0x01, and from v1.3 kind 0x03 `service-pair`): to open a session, a client opens one `/v1/client/<nodeId>` socket per relay in
-  parallel and sends Noise message 1 on every socket that connects, each with its own fresh ephemeral key. It keeps
-  the first socket whose message 2 verifies, sends the key confirmation on that socket only, and closes every other
-  socket with 1000 unconfirmed. A pong shows only that a relay is up; the first verified message 2 shows the path
-  that reached the node and back fastest. This is safe because a responder acts on a stream (dials a port, syncs)
-  only after key confirmation ("Sessions", "Streams"), so a losing socket costs it one unconfirmed handshake and
-  nothing else (a `service-pair` loser also spends one answer of its invite's budget and holds a phone slot until it
-  closes; "Service invites"). A 4401 close, or a 4400 close from the far side, on any socket is the node's answer and ends the race;
-  a message 2 that fails to verify at the client may be a relay's forgery, so the client closes that socket 4400 and
-  keeps racing. Losers finish their dial before their close (an aborted handshake would reach the node as 1006);
-  dials have their own 15 s deadline and each handshake the 10 s one. A relay where the node is offline closes 4404;
-  a relay that is down never connects. Close codes are not authenticated, so a hostile relay can also close 4401 or
-  4400 itself and end the race; that is an availability limit, the same as a relay that drops the socket.
-- Why `service-pair` races the handshake (v1.3): its invite burns only at key confirmation, so a losing socket costs
-  one answer from the invite's budget of 4 and one phone slot until it closes, never the invite itself. That budget,
-  and the cap of 4 phone slots per key, are sized for one attempt on each of two relays, twice per invite. The first
-  verified message 2 proves a path that reaches the node, which a pong from a stale uplink does not. Each socket's
-  handshake has its own h, and only the confirmed winner's h gives the code the phone shows.
-- Ping race (kind 0x03 `join`, and kind 0x04): a join's message 1 names a single-use invite and an account session
-  reserves one of the node's account slots at message 1, so these send message 1 on one socket only. The client sends the text
-  `ping` on every socket, keeps the first that answers `pong` and closes every other socket with 1000 before sending
-  any other byte (Doriterm #1351 rule). Losers finish their dial first, and the race has its own 15 s deadline. A
-  relay where the node is offline closes 4404 before any pong, so it never wins.
-- Fallback (ping race): a relay can answer `pong` for a stale uplink. When the handshake on the winning socket fails
-  with anything but a 4401 or 4400 close or a message 2 that fails to verify, the client drops that relay and races
-  the rest; those three end the attempt.
-- Token v2: `pen1_` + base64url(no padding) of
-  `version (2) || signPub (32) || noisePub (32) || secret (32) || relay URLs (UTF-8, joined by LF)`: 1 to 8 URLs,
-  each 1 to 256 bytes, naming distinct relay origins (`https://a` and `wss://A:443` are one relay), `https` or `wss` (`http` or `ws` only for loopback hosts, which local test
-  relays use). A token with one relay stays version 1 so older nodes can join; version 1 keeps parsing. The joiner
-  reaches the inviter over the token's relays with the ping race and keeps them as its own list.
-- Relay-serve parity: `pen relay serve` (apps/pen/internal/relayserver) implements this contract's "Relay" section
-  rule for rule (auth, origin binding, mux, caps, timeouts, backpressure, acks, ping, 1 MiB cap, `/healthz`) and is
-  tested against the same cases as the Worker. It closes a client 4404 right after accept, before reading any text,
-  when the node has no uplink. Its origin is fixed, never taken from the request: `--autocert <host>` serves
-  `wss://<host>`, `--cert`/`--key` and a TLS terminator in front of `--plain` need `--public-origin wss://host`, and a
-  request whose Host does not name that origin gets HTTP 421 before any upgrade. `--plain` without a public origin
-  listens on loopback only (tests and local relays), where the origin follows the request. Beyond the contract it caps all
-  connections (4096, `--max-sockets`) and one IPv4 address's or IPv6 /64's connections (64, `--max-per-ip`), counted
-  from accept: one past a cap is closed before any request is read (HTTP 429 when a cap is reached between accept and
-  upgrade). Past one node id's unauthenticated uplinks (4, `--max-unauth-per-node`) a new uplink closes the oldest one 4429. It counts the memory messages hold, charged before it is allocated: queued messages at their allocation size plus
-  128 bytes, all of them at most 192 MiB (`--max-queued-mib`) and one source address's at most 16 MiB
-  (`--max-queued-per-source-mib`; a source is an IPv4 address or an IPv6 /64). Each socket reads a message of up to
-  96 KiB (a ping, an ack or a whole Noise message) without a charge; a larger message being read draws on a separate
-  32 MiB pool, a source at most 4 MiB of it, and a socket whose message would pass that closes 4408. Queued session data
-  is charged before it is copied, to the socket's window (4 MiB), the share of the address of the socket that will
-  receive it (16 MiB) and the total (128 MiB on the reference unit). Data that does not fit any of the three ends the
-  session that offered it 4408 (the client is closed 4408 and the node gets CLOSE 4408); nothing else ends because of
-  memory: no other session, no other queue, never an uplink. A socket that stops reading is ended only when one write
-  stalls for 10 s (WriteTimeout). A client session is admitted only if its OPEN and its
-  eventual CLOSE frame toward the uplink fit, charged like data (136 bytes each in the queue, 12 bytes of window) and
-  within 256 KiB of session frames per uplink queue; otherwise the new client is closed 4429 and nothing is queued,
-  so a CLOSE always fits and session frames never end an uplink. The rest of what the relay queues is not charged and
-  is bounded per socket by a constant: the 32-byte challenge once, at most 8 pongs, and one close frame, about 1.4 KiB.
-  So a full relay still answers an uplink and closes sessions cleanly. Before the node has sent DATA for a session, its
-  client may send one message of at most 4096 bytes (its first); a second message of any size, or a larger first one,
-  ends the session 4408. Past 8 pending sessions per node, the oldest pending session of the address holding the most
-  pending sessions there (the new client's own on a tie) closes 4429, so one address cannot displace another's
-  pending session (the Worker keeps the node-wide rule above). So one source cannot end another source's sessions or uplinks, and data between other
-  sources is not refused while the sources other than it together hold less than the total minus one share. Limits:
-  the sessions on one uplink share its 4 MiB window, so a peer the node has answered can fill it while the node reads
-  slowly, and other sessions' data toward that node is refused (4408) until the node reads; the node bounds such a peer
-  itself (a `tcp` stream past its 512 KiB credit window is closed 4408, an account session that sends no assertion is
-  closed after its wait). An address whose 16 MiB share is held by its sockets that do not read gets data for its other
-  sockets refused until those sockets read or their writes time out. Under a flood from many addresses the relay is
-  full for everyone and offered data is refused until stalled sockets time out. In each case the refused session ends
-  4408, nothing reopens by itself, and the node's other relay is unaffected. Each connection
-  gets fixed 64 KiB kernel send and receive buffers and at most 8 KiB of request headers. It
-  reads at most the 96-byte answer from an uplink before it authenticates, drops a socket whose write or closing
-  handshake stalls for 10 s, and applies the uplink fair share also to what it has queued for the uplink, so a client
-  flooding empty DATA ends only its own session 4408. Session ids count per node id while
-  that node has sockets on the relay and wrap like the Worker's (skipping live ids), so a node sees only its own
-  sessions' ids and no session id state is kept per node id once its last socket is gone. The room, and with it the counter, outlives an uplink only while clients
-  remain, so a new counter always meets a new uplink connection, and a node keys sessions by its uplink connection:
-  an id from an earlier counter (a restart, or a room that emptied) cannot reach a session of the new one. The counter
-  does not read the clock. (The Worker keeps its counter in that node id's Durable Object, one stored integer per node
-  id that ever had a client reach its authenticated uplink, with no cleanup.)
-- Relay traffic (operators only, nothing on the wire): both relays count the payload bytes they deliver for each
-  admitted session, toward the node and toward its client. Per-node numbers are kept only for node ids the operator
-  lists, since anyone can mint one. `pen relay serve` (`--traffic-nodes`) writes one stderr line per session a listed
-  node answered (the node id's first 8 characters, the bytes, duration, which side ended it, the close code and the
-  time) and every 10 minutes the listed nodes' totals and relay-wide totals; lines pass a bounded queue and a rate
-  limit, totals are exact. The Worker logs nothing and keeps one `traffic` row in the Durable Object of each node id
-  in its `TRAFFIC_NODES` secret, written at most once a minute. Neither keeps an address, a header or anything from a
-  session.
-
-## Accounts (v1.1)
-
-A login service lets a person add machines to their own mesh by signing in with Google instead of passing an invite token.
-It never holds a mesh signing key and keeps no Google tokens after a sign-in. What it asserts is narrow: "the node key
-`signPub` belongs to Google account `sub`". Admission is still an `admit` record signed by an existing member.
-
-Trust: whoever controls the login service key, or tricks the account owner into approving a code, can mint an assertion
-for that account. In auto mode such an assertion adds a machine to the account's mesh, and the registry decides which
-mesh a new machine is offered. Defences: the person types the code and sees where the request came from; a joining
-machine shows the account and the mesh's members and asks before it founds or joins; members announce every account
-admission; lock mode makes every new machine wait for a member's approval; a Google-authenticated reset clears the
-account's registry entry; `pen revoke --compromised` removes what got in.
-
-### Login service
-
-Base URL L (`https://pen-login.pos090001.workers.dev`). Ed25519 login keys with `kid` = lowercase base32 of
-SHA-256(pub)[0..5] (8 characters). `GET L/v1/keys` -> `{"keys":[{"kid","pub"}]}` (pub base64url).
-
-Device flow (RFC 8628 shaped):
-
-1. `POST L/v1/device/start` `{"signPub","noisePub","name","proof"}`; proof = Ed25519 by signPub over
-   `"pen-login/1 start" || signPub || noisePub || name` (UTF-8). Answer `{"deviceCode","userCode","verificationUri",
-   "interval":2,"expiresIn":600}`. deviceCode: 32 random bytes base64url. userCode: 8 Crockford base32 characters shown
-   as `XXXX-XXXX`. There is no URL with the code filled in: the person types it.
-2. The person opens the verification URL, types the code, and signs in with Google (authorization code + PKCE S256 + state
-   - nonce; scope `openid email`); the OIDC state names that user code. The service verifies the id_token: `iss` is
-     `https://accounts.google.com` or `accounts.google.com`, `aud` is its client id, `exp` in the future, the RS256
-     signature against Google's JWKS (fetched from discovery, cached, refetched at most once per 5 minutes for an unknown
-     `kid`), `nonce` matches, `email_verified` true. The account key is `sub`; the email is for display only. The confirm
-     page shows the code again, the machine name and fingerprint, when and from which country and city the request
-     started, and says the machine will get full access to every machine in the mesh. Confirm is a POST with a per-page CSRF
-     token. Five wrong codes from one source lock that source for 10 minutes.
-3. `POST L/v1/device/token` `{"deviceCode","proof"}`; proof = Ed25519 by the device's signPub over
-   `"pen-login/1 poll" || deviceCode`. Answers: 428 `{"status":"pending"}`, 429 `{"status":"slow_down"}` (polled faster than
-   interval), 410 `{"status":"expired"}`, 403 `{"status":"denied"}`, or 200
-   `{"assertion","account":{"sub","email"},"loginKey":{"kid","pub"},"mesh":{"meshId","members":[{"nodeId","signPub","noisePub","name"}]}|null}`.
-   A deviceCode yields at most one 200.
-
-Assertion: `{"body":"<base64url>","sig":"<base64url>"}`, body an I-JSON object
-`{"v":1,"iss":L,"kid","sub","email","signPub","noisePub","iat","exp"}` (seconds; exp = iat + 600), sig = Ed25519 by the
-login key over `"pen-login/1 assertion" || SHA-256(body)`. `sub` and `email` hold no C0 control character or DEL
-(members print them); an assertion that does is malformed, and a node never signs an `admit` or `account` record that
-carries one. Such a record from a node before 0.2.6 is stored and applied like any other, so every node computes the
-same view; members print its text with control characters replaced.
-
-Registry (Durable Object, SQLite): account `sub` -> one meshId and the nodes registered under it; nothing else long-lived.
-The registry is not the mesh: any node with a valid sign-in registers, even one a locked mesh only queued, and any
-registered node may forget the others under the same `sub`. A person who loses control of the Google account (one
-phished sign-in is enough) can therefore make the registry offer new machines only their machine; meshes and their
-members are unaffected. The remedy is lock mode plus the reset page, then `pen login` on a trusted member.
-
-- `POST L/v1/mesh/register` `{"assertion","meshId","proof"}` adds the asserting node (nodeId, keys, name) under the
-  assertion's sub; proof is Ed25519 by the assertion's signPub over `"pen-login/1 register" || SHA-256(assertion body) || meshId`,
-  so only the node that owns the key can use its assertion. The assertion must verify under a current login key, be
-  unexpired, and be issued after the account's last reset, and each assertion (by body hash) registers at most once, so a kept or phished assertion cannot re-register after a reset. The first meshId registered for a sub is
-  kept and another is refused 409.
-- `POST L/v1/mesh/forget` `{"nodeId","by","ts","proof"}` removes a node; `by` is the signPub of that node or of another node
-  registered under the same sub, proof by `by` over `"pen-login/1 forget" || nodeId || ts (u64 BE, ms)`, ts within 2
-  minutes. Members send it when they leave and for every key their view revokes.
-- Reset: from the verification page, after a Google sign-in, "reset" removes the account's meshId and nodes (a separate
-  confirm step with a CSRF token), records the reset time, marks the account's approved but unpolled device codes denied,
-  and refuses assertions issued before it. The next machine to log in founds or binds again. At most 64 nodes are listed
-  per account.
-
-Sources are keyed by IPv4 address or IPv6 /64 of `cf-connecting-ip`. Limits per source: device/start 10 per minute,
-verification pages and confirms 20 per minute, token polls at `interval`, register/forget 30 per minute; refusals are
-HTTP 429. One Durable Object holds all state; it is a single point of failure for new logins, not for meshes that exist.
-
-### Mesh records
-
-v1.1 nodes store a record of an unknown `type`, or with top-level members they do not know, when it is otherwise valid,
-forward it, and give it no effect. Unknown members inside a nested object (a card, `loginKey`) are ignored. Every member
-must run v1.1 before any member signs an `account` or `lock` record (the signer checks the versions members announce
-in sync `hello` as `"pen":"1.1"` or `"2.0"` and refuses otherwise); v1.0 nodes reject those types and would stall.
-
-- `account`: `{"loginUrl","loginKey":{"kid","pub"},"sub"}` or `{"sub":null}` (unbind). The binding is the last `account`
-  record in canonical order whose signer was not revoked as compromised (directly or as an admit of a compromised key);
-  a plain `leave` or `revoke` keeps the signer's binding in effect. `{"sub":null}` means unbound.
-- `lock`: `{"on":true|false}`. The mesh is locked if some `lock` `on` record is not in the past of an effective
-  `lock` `off` record: an `off` counts only when every `on` is in its past. An `off` signed by a key revoked as
-  compromised loses effect; an `on` keeps it, whoever signed it, so revoking a stolen machine never unlocks the mesh (a
-  stray `on` costs nothing: any member's later `off` clears it). A plain leave or revoke does not unlock the mesh.
-- `admit` may carry `"via":"google"`, `"email"` (copied from the assertion the admitting member verified) and `"assertion"`
-  (base64url SHA-256 of that assertion's body). Without `via` it was an invite. The admit's body stays within 2048 bytes;
-  an email longer than 254 bytes is refused, and an admitting member lists at most 8 heads in `prev`.
-
-### Account join
-
-Kind 0x04, `account`: `Noise_IK_25519_ChaChaPoly_BLAKE2s`, prologue `pen/1` || nodeId || 0x04, valid only with
-`{"v":1,"stream":"account","name"}`. The responder accepts any initiator key on this kind except, from v1.3, a key that
-a service registration lists ("Admission of client keys"); at most 4 such sessions run at
-once, a fifth evicts the oldest one that has not sent its assertion (4429), and a session that sends no assertion within
-10 s after key confirmation, or no card within 10 s after the offer, closes 4408. The slot is taken at message 1, before
-key confirmation, so an initiator that never confirms holds it for up to the 10 s handshake timeout and can evict another
-unasserted session; asserted sessions are never evicted. The joiner sends `{"t":"assertion","assertion":{...}}`; the member sends
-`{"t":"offer","mesh","inviter","nonce"}` and the joiner answers `{"t":"card","card":{...}}` as in Join. The member refuses
-(`refused` then 4401) unless: the mesh is bound; the assertion's `kid` names the binding's login key and the signature
-verifies; `iss` equals `loginUrl`; `sub` equals the binding's `sub`; `iat` <= now + 60 s and now < `exp` + 60 s (a
-refusal for time says "clock skew" so a person can fix it); the assertion's signPub and noisePub equal the card's and the
-card's noisePub equals the session key; the key is not revoked. When the card arrives the member first syncs with every
-other member it can reach (5 s at most), then takes the binding and lock state from one view and checks the assertion
-against that view again, so a lock, unbind or revoke it slept through counts once any reachable member holds it. Lock
-mode cannot bind a member that reaches no member holding the lock record; such a member decides on what it has. Then:
-
-- unlocked: the member signs `admit` with `via` and the assertion hash, sends the records and `done` as in Join, and every
-  member shows "<name> joined via Google <email>, fingerprint ..." for 7 days in `pen ls`.
-- locked: the member stores a pending request `{id, card, assertion, at}` where id is the first 8 characters of the
-  joiner's fingerprint (`XXXX XXXX`), at most 32 (oldest dropped), kept 24 hours, sends `{"t":"queued","id","member"}` and
-  closes 1000. The joiner prints the id, its full fingerprint (10 groups of 4) and the member's name: approval happens on
-  that member. `pen approve` takes the full fingerprint, or an id only when exactly one pending request matches it; given
-  an id it shows name, full fingerprint, email and request time and waits for an explicit yes before it signs (a full
-  fingerprint argument signs at once). `pen deny` drops the request and refuses that key for 24 hours. The joiner retries every 5 s with kind 0x01 `stream:"mesh"` and an empty `have`, applying Join step 4's
-  checks to what it receives; after 30 minutes without approval it stops and tells the person to run `pen login` again
-  (a dropped request is then queued again; a key approved meanwhile is already a member, and the new run only syncs).
-
-The joining side: `pen login` shows the returned email and, when the registry offers a mesh, its member names and
-fingerprints, and asks before founding or joining (`--yes` skips the question for scripts; `install.sh --login` does not
-pass it). After joining it syncs with at least two members, or warns that only one was reachable, checks that it is still
-a member after those syncs, and only then serves `tcp` streams and registers. It also syncs with every node the registry
-offered that its copy of the mesh does not count as a member. One that refuses it (4401) is asked again with a check on
-kind 0x04: the first line is `{"t":"check","assertion":{...}}` instead of `assertion`. The node runs the assertion
-checks above (a lock does not matter here) and then a sync as on kind 0x01, with the joiner as initiator, except that it
-sends its own records and `done` only after the joiner's `done`, and only if both hold in a scratch copy of its own set
-with the joiner's records merged in: the joiner is a member, and a walk from the joiner toward the founder accepts it.
-The walk visits a key, starting with the joiner's: if this node's own view counts the key as a current member, it
-accepts; if its own view revoked the key (plainly or as compromised), or the key has no admitter (a founder this node
-does not count), it refuses; otherwise it moves to the key's admitter (the member entry's `admittedBy` in the merged
-copy, current or revoked) and visits that. It never walks past a key its own view revoked: an admit by a revoked key
-that this node does not already hold looks the same as one signed after the revoke. Keys it never heard of are walked
-through, so the walk must still reach a current member. Otherwise it sends `refused` and closes 4401. It stores nothing
-the joiner sent. A node that left, was revoked, or has not heard of the joiner yet so passes it its records whenever the
-joiner's admits reach a member it still counts, and the joiner applies them like any sync. A node that still refuses
-holds a revoke along the joiner's admits (a revoked or stolen member can serve a cut copy and a stolen key can win a
-revoke race in the merged order, so the check decides on the node's own view), so the join fails with that node's name
-and nothing is installed. The walk refuses in two honest cases.
-If a machine Y admitted by a since-revoked key X admits the joiner and this node has not received X's admit of Y yet,
-the join succeeds once the members have synced that admit. If X's admit of Y and a plain revoke of X share their past
-and the revoke sorts first in the canonical order, replay ignores the admit: Y was never a member in any converged view,
-no sync changes that, and Y has to join again (invite, or sign-in through a current member) before machines can join
-through it. The joiner's message says to run `pen login` again and, if it keeps failing, to join the admitting machine
-again. A node that is not a member of its own view (revoked, or its admit never took effect) admits nobody: on kind 0x04 it
-answers an `assertion`, at once and again after the refresh before deciding, and on kind 0x03 a card, before the
-invite is used, with `{"t":"refused","reason":"this machine is not a member of the mesh","notMember":true}` and 4401,
-signing and queueing nothing; it still answers a `check`. The membership check and the admit's signature (with the
-invite's burn, or the queueing of a request) are one step under the node's store lock, so a revoke that arrives in
-between still stops them. For a Google join that step also repeats the decision: the assertion against the binding
-then in effect, and the lock; a lock merged in the meantime queues the request, an unbind or rebind refuses it. An
-approval checks the request's account and login key against the binding at signing time. A Google joiner leaves such a node out and races the other
-listed nodes again in the same sign-in; an invited joiner is told the invite was not used and to ask a current member
-for a new one. An older joiner ignores `notMember` and reports the refusal as before. A refusal also stands when the check
-does not complete. A node older than the check (pen 0.2.6 and before) answers `refused` ("expected an assertion") and
-4401, so while such a node is the one refusing, a join fails in exactly the cases the check was added for; updating it,
-or joining by invite, is the way through. A listed node that does not answer (offline, out of session slots, slower than
-the 30 s push timeout) takes no part, so the cut-copy protection holds only while an honest listed node answers.
-When its assertion has expired by then
-(a slow approval), it stays a member and says registration waits for the next `pen login`. `pen login` on a member whose
-mesh is unbound, or bound to an older login key, offers to bind it again (same question).
-
-## Services (v1.2)
-
-A node can hand a member's session to a local program that registered a name with it, and tell that program, with
-proof, which member is calling. GOAT is the first such program (name `goat`). Nothing here changes `tcp`, `mesh`,
-`join` or `account`: v1.2 adds no record type and no sync message, and leaves the version nodes announce in the sync
-hello as it was (`"pen":"1.1"`, or `"2.0"` in a mesh of the shared epoch or while holding no records yet). Until
-a program registers, a node refuses every service stream.
-
-### The service stream
-
-- Kind 0x01, message 1 `{"v":1,"stream":"service","name":N}`. A service name is 1 to 32 characters of `a-z 0-9 -`,
-  starting with a letter; `pen` is reserved. Admission is that of `tcp`: only a current member's key, otherwise 4401
-  unanswered, and a malformed name is refused the same way (v1.3 also admits listed client keys; see "Service
-  clients").
-- After key confirmation the responder counts the session as a live session of that member, exactly as it counts a
-  `tcp` session: a revoke closes it 4401, before and after delivery. It then delivers the session to the program
-  that holds N ("Local delivery"). If no program holds N it sends CLOSE 4404; if 32 deliveries are already in
-  progress it sends CLOSE 4429; a delivery that fails sends CLOSE 4404.
-- Plaintext records use the `tcp` framing (DATA, FIN, CREDIT, the same window). They carry the caller's and the
-  program's bytes only; the local handshake never reaches the caller.
-- A responder older than v1.2 refuses message 1 with 4401 unanswered, the answer a non-member gets. A caller
-  reports it as "has Pen older than 1.2, or does not count this machine as a member".
-- Close codes on a service stream do not, by themselves, tell the caller whether the program processed its bytes.
-  4401, 4404, 4408, 4429, 1000 or a dropped socket can each arrive after the program read some of them. A caller
-  knows its data was not delivered only when it wrote none; once it has written a byte, any failure leaves the
-  outcome unknown, and only operations that are safe to repeat may be retried.
-
-### Registration
-
-A program registers over the control socket, which only the OS user that runs the node can open. There is no other
-way: the local management page (dashboard) cannot register, and neither can a member.
-
-- Request line: `{"op":"service.register","name":N,"port":P,"key":K}`. P is the loopback TCP port the program
-  listens on (1 to 65535). K is 32 random bytes the program created for this run, base64url without padding.
-- Answer: `{"t":"registered","id":R,"name":N,"port":P}`, where R is a fresh registration id. The registration lives
-  exactly as long as this connection. When the connection closes, the node removes registration R and nothing
-  else, so an old holder's exit never removes a newer registration.
-- A new registration for N replaces the current one: the node sends `{"t":"replaced","id":R}` (R the old id) on the
-  old connection, giving that write 5 s like every control write, and closes it, so the old holder learns it lost the name. A node holds at
-  most 8 names; a request for a ninth is refused. A v1.2 node ignores anything a holder sends after its request; a
-  v1.3 node reads the ops in "Service clients" from it.
-- K is exactly 43 base64url characters without padding that decode to 32 bytes and encode back to the same text; N
-  and P follow the rules above; anything else is refused.
-- When a registration ends (its connection closed, or replaced), the node closes every connection it delivered to
-  that registration, and a delivery to it that has not yet passed step 3 below fails.
-- A refusal is `{"error":"..."}` and closes the connection with nothing registered. The node never writes K to disk
-  or to a log, and keeps it only in memory.
-
-`pen service register <name> --port <P>` is the child a program runs to hold its registration. It reads K from stdin
-as one line (43 characters and LF), so K never appears in an argument, the environment or a file. It prints
-`pen-service v1 registered <name> <R>` on stdout once the node answers, then holds the registration until stdin
-ends (exit 0), the node replaces it (exit 3, reason on stderr) or the node closes the connection (exit 1). Any
-other failure exits 2 with the reason on stderr: one before or at registration, or from v1.3 one of the op failures
-below. From v1.3 the child forwards every further stdin line to the node unchanged and prints every line the node
-sends after `registered`, except `replaced`, on stdout unchanged ("Ops on the registration"). It exits 2 when a stdin
-line is longer than 4096 bytes with its LF (that line is not forwarded), when it cannot write an op to the node, and
-when it cannot half-close the connection while an op is unanswered. A forward that fails as the node closes the
-connection may exit 2 or 1, whichever end the child sees first. Bytes after the last LF when stdin ends are dropped.
-A v1.2 child forwards nothing, so a program that sends ops through it gets no answer. When stdin ends, a v1.3 child
-half-closes the connection, prints the node's answers to the ops it forwarded, and exits 0, or 1 when the node closed
-the connection before answering every op it forwarded (a v1.2 node does).
-After the half-close the child waits for the node's close at most 30 s, provided the program keeps reading its stdout
-and stderr (a line the child cannot write holds it): then it exits 0 when every op it forwarded was answered, and 1
-with the number of ops left unanswered otherwise. That wait ends by a deadline, which needs no notice of the close.
-While stdin is open no time limit ends the registration. On Windows a pending read of the control socket may miss the
-other side's half-close or close (one CI hang suggests it; not reproduced since), so the child's reads of the node's
-lines and the node's reads of the holder's ops each give way to a fresh read every 30 s; an idle registration only
-reads again, and a fresh read that sees the end ends it. The node also ends a registration when a write to its holder
-fails, when a newer registration of its name replaces it, and when it stops. A holder that kills its child, even
-right after ending its stdin, leaves the end to the node.
-
-### Local delivery
-
-For each confirmed service stream the node dials `127.0.0.1:P` of N's registration (5 s deadline), and the node and
-the program prove to each other that they hold K before any caller byte moves. Nd and Ng are 32 random bytes each,
-fresh for every connection, written as 43 base64url characters without padding. A MAC is HMAC-SHA256 keyed with K,
-written the same way. `||` concatenates bytes; Nd and Ng enter a MAC as their 32 raw bytes, text as ASCII.
-
-Every line is ASCII and ends in one LF; no line contains CR.
-
-1. Node: `PENSVC/1 ` Nd LF (53 bytes).
-2. Program: Ng SP A LF (88 bytes), with A = HMAC(K, `pen-svc/1 ` || N || Nd || Ng). The node reads at most 128
-   bytes up to the LF, within 5 s of writing line 1, requires exactly this shape with canonical base64url (43
-   characters that decode to 32 bytes and encode back to the same text), and compares A in constant time.
-3. Node: J SP B LF, where B is 43 base64url characters and J is the JSON object, with no whitespace, members in
-   exactly this order and every value a JSON string except `v`:
-   `{"v":1,"mesh":M,"self":S,"caller":{"nodeId":I,"signPub":G,"noisePub":X,"name":C},"stream":N}`.
-   M is the node's mesh id, S its node id, I, G, X and C the calling member as the node's view holds it after the
-   delivery commits and before line 3 is written (a caller that is no longer a member fails the delivery), and
-   `stream` the service name. Every one of these values is drawn from the identifier
-   alphabets in "Identities", so none needs escaping. B = HMAC(K, `pen-svc/1 pen` || Nd || Ng || J), over J's exact
-   bytes. A reader splits line 3 at its last SP. The whole line, LF included, is at most 2,200 bytes. From v1.3 J has
-   two more forms, for callers that are not members, with the same MAC, layout and cap ("Identity line forms").
-4. From then on the connection carries the stream's payload both ways, half-closed like `tcp`.
-
-A delivery commits to the registration it dialed at one point: after step 2 verifies and before the node writes
-line 3, under the lock that replacement and removal take, and only if that registration is still the current one
-for N. A delivery that cannot commit fails. A committed delivery belongs to its registration and is closed when that
-registration ends.
-
-If any step fails (the dial, a deadline, the cap, a malformed line, a wrong A, or a delivery that cannot commit),
-the node closes the socket and sends CLOSE 4404 to the caller. From v1.3, a list that drops a client's key closes
-that key's client sessions 4401, and the end of a registration closes its client and pairing sessions 4401, unless
-the session is already closing: a session whose
-delivery failed keeps 4404, and one the transport closed (4400 decryption failure, 4408 queue overflow) or the peer
-closed keeps that close. The node sends at most one CLOSE per session. Before the list answer, and before the
-registration's end completes, every such session is closed and every connection delivered for it to the program is
-closed by the node; the node writes no identity line for it after that. A client or pairing session's connection to
-the program ends with a FIN only once the caller's stream reached it whole (its FIN and every byte before it); every
-other close of that connection, a list drop, a registration end or a relay cut included, is a TCP reset, so the
-program never reads a cut stream as a complete one. Close codes are unauthenticated and never tell
-a caller whether the program read its bytes. It logs each failure under one of a fixed set of
-causes (dial, deadline, malformed, proof, replaced), at most once a minute per cause. A
-refused delivery passes no caller byte to the program, but the caller still classifies its own data by what it
-wrote (above). At most 32 deliveries are in progress at once, from key confirmation to the end of step 3.
-
-Rules for the program; GOAT implements them:
-
-- Before the proof: at most 16 connections in the handshake at once, the 17th closed at accept; 3 s from accept to a
-  verified line 3; line 1 read with a 128-byte cap up to the LF, line 3 with a 2,200-byte cap. Decoding is exact: the
-  fixed prefix, base64url fields of exactly 43 characters that decode to 32 bytes and encode back to the same text, no
-  CR, line 3 split at its last SP, J strict JSON with no unknown, missing or duplicate members and the value types
-  above. The program compares B in constant time over J's exact bytes, then checks that M and S equal the mesh id and
-  node id it pinned for this machine. Any violation, EOF or timeout closes the socket with no reply.
-- After the proof: at most 32 live connections per calling node id and 128 in total, extras closed at once. A
-  connection is closed as idle only after 120 s with no request open on it and no WebSocket upgraded on it.
-
-K never crosses the wire and both nonces are fresh, so a recorded handshake cannot be replayed or moved to another
-connection. Another OS user can connect to P but cannot produce B, and cannot listen on P while the program holds it.
-A program that exits loses its registration as soon as the node sees its connection close; until then a dial to
-its old port fails the proof, because whoever holds the port has no K. Processes of the same OS user can register a name or read K; they are the owner, outside this boundary.
-
-### Exact dial and the ready line
-
-Programs dial members with `pen pipe --node <nodeId> --noise <noisePub> [--home <dir>] (<port> | @<name>)`:
-
-- `--node` names only the member whose node id is exactly that in the local view; there is no name or prefix
-  fallback. A node id that is not a current member, or a member whose Noise key differs from `--noise`, fails before
-  any dial (exit 255, reason on stderr). The handshake pins that Noise key, so no other machine can answer.
-- `@<name>` opens a service stream. After key confirmation, and before it reads any stdin byte, the pipe writes
-  exactly one line to stderr: `pen-ready v1 <nodeId> <noisePub>` LF (84 bytes). Nothing reaches stdout and nothing
-  else reaches stderr before that line (`PEN_TRACE` is ignored in this form). The line proves only that the
-  responder holds that Noise key; it says nothing about delivery to the program.
-- `<port>` opens a `tcp` stream as `pen pipe <node> <port>` does, without a ready line; ssh checks the host key.
-
-A program that spawns the pipe for a service gives it 25 s from spawn to a verified ready line (Pen's 15 s dial and
-10 s handshake). It writes nothing to the child's stdin before then. It reads stderr up to the first LF with a
-128-byte cap and accepts only exactly `pen-ready v1 <requested nodeId> <pinned noisePub>`. On a longer or different
-line, an exit, the deadline, or any stdout byte it has received before it accepted the line, it kills the child,
-waits until it has exited and sends nothing. Stdout and stderr are separate pipes with no common order, so the
-last rule is fail-closed: a service must not send before the caller's first byte (HTTP never does), or a caller may
-drop the connection. After the line the program keeps reading stderr to its end, holding at most a bounded tail.
-`@goat/pen-protocol/ready` implements this reader. Its tests prove the reader alone; the caller and target together are
-proved in the integrated review before any Pen route is enabled.
-
-### Snapshot watch
-
-Control op `watch.snapshot` (control socket only) answers one line now and one on every change of the view, of a
-member's online state, and from v1.3 of the relay list or a relay's uplink state:
-`{"t":"snapshot","gen":G,"mesh":M,"self":S,"members":[{"nodeId","signPub","noisePub","name","user","hostKeys","online"}],"revoked":[{"nodeId","name"}],"relays":[{"url","uplink"}]}`.
-`relays` (v1.3) is the node's configured relay list in its configured order, always present, with each relay's
-uplink state: `connecting`, `up` (the node sent its answer to the relay's challenge on an open uplink; the relay
-acknowledges nothing, so `up` proves neither that the relay accepted it nor that callers can reach the node) or `replaced` (another node process took the uplink, 4409; no
-reconnect until `pen up`). Each line states the relays as of its G; an uplink state from a relay that has left the
-list never appears. A conforming reader ignores object members it does not know (GOAT's does), so it keeps working
-when `relays` appears; a v1.2 node's lines have no `relays`.
-Every line is complete, and `user` and `hostKeys` are always present (empty when the member published none). `online` is
-the member as this node last saw it, and always true for the node itself. G
-rises by exactly 1 for each change the daemon publishes; a new watcher's first line carries the current G without
-raising it, and the state and the subscription are taken together, so each watcher sees consecutive values. A watcher
-that falls 16 lines behind, or whose socket does not take a line within 5 s, is closed; at most 8 watchers run at
-once, and a ninth is refused. A gap in G or a closed watch means the list is stale: drop it and watch again. Nothing
-may authorize from this list. The `watch` op keeps its v1.1 lines.
-
-### SSH config for exact routes
-
-`pen ssh-config` writes a `Host pen-<nodeId>` block for every member whose node id no member uses as a name
-(itself included), after the name blocks and before the `pen-*` block, with
-`ProxyCommand <pen> pipe --node <nodeId> --noise <noisePub> 22`, `StrictHostKeyChecking yes`, Pen's known_hosts, and,
-where ssh has connection reuse, `ControlMaster no` and `ControlPath none`, so the `pen-*` block's shared connection
-never carries it. The `pen-<name>` blocks are unchanged. On Unix, where ssh runs ProxyCommand in a shell with `%n`
-as typed, the `pen-*` block is `Host pen-* "!*'*"` with `ProxyCommand <pen> pipe '%n' 22`, so a typed name reaches
-pen as one word and a name holding a quote matches no block; on Windows, where ssh starts it without a shell, it keeps
-`pen-*` and a bare `%n`, and `pen pipe` reads flags only before the node. A node id that some member uses as a
-name gets no exact block, so that alias keeps its old meaning and is not exact; a program that checks an alias's
-effective route before using it refuses it.
-
-## Service clients (v1.3)
-
-A program that registered a name can let keys that are not members reach it: GOAT uses this for phones it paired.
-A listed client key reaches only the service stream of the name whose registration lists it, and a service invite
-admits pairing handshakes for one pairing. Nothing here changes members, records, sync, `tcp`, `mesh` or `join`;
-`account` changes only in that kind 0x04 refuses a key any registration lists ("Admission of client keys"); and the version nodes announce in the sync hello is unchanged (`"pen":"1.1"`, or `"2.0"` in a mesh of the shared
-epoch or while holding no records yet). In v1.3 only a registration of the name `goat` may hold a client
-list or an invite. Until its holder sends a list no client key is admitted, and until it sends an invite no
-`service-pair` handshake is.
-
-### Ops on the registration
-
-After `registered` the holder may send op lines on the same connection. Each is one JSON object and LF, at most
-4096 bytes with its LF. The node reads a line, acts on it and writes its answer before it reads the next. A longer
-line ends the registration (the node closes the connection). Members are exact: an unknown, missing, duplicate or
-case-variant member, a value of the wrong type, or trailing data refuses the op. An integer is a JSON number with no
-fraction, exponent or sign. Times are compared with the node's wall clock.
-
-| Op                                                                   | Rules                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Answer                                                                                                                                                                                                                                                 |
-| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `{"op":"service.clients","gen":G,"clients":[{"id":D,"noisePub":X}]}` | Replaces the whole list. G is an integer from 1 to 2^53−1, greater than the last G this registration applied; a new registration has applied none, so its first list may carry any G. 0 to 8 entries. D is 26 characters of lowercase base32, unique in the list. X is a canonical Noise key (43 base64url characters that decode to 32 bytes and encode back to the same text), unique in the list, and neither this node's key nor the noisePub of a current or revoked member of the node's view | `{"t":"clients","gen":G}`, written only after the sessions and deliveries of every key the list dropped are closed ("Admission of client keys")                                                                                                        |
-| `{"op":"service.invite","id":I,"psk":P,"expiresAt":T}`               | I is 16 base64url characters that decode to 12 bytes and encode back to the same text, and differs from the I of the invite the registration holds now. P is a canonical 32-byte value, as X above. T is an integer of milliseconds since the Unix epoch, later than the node's clock and at most 10 minutes past it. A registration holds at most one invite; a new one replaces it, and the replaced invite can no longer be used or burned                                                       | `{"t":"invite","id":I}`                                                                                                                                                                                                                                |
-| `{"op":"service.invite.cancel","id":I}`                              | I as above. The node forgets the invite if it holds I                                                                                                                                                                                                                                                                                                                                                                                                                                               | `{"t":"invite-cancelled","id":I,"was":W}`: W is `live` when the registration held I unburned and unexpired, `burned` when it held I burned (expired or not), and `absent` otherwise (never held, replaced, unburned and expired, or already cancelled) |
-
-A refusal is `{"t":"refused","op":O,"reason":R}` and changes nothing: the previous list and invite stay. O is the
-line's top-level `op` when it is one of the three op names, otherwise `""` (a line that is not a JSON object, has a
-duplicate member, or names another op). `"gen":G` is added when O is `service.clients` and the line's top-level `gen`
-is an integer in range, and `"id":I` when O is an invite op and the line's top-level `id` is a well-formed I; each is
-copied even if another member is wrong. R is for people and logs only: its text may change, and a program must not
-act on it. A registration of any name other than `goat` refuses all three ops. A holder sends one op at a time and
-matches each answer to the op it sent: the node answers every op, in order.
-
-The node also sends two events, one line each: `{"t":"invite-exhausted","id":I}` and `{"t":"invite-burned","id":I}`
-("Service invites"). The node writes answers and events in the order of the changes they report: an event about an
-invite comes after the answer that created it and before the answer of the op that replaced or cancelled it. No line
-is ever split by another. A write to the holder that does not complete within 5 s, like every control write, makes the
-node close the connection, which ends the registration.
-
-**Lifetime.** The list, the invite and the last applied G live only in memory. They start empty with each
-registration and end with it: when its connection closes, when the node stops, or when a newer registration of the
-name replaces it. When a registration ends, the node closes every client and pairing session admitted under it with
-4401 (unless it is already closing, "Local delivery"), handshakes it answered that are not sessions yet included,
-along with the connections it delivered to the program ("Registration"), and returns their phone slots before the end
-completes.
-
-### Admission of client keys
-
-- Kind 0x01 from a key that is not a member is admitted only with `{"v":1,"stream":"service","name":N}`, only if the
-  registration currently holding N lists the key, and only if a phone slot is free ("Phone slots"). Anything else
-  closes 4401 unanswered: `tcp`, `mesh`, another name, a key on no list, a full slot.
-- Membership is checked first: a key that is a member, or a revoked member, of the node's current view is never a
-  client. Admission, the check after confirmation and the commit refuse it as a client (4401); a current member is
-  admitted on the member path instead. Lists naming it are refused.
-  When the node applies a view change that makes a listed key a member or a revoked member, it closes that key's
-  client sessions 4401, as it closes a revoked member's sessions; until that change is applied the key may already be
-  admitted as a member, which is the mesh's grant (only a member can admit a key).
-- Kind 0x04 from a key that any registration lists closes 4401 unanswered. Kind 0x03 treats a listed key like any
-  other: it needs a live invite of the stream it names.
-- A session is bound to the registration whose list admitted it at message 1. After key confirmation the node checks
-  again, atomically with list replacement and registration end, that this registration still holds N and still lists
-  the key, and closes 4401 if not. The session is delivered only to that registration's program, never to one that
-  replaced it. It then counts the session as
-  a client session of that registration and delivers it as in "Local delivery", with that section's cap (4429) and
-  failure code (4404). A client delivery commits only if, at the commit, the registration is still current and still
-  lists the key. The identity line is written after the commit, in its client form ("Identity line forms").
-- When a list drops a key, the node closes that key's client sessions 4401 (handshakes it answered that are not
-  sessions yet included, confirmed or not), and the connections it delivered for them, and returns their phone slots,
-  before it answers the list. From that answer on, no session of that key reaches the program unless a later
-  list names it again.
-- A client session is not a member session. A change of the mesh view closes it only as the bullet above says; no
-  other view change does. It never marks a member
-  online, never counts as a member, never announces a version, and never appears in `ls`, `watch`, `watch.snapshot`,
-  known_hosts or the dashboard. Every reconnect is admitted afresh.
-
-### Phone slots
-
-Every kind 0x01 handshake from a key admitted by a list, and every `service-pair` handshake, takes one phone slot
-after message 1 and before message 2, so a session that gets none never becomes active on its relay. The node takes
-the slot only if all three caps have room, atomically:
-
-| Cap                                                                                             | Value |
-| ----------------------------------------------------------------------------------------------- | ----- |
-| Phone slots on one configured relay (sessions of an uplink that dropped count until they end)   | 8     |
-| Phone slots on the node                                                                         | 12    |
-| Phone slots held by one initiator static key, node-wide, client and pairing handshakes together | 4     |
-
-A full cap closes the session 4401 unanswered, with no message 2. The slot is held until the session ends, however
-it ends (closed after delivery, unconfirmed at its 10 s deadline, closed 1000 as the loser of a handshake race,
-refused after confirmation, ended with its registration), and is then returned. With at most 32 active sessions per
-relay ("Relay"), phones and pairings use at most 8 of them, and the other 24 stay for members, account sessions and
-joins.
-The node's own bound of 64 sessions per uplink (v1.3, node side) refuses an OPEN before its message 1, so a refused
-OPEN takes no phone slot and every phone slot belongs to a session that bound counts. With a relay that keeps its caps
-the bound is never reached and the phone caps bind first; with one that does not, phones still hold at most 8 of
-the 64.
-
-### Service invites
-
-- A `service-pair` handshake is kind 0x03 (IKpsk2, prologue `pen/1` || nodeId || 0x03) with message 1
-  `{"v":1,"stream":"service-pair","invite":I,"name":N}` (member order is free, as in every handshake payload). The
-  node looks I up only in the invite of the registration
-  currently holding N: a mesh invite never matches here, and a service invite never matches a `join`. An unknown,
-  replaced, cancelled, expired (by the node's clock), burned or exhausted I, a malformed I or N, or a full phone slot
-  closes 4401 unanswered. Otherwise the psk is the invite's P.
-- Budget: each invite answers at most 4 message 1s. The node spends one, atomically with taking the phone slot, before
-  it writes message 2. The 4th spend sends `invite-exhausted`. After it the invite answers no further message 1, but it
-  is still live: handshakes already answered may confirm and burn it until their own deadline.
-- A handshake is bound to the invite that answered its message 1. Burn: at key confirmation the node burns that
-  invite in one atomic step that requires it to be still the invite of the registration that answered, that
-  registration to be still current for N, and the invite to be unburned and unexpired by the node's clock. A session that loses gets CLOSE 4401.
-  The winner makes the node send `invite-burned` to the holder, is counted as a pairing session of that registration,
-  and is delivered as in "Local delivery", with the identity line in its pairing form. A list change never touches a
-  pairing session; the end of its registration closes it 4401.
-- Anyone who saw the QR code, and any relay that replays a captured message 1, can spend the budget, and a replay
-  costs it nothing. A replayed message 1 cannot confirm, because the responder's ephemeral key is fresh for every
-  answer, so it can deny a pairing but never burn an invite or reach the program.
-
-Derivations. S is 32 random bytes the program makes for each invite; the node receives only I and P.
-
-| Value      | Derivation                                                                                                                                                         |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| I          | base64url (no padding) of SHA-256(`pen/1 service invite` \|\| S)[0..12]                                                                                            |
-| P          | HKDF-SHA256(ikm = S, salt = empty, info = `pen/1 service psk` \|\| nodeId (26 ASCII) \|\| noiseStaticPub (32) \|\| N (ASCII), length 32)                           |
-| h          | the Noise handshake hash after message 2 (Noise's GetHandshakeHash), the same at both ends                                                                         |
-| A, the sas | SHA-256(`goat-pair/1 sas` \|\| h), written as 43 base64url characters                                                                                              |
-| code       | the big-endian unsigned 64-bit integer of the first 8 bytes of SHA-256(`goat-pair/1 sas` \|\| h), modulo 1,000,000, written as 6 decimal digits with leading zeros |
-
-### Identity line forms
-
-Line 3 of a delivery ("Local delivery") has three forms, each with the same MAC B, the same layout (no whitespace,
-members in exactly this order, every value a JSON string except `v`) and the same 2,200-byte cap:
-
-- member (v1.2): `{"v":1,"mesh":M,"self":S,"caller":{"nodeId":I,"signPub":G,"noisePub":X,"name":C},"stream":N}`;
-- client: `{"v":1,"mesh":M,"self":S,"client":{"id":D,"noisePub":X},"stream":N}`, with D and X the list entry in
-  force at the commit;
-- pairing: `{"v":1,"mesh":M,"self":S,"pairing":{"invite":I,"noisePub":X,"sas":A},"stream":N}`, with X the
-  initiator's static key and A the sas of its handshake.
-
-A reader accepts exactly one of `caller`, `client` or `pairing`. A v1.2 reader accepts only `caller`, so it refuses
-the other two forms.
-
-### Versions
-
-| Node | Holder                                                     | Result                                                                              |
-| ---- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| v1.2 | any                                                        | ops get no answer, and no client key or `service-pair` handshake is admitted (4401) |
-| v1.3 | sends no ops (a v1.2 holder, or one that keeps phones off) | the list and the invite stay empty: nothing changes                                 |
-| v1.3 | sends ops                                                  | as this section says                                                                |
-
-No close code is new, and close codes stay unauthenticated.
-
-## Traffic counters (v1.3)
-
-Local to one node: nothing here is sent to a relay or another node, and nodes announce the same version. A node
-counts, per member and per relay, the stream bytes of its sessions for the last 24 hours, so a person can see which
-member's sessions load which relay.
-
-- What counts: the payload of DATA records a `tcp` or `service` session sent to the member (out) and received from
-  it (in). FIN and CREDIT records, record, Noise, WebSocket and TLS framing and the handshake race are not counted,
-  so a counter reads a little below what the process moved on the network.
-- Who counts: `pen pipe` and each `pen forward` connection report their session to the node's daemon; the daemon
-  counts the `tcp` sessions it accepts itself. Service streams it accepts are not counted.
-- Control op `traffic.report`, on the control socket only (the dashboard cannot send it):
-  `{"op":"traffic.report","node":N,"relay":R,"in":I,"out":O}` with exactly these members, none null. N is a node id
-  of a current or revoked member of the node's view, R the relay URL the session used (at most 512 bytes; a relay the
-  node does not list, when it reports or when it shows the totals, counts as `""`), I and O integers from 0 to
-  2^53−1: the bytes since that session's last settled report. Answer `{"t":"counted"}`. A refusal is
-  `{"error":"..."}` and counts nothing. A node older than this answers that it does not know the op; the session goes
-  on unchanged, and it prints nothing either way.
-- Reporter: one report every 2 minutes, each within 1 s (connecting, writing, the answer), and one when the session
-  ends. The end of a session (a periodic report still in flight, the session's last sends and receives returning,
-  the last report) shares one deadline of 1 s, so a daemon that takes reports and never answers delays the end of a
-  session by at most 1 s. A report whose answer never came may have been counted, so its bytes are not sent again.
-  Bytes the node certainly did not take (the line never reached it whole, or it refused the report) are kept per
-  report that carried them, for at most the last 9 such reports (an older one is dropped first), and wait for later
-  reports while less than one bucket minus the 1 s report bound (14 min 59 s) has passed since they began, by the
-  monotonic clock and by the wall clock alike; after that they are dropped. At every report the reporter compares
-  both clocks since the previous report: when that was 14 min 59 s or more ago by either clock, or the wall clock
-  moved more than 1 s apart from the monotonic one (it was set, or the machine slept where the monotonic clock stops),
-  where the pending bytes belong is unknown, and they are dropped, never sent. Both limits stop 1 s short of a bucket
-  because the node places a report in a bucket when it handles it, normally within the 1 s the reporter waits. Counts
-  are lost while no daemon counts or the clock is unsure, and otherwise land at most one bucket after the one their
-  bytes crossed the relay in, except where the reporter cannot see what happened, as when: a node that took a
-  report's line handles it more than 1 s later and places it then; the wall clock is set or slewed while a report is
-  in flight (on macOS Go's monotonic clock does not follow slew), which the next report can see only after that report
-  was placed, and a slew under 1 s never; the wall clock moves and moves back between two readings and shows no step at all; or a send or
-  receive still in progress when a report is due returns later, and its bytes are counted as if they had just
-  crossed.
-- Window: 96 buckets of 15 minutes by the node's wall clock, so bytes leave the total between 23 h 45 min and 24 h
-  after they were counted. A wall clock set back by less than 23 h 45 min keeps every count; set back further, it can
-  drop the counts of the buckets it skips (bucket indices, not elapsed time, decide). A node holds at most 512
-  (member, relay) pairs; a new pair past that is refused until a pair's window is empty. The counts live only in the
-  daemon's memory, and a restart starts them at zero.
-- `pen ls --json` adds `traffic24h` (`{"in","out","relays":[{"url","in","out"}]}`) to each member and each revoked
-  key with bytes in the window, and `relays24h` (`[{"url","in","out"}]`) and `trafficSince` (milliseconds since the
-  Unix epoch, where the totals start) to the reply while any bytes are counted. Every other field keeps its name,
-  type and meaning, and a node with nothing counted prints exactly what it printed before.
-
-## Bound invites (v1.3)
-
-Local to the inviting node: nothing new crosses the wire, and a joiner runs "Join" unchanged. A program on the
-inviting machine that already knows the new machine's keys (GOAT) makes an invite that admits only that machine.
-
-- Control op `invite` with a `subject`, on the control socket only (the dashboard cannot send it):
-  `{"op":"invite","subject":{"signPub":S,"noisePub":N,"name":X},"ttlMs":T,"wait":W}`. S and N are canonical base64url
-  32-byte keys and X a valid node name; the subject has exactly these three members and the line no unknown member.
-  An invite line that carries a `subject` member at all is a bound request: a null, a string or any malformed subject
-  is refused, and so is any member that is null. `ttlMs` and `wait` mean what they mean for an ordinary invite (10
-  minutes when absent); a caller waiting on an invite that is cancelled is answered `{"t":"cancelled"}` and the wait
-  ends. A join that finishes is answered `{"t":"admitted","member":M}` as before. A join that fails after it used the
-  invite (its burn committed) is answered `{"t":"admitted","member":M,"delivered":false}` when the node's view makes
-  the joiner a member (its admit was signed, but the joiner did not receive the record set), or `{"t":"burned"}` when
-  the invite was used but this wait cannot name an admission: no admit took effect, or the join that used it gave no
-  outcome within its own time (2 minutes). These two answers are additive and come only on the wait: an older `pen
-  invite` prints an admission for the first, and for `burned` exits 1 naming the event (one before that exit printed
-  an admission). A wait is never answered `expired` once a join has used the invite, also when the expiry passes
-  while that join runs: it answers `expired` only when the node's clock has reached the expiry (a timer that fires
-  early, after the clock was set back, waits again), or, for an ordinary invite that a failed burn already removed
-  from memory, when its timer fires, and in both cases only after the expiry is written (an ordinary invite is
-  removed), so no join can use the invite after that answer. When that write fails the wait answers `{"error":"..."}`
-  and ends instead. For a bound invite, `invite.status` reports whether the invite was used (from `offers.json`), and
-  its admit and whether the joiner is a member (from the node's record set and view in memory): `burned`, or
-  `burned-unsaved` while the record set holds unsaved records (the admit may not be on disk), with `admit` and
-  `member` true, or `burned` with `member` false or without an admit when nobody was admitted; it does not record
-  whether the joiner received the set, so only the wait tells a finished join from one that did not finish. A caller
-  that settles admissions from status learns that the joiner is a member in both cases, which is what it acts on, so
-  no feature name marks the change. The answer is the ordinary invite answer plus `"id"`, the invite id ("Sessions").
-  A refusal is `{"error":"..."}` and makes nothing.
-- The invite's entry in `offers.json` keeps the subject, and keeps its secret and expiry under `boundSecret` and
-  `boundExpiresAt` instead of `secret` and `expiresAt`; an ordinary invite's entry is exactly as before. A joiner whose Noise key is not the subject's gets no psk for
-  it and closes 4401 at the handshake, so another machine holding the token cannot hold a join session open. In
-  "Join" step 3 the inviter refuses (`refused`, then 4401) a card whose signPub, noisePub or name differs from the
-  subject, keys compared exactly as the subject spells them (canonical base64url), before it burns the invite, so a
-  wrong machine cannot use it up; the burn checks the subject again.
-- `"mintId":M` names the request that makes a bound invite: 1 to 64 ASCII letters, digits, `-`, `_`, `.` or `:`, only
-  with a subject and an `expiresAt`. The answer repeats it as `"mintId"`. Under the invite book's lock the create is refused, and makes
-  nothing, when an entry or a fence already carries M, so one mint makes at most one invite.
-- A bound invite is not deleted when it is used or cancelled. Its entry keeps the subject and the mintId, drops the
-  secret, and moves to `burned` with `nonce`, the offer nonce of the join that used it, in the same save as the burn and
-  before the admit is signed, or to `cancelled`. The admitted card repeats that nonce, so the admit this invite produced
-  is exactly the one whose card carries it.
-- Control op `invite.cancel`, `{"op":"invite.cancel","inviteId":I}` or `{"op":"invite.cancel","mintId":M}` (exactly
-  one; I is the invite id, 16 base64url characters for 12 bytes). Under the invite book's lock, which also orders the
-  burn, a live invite is cancelled and admits nobody from then on (an unbound one is removed). The answer
-  `{"t":"invite-cancel","inviteId":I,"mintId":M,"state":S}` repeats what was named and gives the state after the op:
-  `cancelled` (by this op or an earlier one), `burned` (a join came first), `expired`, or `absent` (no such id). A
-  mintId that names nothing yet leaves a fence and answers `cancelled`; a later create with it is refused. Of a cancel
-  and a join of one invite exactly one wins: the join that loses closes 4401, and a cancel that loses answers
-  `burned`.
-- `"expiresAt":E` comes with `mintId`, both or neither, and replaces `ttlMs` (sending both is refused). E is an
-  absolute expiry in milliseconds since the Unix epoch, at most 24 hours past the node's clock, and becomes the
-  invite's expiry. Under the invite book's lock a create whose E is not later than the node's clock is refused. A mint
-  that reaches the node after its E, or after a cancel of its mintId, therefore makes nothing.
-- A bound invite whose expiry passes becomes an `expired` entry: the node writes it when it next saves the book (it
-  prunes at start and every minute), and invite.status writes it before it answers `expired`, so a wall clock set back
-  later cannot make it live again; when that write fails, status answers `{"error":"..."}` instead. Terminal entries and
-  fences are kept, and pruning skips them, until `invite.ack` forgets them. Leaving the mesh or replacing it (`pen
-  leave`, a join that replaces a solo mesh) deletes `offers.json` with them, and status then answers `absent`.
-- Control op `invite.status`, `{"op":"invite.status","inviteId":I}` or `{"op":"invite.status","mintId":M}`, answers
-  `{"t":"invite-status","inviteId":I,"mintId":M,"state":S,...}` with both ids when the entry has them. S is `live`
-  (with `expiresAt`), `cancelled`, `expired`, `burned`, `burned-unsaved` or `absent`. `burned` carries `nonce`;
-  once the node's record set holds the admit whose card repeats that nonce and the subject's keys, it also carries
-  `admit` (that record's hash) and `member` (whether the subject is a current member of the node's view).
-  `burned-unsaved` is the same while the node holds any records it has not yet written to disk, so the admit may be
-  in memory only and a restart before a later save may lose it; a caller asks again later. `burned` without `admit`
-  means the burn was saved and no admit followed. An ordinary invite answers `live`, `expired` or `absent`. The
-  read holds the store's lock and then the invite book's, the order of a burn, so it never sees a burn without the
-  admit signed in the same step.
-- Control op `invite.ack`, `{"op":"invite.ack","inviteId":I}` or `{"op":"invite.ack","mintId":M}`, forgets a terminal
-  entry or a fence and answers `{"t":"invite-ack","inviteId":I,"mintId":M,"state":"acked"}`, or `"absent"` when there
-  is none. A live invite is refused. After an ack the node no longer knows the mintId, so a caller acknowledges a
-  fence only once that mint's expiresAt has passed, when the expiry alone refuses a late create.
-- At most 256 bound entries are kept, and 512 counting fences; past either a create is refused, and past 512 a fence.
-- The answer of the control op `status` gains a last member `features`, an array of strings naming what the node supports
-  of this section: `invite.subject/1` (a subject on `invite`), `invite.cancel/1` (`invite.cancel`), `invite.mint/1` (`mintId` with an
-  absolute `expiresAt`) and `invite.status/1` (`invite.status`, kept terminal entries and `invite.ack`). The rest of the answer
-  is unchanged. Only the `status` op carries it: the other ops that answer with the status object (`name`, `reconnect`,
-  `relays`, `login-bind`, `account-unbind`) keep their old shape. An older node's answer has no such member; a caller checks the features it
-  needs before each mint and cancel.
-- `pen identity --json` makes the machine's node keys when it has none, joins nothing, and prints one line
-  `{"nodeId":I,"signPub":S,"noisePub":N}`; `pen join` and `pen up` keep those keys. It refuses (exit 1) while an unfinished
-  `pen leave` has left its marker, so the resumed leave cannot delete keys a caller already bound an invite to. A
-  `pen leave` still deletes them, also one running at the same time; a later join then makes other keys, which the
-  bound invite refuses.
-- A node older than this decodes `subject` as the string of the `revoke` op, answers `{"error":"bad request"}` and
-  makes nothing, so a caller never gets an unbound token in place of a bound one; it answers the other ops of this
-  section that it does not know the op. An older node takes a `null` or string `subject` as an ordinary invite, so a
-  caller sends the subject object and uses a token only from an answer that carries `id` and the `mintId` it sent.
-  A caller always sends the subject: an older node ignores a `mintId` and an `expiresAt` without one. After a
-  downgrade an older node sees no `secret` and no `expiresAt` in any bound entry, live or terminal, takes it for expired
-  and prunes it, so it never admits a machine with a bound invite's token.
+A stream ends normally when both sides have sent FIN and the reader has reached the peer's FIN; the session is then closed 1000. The package counts DATA as in flight before sending it and CREDIT as given before sending it, because the answer may arrive before the send returns; a CREDIT that cannot be sent closes the stream 4400. One `write` takes at most 1 MiB and is split into 65,518-byte DATA records; `read` returns at most 64 KiB. Inbound bytes live in one fixed 512 KiB ring. When the Go node's copy ends in error it closes the session with that error's code, or 4404 if it has none.
 
 ## Close codes
 
-Doriterm's codes, same meanings: 4400 crypto or framing failure; 4401 not admitted (unknown key, revoked member,
-no live invite, refused card); 4402 relay protocol error; 4403 relay auth failed; 4404 node offline or port refused;
-4408 idle, backpressure or handshake timeout; 4409 uplink replaced; 4429 caps; 4507 a mesh sync whose records the node could not save, or while it holds records it could not save;
-4508 a mesh sync that brought a record the node refused for its record cap (relays never send 45xx); 4509 a mesh sync
-whose peer did not announce the shared epoch, whether or not that peer holds records yet, from a node of a mesh of that epoch. 4410 and 4412 are unused. Kind 0x04 uses 4429 for an evicted session without an assertion and 4408 for an assertion
-or card that did not arrive within 10 s.
-On a service stream 4404 also means that no program holds the name or that its local delivery failed, and 4429
-that 32 deliveries are already in progress. From v1.3, 4401 also closes a client or pairing session whose
-registration ended or whose key a list dropped, a handshake that found no phone slot, and a pairing that lost the
-burn.
+| Code | Name | Sent by | Meaning |
+|---|---|---|---|
+| 1000 | normal | anyone | finished, or a race loser |
+| 1003 | unsupported | relay, client | unexpected text on a socket |
+| 1006 | abnormal | local only | the socket ended without a close code |
+| 1009 | too big | relay, client | a binary message over 1 MiB |
+| 1011 | internal | this package | a receiver callback threw |
+| 4400 | crypto | node, client | handshake or record failure, malformed stream record |
+| 4401 | not admitted | node | the responder does not admit this key or stream |
+| 4402 | relay protocol | relay, node, client | malformed frame or ack, reserved frame type, negotiated extension |
+| 4403 | relay auth | relay | the uplink answer failed or did not arrive within 10 s |
+| 4404 | offline | relay, node | no uplink for the node, or the node could not deliver the stream |
+| 4408 | timeout | relay, node, client | a deadline expired, or a window or queue overflowed |
+| 4409 | replaced | relay | a newer uplink for the same node authenticated |
+| 4429 | caps | relay, node | a session, delivery or slot limit is full |
+
+The Go node also defines 4507 (records not kept), 4508 (mesh full) and 4509 (epoch mismatch) for mesh synchronisation between members; relays never send them and this package does not use them.
+
+A close the node sent, 4401 or 4400, is final: the client does not retry on another relay. A 4400 the client produced itself after a bad message 2 is not final.
+
+## Several relays
+
+A node keeps an uplink on every relay it is configured with. A client that knows several relays for a node opens sessions by a race. There are two kinds of race.
+
+**Handshake race** (kind 0x01 and kind 0x03 `service-pair`). The client dials every relay at once and sends message 1 on each socket as soon as it opens. The first socket whose message 2 verifies wins. Only the winner sends the key confirmation; every other socket is closed 1000 without one, so its responder never opens a stream. Rules:
+
+- A 4401 or 4400 close received on any socket is the node's answer and ends the whole race with that error.
+- A bad message 2 on one socket (which a relay may have forged) closes that socket and the race goes on.
+- A failed CSPRNG ends the race at once.
+- Dials have a 15 s deadline; dials still connecting then are abandoned. Each connected socket has its own 10 s handshake timer.
+- Sockets that open after the race was decided are closed 1000.
+- When every relay fails, the reported error is the first handshake error that is not a 4404, else a 4404, else the last error.
+
+**Ping race** (kind 0x03 `join` and kind 0x04). A join names a single-use invite and an account session reserves a slot at message 1, so message 1 is sent only once. The client dials every relay, sends `ping` on each open socket, and keeps the first that answers `pong`; every other open socket is closed 1000 before any other byte. A relay without an uplink closes 4404 before it would answer, so it cannot win. The race has its own 15 s limit (error `dial-timeout`). Message 1 then goes on the winner only. If that handshake fails for a reason other than the node's refusal (4401, 4400), a bad message 2, or a CSPRNG failure, the client runs a new ping race over the remaining relays.
+
+## Services
+
+A **service** is a local program that receives Pen streams by name instead of by port. The program registers on its own node's control socket; callers open a kind 0x01 session with payload `{"v":1,"stream":"service","name":<N>}`; the node delivers the stream to the program over loopback TCP after a mutual proof.
+
+**Registration** (node side). On `<stateDir>/control.sock` the program sends one JSON line `{"op":"service.register","name":<N>,"port":<P>,"key":<K>}`: N a service name, P from 1 to 65535, K 32 random bytes in b64u. The node answers `{"t":"registered","id":<id>,"name":<N>,"port":<P>}` and keeps the registration for as long as that connection stays open. A newer registration of the same name replaces the older one; the older holder gets `{"t":"replaced","id":<old id>}` and its sessions and deliveries are closed. A node holds at most 8 service names. Invalid fields are answered with `{"error":<text>}`.
+
+**Delivery limits.** A node runs at most 32 deliveries at once; a session beyond that is closed 4429. A session for a name nobody holds, or whose delivery fails at any step, is closed 4404. Delivery failures are logged under one of a fixed set of causes (dial, deadline, malformed, proof, replaced), at most once a minute per cause.
+
+### Local delivery
+
+The node dials `127.0.0.1:<P>` (5 s limit) and then runs three lines, all within one 5 s deadline:
+
+1. **Line 1**, node to program: `"PENSVC/1 " || b64u(Nd) || LF`, where Nd is 32 fresh random bytes. It is 53 bytes; the program side refuses it over 128 bytes.
+2. **Line 2**, program to node: `b64u(Ng) || SP || b64u(A) || LF`, exactly 88 bytes. Ng is 32 fresh random bytes chosen by the program and `A = HMAC-SHA256(K, "pen-svc/1 " || N || Nd || Ng)` (the label includes the service name). The node reads at most 128 bytes up to LF, then requires exactly this layout with canonical text; a wrong A is a proof failure.
+3. **Line 3**, node to program: `J || SP || b64u(B) || LF`, at most 2,200 bytes, where J is the identity line (below) and `B = HMAC-SHA256(K, "pen-svc/1 pen" || Nd || Ng || J)`. The service name `pen` is reserved so that no program's A can equal a node's B.
+
+After line 3 the connection carries the stream's bytes both ways, with the stream's FIN mapped to a TCP half-close. When the caller's stream stops short of its FIN, the node resets the TCP connection instead of closing it cleanly, so the program never mistakes a cut stream for a complete one.
+
+Every line is printable ASCII (0x20 to 0x7e) plus the final LF: a CR, a NUL, a byte above 0x7e or a missing LF refuses the line. The program side in this package:
+
+- reads line 1 (cap 128) and returns Nd, refusing anything that is not `PENSVC/1` plus one canonical key;
+- builds line 2 from K, N, Nd and a fresh Ng;
+- reads line 3 (cap 2,200), splits it at the last space, checks B in constant time over J's exact bytes, then parses J and requires J to be byte for byte the canonical rendering of valid values: no unknown, missing, duplicate or reordered member and no whitespace. It also requires J's mesh and self to equal the mesh id and node id the program pinned, and J's stream to equal its own service name.
+
+`vectors/service.json` (generated by the Go node) fixes K, N = `goat`, Nd, Ng, A, the three lines, and lines each reader must refuse: a wrong prefix, CR, a short or non-canonical nonce, a missing LF, two spaces, padding, a trailing space, a short MAC, a wrong MAC, whitespace in J, `"v":"1"`, unknown, duplicate and missing members, wrong mesh, self or stream, and a line over 2,200 bytes.
+
+### Identity line forms
+
+J is a JSON object rendered without whitespace, its members in this order. Every value comes from a restricted alphabet, so nothing is ever escaped; the node refuses to render a value outside its alphabet instead of escaping it. Three forms exist:
+
+**Member caller** (a member's kind 0x01 `service` session):
+
+    {"v":1,"mesh":<meshId>,"self":<nodeId>,"caller":{"nodeId":<id>,"signPub":<key>,"noisePub":<key>,"name":<node name>},"stream":<N>}
+
+**Client** (a listed non-member key, see "Service clients"):
+
+    {"v":1,"mesh":<meshId>,"self":<nodeId>,"client":{"id":<26 b32 list id>,"noisePub":<key>},"stream":<N>}
+
+**Pairing** (a `service-pair` session, see "Service invites"):
+
+    {"v":1,"mesh":<meshId>,"self":<nodeId>,"pairing":{"invite":<16-char invite id>,"noisePub":<key>,"sas":<b64u of 32 bytes>},"stream":<N>}
+
+Ids are 26 b32 characters, keys and the sas 43 canonical b64u characters, the invite id 16 canonical b64u characters (12 bytes). All three forms use the same B. `vectors/service.json` carries one line of each form and, for the client and pairing forms, rejections: both caller and client, both client and pairing, both caller and pairing, a client without id, an unknown member, a non-b32 id, a non-canonical key, members out of order, a 42-character sas, a 15-character invite, a pairing without sas, wrong stream, mesh or self.
+
+This package's program-side reader accepts **only the member form**. A client or pairing line, even with a correct B, is refused, so a program that does not know those forms fails closed. A program that serves phones must read the other two forms itself.
+
+### Service clients
+
+A key that is not a member may open a kind 0x01 `service` session when the program holding the name `goat` has listed it. Only the registration of `goat` may hold a list or an invite; ops from any other registration are refused with `only the goat registration holds clients and invites`.
+
+The holder sends ops as JSON lines (at most 4,096 bytes each) on its registration connection, and the node answers each in order:
+
+- `{"op":"service.clients","gen":<g>,"clients":[{"id":<26 b32>,"noisePub":<key>},...]}` with exactly these members. `gen` is an integer from 1 to 2^53 - 1 written without sign, fraction or exponent, and must rise above the last list applied. At most 8 clients; ids and keys must not repeat; no key may be this node's own, a member's or a revoked member's. Answer: `{"t":"clients","gen":<g>}`, sent only after every session of a dropped key has closed (4401).
+- Refusals are `{"t":"refused","op":<op>,"reason":<text>}`, with `gen` or `id` echoed when they parsed.
+
+A member or revoked member is never treated as a client, even if listed. Each admitted client session is checked again at confirmation and again right before its identity line is written; a key dropped from the list, a registration that ended or was replaced, or a key that became a member's ends it. Sessions closed by a list change or by the registration's end get 4401; a session refused at registration gets 4401; a delivery that finds the session no longer valid fails, and the session is closed 4404.
+
+### Phone slots
+
+Every kind 0x01 handshake from a listed client key and every `service-pair` handshake holds one **phone slot** from before message 2 until its session ends. A node gives at most 8 slots per relay, 12 in total, and 4 per initiator key, so phones and pairings take at most 8 of a relay's 32 active sessions. A handshake that finds no free slot is not admitted (4401).
+
+## Service invites
+
+A service invite lets one new phone run a kind 0x03 `service-pair` handshake with the node and reach the `goat` program before its key is listed.
+
+**Derivations** from the invite secret S (32 random bytes), the node id, the node's noisePub and the service name N (`goat` for GOAT):
+
+- invite id `I = b64u(SHA-256("pen/1 service invite" || S)[0..12])`, 16 characters;
+- `psk = HKDF-SHA256(ikm S, salt empty, info "pen/1 service psk" || nodeId || noisePub || N, length 32)`, nodeId as 26 ASCII characters and noisePub as 32 raw bytes;
+- after the handshake, `sas = SHA-256("goat-pair/1 sas" || h)` with h the handshake hash;
+- the **six-digit code** is the big-endian u64 of `sas[0..8]` modulo 1,000,000, written in decimal and left-padded with zeros to 6 digits.
+
+(The mesh's own member invites use different labels: `"pen/1 invite"` for their id and `"pen/1 join psk" || nodeId || noisePub` for their psk, with no name. This package does not build them; `vectors/session.json` carries one.)
+
+`vectors/servicepair.json` fixes S (32 x 0x5a), N = `goat`, I = `0Fh_z1uKAGoODu_-`, the psk, a complete IKpsk2 transcript with fixed ephemeral keys, h, the sas (in hex and b64u), the code `854148`, and code boundaries: prefix `0000000000000000` gives `000000`, `ffffffffffffffff` gives `551615`, `00000000000f426a` gives `000042`, `00000000000f423f` gives `999999`, `8000000000000000` gives `775808`.
+
+**On the node.** The `goat` holder installs an invite with `{"op":"service.invite","id":<I>,"psk":<b64u psk>,"expiresAt":<ms>}` (exactly these members). `expiresAt` is Unix milliseconds and must lie after now and at most 10 minutes ahead. A registration holds one invite; installing a new one replaces the old, and reusing the current id is refused. Answer `{"t":"invite","id":<I>}`. An invite admits at most 4 message 1s (its budget). When the budget reaches 0 the holder hears `{"t":"invite-exhausted","id":<I>}`. The first admitted session to confirm and register **burns** the invite in one atomic step, and the holder hears `{"t":"invite-burned","id":<I>}`; later sessions on a burned invite are refused 4401. `{"op":"service.invite.cancel","id":<I>}` removes it and answers `{"t":"invite-cancelled","id":<I>,"was":<state>}` where state is `live`, `burned`, or `absent` (no matching invite, or one already expired).
+
+The node admits a `service-pair` message 1 only when the name is `goat`, the invite id is the registration's current invite, unburned, unexpired, with budget left, and a phone slot is free. A pairing session is delivered with the pairing identity line, whose `sas` is b64u of the sas above, so the program can show or compare the same six digits.
+
+### The pairing QR
+
+The QR carries a binary payload of 88 to 216 bytes:
+
+| Offset | Length | Field |
+|---|---|---|
+| 0 | 1 | version, 1 |
+| 1 | 16 | node id as its 16 raw bytes (b32-decoded) |
+| 17 | 32 | the node's noisePub; all zeros is refused |
+| 49 | 32 | the invite secret S |
+| 81 | 4 | expiry, Unix seconds, u32be |
+| 85 | 1 | relay count, 1 or 2 |
+| 86 | ... | per relay: length byte (1 to 64), then that many bytes of URL |
+
+Nothing may follow the last relay. Each relay URL must consist of bytes 0x21 to 0x7e and normalise to an origin: `https://` or `wss://` (case-insensitive), a host of lowercase-able labels (letters, digits, inner hyphens, 1 to 63 characters each, dot-separated), no userinfo, port absent or 443, nothing after the host but an optional single `/`. The normalised form is `wss://<host lowercased>`. The two relays must differ after normalisation, and each must be on the relay list compiled into the app; a relay not on it refuses the whole QR. The decoder refuses the whole QR on the first broken rule and names it: `qr/length`, `qr/link`, `qr/version`, `qr/server-key`, `qr/relay-count`, `qr/relay-length`, `qr/relay-url`, `qr/relay-duplicate`, `qr/relay-not-allowed`, `qr/trailing`, `qr/expired`.
+
+The expiry is for display and early refusal only (the node enforces the real one): a QR is accepted until 60 s after its expiry.
+
+As a link, the QR is `<scheme>://pair?pen=<b64u payload>` with scheme `goat`, `goat-dev` or `goat-preview`. A link longer than the longest scheme plus `://pair?pen=` plus 288 characters (b64u of 216 bytes) is refused before any matching or decoding.
+
+A relay list offered later (not from a QR) is filtered the same way: each URL is normalised and kept only if it is on the compiled list, duplicates are dropped, and an empty result keeps the current list.
+
+The encoder in this package checks only the node id; callers must supply a 32-byte key and secret and valid relays.
+
+### Pairing flow
+
+The phone's side of pairing keeps one record per server node id, replaced whole and atomically on every change, with up to three entries: **current** (a confirmed pairing: key, device id or null, server pin), **pending** (an attempt in progress, at stage `pre-202` or `post-202`), and **previous** (the old key during a replacement). A server pin is the node id, its noisePub in b64u and the normalised relay origins. Keys are stored as b64u. All changes to one server's record are serialised, and every outcome is tied to its attempt by the pending key's public key, so a late answer for a discarded or replaced attempt changes nothing (the view `superseded`, never shown).
+
+1. A scan is refused while a `post-202` attempt exists (`pending-unresolved`), while the current pairing has no device id (`connect-once`: the phone must connect once first), and while a replacement still holds a previous key (`replacement-pending`).
+2. The phone makes a fresh X25519 key and saves it as pending at `pre-202` together with S, before any dial. A failed CSPRNG or a failed save stops here (`not-paired`).
+3. It opens the pairing session (kind 0x03, payload `service-pair` with I and the psk, handshake race) and shows `dialling` (with whether it replaces an existing pairing). Failure removes the pending key.
+4. It drops S from the pending entry, shows `requesting` and sends the pairing request `POST /api/pen/pair` with `{name, platform, appVersion, replacesDeviceId?}` over HTTP on the stream. A replacement names the current device id.
+5. Answers are authenticated by the session they arrive on. 409 with a reason ends in `refused` and removes the pending key; any status other than 202 ends in `not-paired` and removes it; a broken stream before an answer also removes it.
+6. On 202 the phone first saves stage `post-202`, then shows `code` with the six digits. (Nothing can commit before the code is shown, because the person types the code on the server.) If that save fails, no code is shown and the pending key is removed.
+7. It then polls `GET /api/pen/pair/result` (the server holds each poll at most 25 s). 204 means no outcome yet and polls again, unless the attempt was discarded or replaced meanwhile. 200 with `{deviceId, environmentId, label}` promotes pending to current, the old current (or previous) becoming previous, and shows `paired`. 409 removes the pending key and shows `refused`.
+8. If the stream breaks after the 202 or an unexpected status arrives, the phone enters **checking** for 10 minutes: it probes whether the server issues a kind 0x01 client session to the pending key over a Noise session with the pinned server key, each probe starting at least 30 s after the previous one started. An issued session promotes the key (device id as reported, or null) and shows `paired`. At the end of the window, or if no probe can start before it, the view is `not-confirmed` and the pending key is kept; **retry** runs another 10 minutes, and only **discard** removes the pending key (`discarded`).
+
+**Forget** removes every key for the server. **Start-up recovery** removes a `pre-202` entry (`not-paired`, interrupted before the server answered), resumes checking for a `post-202` entry, and shows `paired` for a current pairing. When a client session is later issued for the current key, the previous key is removed (the replacement is complete) and a missing device id is filled in if the server reports one.
+
+## Exact dial and the ready line
+
+A program on a member machine can reach a service on exactly one node by running the node's own CLI as a child:
+
+    pen pipe --node <nodeId> --noise <noisePub> @<service>
+
+`--node` and `--noise` must be given together with one target, either `@<service>` (a valid service name) or a port. The member is chosen only by exact node id, and only if its noisePub in this machine's view equals `--noise`; there is no fallback to a name or id prefix. Errors exit with status 255 and a line starting `pen pipe: ` on stderr. Apart from such an error line, the exact form writes nothing to stderr before its ready line.
+
+For a service target, once the session is confirmed and before stdin is read, the child writes the **ready line** on stderr:
+
+    pen-ready v1 <nodeId> <noisePub> LF
+
+Its presence means the responder proved it holds that Noise key. After it, stdin and stdout carry the stream. (The port form of the exact dial prints no ready line.)
+
+The caller side in this package, given the expected node id and noisePub:
+
+- reads stderr until the first LF, with a 128-byte cap including the LF, and requires the line to be exactly `pen-ready v1 <nodeId> <noisePub>`;
+- refuses any stdout byte that arrives before the line is accepted, and writes nothing to stdin;
+- gives up after 25 s, or when the caller's abort signal fires;
+- on any failure kills the child with SIGKILL and rejects only after the child has exited, with one of the reasons `line`, `stdout`, `exit`, `deadline`, `aborted`, `spawn` (the last also when stdout or stderr is not a pipe);
+- on success leaves stdout paused and unread for the caller, and keeps draining stderr into a tail of its last 4,096 bytes for error messages.
+
+## Snapshot watch
+
+A program on the node's machine follows the member list through the control socket.
+
+- **State directory:** `$PEN_HOME` if set, else `~/.pen`. This package uses `PEN_HOME` only when it is an absolute path and otherwise has no state directory; the Go node turns a relative `PEN_HOME` into an absolute one.
+- **Left marker:** a file named `left` in the state directory means this node has left its mesh.
+- **Socket:** `<stateDir>/control.sock` (a Unix socket).
+
+The client sends one line, `{"op":"watch.snapshot"}` LF. The node answers with the current snapshot at once and a new full snapshot after each change, one JSON line each:
+
+    {"t":"snapshot","gen":<n>,"mesh":<meshId>,"self":<nodeId>,"members":[...],"revoked":[...],"relays":[...]}
+
+The node writes, per member, `nodeId`, `signPub`, `noisePub`, `name`, `user`, `hostKeys` (a list) and `online` (this node always online; peers as their last session left them); per revoked entry `nodeId` and `name`; per relay `url` and `uplink` (`connecting`, `up` or `replaced`). `gen` rises by exactly one per published snapshot. A node accepts at most 8 snapshot watchers (refused with `{"error":"too many snapshot watchers"}`) and drops a watcher that falls 16 lines behind. The control socket waits at most 10 s for the request line, reads at most 64 KiB of it, and bounds each write to 5 s.
+
+This package reads `t` (must be `snapshot`), `gen` (a safe integer >= 0), `mesh` and `self` (26 b32 characters), `members` and `revoked` (arrays of at most 4,096 entries), and per member `nodeId` (26 b32), `noisePub` (a string of 1 to 128 characters), `name` (a string of at most 64 characters) and `online` (optional boolean, false when absent), and per revoked entry `nodeId` and `name` under the same rules. Other members are ignored. A line may be at most 1 MiB including its LF. The watch ends, reporting one reason once, when:
+
+| Reason | Cause |
+|---|---|
+| `connect` | the socket could not be made, or errored |
+| `closed` | the socket closed |
+| `refused` | a line that is not a snapshot but an object with a string `error` |
+| `line` | any other unparseable line, or a line over 1 MiB |
+| `gap` | a `gen` other than the previous plus one |
+
+## Accounts: login proofs and assertions
+
+The package builds the byte strings a node signs with its Ed25519 key when it logs in to an account service, and checks the login service's assertions. Labels:
+
+| Proof | Message signed |
+|---|---|
+| start | `"pen-login/1 start" || signPub (32) || noisePub (32) || name (UTF-8)` |
+| poll | `"pen-login/1 poll" || deviceCode (32 raw bytes)` |
+| forget | `"pen-login/1 forget" || nodeId (26 ASCII) || ts (u64be milliseconds)` |
+| register | `"pen-login/1 register" || SHA-256(assertion body bytes) || meshId (26 ASCII)` |
+
+A login key's **kid** is the b32 of the first 5 bytes of SHA-256(its public key): 8 characters.
+
+An **assertion** is `{"body":<b64u>,"sig":<b64u>}`. The body is the UTF-8 JSON object `{"v":1,"iss","kid","sub","email","signPub","noisePub","iat","exp"}` in exactly that member order; `iat` and `exp` are Unix seconds and `exp = iat + 600`. The signature is Ed25519 by the login key over `"pen-login/1 assertion" || SHA-256(body bytes)`. An assertion is named by `b64u(SHA-256(body bytes))`.
+
+Checking an assertion against a set of login keys, an expected issuer, the time now, a clock skew (0 s for the login service itself, 60 s for members), and optionally an expected sub, signPub and noisePub, gives the first failing reason in this order:
+
+1. `malformed`: body or sig not canonical b64u; body not strict UTF-8 JSON object; `v` not 1; iss, kid, sub or email not a non-empty string free of C0 control characters and DEL; iat or exp not safe integers with `0 < exp - iat <= 600`; signPub or noisePub not b64u of 32 bytes; sig not 64 bytes.
+2. `unknown_kid`: no key has the body's kid.
+3. `bad_signature`.
+4. `wrong_iss`.
+5. `wrong_sub` (only when a sub is expected).
+6. `not_yet_valid`: `iat > now + skew`.
+7. `expired`: `now >= exp + skew`.
+8. `key_mismatch`: an expected signPub or noisePub differs.
+
+`vectors/login.json` (generated by this package) fixes a node, a login key with kid `ws6ziexx`, every proof message and signature, one assertion with its hash, and 13 checks covering each boundary and reason.
+
+## HTTP/1.1 over a stream
+
+The package's fetch runs HTTP/1.1 over one Pen stream, bound to a single origin. Rules carry ids; `vectors/http1-rules.json` lists them, and `vectors/http1-malformed.json` holds a response case for each parser rule. Every check runs per byte in arrival order, so any split of the input gives the same events and the same error. Errors are named `http1/<id>`.
+
+**Requests** (refused before any byte is sent):
+
+- Only the bound origin is served (scheme and host must match; `H47`). The target is origin-form, starting with `/`, with no byte from 0x00 to 0x20 or 0x7f.
+- The method and every field name must be tokens; a CR, LF or NUL in any name or value, or a non-Latin-1 character, is refused (`H46`). A caller's `Expect` or `Transfer-Encoding` is refused (`H46`).
+- The caller cannot set `Host`, `Content-Length`, `Connection`, `Upgrade`, `Accept-Encoding`, `TE`, `Trailer` or `Keep-Alive`; those are dropped. The client always sends `Host` from the bound origin, `Accept-Encoding: identity`, and `Content-Length` when there is a body or the method is POST, PUT or PATCH.
+- A body is a string, bytes or an ArrayBuffer given in `init.body`, at most the body cap (8 MiB by default). A Request object whose own method is not GET or HEAD is refused unless the body comes in `init.body`, since its own body cannot be read with a bound on every platform.
+
+**Responses:**
+
+| Rule | Limit or condition | Error |
+|---|---|---|
+| status line | at most 1,024 bytes | H01 |
+| status line form | `HTTP/1.1` SP three digits SP reason; no control character but HTAB in the reason; empty reason allowed | H02 |
+| status range | 200 to 599 | H03 |
+| 101 | only after an upgrade request | H04 |
+| other 1xx | refused | H05 |
+| header line | at most 8,192 bytes | H06 |
+| header block | at most 32 KiB, counting CRLFs and the final empty line | H07 |
+| field count | at most 64 | H08 |
+| field name | non-empty token, nothing before the colon | H09 |
+| obsolete folding | refused | H10 |
+| CR not followed by LF / LF without CR | refused | H11 / H12 |
+| NUL in the head | refused | H13 |
+| field value | no control character but HTAB | H14 |
+| Content-Length | digits only (H15), at most 15 digits (H16), at most the body cap even when no body follows (H17), only one (H18) | |
+| Content-Length with Transfer-Encoding | refused | H20 |
+| Transfer-Encoding | only `chunked`, any case (H21); only one field (H22) | |
+| chunk size line | hex digits only, at most 8, no extension (`;` is H25), not empty (H24); 16-byte line cap (H23, unreachable before H24) | |
+| chunk total | at most the body cap | H26 |
+| CRLF after chunk data | required | H27 |
+| trailers | refused | H28 |
+| Content-Encoding | only `identity` | H29 |
+| bytes before the status line, a 101 with a body | refused | H35 |
+| body over the cap (length, chunked or close-delimited) | refused | H36 |
+| stream ends inside a response | refused | H45 |
+| bytes after a response | at most 8 MiB kept | H42 |
+
+HEAD responses and 204 and 304 responses carry no body regardless of Content-Length. A response without length or chunking runs to the end of the stream.
+
+**The fetch adapter:**
+
+- One request at a time per stream, with at most 16 waiting (`fetch-busy` beyond).
+- 30 s from the request's last byte to the response head (`H38`, closes 4408); 60 s with no body byte (`H39`, closes 4408). The pairing poll's 25 s hold fits inside the first.
+- A stream is reused only after a length- or chunk-delimited response with nothing after it and no `Connection: close` (`H40`); a close-delimited response ends the stream (`H41`). Any byte that arrives while the stream is idle, before the next request is fully written, spoils it (`H42`), and the next request opens a new stream.
+- After any error the stream is closed (with the error's close code, else 4400; 1000 for an abort) and nothing is retried (`H43`).
+- The streaming variant writes the body to a sink with its own cap and reports an over-cap body as `H37`.
+
+## WebSocket over a stream
+
+The package provides a WebSocket-like object over one Pen stream. `vectors/websocket-rules.json` lists the rules and `vectors/websocket-malformed.json` the decoder cases. Errors are named `ws/<id>` and carry the close code given below.
+
+**Opening handshake:** `GET` with `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Key` (16 CSPRNG bytes in padded base64), `Sec-WebSocket-Version: 13`, no extension, and at most one requested subprotocol (W27a to W27d). The 101 response must carry `Upgrade: websocket` (H30), `Connection: upgrade` (H31), exactly one correct `Sec-WebSocket-Accept` (base64 SHA-1 of the key and `258EAFA5-E914-47DA-95CA-C5AB0DC85B11`; H32), no extensions (H33), no subprotocol other than the requested one (H34), and no body framing (H35). Frame bytes in the same chunk as the 101 are kept (H35d, W24). The 101 must arrive within 30 s. URLs map `ws` to `http` and `wss` to `https`, and only the bound origin is served. More than one subprotocol, or an options object, is refused.
+
+**Outbound:** every frame masked with 4 fresh CSPRNG bytes (W01, W02a); if the CSPRNG fails, nothing is sent (W02b). Messages are at most 16 MiB. At most 1,024 frames or 4 MiB may wait for stream credit (one frame of any allowed size is admitted when nothing waits); overflowing fires an error, queues a close with 1008, and ends the socket with 1006. Pings are answered with a pong carrying the same payload (W20). A caller's `close()` takes 1000 or 3000 to 4999 and a reason of at most 123 UTF-8 bytes.
+
+**Inbound decoder:**
+
+| Rule | Condition | Close code |
+|---|---|---|
+| W03 | a masked frame | 1002 |
+| W04 | RSV1, RSV2 or RSV3 set | 1002 |
+| W05 | opcode 3 to 7 or 11 to 15 | 1002 |
+| W06 | length not in its shortest form | 1002 |
+| W07 | 64-bit length with the high bit set | 1002 |
+| W08 | control payload over 125 bytes | 1002 |
+| W09 | fragmented control frame | 1002 |
+| W11 / W12 | continuation with no message / new data frame inside a fragmented message | 1002 |
+| W13 | more than 1,024 fragments, refused from the header | 1009 |
+| W14 | a message over 16 MiB, refused from the declared length | 1009 |
+| W15 | text that is not UTF-8 (overlong, surrogate, above U+10FFFF, truncated) | 1007 |
+| W16 | close code outside 1000-1003, 1007-1011, 3000-4999 | 1002 |
+| W17 | one-byte close payload | 1002 |
+| W18 | close reason not UTF-8 | 1007 |
+| W25 | stream ends inside a frame or a fragmented message | 1006 |
+
+Control frames between fragments are accepted (W10); bytes after a close frame are discarded (W19); an unsolicited pong is ignored (W21); an empty close payload is reported as 1005 and echoed with no code (W26). The decoder holds at most one message, and the reader pulls the next chunk only when the buffered bytes hold no further event, so stream credit is the backpressure (W22, W23). On a protocol error the client sends a close frame with the rule's code, then fails the socket. After the client sends close it waits 5 s for the server's close frame, then closes the stream 4408; queued frames get at most 5 s to drain before the stream is closed 4408. A stream that ends without a close frame is a 1006.
 
 ## Vectors
 
-`packages/pen-protocol/vectors/*.json`, read by the TypeScript and Go tests: nodeId and fingerprint from fixed
-keys; the uplink challenge message bytes and signature; mux frames (identity.json, relay.json: generated by TS);
-the invite token, invite id and join psk; version 1 and 2 invite tokens with rejected v2 relay lists (token.json,
-generated by Go); Noise IK and IKpsk2 transcripts with fixed ephemerals and payloads; a card,
-a record and its hash; and a canonical-order view case (session.json, mesh.json: generated by Go with flynn/noise,
-verified by Go now and by later TS clients). login.json (generated by TS, verified by Go): the start, poll and forget
-proofs, an assertion body and signature under a fixed login key and its kid, and assertion checks that must fail.
-service.json (generated by Go, verified by Go and TS): a local delivery with a fixed K, name, Nd, Ng and identity line J,
-the three lines on the wire and both MACs, and from v1.3 the client and pairing forms of line 3 with their MACs.
-servicepair.json (v1.3, generated by Go, verified by Go and TS): a service invite's S, I and P for a fixed node and
-name, the IKpsk2 `service-pair` transcript with fixed ephemerals, h as both ends compute it, the sas and the code. The
-TS tests check I, P, the sas, the code and both new line forms, and replay the transcript with an independent Noise
-implementation to check message 1, message 2 and h. stream.json (v1.3, generated by Go, verified by Go and TS): `tcp`
-framing records (DATA, FIN, CREDIT) and records a receiver must refuse, each with its close code; `records` is always
-an array, and `fill` and `fillSize`, when present, mean that many DATA records of that many zero bytes are sent before
-`records`. The client and pairing reject cases in service.json are for a v1.3 reader of those forms (GOAT's, lane
-Q-S): it must refuse every one. The TS tests here check only that each carries a MAC right for its bytes, except the wrong-MAC cases, and that the
-v1.2 member-only reader refuses both valid new forms.
+| File | Pins | Generated by |
+|---|---|---|
+| `identity.json` | node id, noisePub, fingerprint from fixed seeds | this package |
+| `relay.json` | relay origins, challenge message, answer, mux frames, ack parsing | this package |
+| `login.json` | login proofs, kid, assertion, checks | this package |
+| `session.json` | IK and IKpsk2 transcripts, records, join invite id and psk | Go node |
+| `stream.json` | stream records, limits, rejections | Go node |
+| `service.json` | local delivery lines, three identity line forms, rejections | Go node |
+| `servicepair.json` | service invite id, psk, transcript, sas, codes | Go node |
+| `http1-rules.json`, `http1-malformed.json` | HTTP/1.1 rules and response cases | this package's design |
+| `websocket-rules.json`, `websocket-malformed.json` | WebSocket rules and frame cases | this package's design |
+| `token.json` | mesh invite tokens (`pen1_` plus b64u of version, signPub, noisePub, secret and relays; version 1 one relay, version 2 one to eight LF-joined relays of at most 256 bytes) | Go node |
+| `mesh.json` | mesh membership records and their canonical order | Go node |
 
-## Change log
+No code or test in this package reads `token.json` or `mesh.json`; they are kept for the node side.
 
-- v1.0 (2026-11-09): first Pen contract, derived from Doriterm transport v1.10.
-- v1.0 (2026-11-09): "Several relays": an uplink per relay, the ping race with fallback, invite token v2, and
-  `pen relay serve` parity.
-- v1.1 (2026-11-10): "Accounts": Google sign-in through a login service, session kind 0x04, `account` and `lock` records,
-  and unknown record types stored without effect.
-- v1.1 (2026-11-10): "Several relays": kind 0x01 sessions race the handshake on every relay instead of the ping race
-  (message 1 on every socket, the first verified message 2 wins, losers close 1000 unconfirmed); joins and account
-  sessions keep the ping race. Clients only; no wire change, and v1.0 and v1.1 responders answer both alike.
-- v1.1 (2026-11-10): a version 1 token's relay URL obeys the version 2 scheme rule, and one sync session carries at most
-  4352 records. Both tighten what a node accepts; an honest peer never sent either.
-- v1.1 (2026-11-11): assertion `sub` and `email` refuse control characters and nodes no longer sign records carrying
-  them (stored ones still apply, as older nodes apply them); a member
-  syncs with reachable members before deciding an account join; a joiner also checks the registry's other nodes; a key
-  already revoked can be revoked again as compromised. The registry's trust limit and the kind 0x04 slot timing are
-  stated. Vectors: two new login check cases.
-- v1.1 (2026-11-11): `pen relay serve` counts connections against its caps from accept, counts queued and partly read
-  messages at their allocation size, and gives each source address a share of that budget (16 MiB by default), so one source alone cannot
-  fill it. Relay implementation only; no wire change.
-- v1.1 (2026-11-11): a mesh whose found record has `v` 2 is of the shared epoch (ADR-0026): all its records have `v` 2, a node of it announces `"pen":"2.0"` in the sync hello and closes 4509 when
-  the peer does not, a record names its signer's previous record directly in `prev` or has no effect, and each
-  admission lineage keeps fixed shares of records (structure/decisions/ADR-0026). Older nodes drop `v` 2 records.
-  A node holding no records yet (joining) cannot know the epoch: this version announces `"pen":"2.0"` then and is sent
-  the records, while an empty peer announcing anything else is closed 4509 like any other. `pen up` and `pen login`
-  found meshes of this epoch.
-- v1.1 (2026-11-11): `pen relay serve` admits a client session only when its OPEN and CLOSE toward the uplink fit
-  (else 4429), and past 8 pending sessions per node the address holding the most loses its oldest (4429). Go relay
-  only; the Worker keeps the node-wide rule. No wire change.
-- v1.1 (2026-11-11): session ids wrap past 0xffffffff to 1 and skip live ones, on both relays (the Worker's counter
-  grew past u32 and its frames truncated it); the Go relay counts them per node id. No wire change.
-- v1.1 (2026-11-11): a mesh sync that brings a record the receiver refuses for its cap closes 4508 (4429 is the relays' busy code), and one whose
-  records it cannot save closes 4507; before, both answered `done`. Older nodes still answer `done`; an older
-  sender reads 4507 and 4508 as a failed sync (the member shown offline), never as taken.
-- v1.1 (2026-11-11): `refused` may carry `"notMember":true` from a node that is not a member of its own view; joiners
-  try another node (Google join) or report that the invite was not used. Older joiners ignore the member. No vector.
-- v1.1 (2026-11-11): `pen relay serve` reads a message of up to 96 KiB per socket without a charge and larger ones
-  from a separate 32 MiB pool; data that does not fit the window, the receiving address's share or the total ends only
-  the session that offered it, and a session the node has not answered may send one message of at most 4096 bytes.
-  Control messages are not charged. The "Relay text" section states that nothing confirms an uplink's authentication
-  and that a pong proves nothing about it. No wire change.
-- v1.1 (2026-11-11): kind 0x04 `check`: a Google joiner that a listed node refused asks it to check the joiner's
-  records against its own, so a node that left or has not heard of the joiner no longer fails the join while the
-  joiner's admits reach a member it counts; a copy whose admits pass a key it revoked, plainly or as compromised,
-  still fails. Nodes before this answer the check as an unexpected first line (4401), which
-  the joiner counts as the refusal it was. No account-stream messages are in the shared vectors.
-- v1.2 (2026-11-11): "Services": stream `service` delivered to a program that registered its name over the control
-  socket, with a mutual proof on loopback; the exact dial `pen pipe --node --noise` and its ready line; the
-  `watch.snapshot` control op; `pen-<nodeId>` ssh-config blocks. No record or sync change; `tcp` is unchanged. Vectors:
-  service.json.
-- v1.3 (2026-11-12): node side only, no wire change: a node keeps at most 64 sessions per uplink and answers an
-  OPEN past them with CLOSE 4429; a stream cut before the peer's FIN and all its DATA reached the local socket resets
-  that TCP connection instead of closing it; `pen pipe` reads flags only before the node; the Unix `pen-*` ssh block
-  quotes `%n` ("SSH config for exact routes").
-- v1.3 (2026-11-12): node side only, no wire change between nodes: control op `traffic.report` and 24-hour byte
-  counters per member and per relay in `pen ls --json` and the dashboard ("Traffic counters"). Nothing new is sent
-  to a relay or a member.
-- v1.3 (2026-11-12): "Service clients": ops on a service registration set a list of client keys and a service
-  invite, each answered so an older node fails closed; a listed key reaches only `service` of the name that lists it,
-  under phone slots counted before message 2; `service-pair` handshakes (kind 0x03) with a budget of 4 and an atomic
-  burn; client and pairing forms of the identity line, carrying the handshake's sas; `pen service register` forwards
-  ops and prints answers; `watch.snapshot` carries the relay list and each uplink's state. No record, sync or close
-  code change, and `tcp`, `mesh`, `join` and `account` are unchanged except that kind 0x04 refuses a listed key. Only
-  `goat` may hold a list or an invite. `service-pair` uses the handshake race; joins and account sessions keep the
-  ping race. Vectors: servicepair.json, stream.json, new lines in service.json.
-- v1.3 (2026-11-13): a key that is or was a member is never a client, and the node closes its client sessions when it
-  applies that view; list drops and registration ends close 4401 unless the session is already closing, with every
-  local connection closed before the answer; `pen service register` prints the answers to forwarded ops before it
-  exits at the end of stdin; two v1.2 sentences point to the v1.3 exceptions.
-- v1.3 (2026-11-13): node side only, no wire change: "Bound invites": control op `invite` with a `subject` makes an invite that
-  admits only that machine's keys and name, refused before the burn otherwise; `pen identity --json` prints a machine's
-  keys before it joins; bound invites carry a caller's mintId and are kept as `burned` or `cancelled` entries, and control op
-  `invite.cancel` cancels one by id or mintId, or fences a mintId before its create. A mint carries an absolute `expiresAt`,
-  an expired bound invite stays as an `expired` entry, `invite.status` reads an entry and the admit its nonce produced,
-  and `invite.ack` forgets a settled one. The `status` answer lists these as `features`.
-- v1.3 (2026-11-12): relays count each session's delivered payload bytes for operators ("Relay traffic" under
-  "Several relays"): relay-wide totals on the Go relay, and for node ids the operator lists, session lines and totals
-  on the Go relay and one row per node id on the Worker. No wire change.
+## Errors this package throws
+
+Every module throws one error class carrying a stable string `code` and, where one applies, the `closeCode` that goes with it. Codes include `relay-url`, `node-id`, `relay-extension`, `relay-closed` (with the link's close code), `relay-buffer`, `relay-attached`, `message-too-large`, `dial-abandoned`, `dial-timeout`, `dial-failed`, `no-relays`, `handshake-timeout` (4408), `bad-message-2` (4400), `decrypt-failed` (4400), `record-too-large`, `nonce-exhausted` (4400), `payload-too-large`, `psk-invalid`, `key-invalid`, `dh-invalid` (a low-order or malformed peer key), `random-unavailable` (the CSPRNG threw or returned the wrong length), `session-receiver`, `stream-closed`, `write-too-large`, `write-pending`, `write-after-end`, `fetch-busy`, `fetch-ended`, `sas-invalid`, the `qr/...` codes, the `http1/H..` codes and the `ws/W..` codes. An exception thrown by a caller's listener is handed to the platform (`reportError`, else rethrown on a microtask) and never escapes into the module's own work.

@@ -106,8 +106,6 @@ fi
 modcache="$(cd "$here" && "$GO" env GOMODCACHE)"
 {
 	echo "pen $V, part of GOAT (https://github.com/goat-si/goat)."
-	echo "pen implements the Pen transport contract, derived from the Doriterm transport contract v1.10"
-	echo "(sisyphuslabs/doriterm, AGPL-3.0), adapted with its author's permission."
 	echo
 	echo "================================================================"
 	echo "pen (GOAT)"
