@@ -16,6 +16,7 @@ import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
+import type { InboxPart } from "./InboxPart.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
@@ -36,7 +37,7 @@ import type { TurnItem } from "./TurnItem.ts";
 /**
  * Frames the host sends.
  */
-export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
+export type HostFrame = { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, part?: InboxPart, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

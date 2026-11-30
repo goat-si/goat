@@ -1,0 +1,10 @@
+{
+  "type": "inbox",
+  "subId": "s",
+  "items": [],
+  "part": {
+    "snapshotId": "snap-1",
+    "index": 2,
+    "last": true
+  }
+}

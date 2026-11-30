@@ -56,7 +56,18 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string,
+/**
+ * `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
+ * invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
+ * never a `part`; an inbox too large for one frame (the host chooses its outgoing message
+ * limit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and
+ * never cut: the subscription gets one `error` frame for this `subId` (code
+ * `not_available`) and stays open, the client keeps its previous list, and the host sends
+ * the whole list again once one fits. A client that wants the list anyway subscribes again
+ * with a new `subId` and `acceptParts: true`.
+ */
+acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */

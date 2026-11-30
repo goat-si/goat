@@ -76,6 +76,13 @@ pub const COMMAND_OUTPUT_LIVE_MAX: usize = 64;
 /// gets the item's tail again (a `replace` append) instead of the appends (v1
 /// `COMMAND_OUTPUT_MAX_APPEND_CHARS`).
 pub const COMMAND_OUTPUT_BEHIND_UTF16: usize = 16 * 1024;
+/// Most bytes of JSON the `items` of one `inbox` part serialize to (C5-20, lane E): a host splits
+/// a larger inbox into parts for a subscription that set `acceptParts`. The one exception is a part
+/// that holds a single item whose JSON alone is larger (the host never cuts an item; see
+/// `HostFrame::Inbox`), so a client must not refuse a bigger part. Not checked by serde.
+pub const INBOX_PART_MAX_BYTES: usize = 1024 * 1024;
+/// Longest `InboxPart.snapshotId`, in characters (ASCII only).
+pub const INBOX_SNAPSHOT_ID_MAX_CHARS: usize = 64;
 /// Maximum UTF-16 units in a client frame request or subscription id.
 pub const CLIENT_FRAME_ID_MAX_UTF16: usize = 256;
 /// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;

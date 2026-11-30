@@ -430,7 +430,7 @@ async fn connection(socket: WebSocket, app: App) {
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
-                            ClientFrame::SubscribeInbox { sub_id } => {
+                            ClientFrame::SubscribeInbox { sub_id, .. } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 match app.host.watch_inbox() {
                                     Some(rx) => { let tx=tx.for_subscription(); let id=sub_id.clone(); let handle=tokio::spawn(async move { inbox(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
@@ -565,6 +565,7 @@ async fn inbox(
             let frame = HostFrame::Inbox {
                 sub_id: sub_id.clone(),
                 items: items.as_ref().clone(),
+                part: None,
             };
             match serde_json::to_string(&frame) {
                 Ok(text) if text.len() > INBOX_FRAME_MAX_BYTES => {

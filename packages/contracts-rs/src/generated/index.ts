@@ -140,6 +140,7 @@ export type * from "./HostSettings.ts";
 export type * from "./HostSettingsFile.ts";
 export type * from "./HtmlRenderReference.ts";
 export type * from "./IdentityCapabilities.ts";
+export type * from "./InboxPart.ts";
 export type * from "./InputAccepted.ts";
 export type * from "./InputChanged.ts";
 export type * from "./InputDelivered.ts";

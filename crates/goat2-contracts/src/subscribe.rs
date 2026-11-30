@@ -114,6 +114,35 @@ pub struct RemoteCardCursor {
     pub card_seq: u64,
 }
 
+/// One frame of an `inbox` snapshot split over several frames (C5-20; see `HostFrame::Inbox`).
+/// Sent by the host; a newer host may add fields, which readers ignore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxPart {
+    /// Names one snapshot within its subscription: 1-64 characters of `[A-Za-z0-9._-]`, opaque to
+    /// the client, never reused for another snapshot on the same subscription.
+    #[serde(deserialize_with = "inbox_snapshot_id")]
+    #[schemars(length(min = 1, max = 64), regex(pattern = r"^[A-Za-z0-9._-]+$"))]
+    pub snapshot_id: String,
+    /// The part's position in its snapshot, from 0, rising by 1.
+    pub index: u32,
+    /// `true` on the snapshot's final part: the client then replaces its whole list.
+    pub last: bool,
+}
+
+fn inbox_snapshot_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if id.is_empty()
+        || id.len() > crate::limits::INBOX_SNAPSHOT_ID_MAX_CHARS
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(serde::de::Error::custom("invalid inbox snapshot id"));
+    }
+    Ok(id)
+}
+
 /// A remote machine whose cards the host holds or sends only in part (R-D): its projection is capped, so the
 /// client sees fewer of that machine's cards than the machine has.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -293,11 +322,27 @@ pub enum ClientFrame {
         sub_id: String,
     },
     /// Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
-    /// every open item at once and again on each change.
+    /// every open item and again on each change, whole or (with `acceptParts`) in parts.
     SubscribeInbox {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// `true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is
+        /// invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
+        /// never a `part`; an inbox too large for one frame (the host chooses its outgoing message
+        /// limit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and
+        /// never cut: the subscription gets one `error` frame for this `subId` (code
+        /// `not_available`) and stays open, the client keeps its previous list, and the host sends
+        /// the whole list again once one fits. A client that wants the list anyway subscribes again
+        /// with a new `subId` and `acceptParts: true`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        accept_parts: Option<bool>,
     },
     /// Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`
     /// frames carry events whose `sequence` is greater than `afterSequence` (all when absent).
@@ -2255,10 +2300,40 @@ pub enum HostFrame {
         sub_id: String,
         providers: Vec<ServerProviderEntry>,
     },
-    /// Every open inbox item, whole (answer for `subscribe_inbox`).
+    /// Every open inbox item (answer for `subscribe_inbox`). Without `part` the frame is the whole
+    /// list, as before. With `part` (C5-20; sent only to a subscription that set `acceptParts`)
+    /// the list is split over several frames: the host sends one snapshot's parts back to back,
+    /// all with the same `snapshotId`, `index` 0, 1, 2, ... and `last: true` on the final one.
+    /// Back to back means no other `inbox` frame of that subscription comes between them (frames
+    /// of other subscriptions, cards or threads, may), and a host never abandons a snapshot
+    /// partway: it finishes it, then sends the next. Each part's `items` serialize to at most
+    /// [crate::limits::INBOX_PART_MAX_BYTES] bytes of JSON, with one exception: the host never cuts
+    /// an item, and an item whose JSON alone is larger travels alone in its own part (the only
+    /// kind of part over the bound; an item's context is bounded, but its title, options and
+    /// questions are not). A part is empty only when the whole list is. The client collects the
+    /// parts of one `snapshotId` and replaces its whole list only when the `last` part arrives;
+    /// until then it keeps showing the previous list. Anything else on that subscription before
+    /// the `last` part (another `snapshotId`, an `inbox` frame without `part`, an `index` that
+    /// is not the next one, or a first part with `index` above 0) is a host error. An unfinished
+    /// snapshot belongs to its subscription: the client drops it on such an error, on
+    /// `unsubscribe`, on an `error` frame for that `subId` and when the connection drops. After a
+    /// host error it unsubscribes and subscribes again; subscribing again always uses a new `subId`
+    /// (frames the old subscription had already queued still arrive under the old one and are
+    /// ignored). A host that cannot send a part (for example its send queue for that subscription
+    /// is full) ends the subscription with an `error` frame for that `subId`; it never skips a part.
+    /// A host may send a list that fits in one frame (its own outgoing message limit) whole or as
+    /// one part (`index` 0, `last: true`), and never sends a truncated list.
     Inbox {
         sub_id: String,
         items: Vec<crate::decision::DecisionItem>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "InboxPart")]
+        part: Option<InboxPart>,
     },
     /// New bot attention events in `sequence` order (answer for `subscribe_attention`).
     Attention {

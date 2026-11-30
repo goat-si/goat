@@ -1059,6 +1059,12 @@ export const client_frame__subscribe_inbox = {
   "type": "subscribe_inbox"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_inbox_accept_parts = {
+  "acceptParts": true,
+  "subId": "s",
+  "type": "subscribe_inbox"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_projects = {
   "subId": "projects",
   "type": "subscribe_projects"
@@ -2450,6 +2456,17 @@ export const host_frame__inbox = {
       "updatedAt": "2026-11-28T13:00:00Z"
     }
   ],
+  "subId": "s",
+  "type": "inbox"
+} satisfies HostFrame;
+
+export const host_frame__inbox_part = {
+  "items": [],
+  "part": {
+    "index": 2,
+    "last": true,
+    "snapshotId": "snap-1"
+  },
   "subId": "s",
   "type": "inbox"
 } satisfies HostFrame;
