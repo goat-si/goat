@@ -344,3 +344,106 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         );
     }
 }
+
+#[tokio::test]
+async fn workspace_write_is_conditional_and_authorized() {
+    use goat2_contracts::RuntimeMode;
+    use goat2_host::api::WorkspaceWriteArgs;
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("root");
+    let managed = data.join("worktrees/own/child");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&managed).unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/config"), "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path(), root.join("escape")).unwrap();
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    add_thread(&store, "caller", &root, None);
+    add_thread(&store, "managed", &managed, Some("caller"));
+    add_thread(&store, "approval", &root, None);
+    store
+        .append(
+            &ThreadId::from("approval"),
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                runtime_mode: Some(RuntimeMode::ApprovalRequired),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    let host = Host::open(
+        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    let caller = Caller {
+        thread_id: ThreadId::from("caller"),
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Bot,
+    };
+    let mut args = WorkspaceWriteArgs {
+        project_id: None,
+        thread_id: None,
+        path: "note".into(),
+        contents: "first".into(),
+        expected_version: None,
+        text_format: None,
+        client_request_id: "key".into(),
+    };
+    let created = value(host.workspace_write(&caller, args.clone()).await);
+    assert!(created["version"].is_string());
+    assert_eq!(
+        failure(host.workspace_write(&caller, args.clone()).await)["code"],
+        "conflict"
+    );
+    assert_eq!(std::fs::read(root.join("note")).unwrap(), b"first");
+    let read_version = value(host.workspace_read(&caller, read("note")).await)["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    args.expected_version = Some(read_version);
+    args.contents = "second".into();
+    value(host.workspace_write(&caller, args.clone()).await);
+    args.contents = "stale".into();
+    assert_eq!(
+        failure(host.workspace_write(&caller, args.clone()).await)["code"],
+        "conflict"
+    );
+    assert_eq!(std::fs::read(root.join("note")).unwrap(), b"second");
+    args.expected_version = None;
+    args.path = ".git/config".into();
+    assert_eq!(
+        failure(host.workspace_write(&caller, args.clone()).await)["reason"],
+        "invalid_params"
+    );
+    #[cfg(unix)]
+    {
+        args.path = "escape/out".into();
+        assert_eq!(
+            failure(host.workspace_write(&caller, args.clone()).await)["reason"],
+            "invalid_workspace_path"
+        );
+    }
+    args.path = "note".into();
+    args.project_id = Some(ProjectId::new("other"));
+    assert_eq!(
+        failure(host.workspace_write(&caller, args.clone()).await)["reason"],
+        "not_your_project"
+    );
+    args.project_id = None;
+    args.thread_id = Some(ThreadId::from("managed"));
+    value(host.workspace_write(&caller, args.clone()).await);
+    assert_eq!(std::fs::read(managed.join("note")).unwrap(), b"stale");
+    args.thread_id = None;
+    let approval = Caller {
+        thread_id: ThreadId::from("approval"),
+        ..caller
+    };
+    assert_eq!(
+        failure(host.workspace_write(&approval, args).await)["reason"],
+        "edit_mode_required"
+    );
+}

@@ -45,6 +45,32 @@ pub struct WorkspaceReadArgs {
     pub max_bytes: Option<u32>,
 }
 
+/// Conditional agent workspace write (v1 agentWorkspace.ts:61).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceWriteArgs {
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    pub thread_id: Option<ThreadId>,
+    pub path: String,
+    pub contents: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub expected_version: Option<String>,
+    pub text_format: Option<goat2_contracts::workspace_files::WorkspaceTextFormat>,
+    pub client_request_id: String,
+}
+
+impl WorkspaceWriteArgs {
+    pub fn valid(&self) -> bool {
+        self.expected_version.as_ref().is_none_or(|v| {
+            v.len() == 71
+                && v.starts_with("sha256:")
+                && v[7..]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    }
+}
+
 /// Agent workspace search arguments; content search extends the v1 path search.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -608,6 +634,12 @@ pub trait McpHost: Send + Sync + 'static {
     async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;
     async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult;
     async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult;
+    async fn authorize_workspace_write(
+        &self,
+        caller: &Caller,
+        args: &WorkspaceWriteArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn workspace_write(&self, caller: &Caller, args: WorkspaceWriteArgs) -> SurfaceResult;
     async fn project_list(
         &self,
         caller: &Caller,

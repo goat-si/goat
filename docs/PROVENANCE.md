@@ -2237,3 +2237,4 @@ without a persisted execution result to unknown. No existing request-id history 
 | GOAT 2 path | v1 source | How |
 |---|---|---|
 | `crates/goat2-host/src/mcp/catalog/project.json`, `core/mcp_ops.rs` | `packages/contracts/src/agentSurface/entries/project.ts:45` and `apps/server/src/mcp/toolkits/project/handlers.ts:153` @ `916b5ccc1b2` | Project create reuses `projects/frames.rs`; requires a key, permits bots only, is local only, and title-only creation is unavailable yet. The downstream key is namespaced by caller. |
+| `crates/goat2-host/src/mcp/catalog/workspace.json`, `core/mcp_ops.rs` (`workspace.write`) | `packages/contracts/src/agentSurface/entries/workspace.ts:14` and `apps/server/src/mcp/AgentWorkspaceMcpService.ts:184` @ `916b5ccc1b2` | No filesystem grant: own thread, direct child or own project and edit-permitting runtime mode; anchored writes use P3-F file_io. |
