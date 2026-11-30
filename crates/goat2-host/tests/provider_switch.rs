@@ -200,11 +200,11 @@ async fn a_switch_during_a_run_is_refused_and_changes_nothing() {
     assert_eq!(switches(&host, &id).len(), 1);
 }
 
-/// A native fork has an engine ref before its first input; the store moves only a thread with an
-/// input or a run, so the move is G9's refusal and the thread is not fenced.
+/// A native fork has an engine ref before its first input; the store counts that as started
+/// (lane A 0c0e297e55a), so it moves like any started thread and is not fenced.
 #[tokio::test]
-async fn a_native_fork_without_input_is_locked_and_stays_usable() {
-    let (host, _fake, _dir) = setup(FakeScript::default()).await;
+async fn a_native_fork_without_input_switches() {
+    let (host, fake, _dir) = setup(FakeScript::default()).await;
     let source = started_thread(&host).await;
     eventually("first run done", || idle(&host, &source)).await;
     let engine = host.store().card(&source).unwrap().engine;
@@ -232,15 +232,23 @@ async fn a_native_fork_without_input_is_locked_and_stays_usable() {
             },
         )
         .unwrap();
-    let refused = host
-        .command(change(&id, "switch", "codex-2"))
+    host.command(change(&id, "switch", "codex-2"))
         .await
-        .unwrap_err();
-    assert_ne!(refused.reason, "handoff_pending");
-    assert!(switches(&host, &id).is_empty());
-    // Not fenced: the fork still takes input.
+        .unwrap();
+    assert_eq!(switches(&host, &id).len(), 1);
+    let card = host.store().card(&id).unwrap();
+    assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
+    assert_eq!(card.engine_ref, None);
+    // Not fenced: the fork's first input runs on the new instance.
     host.command(send(&id, "first")).await.unwrap();
-    eventually("fork ran", || idle(&host, &id)).await;
+    eventually("fork ran on codex-2", || {
+        fake.start_targets()
+            .last()
+            .cloned()
+            .flatten()
+            .is_some_and(|t| t.instance_id.to_string() == "codex-2")
+    })
+    .await;
 }
 
 #[tokio::test]

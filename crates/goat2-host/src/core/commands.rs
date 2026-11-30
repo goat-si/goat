@@ -2935,9 +2935,8 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
 /// home get `restart_and_resume` and keep the native session. Here every cross-instance move is
 /// a summary handoff.
 ///
-/// The store moves only a thread with an input or a run (lane A's `provider.switched` rule); a
-/// native fork carries an engine ref before its first input and is left to G9's answer, since a
-/// refused append would fence the thread.
+/// "Started" is the store's rule for both `thread.changed` and `provider.switched` (lane A,
+/// 0c0e297e55a): an input, a run or an engine ref, so a native fork moves before its first input.
 #[allow(clippy::result_large_err)]
 pub(crate) fn provider_switch(
     host: &Host,
@@ -2952,12 +2951,7 @@ pub(crate) fn provider_switch(
     };
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
-    let has_turns = host
-        .inner
-        .store
-        .fold(thread_id)
-        .is_some_and(|f| f.counters.inputs > 0 || f.counters.runs > 0);
-    if wanted == current || !has_turns {
+    if wanted == current || !thread_started(host, &card) {
         return Ok(false);
     }
     let providers = &host.inner.providers;
