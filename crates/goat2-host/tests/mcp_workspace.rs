@@ -470,6 +470,8 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
     add_thread(&store, "caller", &home, None);
     add_thread(&store, "wt-thread", &data.join("worktrees/own/wt"), None);
     add_thread(&store, "inside-data", &data, None);
+    add_thread(&store, "container", &data.join("worktrees"), None);
+    add_thread(&store, "project-dir", &data.join("worktrees/own"), None);
     let host = Host::open(
         HostOptions::new(data.clone(), 1, "token".into(), home.display().to_string()),
         Arc::new(store),
@@ -567,4 +569,39 @@ async fn a_workspace_containing_the_data_folder_never_exposes_it() {
         let answer = failure(host.workspace_search(&inner, search("secret", kind)).await);
         assert_eq!(answer["reason"], no_search, "{kind}");
     }
+
+    // The worktrees container and a project folder in it are not managed worktrees.
+    for id in ["container", "project-dir"] {
+        let thread = as_thread(id);
+        let listed = failure(host.workspace_list(&thread, list(None)).await);
+        assert_eq!(listed["reason"], refused, "{id}");
+        let path = if id == "container" {
+            "own/wt/kept.txt"
+        } else {
+            "wt/kept.txt"
+        };
+        let answer = failure(host.workspace_read(&thread, read(path)).await);
+        assert_eq!(answer["reason"], refused, "{id}");
+        let found = failure(
+            host.workspace_search(&thread, search("worktree", "content"))
+                .await,
+        );
+        assert_eq!(found["reason"], no_search, "{id}");
+        let write = goat2_host::api::WorkspaceWriteArgs {
+            project_id: None,
+            thread_id: None,
+            path: "planted.txt".into(),
+            contents: "x".into(),
+            expected_version: None,
+            text_format: None,
+            client_request_id: id.into(),
+        };
+        assert_eq!(
+            failure(host.workspace_write(&thread, write).await)["reason"],
+            refused,
+            "{id}"
+        );
+    }
+    assert!(!data.join("worktrees/planted.txt").exists());
+    assert!(!data.join("worktrees/own/planted.txt").exists());
 }

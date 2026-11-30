@@ -710,6 +710,15 @@ impl McpHost for Host {
                 Ok(target) => target,
                 Err(e) => return agent_path_refusal(e),
             };
+            // read_anchored allows the whole worktrees/ folder; only an individual managed
+            // worktree that is the workspace itself may be read (pre-merge review).
+            match private_data(&internal_dir) {
+                Ok(private) if private.contains(&target.root, &target.path) => {
+                    return private_data_refusal();
+                }
+                Ok(_) => {}
+                Err(refusal) => return *refusal,
+            }
             if !target.exists {
                 return err(ErrorCode::NotFound, "not_found", "File not found");
             }

@@ -137,16 +137,23 @@ impl PrivateData {
         }
     }
 
+    /// Where a canonical path lies. A managed worktree is a folder two levels under worktrees/
+    /// (<data>/worktrees/<project>/<worktree>); worktrees/ itself and its per-project folders
+    /// belong to the data folder (pre-merge review: the container must not count as a worktree).
     fn place(&self, real: &Path) -> Place {
         #[cfg(unix)]
         {
             let (data, worktrees) = self.ids;
-            for ancestor in real.ancestors() {
+            for (depth, ancestor) in real.ancestors().enumerate() {
                 let Ok(id) = identity(ancestor) else {
                     continue;
                 };
                 if Some(id) == worktrees {
-                    return Place::Worktrees;
+                    return if depth >= 2 {
+                        Place::Worktrees
+                    } else {
+                        Place::Data
+                    };
                 }
                 if id == data {
                     return Place::Data;
@@ -158,11 +165,18 @@ impl PrivateData {
         {
             let fold = |p: &Path| p.to_string_lossy().to_lowercase();
             let (real, data, worktrees) = (fold(real), fold(&self.data), fold(&self.worktrees));
-            let under = |base: &str| {
-                real == base || real.starts_with(&format!("{}{}", base, std::path::MAIN_SEPARATOR))
-            };
+            let sep = std::path::MAIN_SEPARATOR;
+            let under = |base: &str| real == base || real.starts_with(&format!("{}{}", base, sep));
             if under(&worktrees) {
-                Place::Worktrees
+                let depth = real[worktrees.len()..]
+                    .split(sep)
+                    .filter(|c| !c.is_empty())
+                    .count();
+                if depth >= 2 {
+                    Place::Worktrees
+                } else {
+                    Place::Data
+                }
             } else if under(&data) {
                 Place::Data
             } else {
@@ -248,6 +262,12 @@ mod tests {
         assert!(!private.contains(&home_root, &home_root));
         // A managed worktree that is itself the workspace is an ordinary workspace.
         assert!(!private.contains(&worktree_root, &worktree_root));
+        // The worktrees container and a project folder in it are not worktrees.
+        for container in [".goat2/worktrees", ".goat2/worktrees/p"] {
+            let container = real(container);
+            assert!(private.contains(&container, &container));
+            assert!(private.contains(&container, &worktree_root));
+        }
         assert!(private.inside(&home_root));
         assert!(!private.inside(&worktree_root));
         assert!(!private.inside(&real("src")));
