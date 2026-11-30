@@ -1,0 +1,222 @@
+import type { ChannelQuestionId, ChannelTaskId } from "@goat/contracts";
+import * as DateTime from "effect/DateTime";
+
+import type { GoatBotRef } from "./availability.ts";
+import type { GoatBotAttachmentLabel, GoatBotPendingInput } from "./rows.ts";
+
+type EntryState = "queued" | "sending" | "accepted" | "failed";
+
+interface Entry<A> {
+  readonly clientKey: string;
+  readonly text: string;
+  readonly attachments: ReadonlyArray<A>;
+  readonly createdAt: string;
+  readonly bot: GoatBotRef;
+  readonly taskId?: ChannelTaskId;
+  /** The task question this answers, from its card; every attempt sends it the same way. */
+  readonly questionId?: ChannelQuestionId;
+  state: EntryState;
+  requestKey: string | null;
+  rejectionReason: string | null;
+}
+
+export interface GoatBotSendQueueOptions<
+  A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel,
+> {
+  /**
+   * Delivers one message. The key is the message's idempotency key on every attempt, so an
+   * attempt must name the same files as the one before it.
+   */
+  readonly send: (message: {
+    readonly clientKey: string;
+    readonly text: string;
+    readonly attachments: ReadonlyArray<A>;
+    readonly receivedAt: string;
+    readonly bot: GoatBotRef;
+    readonly taskId?: ChannelTaskId;
+    readonly questionId?: ChannelQuestionId;
+  }) => Promise<{ readonly requestKey: string; readonly rejected?: string }>;
+  /** Checked right before every attempt; when false the queue stops and waits for a retry. */
+  readonly canDispatch: (bot: GoatBotRef) => boolean;
+  readonly onChange: () => void;
+  readonly onSubmit?: (clientKey: string, attachments: ReadonlyArray<A>) => void;
+  readonly onForget?: (clientKey: string, attachments: ReadonlyArray<A>) => void;
+  readonly makeKey: () => string;
+  readonly now?: () => string;
+}
+
+export interface GoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel> {
+  /** Queues a message, with any files to send along, and returns its key. */
+  readonly submit: (
+    text: string,
+    bot: GoatBotRef,
+    attachments?: ReadonlyArray<A>,
+    taskId?: ChannelTaskId,
+    questionId?: ChannelQuestionId,
+  ) => string;
+  /** Sends a failed message again under the same key. Ignored while it is in flight. */
+  readonly retry: (clientKey: string) => void;
+  readonly discard: (clientKey: string) => void;
+  readonly dispose: () => void;
+  /** Forgets accepted messages once their server rows exist. */
+  readonly acknowledge: (requestKeys: ReadonlySet<string>) => void;
+  readonly pendingInputs: () => ReadonlyArray<GoatBotPendingInput>;
+}
+
+/**
+ * Sends queued messages one at a time. Failed messages do not hold later ones;
+ * a retry lands at its retry time. Each message keeps one key for all attempts.
+ */
+export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel>(
+  options: GoatBotSendQueueOptions<A>,
+): GoatBotSendQueue<A> {
+  const makeKey = options.makeKey;
+  const now = options.now ?? (() => DateTime.formatIso(DateTime.nowUnsafe()));
+  let entries: Entry<A>[] = [];
+  let busy = false;
+  let disposed = false;
+  let projectedKeys: ReadonlySet<string> = new Set();
+  let snapshot: ReadonlyArray<GoatBotPendingInput> = [];
+
+  const changed = () => {
+    snapshot = entries.map((entry) => ({
+      clientKey: entry.clientKey,
+      threadId: entry.bot.threadId,
+      ...(entry.taskId === undefined ? {} : { taskId: entry.taskId }),
+      ...(entry.questionId === undefined ? {} : { questionId: entry.questionId }),
+      text: entry.text,
+      ...(entry.attachments.length === 0
+        ? {}
+        : { attachments: entry.attachments.map(({ id, type, name }) => ({ id, type, name })) }),
+      createdAt: entry.createdAt,
+      state: entry.state,
+      requestKey: entry.requestKey,
+      ...(entry.rejectionReason === null ? {} : { rejectionReason: entry.rejectionReason }),
+    }));
+    options.onChange();
+  };
+
+  const pump = () => {
+    if (busy || disposed) return;
+    const next = entries.find((entry) => entry.state === "queued");
+    if (next === undefined) return;
+    if (!options.canDispatch(next.bot)) {
+      // Only this bot's messages wait for a retry; another bot's queue keeps going.
+      const target = next.bot;
+      for (const entry of entries) {
+        if (
+          entry.state === "queued" &&
+          entry.bot.environmentId === target.environmentId &&
+          entry.bot.threadId === target.threadId
+        )
+          entry.state = "failed";
+      }
+      changed();
+      pump();
+      return;
+    }
+    busy = true;
+    next.state = "sending";
+    changed();
+    (async () =>
+      options.send({
+        clientKey: next.clientKey,
+        text: next.text,
+        attachments: next.attachments,
+        receivedAt: next.createdAt,
+        bot: next.bot,
+        ...(next.taskId === undefined ? {} : { taskId: next.taskId }),
+        ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
+      }))()
+      .then(
+        (result) => {
+          next.state = result.rejected === undefined ? "accepted" : "failed";
+          next.rejectionReason = result.rejected ?? null;
+          next.requestKey = result.requestKey;
+          if (projectedKeys.has(result.requestKey) || projectedKeys.has(next.clientKey)) {
+            if (entries.includes(next)) options.onForget?.(next.clientKey, next.attachments);
+            entries = entries.filter((entry) => entry !== next);
+          }
+        },
+        (error: unknown) => {
+          next.state = "failed";
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "attachmentProblem" in error &&
+            error.attachmentProblem === "expired"
+          ) {
+            next.rejectionReason = "Attachment expired. Please re-attach the file.";
+          }
+        },
+      )
+      .finally(() => {
+        busy = false;
+        changed();
+        pump();
+      });
+  };
+
+  return {
+    submit: (text, bot, attachments = [], taskId, questionId) => {
+      if (disposed) throw new Error("GOAT Bot send queue is disposed");
+      const clientKey = makeKey();
+      entries = [
+        ...entries,
+        {
+          clientKey,
+          text,
+          attachments,
+          createdAt: now(),
+          bot: { ...bot },
+          ...(taskId === undefined ? {} : { taskId }),
+          ...(taskId === undefined || questionId === undefined ? {} : { questionId }),
+          state: "queued",
+          requestKey: null,
+          rejectionReason: null,
+        },
+      ];
+      options.onSubmit?.(clientKey, attachments);
+      changed();
+      pump();
+      return clientKey;
+    },
+    retry: (clientKey) => {
+      const entry = entries.find((candidate) => candidate.clientKey === clientKey);
+      if (entry?.state !== "failed" || entry.rejectionReason !== null) return;
+      entry.state = "queued";
+      changed();
+      pump();
+    },
+    discard: (clientKey) => {
+      const entry = entries.find((candidate) => candidate.clientKey === clientKey);
+      if (entry?.state !== "failed") return;
+      entries = entries.filter((candidate) => candidate !== entry);
+      options.onForget?.(entry.clientKey, entry.attachments);
+      changed();
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      const forgotten = entries;
+      entries = [];
+      for (const entry of forgotten) options.onForget?.(entry.clientKey, entry.attachments);
+      changed();
+    },
+    acknowledge: (requestKeys) => {
+      projectedKeys = requestKeys;
+      const kept = entries.filter(
+        (entry) =>
+          !requestKeys.has(entry.clientKey) &&
+          (entry.requestKey === null || !requestKeys.has(entry.requestKey)),
+      );
+      if (kept.length === entries.length) return;
+      for (const entry of entries) {
+        if (!kept.includes(entry)) options.onForget?.(entry.clientKey, entry.attachments);
+      }
+      entries = kept;
+      changed();
+    },
+    pendingInputs: () => snapshot,
+  };
+}

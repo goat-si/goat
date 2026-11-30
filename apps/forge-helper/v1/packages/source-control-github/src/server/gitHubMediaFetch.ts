@@ -1,0 +1,228 @@
+import type { SourceControlMediaRequest } from "@goat/source-control-core/server/driver";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  type HttpClientResponse,
+} from "effect/http";
+
+import { GITHUB_CREDENTIALED_MEDIA_HOSTS, gitHubLfsMediaUrl } from "../shared/gitHubMedia.ts";
+
+import * as GitHubCredentials from "./GitHubCredentials.ts";
+import * as GitHubRest from "./GitHubRest.ts";
+
+const MAX_REDIRECTS = 3;
+const MANUAL_REDIRECT: RequestInit = { redirect: "manual" };
+const MEDIA_CONTENT_TYPE_PATTERN = /^(?:image|video|audio)\/[\w!#$&^.+-]+$/i;
+const ATTACHMENT_PATH_PATTERN =
+  /^\/(?:user-attachments\/assets\/[\w-]+|[^/]+\/[^/]+\/assets\/\d+\/[\w-]+)$/u;
+const LEGACY_ATTACHMENT_REPOSITORY_PATTERN = /^\/([^/]+\/[^/]+)\/assets\//u;
+const REPOSITORY_PATTERN = /^[\w.-]+\/[\w.-]+$/u;
+const REPOSITORY_SEGMENT_PATTERN = /^[\w.-]+$/u;
+// GitHub's signed upload links last about five minutes.
+const SIGNED_URL_CACHE_TTL_MS = 4 * 60_000;
+const SIGNED_URL_CACHE_MAX_ENTRIES = 64;
+
+const WEB_HOSTS = new Set(["github.com", "www.github.com"]);
+
+/** The `owner/name` segments a repository file or LFS object URL addresses, or null. */
+const addressedRepository = (host: string, segments: ReadonlyArray<string>) => {
+  if (host === "raw.githubusercontent.com") return segments.slice(0, 2);
+  if (host === "media.githubusercontent.com" && segments[0] === "media") {
+    return segments.slice(1, 3);
+  }
+  if (WEB_HOSTS.has(host) && (segments[2] === "raw" || segments[2] === "blob")) {
+    return segments.slice(0, 2);
+  }
+  return null;
+};
+
+/**
+ * The github.com token goes with an upload on github.com, and with a repository file or LFS object
+ * only of `repository`; read from the parsed path, so dot segments are already resolved. Whatever
+ * else a redirect leads to (the presigned object stores) authorizes with its own signature.
+ */
+const carriesCredential = (url: string, repository: string | undefined) => {
+  const target = URL.parse(url);
+  if (target === null || target.protocol !== "https:" || target.port !== "") return false;
+  if (target.username !== "" || target.password !== "") return false;
+  const host = target.hostname.toLowerCase();
+  if (!GITHUB_CREDENTIALED_MEDIA_HOSTS.has(host)) return false;
+  if (WEB_HOSTS.has(host) && ATTACHMENT_PATH_PATTERN.test(target.pathname)) return true;
+  const addressed = addressedRepository(host, target.pathname.split("/").slice(1));
+  return (
+    addressed !== null &&
+    addressed.length === 2 &&
+    addressed.every((segment) => REPOSITORY_SEGMENT_PATTERN.test(segment)) &&
+    repository !== undefined &&
+    REPOSITORY_PATTERN.test(repository) &&
+    addressed.join("/").toLowerCase() === repository.toLowerCase()
+  );
+};
+
+const contentTypeOf = (response: HttpClientResponse.HttpClientResponse) =>
+  response.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
+/** The repository an upload has to be rendered in, or `undefined` when it is not an upload. */
+const uploadRepository = (request: SourceControlMediaRequest) => {
+  const target = URL.parse(request.url);
+  if (
+    target === null ||
+    target.protocol !== "https:" ||
+    target.hostname !== "github.com" ||
+    target.port !== "" ||
+    target.username !== "" ||
+    target.password !== "" ||
+    !ATTACHMENT_PATH_PATTERN.test(target.pathname)
+  ) {
+    return undefined;
+  }
+  // A legacy upload names its repository; one the caller supplies cannot override that.
+  const repository =
+    LEGACY_ATTACHMENT_REPOSITORY_PATTERN.exec(target.pathname)?.[1] ?? request.repository;
+  // An unusable explicit context must not fall back to an unrelated checkout.
+  return repository !== undefined && REPOSITORY_PATTERN.test(repository) ? repository : undefined;
+};
+
+export const make = Effect.gen(function* () {
+  const credentials = yield* GitHubCredentials.GitHubCredentials;
+  const rest = yield* GitHubRest.GitHubRest;
+  const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
+  const signedUrls = new Map<string, { readonly at: number; readonly url: string }>();
+
+  // Both media hosts are served by github.com's account, which is the host `gh` stores it under.
+  // Read on every fetch, so media loads as soon as the user signs in.
+  const credential = Effect.suspend(() => credentials.get("github.com")).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+
+  const fetchFollowingRedirects = Effect.fnUntraced(function* (
+    url: string,
+    headers: Readonly<Record<string, string>>,
+    token: Redacted.Redacted<string> | null,
+    repository?: string,
+  ) {
+    let target = url;
+    let credentialAllowed = true;
+    for (let hop = 0; ; hop += 1) {
+      const authorization =
+        credentialAllowed && token !== null && carriesCredential(target, repository)
+          ? `Bearer ${Redacted.value(token)}`
+          : null;
+      const response: HttpClientResponse.HttpClientResponse = yield* httpClient
+        .execute(
+          HttpClientRequest.get(target).pipe(
+            HttpClientRequest.setHeaders({
+              ...headers,
+              // The bytes are streamed straight through, so never let an encoding layer in.
+              "accept-encoding": "identity",
+              ...(authorization === null ? {} : { authorization }),
+            }),
+          ),
+        )
+        .pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, MANUAL_REDIRECT),
+          // A signed URL's query string is a bearer capability; keep it out of tracing spans.
+          Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+        );
+      const location = response.headers.location;
+      if (response.status < 300 || response.status >= 400) return response;
+      if (!location || hop >= MAX_REDIRECTS) return null;
+      const next = URL.parse(location, target);
+      if (next === null || next.protocol !== "https:" || next.username || next.password) {
+        return null;
+      }
+      if (next.host !== URL.parse(target)?.host) credentialAllowed = false;
+      target = next.toString();
+    }
+  });
+
+  // An organization with SAML SSO answers a token-authenticated upload request with its sign-in
+  // page. Rendering the link as markdown in the repository's context hands back a signed URL.
+  const renderSignedUrl = Effect.fnUntraced(function* (url: string, repository: string) {
+    const rendered = yield* rest
+      .rest({
+        host: "github.com",
+        operation: "renderMarkdown",
+        method: "POST",
+        path: "markdown",
+        accept: "text/html",
+        body: { text: `![](${url})`, mode: "gfm", context: repository },
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (rendered === null || rendered.status !== 200 || rendered.truncated) return null;
+    for (const match of rendered.body.matchAll(/<img\b[^>]*\ssrc\s*=\s*(["'])(.*?)\1/giu)) {
+      const signed = URL.parse(match[2]?.replaceAll("&amp;", "&") ?? "");
+      if (
+        signed?.protocol === "https:" &&
+        signed.hostname === "private-user-images.githubusercontent.com" &&
+        signed.port === "" &&
+        signed.username === "" &&
+        signed.password === "" &&
+        signed.searchParams.get("jwt")
+      ) {
+        return signed.toString();
+      }
+    }
+    return null;
+  });
+
+  return Effect.fn("GitHubMediaFetch.fetchMedia")(function* (request: SourceControlMediaRequest) {
+    const signedIn = yield* credential;
+    const repository = signedIn === null ? undefined : uploadRepository(request);
+    const cacheKey =
+      signedIn === null || repository === undefined
+        ? null
+        : [signedIn.fingerprint, repository, request.url].map(encodeURIComponent).join("|");
+    const now = yield* Clock.currentTimeMillis;
+    const cached = cacheKey === null ? undefined : signedUrls.get(cacheKey);
+    let response: HttpClientResponse.HttpClientResponse | null;
+    if (cacheKey !== null && cached !== undefined && now - cached.at < SIGNED_URL_CACHE_TTL_MS) {
+      response = yield* fetchFollowingRedirects(cached.url, request.headers, null);
+      if (response === null || response.status >= 400) signedUrls.delete(cacheKey);
+      // A signed URL can expire before its TTL; only then is a fresh one worth rendering.
+      if (response?.status !== 403) return response;
+    } else {
+      if (cacheKey !== null) signedUrls.delete(cacheKey);
+      response = yield* fetchFollowingRedirects(
+        request.url,
+        request.headers,
+        signedIn?.token ?? null,
+        request.repository,
+      );
+      const lfsUrl = gitHubLfsMediaUrl(request.url);
+      if (lfsUrl !== null && response?.status === 200 && contentTypeOf(response) === "text/plain") {
+        const lfs = yield* fetchFollowingRedirects(lfsUrl, request.headers, null);
+        if (
+          (lfs?.status === 200 || lfs?.status === 206) &&
+          MEDIA_CONTENT_TYPE_PATTERN.test(contentTypeOf(lfs))
+        ) {
+          return lfs;
+        }
+      }
+      if (response === null || contentTypeOf(response) !== "text/html") return response;
+    }
+    if (cacheKey === null || repository === undefined || signedIn === null) return response;
+    const signed = yield* renderSignedUrl(request.url, repository);
+    if (signed === null) return response;
+    const media = yield* fetchFollowingRedirects(signed, request.headers, null);
+    if (
+      (media?.status === 200 || media?.status === 206) &&
+      MEDIA_CONTENT_TYPE_PATTERN.test(contentTypeOf(media))
+    ) {
+      // The render can run under another account if the user switched mid-request.
+      const current = yield* credential;
+      if (current?.fingerprint === signedIn.fingerprint) {
+        if (signedUrls.size >= SIGNED_URL_CACHE_MAX_ENTRIES) {
+          const oldest = signedUrls.keys().next().value;
+          if (oldest !== undefined) signedUrls.delete(oldest);
+        }
+        signedUrls.set(cacheKey, { at: now, url: signed });
+      }
+    }
+    return media;
+  });
+});

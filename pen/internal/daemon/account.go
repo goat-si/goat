@@ -463,16 +463,38 @@ func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.
 			pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 			defer cancel()
 			sec, used, err := openMemberPathsVia(pctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+			var dpe *directPathError
+			if errors.As(err, &dpe) {
+				used = relay.DirectLabel
+			}
 			if err == nil {
-				err = directClose(used, mesh.SyncInitiate(pctx, sec, s, nil, nil))
-				sec.Close(wire.CodeNormal)
-				if err != nil && used == relay.DirectLabel {
-					// The direct path won the handshake but the sync failed there: the relays may still sync, or carry
-					// the member's own refusal.
-					if sec, _, err = openMemberPathsVia(pctx, nil, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"}); err == nil {
-						err = mesh.SyncInitiate(pctx, sec, s, nil, nil)
-						sec.Close(wire.CodeNormal)
+				// The handshake raced the relays already; only a sync on a direct path is held to half the time,
+				// so a direct path that stalls after its handshake leaves the relays the other half. The session is
+				// closed when that time is up, which also ends a stalled write.
+				sctx, scancel := pctx, context.CancelFunc(func() {})
+				stop := func() bool { return false }
+				if used == relay.DirectLabel {
+					// Half of what is left, whatever the caller's deadline, so the relay retry keeps the other half.
+					half := pushTimeout / 2
+					if dl, ok := pctx.Deadline(); ok {
+						half = time.Until(dl) / 2
 					}
+					sctx, scancel = context.WithTimeout(pctx, half)
+					direct := sec // the retry below reuses sec: the callback closes only this session
+					stop = context.AfterFunc(sctx, func() { direct.Close(wire.CodeTimeout) })
+				}
+				err = directClose(used, mesh.SyncInitiate(sctx, sec, s, nil, nil))
+				stop() // before the cancel below, which would otherwise close a finished session 4408
+				scancel()
+				// Closed in the background: a retry does not wait for a direct socket to finish closing.
+				go sec.Close(wire.CodeNormal)
+			}
+			if err != nil && used == relay.DirectLabel {
+				// The direct path won the handshake but failed after it: the relays may still sync, or carry the
+				// member's own refusal.
+				if sec, _, err = openMemberPathsVia(pctx, nil, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"}); err == nil {
+					err = mesh.SyncInitiate(pctx, sec, s, nil, nil)
+					sec.Close(wire.CodeNormal)
 				}
 			}
 			mu.Lock()

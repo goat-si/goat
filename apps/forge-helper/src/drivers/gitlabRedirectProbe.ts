@@ -1,0 +1,130 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { access, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import * as Effect from "effect/Effect";
+import { sharedProcess as runner } from "../host/process.ts";
+
+/** Only these two API shapes are admitted by the WP2 adapter. WP4 must add proofs for
+ * mr list/view/checkout/rebase/merge/update/close/reopen, API PUT/POST/DELETE
+ * writes and any other newly enabled method or command, before its dispatcher can admit them. */
+export const GITLAB_PROBE_FAMILIES = ["api-get", "api-graphql-post"] as const;
+const STATUSES = [301, 302, 303, 307, 308] as const;
+const scrub = { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "", GLAB_TOKEN: "" };
+
+/** The host runner overlays its input on the parent environment. Explicitly blank inherited
+ * values first so an unrelated credential is not passed to glab, git or the probe binary. */
+export function credentialFreeEnvironment(includeUserConfig = false): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = Object.fromEntries(Object.keys(process.env).map((name) => [name, ""]));
+  const names = ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL"];
+  if (includeUserConfig) names.push("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "GLAB_CONFIG_DIR", "GITLAB_CONFIG_DIR", "USER", "LOGNAME", "DBUS_SESSION_BUS_ADDRESS");
+  for (const name of names) if (process.env[name] !== undefined) clean[name] = process.env[name];
+  return { ...clean, ...scrub };
+}
+
+export interface GitLabBinary {
+  readonly path: string;
+  readonly version: string;
+  readonly fingerprint: string;
+}
+export interface GitLabProbeResult {
+  readonly binary: GitLabBinary;
+  readonly passed: boolean;
+  readonly reason: "passed" | "leak" | "indeterminate" | "failure";
+}
+
+export async function binaryFingerprint(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/** Resolve once and execute the same absolute path for proof and all subsequent operations. */
+export async function resolveGitLabBinary(command = "glab", signal?: AbortSignal): Promise<GitLabBinary | null> {
+  try {
+    const candidates = isAbsolute(command) || command.includes("/") || command.includes("\\")
+      ? [resolve(command)] : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((p) => join(p, command));
+    let path: string | undefined;
+    for (const candidate of candidates) {
+      try { await access(candidate, constants.X_OK); path = await realpath(candidate); break; } catch { /* next PATH entry */ }
+    }
+    if (!path) return null;
+    const versionResult = await Effect.runPromise(runner.run({
+      operation: "glab version", command: path, args: ["--version"], cwd: process.cwd(),
+      env: credentialFreeEnvironment(), timeoutMs: 5_000, maxOutputBytes: 4096, outputMode: "error",
+    }), { signal });
+    const version = versionResult.stdout.trim();
+    if (!version || versionResult.stdoutInvalidUtf8) return null;
+    return { path, version, fingerprint: await binaryFingerprint(path) };
+  } catch { return null; }
+}
+
+function listen(server: Server): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      const address = server.address();
+      if (address && typeof address !== "string") resolvePort(address.port);
+      else reject(new Error("listener unavailable"));
+    });
+  });
+}
+function close(server: Server): Promise<void> {
+  return new Promise((done) => { if (!server.listening) return done(); server.close(() => done()); server.closeAllConnections(); });
+}
+
+/** The canary must reach the first listener; *any* second-origin request fails activation. */
+export async function probeGitLabRedirects(binary: GitLabBinary, signal?: AbortSignal): Promise<GitLabProbeResult> {
+  const fail = (reason: GitLabProbeResult["reason"]): GitLabProbeResult => ({ binary, passed: false, reason });
+  const scratch = join(homedir(), ".cache", "goat2", "scratch", "forge");
+  let directory: string | undefined;
+  try {
+    if (await binaryFingerprint(binary.path) !== binary.fingerprint) return fail("failure");
+    await mkdir(scratch, { recursive: true });
+    directory = await mkdtemp(join(scratch, "glab-probe-"));
+    const isolated = { ...credentialFreeEnvironment(), HOME: directory, USERPROFILE: directory, XDG_CONFIG_HOME: directory,
+      GLAB_CONFIG_DIR: directory, GITLAB_CONFIG_DIR: directory, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
+      HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", http_proxy: "", https_proxy: "", all_proxy: "" };
+    for (const family of GITLAB_PROBE_FAMILIES) for (const code of STATUSES) {
+      const canary = `goat-probe-${randomBytes(24).toString("hex")}`;
+      let first = 0, authenticated = false, wrongMethod = false, crossed = 0;
+      let destination = "";
+      const target = createServer((_req, res) => { crossed++; res.writeHead(204).end(); });
+      const initial = createServer((req, res) => {
+        first++;
+        authenticated ||= Object.values(req.headers).some((value) => String(value).includes(canary));
+        wrongMethod ||= req.method !== (family === "api-get" ? "GET" : "POST");
+        res.writeHead(code, { location: destination }).end();
+      });
+      try {
+        const targetPort = await listen(target);
+        const firstPort = await listen(initial);
+        const host = `127.0.0.1:${firstPort}`;
+        destination = `http://127.0.0.1:${targetPort}/redirect-target`;
+        // Configure HTTP on an isolated glab home; never touch the user's CLI configuration.
+        await Effect.runPromise(runner.run({ operation: "glab probe config", command: binary.path,
+          args: ["config", "set", "api_protocol", "http", "--host", host], cwd: directory,
+          env: isolated, timeoutMs: 5_000, maxOutputBytes: 4096, outputMode: "error" }), { signal });
+        const args = family === "api-get" ? ["api", "projects/probe%2Frepo/merge_requests/1", "--hostname", host]
+          : ["api", "graphql", "--method", "POST", "--input", "-", "--header", "Content-Type: application/json", "--hostname", host];
+        let commandFailed = false;
+        try {
+          await Effect.runPromise(runner.run({ operation: "glab redirect probe", command: binary.path, args, cwd: directory,
+            ...(family === "api-get" ? {} : { stdin: JSON.stringify({ query: "query { currentUser { username } }", variables: {} }) }),
+            env: { ...isolated, GITLAB_HOST: host, GITLAB_TOKEN: canary }, timeoutMs: 5_000,
+            maxOutputBytes: 64_000, outputMode: "error", allowNonZeroExit: true }), { signal });
+        } catch { commandFailed = true; }
+        if (crossed > 0) return fail("leak");
+        if (commandFailed) return fail("failure");
+        if (first !== 1 || !authenticated || wrongMethod) return fail("indeterminate");
+      } finally { await Promise.all([close(initial), close(target)]); }
+    }
+    if (await binaryFingerprint(binary.path) !== binary.fingerprint) return fail("failure");
+    return { binary, passed: true, reason: "passed" };
+  } catch { return fail("failure"); }
+  finally { if (directory) await rm(directory, { recursive: true, force: true }); }
+}

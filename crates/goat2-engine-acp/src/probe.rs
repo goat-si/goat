@@ -298,9 +298,19 @@ pub async fn probe_registry_instance(
     factory: &crate::engine::AcpEngineFactory,
     target: &goat2_engine_api::ProviderTarget,
 ) -> Result<registry::RegistryStatus, goat2_engine_api::EngineError> {
+    probe_registry_instance_with_quota(factory, target, None).await
+}
+
+/// [probe_registry_instance] with an optional MiniMax Code quota reader so `RegistryStatus::usage`
+/// is populated when MiniMax quota enrichment is enabled.
+pub async fn probe_registry_instance_with_quota(
+    factory: &crate::engine::AcpEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+    quota_reader: Option<&minimax::MiniMaxCodeQuotaReader>,
+) -> Result<registry::RegistryStatus, goat2_engine_api::EngineError> {
     let factory = instance_factory(factory, target)?;
     let config = factory.probe_config().clone();
-    Ok(registry::check_registry_provider_status(&factory, &config, None).await)
+    Ok(registry::check_registry_provider_status(&factory, &config, quota_reader).await)
 }
 
 pub(crate) fn instance_factory(

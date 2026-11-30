@@ -984,9 +984,14 @@ pub async fn start_with_engine(
             .map_err(|e| format!("{}: {e}", crate::remote_links::TEST_REMOTES_ENV))?;
     }
     let _ = host.inner.remote_links.set(links.clone());
-    if mesh_test {
-        crate::ws::debug_overflow::enable();
-    }
+    // The test-only overflow trigger: the same object registers this host's cards subscriptions and serves
+    // POST /debug/overflow below.
+    let overflow = mesh_test.then(|| {
+        host.inner
+            .overflow_trigger
+            .get_or_init(|| Arc::new(crate::ws::OverflowTrigger::default()))
+            .clone()
+    });
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(
         Arc::new(host.clone()),
@@ -1030,10 +1035,11 @@ pub async fn start_with_engine(
         .merge(crate::mcp::router(Arc::new(host.clone())))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(crate::assets::router(host.inner.assets.clone()));
-    let app = match host.inner.remote_links.get() {
-        Some(links) if mesh_test => app.merge(crate::remote_links::debug_router(
+    let app = match (host.inner.remote_links.get(), overflow) {
+        (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),
             crate::api::WsHost::ui_token(&host),
+            overflow,
         )),
         _ => app,
     };

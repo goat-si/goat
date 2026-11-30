@@ -24,6 +24,9 @@ pub enum FilesError {
         cause: String,
         missing: bool,
     },
+    /// `workspace_git_status`: git could not start, failed, or ran past its bounds (10 s, 16 MiB).
+    #[error("git could not report the workspace's status")]
+    GitStatus,
 }
 
 impl FilesError {
@@ -34,6 +37,7 @@ impl FilesError {
             Self::RootNotDirectory(_) => "workspace_root_not_directory",
             Self::RootStat(..) => "workspace_root_stat_failed",
             Self::ReadDirectory { .. } => "directory_list_failed",
+            Self::GitStatus => "git_status_failed",
         }
     }
 
@@ -46,6 +50,7 @@ impl FilesError {
                 AgentSurfaceErrorCode::FailedPrecondition
             }
             Self::RootStat(..) => AgentSurfaceErrorCode::Internal,
+            Self::GitStatus => AgentSurfaceErrorCode::Unavailable,
         };
         CommandError {
             code,

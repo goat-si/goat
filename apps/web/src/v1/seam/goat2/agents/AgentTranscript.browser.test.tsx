@@ -1,0 +1,122 @@
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { expect, it, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+import { AgentDetail, agentName, type AgentDetailData } from '../../../../agents/AgentDetail'
+import type { AgentEntry } from '../../../../agents/model'
+import { line, item } from '../../../../host/fakeHost'
+import { HostProvider, createHostFromLocation } from '../../../../host/HostProvider'
+import { V1Boundary } from '../../V1Boundary'
+
+const agent: AgentEntry = { key: 'child', origin: 'app_owned', parentThreadId: 'parent', childThreadId: 'child', itemId: null, runId: 'run', driver: 'codex', subagentId: null, title: 'Reviewer', task: 'Review the change', providerInstanceId: null, model: 'GPT', effort: null, lifecycle: 'done', needsYou: false, createdAt: Date.now(), updatedAt: Date.now(), summary: null, canOpen: true, canStop: false, canOpenDetail: true }
+const at = '2026-11-30T00:00:00.000Z'
+const lines = [
+  line(1, at, { type: 'input.accepted', inputId: 'i', from: { kind: 'user' }, mode: 'followup', text: 'Review the change', clientRequestId: 'i' }),
+  line(2, at, { type: 'run.started', runId: 'run', inputIds: ['i'], generation: 1, engineRef: null }),
+  line(3, at, { type: 'item.completed', runId: 'run', engineLocator: null, item: item('child', 'run', 'a', at, { type: 'assistant_message', messageId: 'a', text: 'Review complete', streaming: false }) }),
+  line(4, at, { type: 'run.finished', runId: 'run', outcome: 'completed' }),
+]
+const hostContext = createHostFromLocation()
+
+it('renders a child transcript and sends its composer text to the child', async () => {
+  await page.viewport(900, 700)
+  const el = document.createElement('div'); document.body.append(el)
+  const root = createRoot(el)
+  const send = vi.fn(async () => {})
+  let update!: (data: AgentDetailData) => void
+  const load = vi.fn(async (_agent: AgentEntry, _signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void): Promise<AgentDetailData> => {
+    update = onUpdate!
+    return { kind: 'available', activity: null, finalResponse: null, thread: { lines, streaming: {}, running: {}, streamKinds: {} } }
+  })
+  try {
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 750, height: 650, display: 'flex' }}><AgentDetail agent={agent} visible loadDetail={load} sendMessage={send} onBack={() => {}} onOpenThread={() => {}} /></V1Boundary></HostProvider>))
+    await expect.element(page.getByText('Review complete')).toBeVisible()
+    await expect.element(page.getByText('Review the change')).toBeVisible()
+    await userEvent.fill(page.getByRole('textbox', { name: `Message ${agentName(agent)}` }), 'Check the tests')
+    await userEvent.click(page.getByRole('button', { name: 'Send' }))
+    expect(send).toHaveBeenCalledWith('child', 'Check the tests')
+    flushSync(() => update({ kind: 'available', activity: null, finalResponse: null, thread: { lines: [...lines, line(5, at, { type: 'input.accepted', inputId: 'next', from: { kind: 'user' }, mode: 'followup', text: 'Check the tests', clientRequestId: 'next' }), line(6, at, { type: 'run.started', runId: 'run2', inputIds: ['next'], generation: 1, engineRef: null })], streaming: {}, running: {}, streamKinds: {} } }))
+    await expect.element(page.getByText('Check the tests')).toBeVisible()
+  } finally { root.unmount(); el.remove() }
+})
+
+it('shows the native prompt and result with a disabled composer', async () => {
+  await page.viewport(900, 700)
+  const el = document.createElement('div'); document.body.append(el)
+  const root = createRoot(el)
+  const native = { ...agent, origin: 'provider_native' as const, childThreadId: null, itemId: 'item' }
+  try {
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 750, height: 650, display: 'flex' }}><AgentDetail agent={native} visible nativeMain loadDetail={async () => ({ kind: 'available', activity: null, task: 'Find the bug', finalResponse: 'Found the bug' })} onBack={() => {}} onOpenThread={() => {}} /></V1Boundary></HostProvider>))
+    await expect.element(page.getByText('Found the bug')).toBeVisible()
+    await expect.element(page.getByText('Find the bug')).toBeVisible()
+    await expect.element(page.getByText('This subagent has finished')).toBeVisible()
+    expect(el.querySelector('textarea')).toBeNull()
+    await expect.element(page.getByText('Runs on its own')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: 'Open parent' })).toBeVisible()
+  } finally { root.unmount(); el.remove() }
+})
+
+it('opens a GOAT child in the main thread view with the normal composer', async () => {
+  const React = await import('react')
+  const { HostClient } = await import('../../../../host/client')
+  const { memoryStorage } = await import('../../../../host/outbox')
+  const { demoWorld } = await import('../../../../host/demoWorld')
+  const { FakeHost, blankCard } = await import('../../../../host/fakeHost')
+  const { ThreadMode } = await import('../../../../threads/ThreadMode')
+  const { DEFAULT_UI } = await import('../../../../ui-state/uiState')
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+  const card = blankCard('child-nav', 'worker', 'Navigation child', at, { botId: 'reviewer', parent: { threadId: parent.card.id, byItemId: 'item' }, model: 'test', cwd: '/demo' })
+  world.threads['child-nav'] = { card: { ...card, status: 'running', activeRunId: 'run' }, lines }
+  parent.card = { ...parent.card, children: { total: 1, running: 1 } }
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: 'test' })
+  const el = document.createElement('div'); el.style.cssText = 'width:1200px;height:800px'; document.body.append(el)
+  const root = createRoot(el)
+  function App() {
+    const [ui, setUi] = React.useState({ ...DEFAULT_UI, mode: 'threads' as const, threadId: parent.card.id })
+    return <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={ui} setUi={patch => setUi(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>
+  }
+  try {
+    await page.viewport(1200, 1000)
+    flushSync(() => root.render(<App />))
+    await vi.waitFor(() => expect(el.textContent).toContain('Navigation child'))
+    const viewAll = [...el.querySelectorAll('button')].find(button => button.textContent?.includes('View all'))!
+    viewAll.click()
+    const row = await vi.waitFor(() => { const found = document.querySelector<HTMLButtonElement>('[aria-label="Details for Navigation child"]'); expect(found).not.toBeNull(); return found! })
+    row.click()
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Review complete'))
+    expect(el.querySelector('[data-goat2-composer]')).not.toBeNull()
+  } finally { root.unmount(); client.close(); el.remove() }
+})
+
+it('opens a native agent in the main column and returns to its parent', async () => {
+  const { HostClient } = await import('../../../../host/client')
+  const { memoryStorage } = await import('../../../../host/outbox')
+  const { demoWorld } = await import('../../../../host/demoWorld')
+  const { FakeHost } = await import('../../../../host/fakeHost')
+  const { ThreadMode } = await import('../../../../threads/ThreadMode')
+  const { DEFAULT_UI } = await import('../../../../ui-state/uiState')
+  const world = demoWorld()
+  const parent = world.threads['t-reviewer']!
+  for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+  const native = item(parent.card.id, 'run-r1', 'native-item', at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: 'native', providerInstanceId: 'codex', childThreadId: null, prompt: 'Inspect files', progress: 'Reading files', result: 'Native review complete' } as never)
+  parent.lines.push(line(parent.lines.length + 1, at, { type: 'item.completed', runId: 'run-r1', engineLocator: null, item: native }))
+  parent.card = { ...parent.card, appliedSeq: parent.lines.length }
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: 'test' })
+  const el = document.createElement('div'); el.style.cssText = 'width:1200px;height:800px'; document.body.append(el)
+  const root = createRoot(el)
+  try {
+    await page.viewport(1200, 1000)
+    flushSync(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>))
+    const viewAll = await vi.waitFor(() => { const found = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('View all')); expect(found).toBeDefined(); return found! })
+    viewAll.click()
+    const button = await vi.waitFor(() => { const found = document.querySelector<HTMLButtonElement>('[aria-label^="Details for"]'); expect(found).not.toBeNull(); return found! })
+    button.click()
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Native review complete'))
+    expect(el.querySelector('[data-chat-column]')?.textContent).toContain('Runs on its own')
+    const back = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('Open parent'))!
+    back.click()
+    await vi.waitFor(() => expect(el.querySelector('[data-chat-column] [aria-label="Agent detail"]')).toBeNull())
+  } finally { root.unmount(); client.close(); el.remove() }
+})

@@ -1,0 +1,4 @@
+# Existing v1 editor and script helpers, also used by project script editing.
+apps/web/src/components/ProjectScriptsControl.tsx
+apps/web/src/components/projectScriptEditor.tsx
+apps/web/src/projectScripts.ts

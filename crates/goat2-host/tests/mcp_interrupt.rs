@@ -50,6 +50,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
             text: Some("go".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

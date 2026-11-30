@@ -14,6 +14,7 @@ pub mod core;
 pub mod cursor;
 pub mod engine;
 pub mod files;
+pub mod forge;
 pub mod html_render;
 pub mod lifecycle;
 pub mod mcp;

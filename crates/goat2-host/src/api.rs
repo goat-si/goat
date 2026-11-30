@@ -28,10 +28,23 @@ use crate::store::ThreadStore;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadForkArgs {
     pub thread_id: Option<ThreadId>,
-    pub run_id: Option<RunId>,
+    pub source_point: MergeBackSourcePoint,
     pub title: Option<String>,
-    pub worktree: Option<goat2_contracts::ForkWorktreeOptions>,
+    pub workspace: Option<ForkWorkspace>,
     pub client_request_id: String,
+}
+
+/// Workspace selection supported by the fork command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ForkWorkspace {
+    Current,
+    Worktree { include_uncommitted: Option<bool> },
 }
 
 /// Arguments for transferring a fork's completed run to its origin.
@@ -258,6 +271,16 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxItems>> {
         None
     }
+    /// The bot attention feed (`subscribe_attention`, structure/71 I-2): wakes with the newest
+    /// event sequence on every new event; None = this host serves no attention feed.
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+    /// One page of attention events after `sequence`, oldest first (empty when caught up). May
+    /// block on disk (call it from spawn_blocking).
+    fn attention_after(&self, _sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+        Vec::new()
+    }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.
     fn host_status(&self) -> Option<HostStatusValue> {
@@ -276,6 +299,10 @@ pub trait WsHost: Send + Sync + 'static {
     /// Remote machines' cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
+        None
+    }
+    /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
+    fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         None
     }
     /// This machine's MachineRef (the R-E device id and name), as a peer stream's mesh_hello names it. None = not
@@ -689,6 +716,34 @@ impl<'de> serde::Deserialize<'de> for ProjectCreateArgs {
     }
 }
 
+/// Project update input with the required MCP retry key.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUpdateArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectUpdateInput,
+    pub client_request_id: String,
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectUpdateArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let key = fields
+            .remove("clientRequestId")
+            .ok_or_else(|| D::Error::missing_field("clientRequestId"))?;
+        let client_request_id = serde_json::from_value(key).map_err(D::Error::custom)?;
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self {
+            input,
+            client_request_id,
+        })
+    }
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -755,6 +810,12 @@ pub trait McpHost: Send + Sync + 'static {
         args: &ProjectCreateArgs,
     ) -> Result<(), SurfaceError>;
     async fn project_create(&self, caller: &Caller, args: ProjectCreateArgs) -> SurfaceResult;
+    async fn authorize_project_update(
+        &self,
+        caller: &Caller,
+        args: &ProjectUpdateArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn project_update(&self, caller: &Caller, args: ProjectUpdateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;

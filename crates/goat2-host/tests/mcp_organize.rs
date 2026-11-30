@@ -51,6 +51,7 @@ async fn organize_checks_ownership_and_pins_child() {
             text: Some("go".into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

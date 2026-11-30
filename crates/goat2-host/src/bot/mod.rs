@@ -54,11 +54,21 @@ impl Default for BotState {
     }
 }
 
+/// Hook (host shutdown): queued attention events and read marks reach the disk.
+pub(crate) fn shutdown(host: &Host) {
+    alerts::flush(host);
+    if let Err(err) = attention::flush(host) {
+        tracing::warn!(%err, "ui-state.json not written at shutdown");
+    }
+}
+
 /// Hook (host start): background work of the bot module.
 pub(crate) fn start(host: &Host) {
+    alerts::preload(host);
     attention::start(host);
     expiry::start(host);
     models::start(host);
+    routing::reconcile(host);
 }
 
 /// Whether the bot thread's engine can steer a message into a running turn (v1 capability flag

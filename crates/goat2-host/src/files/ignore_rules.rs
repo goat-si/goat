@@ -79,10 +79,24 @@ pub(crate) fn run_git(
     args: &[&str],
     stdin: Option<Vec<u8>>,
 ) -> Option<(i32, Vec<u8>)> {
+    run_git_without(workdir, args, stdin, &[])
+}
+
+/// [run_git] with `unset` removed from the child's environment (a status read must name the
+/// workspace's own repository, never one the host was started with through `GIT_DIR`).
+pub(crate) fn run_git_without(
+    workdir: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    unset: &[&str],
+) -> Option<(i32, Vec<u8>)> {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     let mut command = Command::new("git");
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
+    for name in unset {
+        command.env_remove(name);
+    }
     let mut child = command
         .args(args)
         .current_dir(workdir)

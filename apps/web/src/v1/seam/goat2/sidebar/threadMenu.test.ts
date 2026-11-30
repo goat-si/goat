@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
-import type { ContextMenuItem } from "@goat/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat/contracts";
 import { resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
+import { formatShortTimestamp } from "../../../timestampFormat.ts";
+import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
+import { __resetSnoozeSettingsCacheForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { LATER_UPDATE, runThreadMenuPick, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
 
@@ -30,6 +33,10 @@ const live = (items: ReadonlyArray<ContextMenuItem<string>>, id: string) => {
 };
 
 describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)", () => {
+  afterEach(() => {
+    __resetSnoozeSettingsCacheForTests();
+  });
+
   it("offers v1's thread actions in v1's order, the host-backed ones live", () => {
     const { items } = threadMenuItems(card(), NOW);
     expect(items.map((item) => item.id)).toEqual([
@@ -135,5 +142,61 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(item?.label).toBe("Regenerating…");
     expect(item?.disabled).toBe(true);
     expect(byId(threadMenuItems(card(), NOW).items, "regenerate-title")?.label).toBe("Regenerate title");
+  });
+
+  it("reads custom snooze presets saved via updateSnoozeSettings, computes expected deadlines, and keeps Custom… intact", () => {
+    const customPresets = [
+      { kind: "after" as const, minutes: 90 },
+      { kind: "after" as const, minutes: 25 },
+      { kind: "at" as const, day: "tomorrow" as const, time: "08:15" },
+    ];
+    expect(updateSnoozeSettings({ snoozePresets: customPresets })).toBe(true);
+
+    const { items, snoozePresets } = threadMenuItems(card(), NOW);
+    const children = byId(items, "snooze")?.children ?? [];
+    // Sorted soonest first (25m, 90m, tomorrow 08:15), with Custom… preserved at the end.
+    expect(children.map((item) => item.id)).toEqual([
+      "snooze:after:25",
+      "snooze:after:90",
+      "snooze:at:tomorrow:08:15",
+      "snooze:custom",
+    ]);
+    for (const child of children) live(items, child.id);
+
+    const calls: unknown[][] = [];
+    const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const actions: ThreadMenuActions = {
+      pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
+      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
+      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"),
+    };
+
+    // Clicking a custom duration preset 2 minutes after menu open re-resolves from click time (pickNow + 25m).
+    const pickNow = new Date(NOW.getTime() + 2 * 60_000);
+    runThreadMenuPick("snooze:after:25", card(), snoozePresets, pickNow, actions);
+    runThreadMenuPick("snooze:at:tomorrow:08:15", card(), snoozePresets, pickNow, actions);
+    runThreadMenuPick("snooze:custom", card(), snoozePresets, pickNow, actions);
+
+    const expectedAfter25 = new Date(pickNow.getTime() + 25 * 60_000).toISOString();
+    const expectedTomorrow = snoozePresets.find((p) => p.id === "at:tomorrow:08:15")!.snoozedUntil;
+    expect(calls).toEqual([
+      ["snooze", expectedAfter25],
+      ["snooze", expectedTomorrow],
+      ["customSnooze"],
+    ]);
+  });
+
+  it("keeps Custom… intact when snoozePresets is empty and respects client timestampFormat", () => {
+    expect(updateSnoozeSettings({ snoozePresets: [] })).toBe(true);
+    const emptyMenu = threadMenuItems(card(), NOW);
+    expect(byId(emptyMenu.items, "snooze")?.children?.map((item) => item.id)).toEqual(["snooze:custom"]);
+    live(emptyMenu.items, "snooze:custom");
+
+    expect(updateSnoozeSettings({ snoozePresets: [{ kind: "after", minutes: 45 }] })).toBe(true);
+    using _restore = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "24-hour" });
+    const { items, snoozePresets } = threadMenuItems(card(), NOW);
+    const expectedTime = formatShortTimestamp(new Date(NOW.getTime() + 45 * 60_000).toISOString(), "24-hour");
+    expect(snoozePresets[0]?.whenLabel).toBe(expectedTime);
+    expect(byId(items, "snooze:after:45")?.detail).toBe(expectedTime);
   });
 });

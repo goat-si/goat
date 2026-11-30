@@ -384,6 +384,7 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
             text: Some(text.into()),
             mode: None,
             workspace_strategy: None,
+            project_id: None,
         },
     )
     .await

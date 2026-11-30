@@ -123,6 +123,9 @@ export class FakeHost implements Transport {
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
   private providerSubs = new Map<string, () => void>(); // subId -> stop
+  private providerSubEmitters = new Map<string, (list: ServerProviderEntry[]) => void>();
+  private lastProviders: ServerProviderEntry[] = [];
+  private deletedProviders = new Set<string>();
   private settingsSubs = new Set<string>();
   private projectSubs = new Set<string>();
   private hostStatusSubs = new Set<string>();
@@ -262,6 +265,7 @@ export class FakeHost implements Transport {
         this.terminals.unsubscribe(frame.subId);
         this.providerSubs.get(frame.subId)?.();
         this.providerSubs.delete(frame.subId);
+        this.providerSubEmitters.delete(frame.subId);
         this.settingsSubs.delete(frame.subId);
         this.projectSubs.delete(frame.subId);
         this.hostStatusSubs.delete(frame.subId);
@@ -319,7 +323,11 @@ export class FakeHost implements Transport {
       case "subscribe_providers": {
         // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
         const subId = frame.subId;
-        const emitList = (providers: ServerProviderEntry[]) => this.emit({ type: "providers", subId, providers });
+        const emitList = (providers: ServerProviderEntry[]) => {
+          this.lastProviders = providers;
+          this.emit({ type: "providers", subId, providers: providers.filter((e) => !this.deletedProviders.has(e.instanceId)) });
+        };
+        this.providerSubEmitters.set(subId, emitList);
         if (this.world.providers) this.providerSubs.set(subId, this.world.providers.onList(emitList));
         else emitList([]);
         return;
@@ -369,6 +377,12 @@ export class FakeHost implements Transport {
     // the dedupe cache so it never keeps a path or a file's contents.
     if (frame.type === "workspace_read_file" || frame.type === "workspace_write_file" || frame.type === "workspace_asset_url") {
       this.emit({ ...this.fail("not_available", "Files cannot be opened in the demo host yet."), reqId: frame.reqId });
+      return;
+    }
+    // The tree's git colours (P3-F): the demo workspace is not a git work tree, so nothing changed. A read,
+    // answered before the dedupe cache as the host does.
+    if (frame.type === "workspace_git_status") {
+      this.emit({ ...this.ok({ workspaceGitStatus: { entries: [], truncated: false } }), reqId: frame.reqId } as CommandResult);
       return;
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
@@ -510,7 +524,7 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
       case "fork_thread":
@@ -843,10 +857,31 @@ export class FakeHost implements Transport {
       case "search_acp_registry":
       case "prepare_acp_registry_agent":
       case "set_provider_instance": {
+        if (frame.type === "set_provider_instance") this.deletedProviders.delete(frame.instanceId);
         // Provider scenes answer from fakeProviders.ts; without a provider world the demo host says it does not serve them.
         const outcome = this.world.providers?.run(frame);
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
+      }
+      case "delete_provider_instance": {
+        if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {
+          return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "instanceId must start with a letter and use only letters, digits, '_' or '-' (at most 64)", retryable: false } };
+        }
+        let current = this.lastProviders;
+        if (current.length === 0) {
+          this.world.providers.onList((list) => { current = list; })();
+        }
+        const existing = current.find((e) => e.instanceId === frame.instanceId && !this.deletedProviders.has(e.instanceId));
+        if (!existing) {
+          return { type: "command_result", ok: false, error: { code: "not_found", reason: "provider_not_found", message: `No provider instance ${frame.instanceId}.`, retryable: false } };
+        }
+        if (existing.driver !== "acpRegistry" && existing.instanceId === existing.driver) {
+          return { type: "command_result", ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `The built-in ${existing.driver} provider cannot be deleted. Disable it instead.`, retryable: false } };
+        }
+        this.deletedProviders.add(frame.instanceId);
+        for (const emitList of this.providerSubEmitters.values()) emitList(current);
+        return this.ok({});
       }
       case "update_settings": {
         // Instructions are trimmed and at most 4096 UTF-16 units after trimming (JS length counts UTF-16 units);

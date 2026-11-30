@@ -6,9 +6,11 @@ use goat2_contracts::{
     ProviderCapabilities, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard,
     ThreadCreated, ThreadId, ThreadKind,
 };
-use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadForkArgs, ThreadMergeBackArgs};
+use goat2_host::api::{
+    Caller, McpHost, SurfaceResult, ThreadForkArgs, ThreadMergeBackArgs, WsHost,
+};
 use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 
@@ -20,10 +22,18 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
+    harness_with_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await
+}
+
+async fn harness_with_script(script: FakeScript) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
-    let fake = FakeEngine::new(FakeScript::default());
+    let fake = FakeEngine::new(script);
     let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
         "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
     ))
@@ -136,6 +146,35 @@ async fn harness() -> Harness {
     }
 }
 
+async fn live_caller(t: &Harness, id: &ThreadId) -> Caller {
+    let frame = serde_json::from_value(serde_json::json!({
+        "type":"send_input", "reqId":"live", "clientRequestId":format!("live-{id}"),
+        "threadId":id, "text":"go", "mode":"followup"
+    }))
+    .unwrap();
+    t.host.command(frame).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let token = t.fake.calls().into_iter().find_map(|call| match call {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if &thread_id == id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(grant) = token.as_deref().and_then(|token| t.host.grant(token))
+                && let Ok(caller) = t.host.caller(&grant).await
+            {
+                break caller;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 fn caller(id: &ThreadId) -> Caller {
     Caller {
         thread_id: id.clone(),
@@ -146,9 +185,9 @@ fn caller(id: &ThreadId) -> Caller {
 fn fork_args(key: &str) -> ThreadForkArgs {
     ThreadForkArgs {
         thread_id: None,
-        run_id: None,
+        source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
         title: None,
-        worktree: None,
+        workspace: None,
         client_request_id: key.into(),
     }
 }
@@ -160,19 +199,82 @@ fn value(result: SurfaceResult) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn fork_accepts_latest_stable_and_explicit_run() {
+    let t = harness().await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-target".into(),
+    }));
+    let who = live_caller(&t, &t.source).await;
+    let latest = value(
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            t.host.thread_fork(&who, fork_args("latest")),
+        )
+        .await
+        .unwrap(),
+    );
+    let mut explicit = fork_args("explicit");
+    explicit.source_point = goat2_host::api::MergeBackSourcePoint::Run {
+        run_id: "run".into(),
+    };
+    explicit.title = Some("  Example fork  ".into());
+    let run = value(t.host.thread_fork(&who, explicit).await);
+    assert_ne!(latest["threadId"], run["threadId"]);
+    // Stored trimmed, as v1's TrimmedNonEmptyString decodes it.
+    let fork = ThreadId::new(run["threadId"].as_str().unwrap());
+    assert_eq!(t.host.store().card(&fork).unwrap().title, "Example fork");
+    let mut missing = fork_args("missing");
+    missing.source_point = goat2_host::api::MergeBackSourcePoint::Run {
+        run_id: "missing".into(),
+    };
+    assert!(matches!(
+        t.host.thread_fork(&who, missing).await,
+        SurfaceResult::Error { .. }
+    ));
+}
+
+#[tokio::test]
 async fn fork_scope_replay_and_caller_key_namespace() {
     let t = harness().await;
     t.fake.set_fork_result(Ok(EngineRef {
         driver: EngineDriver::Codex,
         id: "native-target".into(),
     }));
-    let caller = caller(&t.source);
+    let caller = live_caller(&t, &t.source).await;
     let before = t.host.store().cards().len();
     let first = value(t.host.thread_fork(&caller, fork_args("shared")).await);
     let second = value(t.host.thread_fork(&caller, fork_args("shared")).await);
     assert_eq!(first["threadId"], second["threadId"]);
     assert_eq!(t.host.store().cards().len(), before + 1);
     assert!(first["threadId"].as_str().is_some());
+    let fork_id = ThreadId::new(first["threadId"].as_str().unwrap());
+    assert_eq!(
+        t.host
+            .store()
+            .card(&fork_id)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        t.source
+    );
+    let lines = t.host.store().read_after(&t.source, 0).unwrap();
+    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(event) if event.child_thread_id == fork_id)).count(), 1);
+    let mut different_source = fork_args("shared");
+    different_source.thread_id = Some(fork_id.clone());
+    match t.host.thread_fork(&caller, different_source).await {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "idempotency_conflict"),
+        other => panic!("expected conflict: {other:?}"),
+    }
+    match t
+        .host
+        .thread_fork(&live_caller(&t, &fork_id).await, fork_args("worker"))
+        .await
+    {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "not_allowed"),
+        other => panic!("expected worker refusal: {other:?}"),
+    }
     let stranger = caller_for("stranger");
     let mut args = fork_args("shared");
     args.thread_id = Some(t.source.clone());
@@ -234,7 +336,7 @@ async fn fork_scope_replay_and_caller_key_namespace() {
         .unwrap();
     let other = value(
         t.host
-            .thread_fork(&caller_for("source-two"), fork_args("shared"))
+            .thread_fork(&live_caller(&t, &source2).await, fork_args("shared"))
             .await,
     );
     assert_ne!(first["threadId"], other["threadId"]);
@@ -321,7 +423,7 @@ async fn merge_back_scope_and_acceptance() {
             },
         )
         .unwrap();
-    let who = caller(&target);
+    let who = live_caller(&t, &target).await;
     let mut args = ThreadMergeBackArgs {
         source_thread_id: Some(child),
         target_thread_id: stranger,
@@ -339,7 +441,154 @@ async fn merge_back_scope_and_acceptance() {
         "not_your_child"
     );
     args.target_thread_id = target.clone();
-    let merged = value(t.host.thread_merge_back(&who, args).await);
+    let merged = value(
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            t.host.thread_merge_back(&who, args),
+        )
+        .await
+        .unwrap(),
+    );
     assert_eq!(merged["threadId"], target.as_str());
     assert!(merged["inputId"].as_str().is_some(), "{merged}");
+}
+
+#[tokio::test]
+async fn fork_caps_runtime_mode_at_callers_mode() {
+    use goat2_contracts::RuntimeMode;
+    let t = harness().await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-target-mode".into(),
+    }));
+    let parent = ThreadId::new("limited-parent");
+    let source = ThreadId::new("unlimited-child");
+    let mut engine = t.host.store().card(&t.source).unwrap().engine;
+    engine.runtime_mode = RuntimeMode::ApprovalRequired;
+    let created = ThreadCreated {
+        kind: ThreadKind::User,
+        title: "parent".into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: engine.clone(),
+        follow_up_mode: FollowUpMode::Steer,
+    };
+    t.host.store().create(&parent, created).unwrap();
+    engine.runtime_mode = RuntimeMode::FullAccess;
+    t.host
+        .store()
+        .create(
+            &source,
+            ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "source".into(),
+                project_id: None,
+                bot_id: None,
+                parent: Some(goat2_contracts::ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: "item".into(),
+                }),
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    t.host
+        .store()
+        .append(
+            &source,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: "run".into(),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: Some(EngineRef {
+                        driver: EngineDriver::Codex,
+                        id: "native-child".into(),
+                    }),
+                }),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: "run".into(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+    let mut args = fork_args("limited");
+    args.thread_id = Some(source);
+    let fork = value(
+        t.host
+            .thread_fork(&live_caller(&t, &parent).await, args)
+            .await,
+    );
+    let target = ThreadId::new(fork["threadId"].as_str().unwrap());
+    assert_eq!(
+        t.host.store().card(&target).unwrap().engine.runtime_mode,
+        RuntimeMode::ApprovalRequired
+    );
+}
+
+#[tokio::test]
+async fn fork_refuses_when_four_children_are_busy() {
+    let t = harness_with_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-budget".into(),
+    }));
+    let who = live_caller(&t, &t.source).await;
+    for i in 0..4 {
+        let child = value(
+            t.host
+                .thread_fork(&who, fork_args(&format!("child-{i}")))
+                .await,
+        );
+        let frame = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"r", "clientRequestId":format!("input-{i}"),
+            "threadId":child["threadId"], "text":"work", "mode":"followup"
+        }))
+        .unwrap();
+        t.host.command(frame).await.unwrap();
+    }
+    let before = t.host.store().cards().len();
+    match t.host.thread_fork(&who, fork_args("overflow")).await {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "child_budget"),
+        other => panic!("expected child budget refusal: {other:?}"),
+    }
+    assert_eq!(t.host.store().cards().len(), before);
+}
+
+#[tokio::test]
+async fn fork_from_ended_run_has_no_effect() {
+    let t = harness().await;
+    let who = live_caller(&t, &t.source).await;
+    let ended = Caller {
+        run_id: "run:ended".into(),
+        ..who
+    };
+    let before = t.host.store().cards().len();
+    match t.host.thread_fork(&ended, fork_args("ended")).await {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "no_active_run"),
+        other => panic!("expected ended run refusal: {other:?}"),
+    }
+    assert_eq!(t.host.store().cards().len(), before);
 }

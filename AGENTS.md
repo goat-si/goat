@@ -181,3 +181,11 @@ Lanes never run `rustup install/update/self update`, `rustup toolchain ...`, `ru
 ### Tests with a fake child and a short deadline (owner 2026-11-30)
 
 The Dev gate runs on a loaded Mac (`RUST_TEST_THREADS=4`), and three races of one kind blocked Dev builds (goat2-mesh `pen::dial`, fixed `7800440`; goat2-engine-codex `text_generation.rs`). Rule: a test that starts a fake child (shell, fake codex/pen/helper) and then bounds it with a deadline must first wait (bounded, e.g. up to 10 s polling) for the child to prove it started (pid file, ready line, out-path file), and only then arm the deadline it is testing. Never read back a file the child writes after a fixed sleep. Prove a new or changed test of this kind with 50 runs under CPU load (`RUST_TEST_THREADS=4` plus busy loops on every core). **Never run load or flake proofs on `juns-macbook-pro`** (the owner's daily machine; one such run drove it to load 170 and froze GOAT there, 2026-11-30): use an idle lane machine (mac-studio when quiet, the Mac mini `macmini-ts`, lidge or pen-cc for Linux), keep parallel copies <= cores/4, and make sure the run reaps every child it starts. Reviewers reject tests that do not follow this.
+
+### Review rules (owner 2026-11-30)
+
+Full independent review only for risky code (store/log/fold, secrets/redaction, mesh/Pen/control, computer use/screen_run,
+keyed MCP, process/sandbox/permissions, contracts); UI-only, test-only, docs-only and fix-forward slices get a light check or
+none. At most two rounds; round 2 only after a P0/P1; only P0/P1 block, P2/P3 always fix forward. Every review asks what GOAT 1
+does here that the slice doesn't (v1 `file:line`). Host changes get a post-merge run on the other OS. Features split across
+lanes ship behind a switch until the last piece lands. Details: `docs/lanes/PART1.md` "Fast merge" items 4-7.

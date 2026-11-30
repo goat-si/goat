@@ -47,6 +47,9 @@ pub(crate) fn handle(
         }
         | ClientFrame::WorkspaceAssetUrl {
             client_request_id, ..
+        }
+        | ClientFrame::WorkspaceGitStatus {
+            client_request_id, ..
         } => {
             let mut args = serde_json::to_value(&frame).unwrap_or(Value::Null);
             if let Some(obj) = args.as_object_mut() {
@@ -214,6 +217,39 @@ pub(crate) fn handle(
                         Err(_) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, "the asset URL did not finish"),
+                        ),
+                    },
+                );
+            });
+            None
+        }
+        // The tree's git colours (lane P3-F): a read, reserved like workspace_read_file and asked
+        // of git afresh every time, on a blocking thread (git may take a while in a big repository).
+        ClientFrame::WorkspaceGitStatus { req_id, cwd, .. } => {
+            let (service, tx, host) = (host.files(), tx.clone(), host.clone());
+            tokio::spawn(async move {
+                if let Some((key, args)) = reservation
+                    && let Err(e) = host.reserve_read(&key, args).await
+                {
+                    send(&tx, HostFrame::command_err(req_id, e));
+                    return;
+                }
+                let status =
+                    tokio::task::spawn_blocking(move || service.git_status(cwd.as_str())).await;
+                send(
+                    &tx,
+                    match status {
+                        Ok(Ok(list)) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                workspace_git_status: Some(list),
+                                ..Default::default()
+                            },
+                        ),
+                        Ok(Err(e)) => HostFrame::command_err(req_id, e.to_command_error()),
+                        Err(e) => HostFrame::command_err(
+                            req_id,
+                            command_error(Reason::Internal, e.to_string()),
                         ),
                     },
                 );

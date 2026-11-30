@@ -1,0 +1,280 @@
+import type { PullRequestActor, PullRequestSummary } from "@goat2/contracts-rs";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+export const PROTOCOL_VERSION = 1;
+/** Maximum UTF-8 bytes in a JSONL frame, excluding the LF. */
+export const MAX_FRAME_LENGTH = 1_048_576;
+export const MAX_PENDING = 64;
+export const MAX_WRITER_FRAMES = 64;
+export const MAX_WRITER_BYTES = 64 * MAX_FRAME_LENGTH;
+
+// Each server has its own fence. Async context associates every CLI read with the
+// operation that caused it, including canceled work that is still settling.
+interface CredentialScope {
+  readonly fence: HelperCredentialFence;
+  readonly values: Map<string, Set<string>>;
+  readonly releases: Array<() => void>;
+  active: boolean;
+}
+interface CliTokenRead {
+  remember(value: string): void;
+  release(): void;
+}
+const activeCredentialFence = new AsyncLocalStorage<CredentialScope>();
+// Besides at most MAX_PENDING current host values, retain at most this many
+// CLI value holds and reserved reads across the helper.
+const MAX_CLI_LEASES = MAX_PENDING * 4;
+export class HelperCredentialFence {
+  private readonly inFlight = new Map<string, number>();
+  private readonly cli = new Map<string, string>();
+  private readonly cliReferences = new Map<string, Map<string, number>>();
+  private readonly reservedHosts = new Map<string, number>();
+  private cliLeases = 0;
+  private closed = false;
+  run<T>(operation: () => T, releases: Array<() => void>): T {
+    const scope: CredentialScope = { fence: this, values: new Map(), releases, active: true };
+    releases.push(() => { scope.active = false; scope.values.clear(); });
+    return activeCredentialFence.run(scope, operation);
+  }
+  retain(value: string): () => void {
+    if (!value) return () => {};
+    this.inFlight.set(value, (this.inFlight.get(value) ?? 0) + 1);
+    return () => {
+      const count = this.inFlight.get(value);
+      if (count === 1) this.inFlight.delete(value);
+      else if (count !== undefined) this.inFlight.set(value, count - 1);
+    };
+  }
+  private retainCliValue(host: string, value: string): () => void {
+    let values = this.cliReferences.get(host);
+    if (!values) { values = new Map(); this.cliReferences.set(host, values); }
+    values.set(value, (values.get(value) ?? 0) + 1);
+    const releaseValue = this.retain(value);
+    return () => {
+      releaseValue();
+      const count = values.get(value);
+      if (count === 1) values.delete(value);
+      else if (count !== undefined) values.set(value, count - 1);
+      if (values.size === 0 && this.cliReferences.get(host) === values) this.cliReferences.delete(host);
+    };
+  }
+  // A glab-cli identity relies on a previously read token before its first reread.
+  // Keep every still-known value for this host: older identities may overlap a rotation.
+  retainCliForRequest(host: string): () => void {
+    const values = new Set(this.cliReferences.get(host)?.keys());
+    const current = this.cli.get(host);
+    if (current !== undefined) values.add(current);
+    if (this.cliLeases + values.size > MAX_CLI_LEASES) throw new ForgeError("busy");
+    this.cliLeases += values.size;
+    const releases = [...values].map((value) => this.retainCliValue(host, value));
+    return () => { for (const release of releases) release(); this.cliLeases -= releases.length; };
+  }
+  reserveCliRead(scope: CredentialScope, host: string): CliTokenRead {
+    if (this.closed || !scope.active) throw new ForgeError("unavailable");
+    const reservedNewHosts = [...this.reservedHosts.keys()].filter((key) => !this.cli.has(key)).length;
+    if (this.cliLeases >= MAX_CLI_LEASES ||
+        (!this.cli.has(host) && !this.reservedHosts.has(host) && this.cli.size + reservedNewHosts >= MAX_PENDING)) {
+      throw new ForgeError("busy");
+    }
+    // Reserve before spawning glab: a refused read must never produce an unfenced token.
+    this.cliLeases++;
+    this.reservedHosts.set(host, (this.reservedHosts.get(host) ?? 0) + 1);
+    let pending = true;
+    const releaseHost = () => {
+      const count = this.reservedHosts.get(host);
+      if (count === 1) this.reservedHosts.delete(host);
+      else if (count !== undefined) this.reservedHosts.set(host, count - 1);
+    };
+    const release = () => {
+      if (!pending) return;
+      pending = false;
+      this.cliLeases--;
+      releaseHost();
+    };
+    return {
+      remember: (value) => {
+        if (!pending || this.closed) throw new ForgeError("unavailable");
+        // The newest value remains fenced even after the reader settles. An older
+        // value remains fenced separately while any operation still owns it.
+        this.cli.set(host, value);
+        const owned = scope.values.get(host);
+        if (scope.active && !owned?.has(value)) {
+          if (owned) owned.add(value);
+          else scope.values.set(host, new Set([value]));
+          const releaseValue = this.retainCliValue(host, value);
+          scope.releases.push(() => { releaseValue(); this.cliLeases--; });
+          pending = false;
+          releaseHost();
+        } else release();
+      },
+      release,
+    };
+  }
+  contains(value: unknown): boolean {
+    const secrets = [...this.inFlight.keys(), ...this.cli.values()];
+    if (secrets.length === 0) return false;
+    const stack: unknown[] = [value], seen = new Set<object>();
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (typeof current === "string" && secrets.some((secret) => current.includes(secret))) return true;
+      if (typeof current !== "object" || current === null || seen.has(current)) continue;
+      seen.add(current);
+      for (const [key, item] of Object.entries(current)) { stack.push(key, item); }
+    }
+    return false;
+  }
+  clear(): void { this.closed = true; this.inFlight.clear(); this.cli.clear(); this.cliReferences.clear(); this.reservedHosts.clear(); }
+}
+
+// When the adapter is used without a server (e.g. direct adapter tests), no fence is needed.
+export function reserveGitLabCliTokenRead(host: string): CliTokenRead {
+  const scope = activeCredentialFence.getStore();
+  return scope ? scope.fence.reserveCliRead(scope, host) : { remember: () => {}, release: () => {} };
+}
+// Trusted injected drivers can report an already-synthetic read in server tests. The
+// real glab adapter always reserves before starting its child process.
+export function rememberGitLabCliToken(host: string, value: string): void {
+  const read = reserveGitLabCliTokenRead(host);
+  try { read.remember(value); } finally { read.release(); }
+}
+
+export interface PullRequestKey {
+  readonly cwd: string;
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+}
+
+/** One admitted identity and its exact value. The value is non-enumerable at runtime. */
+export interface CredentialSnapshot {
+  readonly provider: string;
+  readonly origin: string;
+  readonly account: string | null;
+  readonly sourceFingerprint: string;
+  readonly credentialId?: string;
+  readonly generation?: number;
+  readonly secretKind?: "accessToken" | "apiToken";
+  readonly source?: "glab-cli";
+  readonly value: string;
+}
+
+export interface GitLabCliIdentity {
+  readonly provider: "gitlab";
+  readonly origin: string;
+  readonly account: string;
+  readonly sourceFingerprint: string;
+}
+
+export interface ForgeRequestContext {
+  readonly credential?: CredentialSnapshot;
+}
+
+export interface ForgeProviderRequest extends ForgeRequestContext {
+  readonly cwd?: string;
+}
+
+/** Adapted from v1 SourceControlProviderDiscoveryItem; null means not reported. */
+export interface ForgeProviderStatus {
+  readonly kind: string;
+  readonly label: string;
+  readonly executable?: string;
+  readonly status: "available" | "missing";
+  readonly version: string | null;
+  readonly installHint: string;
+  readonly detail: string | null;
+  readonly auth: {
+    readonly status: "authenticated" | "unauthenticated" | "unknown";
+    readonly account: string | null;
+    readonly host: string | null;
+    readonly detail: string | null;
+    readonly accounts?: ReadonlyArray<{
+      readonly host: string;
+      readonly account: string;
+      readonly active: boolean;
+      readonly authenticated: boolean;
+      readonly error?: string;
+      readonly environmentVariable?: string;
+    }>;
+  };
+}
+
+export interface PullRequestCheck {
+  readonly name: string;
+  readonly status: "pending" | "action-required" | "success" | "failure" | "skipped" | "neutral" | "cancelled";
+  readonly description: string | null;
+  readonly url: string | null;
+  readonly required?: boolean;
+  readonly placeholder?: boolean;
+}
+
+export interface PullRequestDetail {
+  readonly summary: PullRequestSummary;
+  readonly body?: string;
+  readonly headSha?: string;
+  readonly reviewers?: ReadonlyArray<PullRequestActor>;
+  readonly checks?: ReadonlyArray<PullRequestCheck>;
+  readonly mergeCapabilities?: {
+    readonly merge: boolean;
+    readonly squash: boolean;
+    readonly rebase: boolean;
+    readonly "fast-forward"?: boolean;
+  };
+}
+
+export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff";
+export interface Pause { readonly mechanism: PauseMechanism; readonly until: number }
+export const MAX_PAUSES = 64;
+
+export interface ForgeDriver {
+  pauseUpdates?(credential: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
+  restorePauses?(credential: CredentialSnapshot, pauses: ReadonlyArray<Pause>, signal: AbortSignal): Promise<void>;
+  resolveGitLabCliCredential?(input: { cwd: string; origin: string; account: string | null }, signal: AbortSignal): Promise<GitLabCliIdentity>;
+  dispose?(): Promise<void>;
+  // The context is per call, never captured in a driver or shared global state.
+  getPullRequest(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestSummary>;
+  // Optional for existing injected WP1 drivers; absent operations return unavailable.
+  getPullRequestDetail?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDetail>;
+  getProviderStatus?(context: ForgeProviderRequest, signal: AbortSignal): Promise<ReadonlyArray<ForgeProviderStatus>>;
+}
+
+export type ErrorCode = "bad_request" | "unavailable" | "not_found" | "transport" | "cancelled" | "busy" |
+  "payload_too_large" | "origin_viewer_unavailable" | "rate_limited";
+
+const MESSAGES: Record<ErrorCode, string> = {
+  bad_request: "Invalid request",
+  unavailable: "Forge driver unavailable",
+  not_found: "Pull request not found",
+  transport: "Forge request failed",
+  cancelled: "Forge request cancelled",
+  busy: "Forge helper busy",
+  rate_limited: "Forge rate limit reached",
+  payload_too_large: "This GitLab list is too large to load at once; narrow it with filters",
+  origin_viewer_unavailable: "Cursor Origin pull request lists are unavailable until the account can be verified.",
+};
+
+export class ForgeError extends Error {
+  readonly code: ErrorCode;
+  readonly retryAt?: number;
+  constructor(code: ErrorCode, retryAt?: number) {
+    super(MESSAGES[code]);
+    this.name = "ForgeError";
+    this.code = code;
+    if (code === "rate_limited" && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0) this.retryAt = retryAt;
+  }
+}
+
+export function errorFrame(code: ErrorCode, retryAt?: number): { code: ErrorCode; message: string; retryAt?: number } {
+  return { code, message: MESSAGES[code], ...(code === "rate_limited" && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0 ? { retryAt } : {}) };
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+export function isId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}

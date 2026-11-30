@@ -42,6 +42,14 @@ fn fork_thread_wire_defaults_and_schema() {
     assert!(validator.is_valid(&minimal));
     let frame: ClientFrame = serde_json::from_value(minimal.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), minimal);
+    let mut child = minimal.clone();
+    child["parent"] = json!("parent-thread");
+    assert!(validator.is_valid(&child));
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<ClientFrame>(child.clone()).unwrap())
+            .unwrap(),
+        child
+    );
     let invalid = json!({"type":"fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"source", "worktree":{"includeUncommitted":"yes"}});
     assert!(!validator.is_valid(&invalid));
     assert!(serde_json::from_value::<ClientFrame>(invalid).is_err());
@@ -54,12 +62,12 @@ fn fork_frame_rejects_invalid_input_without_echoing_unknown_fields() {
     let base =
         json!({"type":"fork_thread", "reqId":"r", "clientRequestId":"c", "threadId":"source"});
     let mut invalid = Vec::new();
-    for field in ["runId", "title", "worktree"] {
+    for field in ["runId", "title", "worktree", "parent"] {
         let mut value = base.clone();
         value[field] = Value::Null;
         invalid.push(value);
     }
-    for field in ["reqId", "clientRequestId"] {
+    for field in ["reqId", "clientRequestId", "parent"] {
         for id in [String::new(), "a".repeat(257)] {
             let mut value = base.clone();
             value[field] = json!(id);

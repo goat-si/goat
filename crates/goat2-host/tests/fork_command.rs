@@ -13,6 +13,115 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 
+struct FlakyStore {
+    inner: LaneAStore,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+    /// Fail only appends that carry an event of this type (e.g. "run.started").
+    fail_type: Arc<std::sync::Mutex<Option<&'static str>>>,
+    /// How many folds were read (each can read a whole log).
+    folds: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl goat2_host::store::ThreadStore for FlakyStore {
+    fn index_epoch(&self) -> goat2_contracts::Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> goat2_host::store::StoreResult<goat2_host::store::Appended> {
+        self.inner.create(id, created)
+    }
+    fn append(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> goat2_host::store::StoreResult<goat2_host::store::Appended> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(goat2_host::store::StoreError::Io(std::io::Error::other(
+                "injected append failure",
+            )));
+        }
+        if let Some(tag) = *self.fail_type.lock().unwrap()
+            && events.iter().any(|e| e.type_tag() == tag)
+        {
+            return Err(goat2_host::store::StoreError::Io(std::io::Error::other(
+                "injected append failure at /private/goat-test-data/parent",
+            )));
+        }
+        self.inner.append(id, events)
+    }
+    fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+        self.inner.card(id)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+        self.folds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.fold(id)
+    }
+    fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+        self.inner.cards()
+    }
+    fn cards_after(
+        &self,
+        after: Option<&goat2_contracts::CardCursor>,
+    ) -> goat2_host::store::CardsAfter {
+        self.inner.cards_after(after)
+    }
+    fn subscribe_cards(
+        &self,
+        after: Option<&goat2_contracts::CardCursor>,
+    ) -> (
+        goat2_host::store::CardsAfter,
+        std::sync::mpsc::Receiver<goat2_host::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
+    }
+    fn delete(&self, id: &ThreadId) -> goat2_host::store::StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<goat2_contracts::Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(
+        &self,
+        id: &ThreadId,
+        after: u64,
+    ) -> goat2_host::store::StoreResult<Vec<goat2_contracts::LogLine>> {
+        self.inner.read_after(id, after)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> goat2_host::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool)> {
+        self.inner.read_page(id, before, limit)
+    }
+    fn read_blob(
+        &self,
+        id: &ThreadId,
+        blob: &goat2_contracts::BlobRef,
+    ) -> goat2_host::store::StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn latest_run_started(
+        &self,
+        id: &ThreadId,
+    ) -> goat2_host::store::StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
+    fn flush(&self) -> goat2_host::store::StoreResult<()> {
+        self.inner.flush()
+    }
+}
+
 struct Harness {
     _dir: tempfile::TempDir,
     host: Host,
@@ -21,10 +130,28 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
-    harness_with_git(false).await
+    harness_with_limit(4).await
 }
 
 async fn harness_with_git(with_git: bool) -> Harness {
+    harness_with_store(4, false, with_git).await.0
+}
+
+async fn harness_with_limit(max_children: usize) -> Harness {
+    harness_with_store(max_children, false, false).await.0
+}
+
+async fn harness_with_failure(
+    max_children: usize,
+) -> (Harness, Arc<std::sync::Mutex<Option<&'static str>>>) {
+    harness_with_store(max_children, true, false).await
+}
+
+async fn harness_with_store(
+    max_children: usize,
+    fail_enabled: bool,
+    with_git: bool,
+) -> (Harness, Arc<std::sync::Mutex<Option<&'static str>>>) {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     if with_git {
@@ -56,8 +183,11 @@ async fn harness_with_git(with_git: bool) -> Harness {
         }
     }
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let store = Arc::new(store);
-    let fake = FakeEngine::new(FakeScript::default());
+    let store = store;
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: max_children != 1,
+        ..FakeScript::default()
+    });
     let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
         "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
     ))
@@ -74,6 +204,7 @@ async fn harness_with_git(with_git: bool) -> Harness {
         "../../goat2-contracts/tests/fixtures/thread_card/example.json"
     ))
     .unwrap();
+    card.engine.runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
     if with_git {
         card.engine.cwd = repo.to_string_lossy().into_owned();
     }
@@ -160,17 +291,32 @@ async fn harness_with_git(with_git: bool) -> Harness {
         .unwrap();
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
+        max_children,
         ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
     };
     let stall = StallRecorder::open(dir.path()).unwrap();
+    let fail_type = Arc::new(std::sync::Mutex::new(None));
+    let store: Arc<dyn ThreadStore> = if fail_enabled {
+        Arc::new(FlakyStore {
+            inner: store,
+            fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fail_type: fail_type.clone(),
+            folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        })
+    } else {
+        Arc::new(store)
+    };
     let host = Host::open(opts, store, Arc::new(fake.clone()), stall).unwrap();
     host.start(&[]).await.unwrap();
-    Harness {
-        _dir: dir,
-        host,
-        fake,
-        source,
-    }
+    (
+        Harness {
+            _dir: dir,
+            host,
+            fake,
+            source,
+        },
+        fail_type,
+    )
 }
 
 fn frame(source: &ThreadId, key: &str, title: Option<&str>, worktree: bool) -> ClientFrame {
@@ -185,6 +331,567 @@ fn frame(source: &ThreadId, key: &str, title: Option<&str>, worktree: bool) -> C
         value["worktree"] = serde_json::json!({});
     }
     serde_json::from_value(value).unwrap()
+}
+
+fn child_frame(source: &ThreadId, key: &str, parent: &ThreadId) -> ClientFrame {
+    let mut value = serde_json::to_value(frame(source, key, None, false)).unwrap();
+    value["parent"] = serde_json::json!(parent);
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn fork_replay_repairs_failed_child_started_append() {
+    let (t, fail_type) = harness_with_failure(4).await;
+    *fail_type.lock().unwrap() = Some("child.started");
+    let request = child_frame(&t.source, "repair-child", &t.source);
+    let error = t.host.command(request.clone()).await.unwrap_err();
+    assert_eq!(error.reason, "unknown_outcome");
+    assert!(error.retryable);
+    assert!(error.message.contains("same key"));
+    assert!(!error.message.contains("/private/goat-test-data/parent"));
+    let target = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.parent.is_some())
+        .unwrap()
+        .id;
+    *fail_type.lock().unwrap() = None;
+    assert_eq!(
+        t.host.command(request.clone()).await.unwrap().thread_id,
+        Some(target.clone())
+    );
+    assert_eq!(
+        t.host.command(request).await.unwrap().thread_id,
+        Some(target.clone())
+    );
+    let lines = t.host.store().read_after(&t.source, 0).unwrap();
+    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(event) if event.child_thread_id == target)).count(), 1);
+    assert_eq!(t.fake.fork_specs().len(), 1);
+}
+
+#[tokio::test]
+async fn fork_runtime_mode_respects_parent_ceiling() {
+    use goat2_contracts::RuntimeMode;
+    let t = harness().await;
+    for (index, mode) in [RuntimeMode::Auto, RuntimeMode::ApprovalRequired]
+        .into_iter()
+        .enumerate()
+    {
+        let parent = ThreadId::new(format!("mode-parent-{index}"));
+        let mut engine = t.host.store().card(&t.source).unwrap().engine;
+        engine.runtime_mode = mode.clone();
+        t.host
+            .store()
+            .create(
+                &parent,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "parent".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        let target = t
+            .host
+            .command(child_frame(
+                &t.source,
+                &format!("mode-child-{index}"),
+                &parent,
+            ))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        assert_eq!(
+            t.host.store().card(&target).unwrap().engine.runtime_mode,
+            mode
+        );
+        assert_eq!(
+            t.fake
+                .fork_specs()
+                .last()
+                .unwrap()
+                .target_engine
+                .runtime_mode,
+            mode
+        );
+    }
+    let target = t
+        .host
+        .command(frame(&t.source, "mode-top", None, false))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        t.host.store().card(&target).unwrap().engine.runtime_mode,
+        RuntimeMode::FullAccess
+    );
+    assert_eq!(
+        t.fake
+            .fork_specs()
+            .last()
+            .unwrap()
+            .target_engine
+            .runtime_mode,
+        RuntimeMode::FullAccess
+    );
+}
+
+#[tokio::test]
+async fn fork_child_of_bot_receives_worker_brief() {
+    let t = harness().await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "bot-native-fork".into(),
+    }));
+    let bot = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|bot| bot.role == goat2_contracts::BotRole::Main)
+        .unwrap();
+    let parent = bot.session_thread_id.clone();
+    let target = t
+        .host
+        .command(child_frame(&t.source, "bot-fork", &parent))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        t.host.store().card(&target).unwrap().bot_id,
+        Some(bot.bot_id)
+    );
+    send_input(&t, &target, "bot-fork-work", "Fix the tests").await;
+    wait_for("fork worker turn", || {
+        !t.fake.turn_texts(&target).is_empty()
+    })
+    .await;
+    let text = t.fake.turn_texts(&target).remove(0);
+    assert!(
+        text.contains("This work came in through GOAT from GOAT"),
+        "{text}"
+    );
+    assert!(text.contains("goat_thread_report_result"), "{text}");
+}
+
+#[tokio::test]
+async fn fork_replay_after_parent_deletion_returns_existing_child() {
+    let (t, fail_type) = harness_with_failure(4).await;
+    let parent = ThreadId::new("parent-to-delete");
+    let engine = t.host.store().card(&t.source).unwrap().engine;
+    t.host
+        .store()
+        .create(
+            &parent,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "parent".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    *fail_type.lock().unwrap() = Some("child.started");
+    let request = child_frame(&t.source, "deleted-parent", &parent);
+    assert_eq!(
+        t.host.command(request.clone()).await.unwrap_err().reason,
+        "unknown_outcome"
+    );
+    let target = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == parent))
+        .unwrap()
+        .id;
+    *fail_type.lock().unwrap() = None;
+    t.host.store().delete(&parent).unwrap();
+    assert_eq!(
+        t.host.command(request).await.unwrap().thread_id,
+        Some(target)
+    );
+    assert_eq!(t.fake.fork_specs().len(), 1);
+}
+
+#[tokio::test]
+async fn adding_parent_to_existing_top_level_fork_conflicts() {
+    let t = harness().await;
+    let key = "add-parent";
+    let target = t
+        .host
+        .command(frame(&t.source, key, None, false))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert!(t.host.store().card(&target).unwrap().parent.is_none());
+    assert_eq!(
+        t.host
+            .command(child_frame(&t.source, key, &t.source))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    assert_eq!(t.fake.fork_specs().len(), 1);
+}
+
+#[tokio::test]
+async fn pre_parent_fork_creation_receipt_still_replays() {
+    use sha2::{Digest, Sha256};
+    let t = harness().await;
+    // An unavailable worktree request opens the durable key store without creating a fork.
+    assert!(
+        t.host
+            .command(frame(&t.source, "open-keys", None, true))
+            .await
+            .is_err()
+    );
+    let db = rusqlite::Connection::open(t._dir.path().join("mcp-keys/mcp-keys.sqlite")).unwrap();
+    let salt: Vec<u8> = db
+        .query_row("SELECT value FROM meta WHERE name = 'salt'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let key = "legacy-fork-key";
+    let target_hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let target = ThreadId::new(format!("thr_fork_{}", &target_hash[..24]));
+    // Exact canonical argument shape used before the optional parent field existed.
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    hasher.update(br#"{"domain":"fork_thread","run":null,"source":"fork-source","title":null,"worktree":null}"#);
+    let hash = format!("{:x}", hasher.finalize());
+    let engine = t.host.store().card(&t.source).unwrap().engine;
+    t.host
+        .store()
+        .create(
+            &target,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: "legacy fork".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: Some(key.into()),
+                request_hash: Some(hash),
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        t.host
+            .command(frame(&t.source, key, None, false))
+            .await
+            .unwrap()
+            .thread_id,
+        Some(target)
+    );
+    assert!(t.fake.fork_specs().is_empty());
+}
+
+#[tokio::test]
+async fn fork_with_parent_records_child_and_replays_only_matching_parent() {
+    let t = harness().await;
+    let request = child_frame(&t.source, "child-fork", &t.source);
+    let target = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let card = t.host.store().card(&target).unwrap();
+    assert_eq!(card.kind, ThreadKind::Worker);
+    assert_eq!(card.parent.unwrap().thread_id, t.source);
+    let lines = t.host.store().read_after(&t.source, 0).unwrap();
+    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(event) if event.child_thread_id == target)).count(), 1);
+    let replay = t.host.command(request).await.unwrap();
+    assert_eq!(replay.thread_id, Some(target.clone()));
+    assert_eq!(replay.deduped, Some(true));
+    assert_eq!(
+        t.host
+            .command(frame(&t.source, "child-fork", None, false))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    assert_eq!(
+        t.host
+            .command(child_frame(&t.source, "child-fork", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    let before = t.fake.fork_specs().len();
+    let cards_before = t.host.store().cards().len();
+    let refused = t
+        .host
+        .command(child_frame(&t.source, "depth-fork", &target))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert_eq!(t.fake.fork_specs().len(), before);
+    assert_eq!(t.host.store().cards().len(), cards_before);
+}
+
+#[tokio::test]
+async fn fork_parent_budget_refusal_has_no_effects() {
+    let t = harness_with_limit(0).await;
+    let before = t.host.store().cards().len();
+    let result = t
+        .host
+        .command(child_frame(&t.source, "budget-fork", &t.source))
+        .await;
+    assert_eq!(result.unwrap_err().reason, "child_budget");
+    assert_eq!(t.host.store().cards().len(), before);
+    assert!(t.fake.fork_specs().is_empty());
+}
+
+#[tokio::test]
+async fn parent_is_in_durable_fork_request_hash() {
+    let t = harness().await;
+    let request = child_frame(&t.source, "durable-child", &t.source);
+    let target = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.host.shutdown().await;
+    let Harness {
+        _dir: dir,
+        host: old_host,
+        fake,
+        source,
+    } = t;
+    drop(old_host);
+    let path = dir.path();
+    let (store, report) = LaneAStore::open(path).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let host = Host::open(
+        HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap();
+    host.start(&settled).await.unwrap();
+    assert_eq!(
+        host.command(request).await.unwrap().thread_id,
+        Some(target.clone())
+    );
+    assert_eq!(
+        host.command(frame(&source, "durable-child", None, false))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    assert_eq!(
+        host.command(child_frame(&source, "durable-child", &target))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    assert_eq!(fake.fork_specs().len(), 1);
+}
+
+#[tokio::test]
+async fn running_parented_fork_uses_child_budget() {
+    let t = harness_with_limit(1).await;
+    let target = t
+        .host
+        .command(child_frame(&t.source, "first-child", &t.source))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    send_input(&t, &target, "child-input", "work").await;
+    let before = t.host.store().cards().len();
+    let error = t
+        .host
+        .command(child_frame(&t.source, "second-child", &t.source))
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, "child_budget");
+    assert_eq!(t.host.store().cards().len(), before);
+}
+
+#[tokio::test]
+async fn parented_worktree_fork_carries_uncommitted_changes() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "child captured\n").unwrap();
+    let mut request =
+        serde_json::to_value(child_frame(&t.source, "parent-worktree", &t.source)).unwrap();
+    request["worktree"] = serde_json::json!({"includeUncommitted": true});
+    let request = serde_json::from_value(request).unwrap();
+    let id = t.host.command(request).await.unwrap().thread_id.unwrap();
+    let card = t.host.store().card(&id).unwrap();
+    assert_eq!(card.kind, ThreadKind::Worker);
+    assert_eq!(card.parent.unwrap().thread_id, t.source);
+    let lines = t.host.store().read_after(&t.source, 0).unwrap();
+    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(started) if started.child_thread_id == id)).count(), 1);
+    send_input(&t, &id, "parent-worktree-input", "work").await;
+    wait_for("parented worktree fork first run", || {
+        t.fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let workspace = t.host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        workspace.preparation,
+        Some(goat2_contracts::WorktreePreparation::Ready)
+    );
+    assert_eq!(
+        std::fs::read(std::path::PathBuf::from(workspace.worktree_path.unwrap()).join("tracked"))
+            .unwrap(),
+        b"child captured\n"
+    );
+}
+
+#[tokio::test]
+async fn parent_budget_refuses_before_worktree_snapshot() {
+    let (t, _) = harness_with_store(0, false, true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "changed\n").unwrap();
+    let before = t.host.store().cards().len();
+    let mut request =
+        serde_json::to_value(child_frame(&t.source, "denied-worktree", &t.source)).unwrap();
+    request["worktree"] = serde_json::json!({"includeUncommitted": true});
+    assert_eq!(
+        t.host
+            .command(serde_json::from_value(request).unwrap())
+            .await
+            .unwrap_err()
+            .reason,
+        "child_budget"
+    );
+    assert_eq!(t.host.store().cards().len(), before);
+    assert!(t.fake.fork_specs().is_empty());
+    let output = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn parented_worktree_fork_reuses_saved_launch_before_card() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "first snapshot\n").unwrap();
+    let mut request =
+        serde_json::to_value(child_frame(&t.source, "parent-saved", &t.source)).unwrap();
+    request["worktree"] = serde_json::json!({"includeUncommitted": true});
+    let request: ClientFrame = serde_json::from_value(request).unwrap();
+    let id = t
+        .host
+        .command(request.clone())
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let launch = goat2_host::worktree::wiring::load_launch(t._dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    let snapshot = launch.extras.carry_snapshot.unwrap();
+    t.host.shutdown().await;
+    t.host.store().delete(&id).unwrap();
+    std::fs::write(repo.join("tracked"), "later\n").unwrap();
+    let opts = HostOptions::new(
+        t._dir.path().to_path_buf(),
+        2,
+        "token".into(),
+        "/tmp".into(),
+    );
+    let host = Host::open(
+        opts,
+        t.host.store().clone(),
+        Arc::new(t.fake.clone()),
+        StallRecorder::open(t._dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let restarted = Harness {
+        _dir: t._dir,
+        host,
+        fake: t.fake,
+        source: t.source,
+    };
+    assert_eq!(
+        restarted.host.command(request).await.unwrap().thread_id,
+        Some(id.clone())
+    );
+    let restored = goat2_host::worktree::wiring::load_launch(restarted._dir.path(), &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restored.extras.carry_snapshot.as_deref(),
+        Some(snapshot.as_str())
+    );
+    let lines = restarted
+        .host
+        .store()
+        .read_after(&restarted.source, 0)
+        .unwrap();
+    assert_eq!(lines.iter().filter(|line| matches!(&line.event, LogEvent::ChildStarted(started) if started.child_thread_id == id)).count(), 1);
+    send_input(&restarted, &id, "parent-saved-input", "work").await;
+    wait_for("restored parented worktree", || {
+        restarted
+            .fake
+            .turn_attempts()
+            .iter()
+            .any(|(thread, _)| thread == &id)
+    })
+    .await;
+    let workspace = restarted.host.store().card(&id).unwrap().workspace.unwrap();
+    assert_eq!(
+        std::fs::read(std::path::PathBuf::from(workspace.worktree_path.unwrap()).join("tracked"))
+            .unwrap(),
+        b"first snapshot\n"
+    );
 }
 
 #[tokio::test]

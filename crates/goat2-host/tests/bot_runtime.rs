@@ -32,6 +32,24 @@ fn guards() -> GuardOptions {
     }
 }
 
+/// A host with test options changed by \`change\`.
+async fn setup_opts(change: impl FnOnce(&mut HostOptions)) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let mut opts = options(path, 1);
+    change(&mut opts);
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    T { host, fake, dir }
+}
+
 /// A host whose expiry timer does not run during the test (an answer must meet the deadline
 /// itself).
 async fn setup_slow_expiry() -> T {
@@ -854,10 +872,17 @@ async fn a_silent_session_gets_the_55s_fixed_line() {
 
 #[tokio::test]
 async fn the_sessions_own_ack_stops_both_guards() {
-    let t = setup().await;
+    // Guard timers far beyond the test, so no host line can beat the ack on a loaded machine;
+    // the guard state shows the ack took the message's receipt.
+    let t = setup_opts(|o| {
+        o.bot_guards.ack_after = Duration::from_secs(300);
+        o.bot_guards.fixed_after = Duration::from_secs(600);
+    })
+    .await;
     let (_, id) = bot(&t);
     say(&t, &id, "ok-1", "look at the logs").await;
     eventually("running", || running(&t, &id)).await;
+    assert_eq!(goat2_host::bot::guards::owed(&t.host), 1);
     let me = caller(&t, &id).await;
     assert!(
         send_to_user(&t, &me, NotifyKind::Ack, "Reading the logs.")
@@ -865,7 +890,11 @@ async fn the_sessions_own_ack_stops_both_guards() {
             .is_ok()
     );
     t.fake.emit(&id, command_item(&t, &id, "tail log"));
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    assert_eq!(
+        goat2_host::bot::guards::owed(&t.host),
+        0,
+        "neither guard owes a line"
+    );
     assert_eq!(notified(&t, &id).len(), 1);
 }
 
@@ -1105,7 +1134,12 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
 
 #[tokio::test]
 async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work() {
-    let t = setup().await;
+    // No guard line may land inside the exchange on a loaded machine (not what this test is about).
+    let t = setup_opts(|o| {
+        o.bot_guards.ack_after = Duration::from_secs(300);
+        o.bot_guards.fixed_after = Duration::from_secs(600);
+    })
+    .await;
     let (b, id) = bot(&t);
     say(&t, &id, "tl-1", "who am I?").await;
     eventually("running", || running(&t, &id)).await;
@@ -1223,14 +1257,28 @@ async fn commentary_counts_as_answering_like_v1() {
     );
     t.fake.emit(&id, command_item(&t, &id, "cargo build"));
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(notified(&t, &id).is_empty(), "no 20 s line while answering");
+    // Decided by source, not by time: on a loaded machine the sleep can pass the 55 s (here
+    // 900 ms) mark, so the fixed line may already be there; the 20 s progress line never is.
+    assert!(
+        notified(&t, &id)
+            .iter()
+            .all(|n| n.source != Some(goat2_contracts::NotificationSource::Fallback)),
+        "no 20 s line while answering: {:?}",
+        notified(&t, &id)
+    );
     eventually("fixed line", || !notified(&t, &id).is_empty()).await;
     assert_eq!(notified(&t, &id)[0].text, SESSION_WORKING);
 }
 
 #[tokio::test]
 async fn a_failed_run_without_an_answer_says_so_and_a_stopped_one_says_nothing() {
-    let t = setup().await;
+    // Guard timers far beyond the test, so no 20 s / 55 s line can come first on a loaded machine:
+    // only the run's end decides what is sent.
+    let t = setup_opts(|o| {
+        o.bot_guards.ack_after = Duration::from_secs(300);
+        o.bot_guards.fixed_after = Duration::from_secs(600);
+    })
+    .await;
     let (_, id) = bot(&t);
     say(&t, &id, "fl-1", "do the thing").await;
     eventually("running", || running(&t, &id)).await;
@@ -1930,6 +1978,128 @@ async fn an_unanswered_routed_item_goes_to_the_person_when_the_bots_turn_ends() 
     }
 }
 
+/// Routed to the parent at open; when a person lowers the parent's mode below the worker's while
+/// the wake is live, the item is the person's at once (decisions review round 1, finding 3).
+#[tokio::test]
+async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_person() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "md-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    eventually("routed to the bot", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+            matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
+        })
+    })
+    .await;
+    assert_eq!(listed(&t, &me).await[0]["routedTo"], "parent");
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "md-2", "threadId": id, "runtimeMode": "auto",
+    })).await.unwrap();
+    let items = listed(&t, &me).await;
+    assert_eq!(items[0]["routedTo"], "person", "{}", items[0]);
+}
+
+/// A worker's ask whose route was never written (the host stopped before the routing task ran)
+/// gets its route at the next start; the wake is the same idempotent input, never a second one.
+#[tokio::test]
+async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
+    use goat2_host::bot::routing;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "rr-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    let item = loop {
+        if let Some(i) = listed(&t, &me).await.first() {
+            break i["id"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    eventually("routed", || routing::route(&t.host, &item).is_some()).await;
+    let wakes = |t: &T| {
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide")))
+            .count()
+    };
+    assert_eq!(wakes(&t), 1);
+    t.fake.finish_turn(&id, "Working.");
+    eventually("wake turn", || {
+        running(&t, &id) && t.fake.turn_texts(&id).len() >= 2
+    })
+    .await;
+    t.fake.finish_turn(&id, "Waiting.");
+    eventually("bot idle again", || !running(&t, &id)).await;
+    // As if the routing task never ran: no route on disk (nothing routes again before restart).
+    let routes = t.dir.path().join("decision-routes.json");
+    eventually("route on disk", || {
+        std::fs::read_to_string(&routes).is_ok_and(|s| s.contains(&item))
+    })
+    .await;
+    std::fs::remove_file(&routes).unwrap();
+    let t = reopen(t).await;
+    eventually("routed again", || routing::route(&t.host, &item).is_some()).await;
+    assert_eq!(wakes(&t), 1, "the wake is not sent twice");
+}
+
+/// The other unrouted case: no wake was ever sent (here the parent's mode was too low at open,
+/// then raised). At the next start the parent is woken once and asked first.
+#[tokio::test]
+async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
+    use goat2_host::bot::routing;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "nw-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Do it").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "nw-2", "threadId": id, "runtimeMode": "auto",
+    })).await.unwrap();
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    let item = loop {
+        if let Some(i) = listed(&t, &me).await.first() {
+            break i["id"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        routing::route(&t.host, &item).is_none(),
+        "too wide for the parent: not routed"
+    );
+    command(&t, serde_json::json!({
+        "type": "change_thread", "reqId": "r", "clientRequestId": "nw-3", "threadId": id, "runtimeMode": "full-access",
+    })).await.unwrap();
+    t.fake.finish_turn(&id, "Working.");
+    eventually("bot idle", || !running(&t, &id)).await;
+    let t = reopen(t).await;
+    eventually("routed at start", || {
+        routing::route(&t.host, &item).is_some()
+    })
+    .await;
+    eventually("the bot is woken", || {
+        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+            matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() {
     let t = setup().await;
@@ -2310,6 +2480,8 @@ async fn attention_events_for_new_asks_and_worker_results_with_dedupe_and_settin
             .windows(2)
             .all(|w| w[0].sequence < w[1].sequence)
     );
+    // Events reach the file through the writer thread: wait for it before reading the file.
+    alerts::flush(&t.host);
     let stored = std::fs::read_to_string(t.dir.path().join("attention.jsonl")).unwrap();
     assert_eq!(
         stored.lines().count(),
@@ -2341,4 +2513,40 @@ async fn unread_follows_the_bots_messages_and_mark_read_survives_a_restart() {
     .await;
     let t = reopen(t).await;
     assert!(!t.host.serve_card(t.host.store().card(&id).unwrap()).unread);
+}
+
+#[tokio::test]
+async fn attention_events_survive_a_restart_and_sequences_continue() {
+    use goat2_host::bot::alerts;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "ar-1", "ask me").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("First?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("one event", || alerts::events_after(&t.host, 0).len() == 1).await;
+    let first = alerts::events_after(&t.host, 0)[0].clone();
+    t.fake.finish_turn(&id, "Asked.");
+    eventually("idle", || !running(&t, &id)).await;
+    // Shutdown writes what the writer thread still holds.
+    let t = reopen(t).await;
+    let kept = alerts::events_after(&t.host, 0);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].event_id, first.event_id);
+    say(&t, &id, "ar-2", "again").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(matches!(
+        t.host.request_ask(&me, decision_args("Second?")).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    eventually("two events", || alerts::events_after(&t.host, 0).len() == 2).await;
+    let events = alerts::events_after(&t.host, 0);
+    assert!(
+        events[1].sequence > first.sequence,
+        "the sequence never repeats"
+    );
 }

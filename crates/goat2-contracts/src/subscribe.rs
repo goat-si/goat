@@ -143,6 +143,69 @@ fn inbox_snapshot_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D
     Ok(id)
 }
 
+/// Attention events a subscription will never get (C5-22, lane E; see `HostFrame::Attention`):
+/// sequences `from` to `to`, inclusive, `from <= to` (checked on read and on write, so a host
+/// can't send a gap its readers refuse). Sent by the host; a newer host may add fields, which
+/// readers ignore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionGap {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub from: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub to: u64,
+}
+
+impl Serialize for AttentionGap {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Out {
+            #[serde(with = "crate::serde_util::safe_u64")]
+            from: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            to: u64,
+        }
+        if self.from > self.to {
+            return Err(serde::ser::Error::custom("invalid attention gap"));
+        }
+        Out {
+            from: self.from,
+            to: self.to,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for AttentionGap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(with = "crate::serde_util::safe_u64")]
+            from: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            to: u64,
+        }
+        let r = Raw::deserialize(d)?;
+        if r.from > r.to {
+            return Err(serde::de::Error::custom("invalid attention gap"));
+        }
+        Ok(Self {
+            from: r.from,
+            to: r.to,
+        })
+    }
+}
+
+fn start_project_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::ProjectId>, D::Error> {
+    crate::ProjectText::deserialize(d).map(|id| Some(crate::ProjectId::new(id.as_str())))
+}
+
 /// A remote machine whose cards the host holds or sends only in part (R-D): its projection is capped, so the
 /// client sees fewer of that machine's cards than the machine has.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -331,10 +394,11 @@ pub enum ClientFrame {
         /// invalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and
         /// never a `part`; an inbox too large for one frame (the host chooses its outgoing message
         /// limit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and
-        /// never cut: the subscription gets one `error` frame for this `subId` (code
-        /// `not_available`) and stays open, the client keeps its previous list, and the host sends
-        /// the whole list again once one fits. A client that wants the list anyway subscribes again
-        /// with a new `subId` and `acceptParts: true`.
+        /// never cut: the subscription gets an `error` frame for this `subId` (code
+        /// `not_available`, sent once until a list fits again) and stays open, the client keeps its
+        /// previous list, and the host sends the whole list again once one fits. A client that
+        /// wants the list anyway unsubscribes and subscribes again with a new `subId` and
+        /// `acceptParts: true`.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -346,7 +410,8 @@ pub enum ClientFrame {
     },
     /// Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`
     /// frames carry events whose `sequence` is greater than `afterSequence` (all when absent).
-    /// A sequence never repeats.
+    /// A sequence never repeats. Sequences are contiguous; ones the host no longer keeps (it keeps
+    /// a bounded recent window) are reported as an `attention` frame's `gap` (C5-22).
     SubscribeAttention {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -870,6 +935,17 @@ pub enum ClientFrame {
         #[schemars(with = "Vec<ProviderEnvironmentPatch>", length(max = 32))]
         environment: Vec<ProviderEnvironmentPatch>,
     },
+    /// Remove a user-added provider instance (extra account or ACP agent), its stored settings
+    /// and its per-instance credentials. Refused for built-in default instances.
+    DeleteProviderInstance {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        instance_id: ProviderInstanceId,
+    },
 
     /// Start `subscribeCards`. No cursor means "from the start".
     SubscribeCards {
@@ -1103,21 +1179,38 @@ pub enum ClientFrame {
     /// are trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most
     /// [crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's
     /// `maxLength` counts code points before trimming). Answer: `command_result` with
-    /// `directoryBrowse`. The host follows v1 `WorkspaceEntries.browse`: `~` expands to the host's
-    /// home; a relative `partialPath` (`./`, `../`) resolves against `cwd`; a `partialPath` that ends
-    /// in a separator, or is `~`, lists that folder, any other lists its parent filtered by the last
-    /// segment as a case-insensitive name prefix; entries starting with `.` are listed only when the
-    /// path ends in a separator or the prefix starts with `.`; only folders and symlinks to folders
-    /// are listed (a symlink's target is checked with a short timeout and left out if it does not
-    /// answer); a folder the host may not read answers an empty list. Refusals (`code` / `reason`,
-    /// v1 `FilesystemBrowseFailure`): `invalid_request` / `windows_path_unsupported` (a Windows path
-    /// on a host that is not Windows), `failed_precondition` / `current_project_required` (a relative
+    /// `directoryBrowse`.
+    ///
+    /// The host follows v1 `WorkspaceEntries.ts` (`resolveBrowseTarget` :131-155, `browse`
+    /// :245-310): `~`, `~/` and `~\` expand to the host's home, in `partialPath` and in `cwd`
+    /// (not `~user`); `/` and `\` are both separators on every host. A relative `partialPath`
+    /// (`.`, `..`, or starting with `./`, `../`, `.\`, `..\`) resolves against `cwd`; without
+    /// `cwd` it is refused. GOAT 2: so is a bare name such as `foo` without `cwd` (v1 resolved it
+    /// against the server process's folder); with `cwd` it resolves against `cwd`. A `partialPath`
+    /// that ends in a separator, or is `~`, lists that folder; any other lists its parent, keeping
+    /// names that start with the last segment of the resolved path, compared case-insensitively
+    /// (no Unicode normalization: a client filters its own results too). Entries starting with `.`
+    /// are listed only when a folder is listed (separator or `~`) or the prefix starts with `.`.
+    /// Only folders and symlinks to folders are listed: a symlink's target is checked with a 1 s
+    /// timeout, at most 2 checks at once on the whole host, and a link past that limit or that does
+    /// not answer is left out. Entries are sorted by name in natural order (case-insensitive, runs
+    /// of digits compared as numbers; GOAT 2's fixed stand-in for v1's `localeCompare` with
+    /// `numeric: true`). A folder the host may not read (EACCES, EPERM) answers an empty list. At
+    /// most [crate::limits::BROWSE_ENTRIES_MAX] entries are kept, the first in that order, with
+    /// `truncated` set; a client that sees `truncated` while it filters a listed folder itself sends
+    /// the typed name without the trailing separator, so the host does the filtering.
+    ///
+    /// Refusals (`code` / `reason`; v1 `FilesystemBrowseFailure`): `invalid_request` /
+    /// `windows_path_unsupported` (a Windows `partialPath` on a host that is not Windows; `cwd` is
+    /// not checked), `failed_precondition` / `current_project_required` (a relative or bare
     /// `partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's
-    /// `pathMissing` flag), `unavailable` / `read_directory_failed` (any other read failure). A
-    /// message never carries the path. It is a read: the `clientRequestId` is reserved with its
-    /// arguments (another command or other arguments on it are an `idempotency_conflict`), but each
-    /// identical frame reads afresh and is never replayed. A host build that does not serve it yet
-    /// answers `unavailable` / `not_available` (passing: a resend runs again once it does).
+    /// `pathMissing` flag on `read_directory_failed`), `failed_precondition` /
+    /// `read_directory_failed` (any other read failure, as the files module refuses an unreadable
+    /// folder). A message never carries the path. It is a read: the `clientRequestId` is reserved
+    /// with its arguments (another command or other arguments on it are an `idempotency_conflict`),
+    /// but each identical frame reads afresh and is never replayed. A host build that does not
+    /// serve it yet answers `unavailable` / `not_available` (passing: a resend runs again once it
+    /// does).
     #[serde(deserialize_with = "closed_browse_directory")]
     #[schemars(extend("additionalProperties" = false))]
     BrowseDirectory {
@@ -1227,6 +1320,25 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
         relative_path: String,
     },
+    /// The workspace's git status for the Files tree's colours (lane P3-F, PRD part3/files.md "git
+    /// status colours"; GOAT 1's tree dimmed only ignored files). `cwd` as `workspace_read_file`.
+    /// Answer: `command_result` with `workspaceGitStatus`: the changed paths under `cwd` (git's
+    /// `status --porcelain=v2`, read without taking git's index lock), no entries when `cwd` is not in
+    /// a git work tree (not in a repository, inside `.git`, or a bare repository). A read: the
+    /// `clientRequestId` is reserved with these arguments, but each identical frame asks git afresh,
+    /// never replayed. Refused with the listing's root reasons, or `git_status_failed` when git cannot
+    /// answer within its bounds.
+    #[serde(deserialize_with = "closed_workspace_git_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    WorkspaceGitStatus {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+    },
     /// Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same
     /// `subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most
     /// [crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once
@@ -1277,6 +1389,11 @@ pub enum ClientFrame {
     /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries
     /// idempotent; changed arguments with the same key yield idempotency_conflict. Refusals include
     /// not_available, not_allowed and unknown_outcome.
+    /// When parent is set, the fork is created as that thread's child with the same admission as
+    /// thread.start children. This can also refuse with thread_not_found, child_budget or
+    /// not_allowed (including the worker/depth limit). Reusing clientRequestId with a different,
+    /// added or removed parent yields idempotency_conflict. Absent parent creates a top-level fork.
+    /// A missing source also yields thread_not_found, including for a top-level fork.
     /// After the 30-second native fork deadline, unknown_outcome means the engine may still create
     /// a native thread late. No GOAT thread exists in that case; a same-key retry forks natively
     /// again, leaving the earlier engine-side thread orphaned.
@@ -1290,6 +1407,14 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "fork_parent"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        parent: Option<ThreadId>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1418,6 +1543,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::WorkspaceStrategy")]
         workspace_strategy: Option<crate::WorkspaceStrategy>,
+        /// The project the thread belongs to (C5-22, P5-W; v1 `thread.create` `projectId`).
+        /// Absent-only (null is invalid), same id rule as the MCP inputs' `projectId`. The host
+        /// refuses an unknown project with `not_found` / `project_not_found` (the reason the
+        /// project frames use) and an archived one with `failed_precondition` /
+        /// `project_archived` (a GOAT 2 reason, new with this field); when `cwd` is absent the
+        /// thread starts in the project's `workspaceRoot`. The thread records it as
+        /// `thread.created` `projectId`. A host
+        /// build without that wiring answers a frame carrying it with `unavailable` /
+        /// `not_available` (passing: a resend with the same `clientRequestId` runs again),
+        /// never by starting a thread without its project.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "start_project_id"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        project_id: Option<crate::ProjectId>,
     },
     /// Stop the thread's current run (the explicit Stop button).
     StopThread {
@@ -2104,6 +2247,9 @@ impl ClientFrame {
             | Self::WorkspaceAssetUrl {
                 client_request_id, ..
             }
+            | Self::WorkspaceGitStatus {
+                client_request_id, ..
+            }
             | Self::RefreshProviders {
                 client_request_id, ..
             }
@@ -2135,6 +2281,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::SetProviderInstance {
+                client_request_id, ..
+            }
+            | Self::DeleteProviderInstance {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,
@@ -2262,6 +2411,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
     pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+    /// `workspace_git_status`: the workspace's changed paths.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::workspace_files::WorkspaceGitStatusList")]
+    pub workspace_git_status: Option<crate::workspace_files::WorkspaceGitStatusList>,
     /// `create_project`: the new project (`commitError` when the first commit of a title-only
     /// creation failed; the project exists either way).
     #[serde(
@@ -2440,10 +2598,22 @@ pub enum HostFrame {
         #[schemars(with = "InboxPart")]
         part: Option<InboxPart>,
     },
-    /// New bot attention events in `sequence` order (answer for `subscribe_attention`).
+    /// New bot attention events in `sequence` order (answer for `subscribe_attention`). With
+    /// `gap` (C5-22, lane E): the events from `gap.from` to `gap.to` (inclusive) were removed
+    /// by the host before this subscription got them (it keeps only a recent window) and will
+    /// never arrive; `events` may be empty or hold events after `gap.to`. The client reloads its
+    /// attention view, or treats the missing ones as read; it never waits for them.
     Attention {
         sub_id: String,
         events: Vec<crate::attention::ChannelAttentionEvent>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "AttentionGap")]
+        gap: Option<AttentionGap>,
     },
     /// The current host settings (answer for `subscribe_settings`).
     Settings {
@@ -2889,6 +3059,10 @@ fn merge_thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D
     client_frame_id(d).map(ThreadId)
 }
 
+fn fork_parent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ThreadId>, D::Error> {
+    merge_thread_id(d).map(Some)
+}
+
 fn merge_run_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<RunId>, D::Error> {
     client_frame_id(d).map(|id| Some(RunId(id)))
 }
@@ -2961,14 +3135,15 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
-closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
+closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
+    #[serde(default, deserialize_with = "fork_parent")] parent: Option<ThreadId>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_id: Option<RunId>,
     #[serde(default, deserialize_with = "fork_title")] title: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] worktree: Option<ForkWorktreeOptions>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.run_id, r.title, r.worktree));
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.parent, r.run_id, r.title, r.worktree));
 closed_frame!(closed_merge_back, (String, String, ThreadId, ThreadId, Option<RunId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -3377,6 +3552,22 @@ fn closed_workspace_asset_url<'de, D: serde::Deserializer<'de>>(
         return Err(invalid());
     }
     Ok((r.req_id, r.client_request_id, r.cwd, r.relative_path))
+}
+
+fn closed_workspace_git_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, crate::ProjectText), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.client_request_id, r.cwd))
 }
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {

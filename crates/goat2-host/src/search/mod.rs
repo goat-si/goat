@@ -49,7 +49,7 @@ pub use wrapper::{SearchingStore, catch_up_at_start};
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
 /// Bumped when the tables change; another value recreates the file (it is a cache).
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS threads (
   status TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   updated_ms INTEGER NOT NULL,
-  archived INTEGER NOT NULL
+  archived INTEGER NOT NULL,
+  -- The card's cardSeq: breaks ties between threads updated in the same millisecond.
+  card_seq INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
   rowid INTEGER PRIMARY KEY,
@@ -264,14 +266,14 @@ fn write_row(
     }
     conn.execute(
         "INSERT INTO threads (thread_id, epoch, indexed_seq, missing_to, meta_seq, title,
-           project_id, status, updated_at, updated_ms, archived)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+           project_id, status, updated_at, updated_ms, archived, card_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (thread_id) DO UPDATE SET epoch = excluded.epoch,
            indexed_seq = excluded.indexed_seq, missing_to = excluded.missing_to,
            meta_seq = excluded.meta_seq, title = excluded.title,
            project_id = excluded.project_id, status = excluded.status,
            updated_at = excluded.updated_at, updated_ms = excluded.updated_ms,
-           archived = excluded.archived",
+           archived = excluded.archived, card_seq = excluded.card_seq",
         params![
             id,
             card.epoch.as_str(),
@@ -284,6 +286,7 @@ fn write_row(
             card.updated_at,
             parse_ms(&card.updated_at).unwrap_or(0),
             card.archived_at.is_some(),
+            card.card_seq as i64,
         ],
     )?;
     Ok(())
@@ -606,21 +609,29 @@ impl SearchIndex {
 /// i64 until the year 2262).
 const ROWID_SLOTS: i64 = 1 << 20;
 
-/// A message rowid from its time: milliseconds × [ROWID_SLOTS] plus the first free slot, so
-/// rowid order is message order across threads and paths (append, catch-up, backfill).
-fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
+/// The first rowid of the millisecond a message time falls in.
+fn rowid_base(at: &str) -> i64 {
     // Clamped so the product stays inside i64 (times before 1970 sort below, as they are).
     let limit = i64::MAX / ROWID_SLOTS - 1;
-    let base = parse_ms(at)
+    parse_ms(at)
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
         .clamp(-limit, limit)
-        * ROWID_SLOTS;
+        * ROWID_SLOTS
+}
+
+/// A message rowid from its time: milliseconds × [ROWID_SLOTS] plus a slot, so rowid order is
+/// message order across threads and paths (append, catch-up, backfill). Within a millisecond,
+/// appends take the slots above every row already there (from the middle up), and the backfill
+/// takes blocks below them ([alloc_rowids_below]): it writes newest threads first, so each
+/// thread it writes is older than the ones written before it.
+fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
+    let base = rowid_base(at);
     let taken: Option<i64> = conn.query_row(
         "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
         [base, ROWID_SLOTS],
         |r| r.get(0),
     )?;
-    let mut rowid = taken.map_or(base, |t| t + 1);
+    let mut rowid = taken.map_or(base + ROWID_SLOTS / 2, |t| t + 1);
     // Only a millisecond with 2^20 messages would spill into the next one.
     while conn
         .query_row("SELECT 1 FROM messages WHERE rowid = ?1", [rowid], |_| {
@@ -632,6 +643,20 @@ fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
         rowid += 1;
     }
     Ok(rowid)
+}
+
+/// The first of `count` consecutive rowids for one thread's messages in the millisecond of
+/// `at`, below every row already in it: the backfill writes newest threads first, so a thread
+/// it writes later sorts below, and the thread's own messages keep their log order. Falls back
+/// to [alloc_rowid] order only if a millisecond's lower half were full (2^19 rows).
+fn alloc_rowids_below(conn: &Connection, base: i64, count: i64) -> SearchResult<Option<i64>> {
+    let lowest: Option<i64> = conn.query_row(
+        "SELECT min(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
+        [base, ROWID_SLOTS],
+        |r| r.get(0),
+    )?;
+    let start = lowest.unwrap_or(base + ROWID_SLOTS / 2) - count;
+    Ok((start >= base).then_some(start))
 }
 
 /// How many times a write retries after reading a gap it found.

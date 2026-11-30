@@ -379,6 +379,8 @@ pub(crate) struct Inner {
     pub remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
     pub pen_service: OnceLock<tokio::task::JoinHandle<()>>,
+    /// The test-only overflow trigger (set only under the mesh test switch).
+    pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
     pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
@@ -552,6 +554,30 @@ impl crate::engine::acp::SignInEnvironment for SignInValues {
     }
 }
 
+struct RegistryUsage(std::sync::Weak<Inner>);
+
+impl crate::engine::acp::RegistryUsageSink for RegistryUsage {
+    fn usage_epoch(&self, instance_id: &str) -> u64 {
+        self.0
+            .upgrade()
+            .map_or(0, |inner| inner.providers.usage_epoch(instance_id))
+    }
+    fn record(&self, epoch: u64, usage: goat2_contracts::ProviderUsageSnapshot) {
+        if let Some(inner) = self.0.upgrade() {
+            let host = Host { inner };
+            host.inner.providers.record_probe_usage(&host, epoch, usage);
+        }
+    }
+    fn clear(&self, instance_id: &str, epoch: u64) {
+        if let Some(inner) = self.0.upgrade() {
+            let host = Host { inner };
+            host.inner
+                .providers
+                .clear_probe_usage(&host, instance_id, epoch);
+        }
+    }
+}
+
 impl Host {
     /// Build the host with one engine factory, registered as the `codex` driver (tests, and the
     /// host until more drivers are built in). See [Host::open_with_factories].
@@ -619,6 +645,7 @@ impl Host {
                 fleet_work: Mutex::new(None),
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
+                overflow_trigger: OnceLock::new(),
                 pen_links: Arc::default(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
@@ -722,6 +749,7 @@ impl Host {
         // An env_var sign-in keeps its values as the instance's environment variables; a
         // sign-out removes them.
         registry.set_environment_store(Arc::new(SignInValues(Arc::downgrade(&self.inner))));
+        registry.set_usage_sink(Arc::new(RegistryUsage(Arc::downgrade(&self.inner))));
         let host = Arc::downgrade(&self.inner);
         // A probe that waited for consent ended: show its result.
         let finished = registry.probe_changes();
@@ -1068,6 +1096,10 @@ impl Host {
         if let Some(index) = self.search_index().cloned() {
             let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
         }
+        // Bot attention events and read marks reach the disk once runs have ended (events a
+        // run's end makes are included), off the async workers.
+        let host = self.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();
@@ -1192,6 +1224,28 @@ impl Host {
             .filter(|tx| !tx.is_closed())
             .cloned();
         tx.is_some_and(|tx| tx.send(msg).is_ok())
+    }
+
+    /// Re-send a thread's card with its UI fields served again (\`unread\` after \`mark_read\`),
+    /// under the thread's publish lock and read from the store inside it: a thread deleted
+    /// meanwhile publishes nothing, so a refresh never follows its \`CardRemoved\` (lane E).
+    pub(crate) fn publish_refreshed(&self, id: &ThreadId) -> bool {
+        // Warm the unread cache first: serve() reads the log only when the thread's newest-news
+        // seq is not cached, and that read must not happen under the publish lock.
+        if let Some(card) = self.inner.store.card(id) {
+            let _ = crate::bot::attention::serve(self, card);
+        }
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let Some(card) = self.inner.store.card(id) else {
+            return false;
+        };
+        let card = crate::bot::attention::serve(self, card);
+        let _ = self
+            .inner
+            .cards_tx
+            .send(CardUpdate::Refreshed(Arc::new(card)));
+        true
     }
 
     /// Delete a thread from the store under the thread's publish lock, so no write of it is
@@ -1618,6 +1672,15 @@ impl Host {
 
     pub(crate) fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
+    }
+
+    /// The start gate of a thread's starting run (engines that report TurnStarted): its state
+    /// and how many GOAT calls wait on it now (each waiting call holds one receiver); None when
+    /// no gate is open. Read-only; tests observe held calls with it instead of sleeping.
+    #[doc(hidden)]
+    pub fn start_gate_probe(&self, id: &ThreadId) -> Option<(GateState, usize)> {
+        let gate = self.runtime_of(id)?.start_gate?;
+        Some((gate.current(), gate.state.receiver_count()))
     }
 
     /// The stored card (which never holds wire-only fields) with the thread's in-memory fence

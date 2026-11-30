@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { makeProviderRuntime } from "../../src/drivers/runtime.ts";
+import { makeGitLabAdapter, readGitLabCliCredential } from "../../src/drivers/gitlab.ts";
+import { probeGitLabRedirects, resolveGitLabBinary } from "../../src/drivers/gitlabRedirectProbe.ts";
+import { ForgeError, type CredentialSnapshot } from "../../src/protocol.ts";
+
+const root = join(homedir(), ".cache", "goat2", "scratch", "forge");
+const fixture = new URL("./fixtures/gitlab/fake-glab.mjs", import.meta.url);
+const signal = () => new AbortController().signal;
+async function setup(t: { after: (fn: () => Promise<void>) => void }) {
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(join(root, "gitlab-test-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const bin = join(dir, "fake-glab.mjs"), repo = join(dir, "repo");
+  await copyFile(fixture, bin); await chmod(bin, 0o755); await mkdir(repo);
+  execFileSync("git", ["init", "--quiet", repo]);
+  execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://git.example.test:8443/team/repo.git"]);
+  const configure = async (values: Record<string, unknown>) => writeFile(join(dir, "config.json"), JSON.stringify(values));
+  await configure({ mode: "pass", cliToken: "synthetic-cli" });
+  const calls = async () => {
+    try { return (await readFile(join(dir, "calls.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map((x) => JSON.parse(x)); }
+    catch { return []; }
+  };
+  return { dir, bin, repo, configure, calls };
+}
+const key = (cwd: string) => ({ cwd, host: "git.example.test:8443", repository: "team/repo", number: 7 });
+const credential = (value: string): CredentialSnapshot => ({ provider: "gitlab", origin: "https://git.example.test:8443", account: value, sourceFingerprint: `configured-${value}`, value });
+const code = (expected: string) => (error: unknown) => error instanceof ForgeError && error.code === expected && !error.message.includes("synthetic");
+
+test("redirect gate covers GET and POST, refuses any cross-origin request and inconclusive or failed probes", async (t) => {
+  const f = await setup(t);
+  const binary = await resolveGitLabBinary(f.bin); assert.ok(binary);
+  for (const [mode, reason] of [["pass", "passed"], ["leak", "leak"], ["follow-clean", "leak"], ["indeterminate", "indeterminate"], ["failure", "failure"]] as const) {
+    await f.configure({ mode });
+    const result = await probeGitLabRedirects(binary, signal());
+    assert.equal(result.reason, reason); assert.equal(result.passed, mode === "pass");
+    if (mode === "pass") {
+      const seen = (await readFile(join(f.dir, "probes.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      assert.deepEqual(seen, ["GET", "POST"].flatMap((method) => [301, 302, 303, 307, 308].map((status) => ({ method, status }))));
+    }
+  }
+});
+
+test("pinned driver binds simultaneous accounts and destination, bypasses caches, and normalizes results", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  const status = await adapter.status({}, signal()); assert.equal(status.status, "available"); assert.equal(status.detail, null);
+  const a = credential("synthetic-A"), b = credential("synthetic-B");
+  const auth = await adapter.status({ cwd: f.repo, credential: { ...a, account: "alice" } }, signal());
+  assert.deepEqual(auth.auth, { status: "authenticated", account: "alice", host: "git.example.test:8443", detail: null });
+  const [one, two] = await Promise.all([adapter.getPullRequestDetail(key(f.repo), a, signal()), adapter.getPullRequestDetail(key(f.repo), b, signal())]);
+  assert.equal(one.summary.title, "Title A"); assert.equal(two.summary.title, "Title B");
+  assert.equal(one.summary.state, "open"); assert.equal(one.summary.number, 7);
+  assert.equal(one.body, "A description"); assert.equal(one.headSha, "abc123");
+  assert.equal(one.reviewers?.[0]?.login, "reviewer"); assert.equal(one.summary.author?.login, "author");
+  const summary = await adapter.getPullRequest(key(f.repo), a, signal()); assert.equal(summary.title, "Title A");
+  const launched = (await f.calls()).filter((call) => call.args[0] === "api");
+  assert.ok(launched.some((x) => x.token === a.value)); assert.ok(launched.some((x) => x.token === b.value));
+  for (const c of launched) {
+    assert.equal(c.host, "git.example.test:8443"); assert.equal(c.args.at(-2), "--hostname"); assert.equal(c.args.at(-1), c.host);
+    assert.equal(c.access, ""); assert.equal(c.oauth, ""); assert.notEqual(c.home, process.env.HOME);
+    if (process.env.GOAT_TEST_CANARY !== undefined) assert.equal(c.ambient, "");
+    if (c.stdin) assert.equal(JSON.parse(c.stdin).variables.fullPath, "team/repo");
+  }
+  const before = (await f.calls()).length;
+  await assert.rejects(adapter.getPullRequest(key(f.repo), { ...a, origin: "https://git.example.test" }, signal()), code("bad_request"));
+  await assert.rejects(adapter.getPullRequest(key(f.repo), { ...a, provider: "github" }, signal()), code("bad_request"));
+  await assert.rejects(adapter.getPullRequest({ ...key(f.repo), repository: "team/other" }, a, signal()), code("bad_request"));
+  assert.equal((await f.calls()).length, before);
+  execFileSync("git", ["-C", f.repo, "remote", "add", "upstream", "https://other.test/team/repo.git"]);
+  await assert.rejects(adapter.getPullRequest(key(f.repo), a, signal()), code("bad_request"));
+  assert.equal((await f.calls()).length, before);
+});
+
+test("CLI snapshots are read for the exact host and rotation or expired login refuses launch", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  const binary = await resolveGitLabBinary(f.bin); assert.ok(binary);
+  const snapshot = await readGitLabCliCredential({ runtime, binary, cwd: f.repo, origin: "https://git.example.test:8443", account: "alice" });
+  assert.ok(!JSON.stringify(snapshot).includes("synthetic-cli"));
+  assert.equal(snapshot.value, "synthetic-cli"); assert.equal(snapshot.account, "alice");
+  await assert.rejects(readGitLabCliCredential({ runtime, binary, cwd: f.repo, origin: "https://git.example.test:8443", account: "bob" }), code("unavailable"));
+  await adapter.getPullRequest(key(f.repo), snapshot, signal());
+  const before = (await f.calls()).filter((c) => c.args[0] === "api").length;
+  await f.configure({ mode: "pass", cliToken: "synthetic-rotated" });
+  await assert.rejects(adapter.getPullRequest(key(f.repo), snapshot, signal()), code("unavailable"));
+  assert.equal((await f.calls()).filter((c) => c.args[0] === "api").length, before);
+  const rotated = await readGitLabCliCredential({ runtime, binary, cwd: f.repo, origin: "https://git.example.test:8443", account: "alice" });
+  assert.notEqual(rotated.sourceFingerprint, snapshot.sourceFingerprint);
+  assert.equal((await adapter.getPullRequest(key(f.repo), rotated, signal())).title, "Title B");
+  await f.configure({ mode: "pass", expired: true });
+  const auth = await adapter.status({ cwd: f.repo, credential: { ...credential("synthetic-A"), account: "alice" } }, signal());
+  assert.equal(auth.auth.status, "unauthenticated");
+  await assert.rejects(readGitLabCliCredential({ runtime, binary, cwd: f.repo, origin: "https://git.example.test:8443", account: "alice" }), code("unavailable"));
+  await assert.rejects(adapter.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
+  for (const c of (await f.calls()).filter((x) => x.args[0] === "auth")) {
+    assert.deepEqual(c.args, ["auth", "token", "--hostname", "git.example.test:8443"]); assert.equal(c.token, "");
+  }
+});
+
+test("cancellation interrupts a running fake glab child", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", stall: true });
+  const controller = new AbortController();
+  const pending = adapter.getPullRequest(key(f.repo), credential("synthetic-A"), controller.signal);
+  const outcome = pending.then(() => null, (error) => error);
+  const readyBy = Date.now() + 10_000;
+  let started: any;
+  while (Date.now() < readyBy) {
+    started = (await f.calls()).find((c) => c.args[1]?.includes("merge_requests/"));
+    if (started) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(started, "fake glab did not prove it started");
+  controller.abort();
+  assert.ok(code("cancelled")(await outcome));
+  assert.throws(() => process.kill(started.pid, 0), { code: "ESRCH" });
+});
+
+test("credential canaries in title, body and URL cause fixed refusals", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  const secret = credential('synthetic-"quoted"');
+  for (const field of ["title", "body", "url"]) {
+    await f.configure({ mode: "pass", echo: field });
+    await assert.rejects(adapter.getPullRequestDetail(key(f.repo), secret, signal()), code("transport"));
+  }
+});
+
+test("returned PR host, repository and number must match the admitted target", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  for (const mismatch of ["host", "repository", "number", "record"]) {
+    await f.configure({ mode: "pass", mismatch });
+    await assert.rejects(adapter.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("transport"));
+  }
+});
+
+test("unbound numeric pipeline project is refused before dispatch", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", pipeline: true, projectId: 456 });
+  await assert.rejects(adapter.getPullRequestDetail(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
+  assert.ok(!(await f.calls()).some((c) => c.args[1]?.startsWith("projects/123/")));
+  await f.configure({ mode: "pass", pipeline: true, projectId: 123 });
+  assert.equal((await adapter.getPullRequestDetail(key(f.repo), credential("synthetic-A"), signal())).summary.number, 7);
+  assert.ok((await f.calls()).some((c) => c.args[1]?.startsWith("projects/123/pipelines/11/bridges")));
+});
+
+test("raw provider output accepts exactly 8,000,000 bytes and rejects the next byte", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) });
+  t.after(() => runtime.dispose());
+  const adapter = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await f.configure({ mode: "pass", rawBytes: 8_000_000 });
+  assert.equal((await adapter.getPullRequest(key(f.repo), credential("synthetic-A"), signal())).title, "Title A");
+  await f.configure({ mode: "pass", rawBytes: 8_000_001 });
+  await assert.rejects(adapter.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("payload_too_large"));
+});
+
+test("missing CLI and failed activation remain unavailable", async (t) => {
+  const f = await setup(t);
+  const runtime = makeProviderRuntime({ get: () => ({ sourceControlHosts: {} } as never) }); t.after(() => runtime.dispose());
+  const missing = await makeGitLabAdapter(runtime, { executable: join(f.dir, "no-such-glab") });
+  assert.equal((await missing.status({}, signal())).status, "missing");
+  await assert.rejects(missing.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
+  await f.configure({ mode: "leak" });
+  const unsafe = await makeGitLabAdapter(runtime, { executable: f.bin });
+  assert.match((await unsafe.status({}, signal())).detail ?? "", /unavailable/);
+  await assert.rejects(unsafe.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
+  await f.configure({ mode: "pass" });
+  const bound = await makeGitLabAdapter(runtime, { executable: f.bin });
+  await writeFile(f.bin, "\n// replaced after probe\n", { flag: "a" });
+  assert.match((await bound.status({}, signal())).detail ?? "", /unavailable/);
+  await assert.rejects(bound.getPullRequest(key(f.repo), credential("synthetic-A"), signal()), code("unavailable"));
+});

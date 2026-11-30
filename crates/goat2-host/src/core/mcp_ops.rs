@@ -79,6 +79,19 @@ fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
     }
 }
 
+fn authorize_project_updater(caller: &Caller) -> Result<(), Box<SurfaceError>> {
+    if caller.kind == ThreadKind::Bot {
+        Ok(())
+    } else {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Only bots can update projects",
+            false,
+        )))
+    }
+}
+
 fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     json!({
         "childThreadId": o.child_thread_id,
@@ -1113,6 +1126,98 @@ impl McpHost for Host {
         }
     }
 
+    async fn authorize_project_update(
+        &self,
+        caller: &Caller,
+        _: &crate::api::ProjectUpdateArgs,
+    ) -> Result<(), SurfaceError> {
+        authorize_project_updater(caller).map_err(|error| *error)
+    }
+
+    async fn project_update(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProjectUpdateArgs,
+    ) -> SurfaceResult {
+        use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+        use sha2::{Digest, Sha256};
+        if let Err(error) = authorize_project_updater(caller) {
+            return (*error).into();
+        }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(error) = authorize_project_updater(caller) {
+            return (*error).into();
+        }
+        let projects = match &self.inner.projects {
+            Ok(projects) => projects.clone(),
+            Err(reason) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                );
+            }
+        };
+        let digest = Sha256::digest(
+            serde_json::to_vec(&(
+                caller.thread_id.as_str(),
+                "project.update",
+                &args.client_request_id,
+            ))
+            .expect("serializable key"),
+        );
+        let key = format!(
+            "mcp-{}",
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let mut frame = serde_json::to_value(&args.input).expect("serializable input");
+        let fields = frame.as_object_mut().expect("project input object");
+        fields.insert("type".into(), json!("update_project"));
+        fields.insert("clientRequestId".into(), json!(key));
+        let decoded = match ProjectFrame::decode(&frame).expect("update frame") {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                return SurfaceError {
+                    code: error.code,
+                    reason: error.reason,
+                    message: error.message,
+                    retryable: error.retryable,
+                    details: error.details,
+                }
+                .into();
+            }
+        };
+        let threads = StoreThreads(self.inner.store.clone());
+        match tokio::task::spawn_blocking(move || {
+            let _fenced = _fenced;
+            decoded.run(&projects, &threads)
+        })
+        .await
+        {
+            Ok(Ok(FrameAnswer::Project(result))) => SurfaceResult::ok(result),
+            Ok(Err(error)) => SurfaceError {
+                code: error.code,
+                reason: if error.reason == "project_not_found" {
+                    "not_found".into()
+                } else {
+                    error.reason
+                },
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            }
+            .into(),
+            Ok(Ok(_)) => internal("unexpected project frame answer"),
+            Err(error) => internal(error),
+        }
+    }
+
     async fn project_read(
         &self,
         _: &Caller,
@@ -1874,13 +1979,36 @@ impl McpHost for Host {
         if let Err(error) = self.authorize_thread_fork(caller, &args).await {
             return error.into();
         }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(e) = self.mcp_fork_target(caller, args.thread_id.as_ref()) {
+            return (*e).into();
+        }
+        // The coordinator asks the source actor only when that source is idle. If it is the
+        // caller, this fence keeps its active run published, so that actor is never awaited.
+        let run_id = match args.source_point {
+            crate::api::MergeBackSourcePoint::LatestStable => None,
+            crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
+            crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "checkpoint fork is not available yet",
+                );
+            }
+        };
+        let worktree = fork_worktree_options(args.workspace);
         let command = crate::api::Command::ForkThread {
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
             thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
-            run_id: args.run_id,
-            title: args.title,
-            worktree: args.worktree,
+            parent: Some(caller.thread_id.clone()),
+            run_id,
+            // v1 decodes the title as TrimmedNonEmptyString (baseSchemas.ts:10-19): stored trimmed.
+            title: args.title.map(|title| title.trim().to_string()),
+            worktree,
         };
         command_surface(super::commands::handle(self, command).await)
     }
@@ -2333,12 +2461,16 @@ impl McpHost for Host {
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
-        let card = match self.own_child(caller, &args.thread_id) {
-            Ok(c) => c,
+        match self.own_child(caller, &args.thread_id) {
+            Ok(_) => (),
             Err(e) => return *e,
-        };
+        }
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let card = match self.own_child(caller, &args.thread_id) {
+            Ok(c) => c,
             Err(e) => return *e,
         };
         match self.start_queued_input(&card.id, &args.queued_run_id).await {
@@ -3173,5 +3305,37 @@ mod handoff_tests {
             SurfaceResult::Error { error }
                 if error.code == ErrorCode::NotFound && error.reason == "not_found"
         ));
+    }
+}
+
+fn fork_worktree_options(
+    workspace: Option<crate::api::ForkWorkspace>,
+) -> Option<goat2_contracts::ForkWorktreeOptions> {
+    match workspace {
+        None | Some(crate::api::ForkWorkspace::Current) => None,
+        Some(crate::api::ForkWorkspace::Worktree {
+            include_uncommitted,
+        }) => Some(goat2_contracts::ForkWorktreeOptions {
+            include_uncommitted: include_uncommitted.unwrap_or(true),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod fork_workspace_tests {
+    use super::fork_worktree_options;
+    use crate::api::ForkWorkspace;
+
+    #[test]
+    fn maps_workspace_options() {
+        assert!(fork_worktree_options(None).is_none());
+        assert!(fork_worktree_options(Some(ForkWorkspace::Current)).is_none());
+        for (input, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let options = fork_worktree_options(Some(ForkWorkspace::Worktree {
+                include_uncommitted: input,
+            }))
+            .unwrap();
+            assert_eq!(options.include_uncommitted, expected);
+        }
     }
 }

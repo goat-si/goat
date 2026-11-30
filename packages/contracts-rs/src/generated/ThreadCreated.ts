@@ -13,7 +13,12 @@ import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
 /**
  * `thread.created`: kind, title, parent, engine settings.
  */
-export type ThreadCreated = { kind: ThreadKind, title: string, projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null, sideChatOf?: ThreadId, forkedFrom?: ForkedFrom, engineRef?: EngineRef, workspace?: ThreadWorkspace,
+export type ThreadCreated = { kind: ThreadKind, title: string, projectId: ProjectId | null, botId: BotId | null,
+/**
+ * For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
+ * the child budget and a bot parent's worker brief.
+ */
+parent: ParentRef | null, sideChatOf?: ThreadId, forkedFrom?: ForkedFrom, engineRef?: EngineRef, workspace?: ThreadWorkspace,
 /**
  * Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.
  */

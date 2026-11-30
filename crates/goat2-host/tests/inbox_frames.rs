@@ -1,5 +1,5 @@
 //! Step 3h-2 frames through the real server: the inbox feed (lane E) answers with the host's open
-//! items, the attention feed answers not_available with its subId until lane P2-E implements it,
+//! items, the attention feed (lane E) is accepted and sends nothing while there is no event,
 //! update_settings and answer_secret_request answer a not_available command_result, and a secret
 //! answer never appears in any frame (refused before the dedupe cache, generic bad_frame when
 //! malformed). The fleet feed (lane R-E) answers with this device's live sample.
@@ -377,6 +377,10 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             "remote-start",
             json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"rc2-start","kind":"user","machine":{"nodeId":"remote","name":"Remote"}}),
         ),
+        (
+            "project-start",
+            json!({"type":"start_thread","reqId":"project-start","clientRequestId":"c522-project","kind":"user","modelSelection":{"instanceId":"codex","model":"example"},"projectId":"proj-1"}),
+        ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let res = until(&mut ws, &mut all, |f| {
@@ -397,7 +401,11 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         assert!(replay.get("value").is_none());
         let mut different = frame;
         different["reqId"] = json!(format!("{req}-different"));
-        different["machine"]["name"] = json!("sentinel-secret-arguments");
+        if different.get("machine").is_some() {
+            different["machine"]["name"] = json!("sentinel-secret-arguments");
+        } else {
+            different["projectId"] = json!("sentinel-secret-arguments");
+        }
         ws.send(Message::text(different.to_string())).await.unwrap();
         let conflict = until(&mut ws, &mut all, |f| {
             f["type"] == "command_result" && f["reqId"] == format!("{req}-different")
@@ -450,11 +458,17 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     ))
     .await
     .unwrap();
-    let err = until(&mut ws, &mut all, |f| {
-        f["type"] == "error" && f["subId"] == "att"
-    })
-    .await;
-    assert_eq!(err["code"], "not_available", "{err}");
+    // Lane E's attention feed: accepted (no refusal); a fresh host has no event after 3, so no
+    // frame comes for it before the next answer.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    ws.send(Message::text(
+        json!({"type":"subscribe_inbox","subId":"barrier"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    until(&mut ws, &mut all, |f| f["subId"] == "barrier").await;
+    let to_att = |f: &String| serde_json::from_str::<Value>(f).is_ok_and(|v| v["subId"] == "att");
+    assert!(!all.iter().any(to_att), "{all:?}");
 
     // Lane R-E's fleet feed: this device alone, online, with its real reading once it is taken.
     ws.send(Message::text(

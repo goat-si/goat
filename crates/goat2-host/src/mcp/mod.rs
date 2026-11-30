@@ -442,8 +442,6 @@ async fn dispatch(
             }
             host.thread_start(caller, a).await
         }
-        // Not reachable until thread.fork is registered again: P5-K's fork must first be able to
-        // make the caller's own child under child admission (lane E P1). Kept with its tests.
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await
@@ -493,6 +491,10 @@ async fn dispatch(
         }
         "project.create" => {
             host.project_create(caller, decode!(args, e, api::ProjectCreateArgs))
+                .await
+        }
+        "project.update" => {
+            host.project_update(caller, decode!(args, e, api::ProjectUpdateArgs))
                 .await
         }
         "thread.read" => {
@@ -721,7 +723,9 @@ impl Service {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
             // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
-            "project.list" | "project.read" | "project.create" if args.get("host").is_some() => {
+            "project.list" | "project.read" | "project.create" | "project.update"
+                if args.get("host").is_some() =>
+            {
                 return invalid(
                     e,
                     "host is not supported: projects are read on this machine".into(),
@@ -737,6 +741,9 @@ impl Service {
             }
             "project.create" => {
                 serde_json::from_value::<api::ProjectCreateArgs>(args.clone()).map(|_| ())
+            }
+            "project.update" => {
+                serde_json::from_value::<api::ProjectUpdateArgs>(args.clone()).map(|_| ())
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
@@ -864,7 +871,7 @@ impl Service {
                 return invalid(e, "clientRequestId is required".into());
             }
         }
-        if (path == "thread.organize" || path == "project.create")
+        if (path == "thread.organize" || path == "project.create" || path == "project.update")
             && args
                 .get("clientRequestId")
                 .and_then(Value::as_str)
@@ -890,8 +897,13 @@ impl Service {
             .all(valid_id)
                 || args
                     .get("title")
-                    .is_some_and(|v| v.as_str().is_none_or(|title| title.chars().count() > 200))
-                || args.get("worktree").is_some_and(Value::is_null)
+                    // v1 TrimmedNonEmptyString (toolkits/thread/tools.ts:187): a blank title is refused.
+                    .is_some_and(|v| {
+                        v.as_str().is_none_or(|title| {
+                            title.trim().is_empty() || title.chars().count() > 200
+                        })
+                    })
+                || args.get("workspace").is_some_and(Value::is_null)
             {
                 return invalid(e, "invalid fork or merge arguments".into());
             }
@@ -911,6 +923,13 @@ impl Service {
         if path == "thread.fork" {
             let decoded: api::ThreadForkArgs =
                 serde_json::from_value(args.clone()).expect("decoded");
+            let source_id = match &decoded.source_point {
+                api::MergeBackSourcePoint::LatestStable => None,
+                api::MergeBackSourcePoint::Run { run_id } => Some(run_id.as_str()),
+                api::MergeBackSourcePoint::Checkpoint { checkpoint_id } => {
+                    Some(checkpoint_id.as_str())
+                }
+            };
             if decoded.client_request_id.trim().is_empty()
                 || decoded.client_request_id.encode_utf16().count() > 256
                 || decoded
@@ -919,6 +938,20 @@ impl Service {
                     .is_some_and(|t| t.chars().count() > 200)
             {
                 return invalid(e, "invalid fork arguments".into());
+            }
+            if source_id.is_some_and(|id| id.trim().is_empty() || id.encode_utf16().count() > 256) {
+                return invalid(e, "invalid fork arguments".into());
+            }
+            if matches!(
+                decoded.source_point,
+                api::MergeBackSourcePoint::Checkpoint { .. }
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "checkpoint fork is not available yet",
+                    false,
+                );
             }
             if let Err(error) = self.host.authorize_thread_fork(&caller, &decoded).await {
                 return error.into();
@@ -1020,6 +1053,12 @@ impl Service {
         if path == "project.create" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_project_create(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "project.update" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_project_update(&caller, &decoded).await {
                 return error.into();
             }
         }

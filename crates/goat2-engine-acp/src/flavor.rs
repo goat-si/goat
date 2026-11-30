@@ -823,6 +823,17 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// `onSessionStarted` (AntigravityProvider.ts:499-560).
     fn session_started(&self, _setup: &SessionSetup, _resumed: bool, _agent_version: Option<&str>) {
     }
+    /// Variant of [Self::session_started] carrying whether the agent advertised
+    /// `agentCapabilities.auth.logout`.
+    fn session_started_with_logout(
+        &self,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+        _can_logout: bool,
+    ) {
+        self.session_started(setup, resumed, agent_version);
+    }
     /// A live session's config options changed (`config_option_update`). v1 Antigravity
     /// `onConfigOptionsUpdated` (AntigravityProvider.ts:574-597).
     fn config_options_updated(&self, _options: &[Value]) {}
@@ -863,6 +874,7 @@ pub enum ObservedAccount {
     SignedIn {
         models: Vec<ServerProviderModel>,
         version: Option<String>,
+        can_logout: bool,
     },
     /// A session asked for sign-in.
     SignedOut,

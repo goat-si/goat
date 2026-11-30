@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceGitStatus": {
+      "entries": [
+        {"path": "src/lib.rs", "status": "modified"},
+        {"path": "src/new.rs", "status": "added"},
+        {"path": "src/gone.rs", "status": "deleted"},
+        {"path": "src/renamed.rs", "status": "renamed"},
+        {"path": "notes/", "status": "untracked"}
+      ],
+      "truncated": false
+    }
+  }
+}

@@ -775,3 +775,30 @@ func TestViewTellsAnEmptyAddrsRecordFromNone(t *testing.T) {
 		t.Fatalf("after a withdrawal the view shows %v (n %d), want none (n 3)", m.Addrs, m.AddrsN)
 	}
 }
+
+// Replay may meet a signer's addrs records out of counter order (a record between them is missing, so prev does not
+// order them): the newest still wins.
+func TestViewKeepsTheNewestAddrsWhateverTheReplayOrder(t *testing.T) {
+	f := detID(1)
+	b, found := newMesh(t, f)
+	a2, err := Sign(f, b.meshID, TypeAddrs, 2, []string{found.Hash}, 1, Fields{Addrs: []string{"100.64.1.2:47021"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := ident.B64.EncodeToString(make([]byte, 32)) // record 3, never seen
+	var a4 *Record
+	for at := int64(1); ; at++ {
+		r, err := Sign(f, b.meshID, TypeAddrs, 4, []string{missing, found.Hash}, at, Fields{Addrs: []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Compare(r.Sum[:], a2.Sum[:]) < 0 { // replayed before a2
+			a4 = r
+			break
+		}
+	}
+	v := compute(b.meshID, []*Record{found, a2, a4}, map[string]bool{missing: true}, true)
+	if m := v.Members[pub(f)]; len(m.Addrs) != 0 || m.AddrsN != 4 {
+		t.Fatalf("view shows %v (n %d), want the withdrawal (n 4)", m.Addrs, m.AddrsN)
+	}
+}

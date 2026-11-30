@@ -4,6 +4,8 @@ import type { ThreadId } from "./ThreadId.ts";
 
 /**
  * Parent link, written on the child (`parent: {threadId, byItemId}`).
+ * For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
+ * the child budget and a bot parent's worker brief.
  */
 export type ParentRef = { threadId: ThreadId,
 /**

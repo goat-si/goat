@@ -4,10 +4,14 @@
 // v1's place, disabled, with GOAT 2's "comes with a later update" note (never hidden). Items v1 shows only behind a
 // capability GOAT 2 does not have (bot follow, promote, find, branch, fork, SSH, guest share, turn into project,
 // project filter) stay off, as v1 leaves them off for a server without them.
-import type { ContextMenuItem } from "@goat/contracts";
+import type { ContextMenuItem, SnoozePresetSetting } from "@goat/contracts";
+import type { TimestampFormat } from "@goat/contracts/settings";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { canSnooze, pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import { buildThreadActionMenuItems, type ThreadActionMenuId } from "../../../components/threadActionMenu.logic.ts";
+import { formatShortTimestamp } from "../../../timestampFormat.ts";
+import { getClientSettings } from "../../hooks/useSettings.ts";
+import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
@@ -52,9 +56,16 @@ export function cardCanSnooze(card: ThreadCard, now: Date): boolean {
 export function threadMenuItems(
   card: ThreadCard,
   now: Date,
-  options: { readonly fromSearch?: boolean } = {},
+  options: {
+    readonly fromSearch?: boolean;
+    readonly presets?: ReadonlyArray<SnoozePresetSetting>;
+    readonly timestampFormat?: TimestampFormat;
+  } = {},
 ): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
-  const snoozePresets = resolveSnoozePresets(now);
+  const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
+  const timestampFormat = options.timestampFormat ?? getClientSettings().timestampFormat;
+  const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
+  const snoozePresets = resolveSnoozePresets(now, { presets: presetSettings, formatTime });
   const running = card.status === "running";
   const items = buildThreadActionMenuItems({
     canOperate: true,
@@ -109,10 +120,23 @@ export function runThreadMenuPick(
   snoozePresets: ReadonlyArray<SnoozePreset>,
   now: Date,
   actions: ThreadMenuActions,
+  options: {
+    readonly presets?: ReadonlyArray<SnoozePresetSetting>;
+    readonly timestampFormat?: TimestampFormat;
+  } = {},
 ): void {
   if (picked.startsWith("snooze:")) {
     if (picked === "snooze:custom") return actions.customSnooze();
-    const preset = pickSnoozePreset({ shown: snoozePresets, id: picked.slice("snooze:".length), now });
+    const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
+    const timestampFormat = options.timestampFormat ?? getClientSettings().timestampFormat;
+    const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
+    const preset = pickSnoozePreset({
+      shown: snoozePresets,
+      id: picked.slice("snooze:".length),
+      now,
+      presets: presetSettings,
+      formatTime,
+    });
     if (preset) actions.snooze(preset.snoozedUntil);
     return;
   }

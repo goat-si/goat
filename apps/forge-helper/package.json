@@ -1,0 +1,28 @@
+{
+  "name": "@goat2/forge-helper",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Machine-wide forge adapter behind a stdio JSONL protocol.",
+  "exports": { ".": "./src/main.ts" },
+  "engines": { "node": ">=22.19" },
+  "scripts": {
+    "start": "node dist/main.js",
+    "test": "node --test test/*.test.ts && node --import ./test/support/v1Hooks.ts --test test/host/*.test.ts test/v1/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.v1.json --noEmit",
+    "build": "../../scripts/disk-preflight.sh && vite build",
+    "check:v1": "node scripts/check-v1.ts",
+    "smoke": "../../scripts/disk-preflight.sh && vite build && node scripts/smoke-bundle.ts"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.1.2",
+    "diff": "8.0.3",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@goat2/contracts-rs": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}

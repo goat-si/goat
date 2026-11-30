@@ -53,6 +53,7 @@ impl Fixture {
                 text: None,
                 mode: None,
                 workspace_strategy: None,
+                project_id: None,
             })
             .await
             .unwrap()

@@ -1397,7 +1397,7 @@
       "description": "Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with\nevery open item and again on each change, whole or (with `acceptParts`) in parts.",
       "properties": {
         "acceptParts": {
-          "description": "`true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is\ninvalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and\nnever a `part`; an inbox too large for one frame (the host chooses its outgoing message\nlimit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and\nnever cut: the subscription gets one `error` frame for this `subId` (code\n`not_available`) and stays open, the client keeps its previous list, and the host sends\nthe whole list again once one fits. A client that wants the list anyway subscribes again\nwith a new `subId` and `acceptParts: true`.",
+          "description": "`true`: this client understands `inbox` frames with `part` (C5-20; absent-only, null is\ninvalid). Absent or `false`: the host sends every `inbox` frame whole, as before, and\nnever a `part`; an inbox too large for one frame (the host chooses its outgoing message\nlimit; goat2-host uses [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES]) is never sent and\nnever cut: the subscription gets an `error` frame for this `subId` (code\n`not_available`, sent once until a list fits again) and stays open, the client keeps its\nprevious list, and the host sends the whole list again once one fits. A client that\nwants the list anyway unsubscribes and subscribes again with a new `subId` and\n`acceptParts: true`.",
           "type": "boolean"
         },
         "subId": {
@@ -1417,7 +1417,7 @@
       "type": "object"
     },
     {
-      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats.",
+      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats. Sequences are contiguous; ones the host no longer keeps (it keeps\na bounded recent window) are reported as an `attention` frame's `gap` (C5-22).",
       "properties": {
         "afterSequence": {
           "format": "uint64",
@@ -2479,6 +2479,35 @@
       "type": "object"
     },
     {
+      "description": "Remove a user-added provider instance (extra account or ACP agent), its stored settings\nand its per-instance credentials. Refused for built-in default instances.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_provider_instance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Start `subscribeCards`. No cursor means \"from the start\".",
       "properties": {
         "after": {
@@ -3070,7 +3099,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,\n`FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`\nare trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most\n[crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's\n`maxLength` counts code points before trimming). Answer: `command_result` with\n`directoryBrowse`. The host follows v1 `WorkspaceEntries.browse`: `~` expands to the host's\nhome; a relative `partialPath` (`./`, `../`) resolves against `cwd`; a `partialPath` that ends\nin a separator, or is `~`, lists that folder, any other lists its parent filtered by the last\nsegment as a case-insensitive name prefix; entries starting with `.` are listed only when the\npath ends in a separator or the prefix starts with `.`; only folders and symlinks to folders\nare listed (a symlink's target is checked with a short timeout and left out if it does not\nanswer); a folder the host may not read answers an empty list. Refusals (`code` / `reason`,\nv1 `FilesystemBrowseFailure`): `invalid_request` / `windows_path_unsupported` (a Windows path\non a host that is not Windows), `failed_precondition` / `current_project_required` (a relative\n`partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's\n`pathMissing` flag), `unavailable` / `read_directory_failed` (any other read failure). A\nmessage never carries the path. It is a read: the `clientRequestId` is reserved with its\narguments (another command or other arguments on it are an `idempotency_conflict`), but each\nidentical frame reads afresh and is never replayed. A host build that does not serve it yet\nanswers `unavailable` / `not_available` (passing: a resend runs again once it does).",
+      "description": "Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,\n`FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`\nare trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most\n[crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's\n`maxLength` counts code points before trimming). Answer: `command_result` with\n`directoryBrowse`.\n\nThe host follows v1 `WorkspaceEntries.ts` (`resolveBrowseTarget` :131-155, `browse`\n:245-310): `~`, `~/` and `~\\` expand to the host's home, in `partialPath` and in `cwd`\n(not `~user`); `/` and `\\` are both separators on every host. A relative `partialPath`\n(`.`, `..`, or starting with `./`, `../`, `.\\`, `..\\`) resolves against `cwd`; without\n`cwd` it is refused. GOAT 2: so is a bare name such as `foo` without `cwd` (v1 resolved it\nagainst the server process's folder); with `cwd` it resolves against `cwd`. A `partialPath`\nthat ends in a separator, or is `~`, lists that folder; any other lists its parent, keeping\nnames that start with the last segment of the resolved path, compared case-insensitively\n(no Unicode normalization: a client filters its own results too). Entries starting with `.`\nare listed only when a folder is listed (separator or `~`) or the prefix starts with `.`.\nOnly folders and symlinks to folders are listed: a symlink's target is checked with a 1 s\ntimeout, at most 2 checks at once on the whole host, and a link past that limit or that does\nnot answer is left out. Entries are sorted by name in natural order (case-insensitive, runs\nof digits compared as numbers; GOAT 2's fixed stand-in for v1's `localeCompare` with\n`numeric: true`). A folder the host may not read (EACCES, EPERM) answers an empty list. At\nmost [crate::limits::BROWSE_ENTRIES_MAX] entries are kept, the first in that order, with\n`truncated` set; a client that sees `truncated` while it filters a listed folder itself sends\nthe typed name without the trailing separator, so the host does the filtering.\n\nRefusals (`code` / `reason`; v1 `FilesystemBrowseFailure`): `invalid_request` /\n`windows_path_unsupported` (a Windows `partialPath` on a host that is not Windows; `cwd` is\nnot checked), `failed_precondition` / `current_project_required` (a relative or bare\n`partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's\n`pathMissing` flag on `read_directory_failed`), `failed_precondition` /\n`read_directory_failed` (any other read failure, as the files module refuses an unreadable\nfolder). A message never carries the path. It is a read: the `clientRequestId` is reserved\nwith its arguments (another command or other arguments on it are an `idempotency_conflict`),\nbut each identical frame reads afresh and is never replayed. A host build that does not\nserve it yet answers `unavailable` / `not_available` (passing: a resend runs again once it\ndoes).",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -3244,6 +3273,38 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "The workspace's git status for the Files tree's colours (lane P3-F, PRD part3/files.md \"git\nstatus colours\"; GOAT 1's tree dimmed only ignored files). `cwd` as `workspace_read_file`.\nAnswer: `command_result` with `workspaceGitStatus`: the changed paths under `cwd` (git's\n`status --porcelain=v2`, read without taking git's index lock), no entries when `cwd` is not in\na git work tree (not in a repository, inside `.git`, or a bare repository). A read: the\n`clientRequestId` is reserved with these arguments, but each identical frame asks git afresh,\nnever replayed. Refused with the listing's root reasons, or `git_status_failed` when git cannot\nanswer within its bounds.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_git_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ.",
       "properties": {
         "cwd": {
@@ -3340,9 +3401,14 @@
     },
     {
       "additionalProperties": false,
-      "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
+      "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nWhen parent is set, the fork is created as that thread's child with the same admission as\nthread.start children. This can also refuse with thread_not_found, child_budget or\nnot_allowed (including the worker/depth limit). Reusing clientRequestId with a different,\nadded or removed parent yields idempotency_conflict. Absent parent creates a top-level fork.\nA missing source also yields thread_not_found, including for a top-level fork.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
       "properties": {
         "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "parent": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
@@ -3483,6 +3549,12 @@
               "type": "null"
             }
           ]
+        },
+        "projectId": {
+          "description": "The project the thread belongs to (C5-22, P5-W; v1 `thread.create` `projectId`).\nAbsent-only (null is invalid), same id rule as the MCP inputs' `projectId`. The host\nrefuses an unknown project with `not_found` / `project_not_found` (the reason the\nproject frames use) and an archived one with `failed_precondition` /\n`project_archived` (a GOAT 2 reason, new with this field); when `cwd` is absent the\nthread starts in the project's `workspaceRoot`. The thread records it as\n`thread.created` `projectId`. A host\nbuild without that wiring answers a frame carrying it with `unavailable` /\n`not_available` (passing: a resend with the same `clientRequestId` runs again),\nnever by starting a thread without its project.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
         },
         "reqId": {
           "maxLength": 256,

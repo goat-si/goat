@@ -438,6 +438,28 @@
         }
       ]
     },
+    "AttentionGap": {
+      "description": "Attention events a subscription will never get (C5-22, lane E; see `HostFrame::Attention`):\nsequences `from` to `to`, inclusive, `from <= to` (checked on read and on write, so a host\ncan't send a gap its readers refuse). Sent by the host; a newer host may add fields, which\nreaders ignore.",
+      "properties": {
+        "from": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -1385,6 +1407,10 @@
           "$ref": "#/$defs/WorkspaceFileWritten",
           "description": "`workspace_write_file`: the file was saved."
         },
+        "workspaceGitStatus": {
+          "$ref": "#/$defs/WorkspaceGitStatusList",
+          "description": "`workspace_git_status`: the workspace's changed paths."
+        },
         "workspaceListing": {
           "anyOf": [
             {
@@ -2140,7 +2166,7 @@
       "description": "`command_result.value.directoryBrowse` (v1 `FilesystemBrowseResult`): the folder that was listed\nand its child folders that match the typed prefix.",
       "properties": {
         "entries": {
-          "description": "Child folders (and symlinks to folders) whose names start with the typed prefix, sorted by\nname with numeric collation; at most [crate::limits::BROWSE_ENTRIES_MAX] (a host rule).",
+          "description": "Child folders (and symlinks to folders) whose names start with the typed prefix, in natural\norder; at most [crate::limits::BROWSE_ENTRIES_MAX], the first in that order (a host rule).",
           "items": {
             "$ref": "#/$defs/DirectoryBrowseEntry"
           },
@@ -4485,7 +4511,7 @@
       ]
     },
     "ParentRef": {
-      "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).",
+      "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).\nFor forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief.",
       "properties": {
         "byItemId": {
           "$ref": "#/$defs/ItemId",
@@ -7625,7 +7651,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
         },
         "pinOrderKey": {
           "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",
@@ -7951,7 +7978,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
         },
         "projectId": {
           "anyOf": [
@@ -9803,6 +9831,60 @@
       ],
       "type": "object"
     },
+    "WorkspaceGitStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "added",
+            "deleted",
+            "modified",
+            "renamed",
+            "untracked"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceGitStatusEntry": {
+      "description": "One changed path of `workspace_git_status`.",
+      "properties": {
+        "path": {
+          "description": "Relative to the workspace root, `/`-separated; an untracked folder ends in `/` (git lists it\nonce instead of its files). A renamed file is listed at its new path.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/WorkspaceGitStatus"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkspaceGitStatusList": {
+      "description": "`workspace_git_status`: the workspace's changed paths, empty when it is not in a git work tree\n(outside a repository, inside `.git`, or a bare repository).",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceGitStatusEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More changes than [crate::limits::WORKSPACE_GIT_STATUS_MAX_ENTRIES] (or\n[crate::limits::WORKSPACE_GIT_STATUS_MAX_PATH_BYTES] of paths) exist; these are the first.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "WorkspaceLineEnding": {
       "anyOf": [
         {
@@ -10319,13 +10401,16 @@
       "type": "object"
     },
     {
-      "description": "New bot attention events in `sequence` order (answer for `subscribe_attention`).",
+      "description": "New bot attention events in `sequence` order (answer for `subscribe_attention`). With\n`gap` (C5-22, lane E): the events from `gap.from` to `gap.to` (inclusive) were removed\nby the host before this subscription got them (it keeps only a recent window) and will\nnever arrive; `events` may be empty or hold events after `gap.to`. The client reloads its\nattention view, or treats the missing ones as read; it never waits for them.",
       "properties": {
         "events": {
           "items": {
             "$ref": "#/$defs/ChannelAttentionEvent"
           },
           "type": "array"
+        },
+        "gap": {
+          "$ref": "#/$defs/AttentionGap"
         },
         "subId": {
           "type": "string"

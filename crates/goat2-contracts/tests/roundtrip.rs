@@ -579,6 +579,8 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
             "expectedVersion": format!("{sentinel}{}", "v".repeat(200))}),
         serde_json::json!({"type":"workspace_asset_url", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "relativePath": sentinel, "threadId": sentinel}),
+        serde_json::json!({"type":"workspace_git_status", "reqId":"r", "clientRequestId":"c",
+            "cwd":"/w", "directoryPath": sentinel}),
     ];
     for frame in refused {
         let error = serde_json::from_value::<ClientFrame>(frame)

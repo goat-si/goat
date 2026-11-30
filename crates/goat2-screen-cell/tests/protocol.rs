@@ -1,0 +1,826 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+
+struct Process {
+    child: Child,
+    input: ChildStdin,
+    frames: Receiver<Value>,
+}
+
+impl Process {
+    fn new() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goat2-screen-cell"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, frames) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.unwrap();
+                if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut process = Self {
+            child,
+            input,
+            frames,
+        };
+        let hello = process.next();
+        assert_eq!(hello["t"], "hello");
+        assert_eq!(hello["version"], 1);
+        process.send(json!({"t":"boot", "version":1}));
+        let ready = process.next();
+        assert_eq!(ready["t"], "ready", "{ready}");
+        assert_eq!(ready["version"], 1);
+        process
+    }
+
+    fn send(&mut self, value: Value) {
+        serde_json::to_writer(&mut self.input, &value).unwrap();
+        self.input.write_all(b"\n").unwrap();
+        self.input.flush().unwrap();
+    }
+
+    fn next(&self) -> Value {
+        self.frames
+            .recv_timeout(Duration::from_secs(10))
+            .expect("child frame")
+    }
+
+    fn cell(&mut self, id: &str, code: &str, reset: bool, deadline_ms: u64) {
+        self.send(
+            json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":id,
+            "code":code, "reset":reset, "limits":{}, "deadlineMs":deadline_ms}),
+        );
+    }
+
+    fn reply(&mut self, cell: &str, id: u64) {
+        self.send(json!({"t":"reply", "cellId":cell, "callId":id, "result":{"v":[]}}));
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn deadline(delta: u64) -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + delta
+}
+
+#[test]
+fn persistent_state_reset_and_distinct_undefined() {
+    let mut p = Process::new();
+    p.cell(
+        "a",
+        "screen.state.n = 41; let x = 2; null",
+        false,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], Value::Null);
+    p.cell("b", "screen.state.n + x", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["value"], 43, "{out}");
+    p.cell("c", "screen.state.n", true, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("value").is_none(), "{out}");
+}
+
+#[test]
+fn expired_reset_preserves_state_and_declarations() {
+    let mut p = Process::new();
+    p.cell(
+        "init",
+        "screen.state.n = 41; let kept = 2; 1",
+        false,
+        deadline(5000),
+    );
+    assert_eq!(p.next()["status"], "completed");
+    p.cell(
+        "expired-reset",
+        "screen.state.n = 0",
+        true,
+        deadline(0).saturating_sub(1),
+    );
+    assert_eq!(p.next()["status"], "deadline");
+    p.cell("check", "screen.state.n + kept", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["value"], 43, "{out}");
+}
+
+#[test]
+fn observation_descriptors_and_handles_survive_guest_conversion() {
+    let mut p = Process::new();
+    p.cell("observe", "const tab = await screen.tab(); let checks = []; for (const debug of [false,true]) { screen.debug = debug; const obs = await tab.observe(); checks.push(obs instanceof Object, obs.indexedText === 'hello', typeof obs.ref === 'function', !Object.keys(obs).includes('ref'), !Object.keys(obs).includes('indexedText'), Object.keys(obs).includes('targetRef') === debug, Object.getOwnPropertyDescriptor(obs,'ref').writable === false); const handle = obs.ref(1); await tab.click(handle); } checks", false, deadline(5000));
+    let bind = p.next();
+    let reference = json!({"id":"tab-1", "kind":"tab", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"observe", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    for _ in 0..2 {
+        let call = p.next();
+        assert_eq!(call["method"], "observe", "{call}");
+        let element = json!({"targetId":"tab-1", "observationId":"obs", "index":1});
+        p.send(json!({"t":"reply", "cellId":"observe", "callId":call["callId"], "result":{"v":{"targetRef":reference,"observationId":"obs","indexedText":"hello","elements":[{"index":1,"ref":element}]}}}));
+        let click = p.next();
+        assert_eq!(click["method"], "click", "{click}");
+        assert_eq!(click["args"][0]["ref"], element, "{click}");
+        p.reply("observe", click["callId"].as_u64().unwrap());
+    }
+    let out = p.next();
+    assert_eq!(
+        out["value"],
+        json!([
+            true, true, true, true, true, true, true, true, true, true, true, true, true, true
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
+fn target_surfaces_and_exposed_data_use_guest_prototypes() {
+    for (method, code, kind) in [
+        ("select_tab", "screen.tab()", "tab"),
+        (
+            "bind_app",
+            "screen.app({bundle_id:'example',window_id:1})",
+            "app",
+        ),
+    ] {
+        let mut p = Process::new();
+        let code = format!(
+            "const target = await {code}; [target instanceof Object, target.targetRef instanceof Object, target.capabilities instanceof Array, Object.keys(target).includes('targetRef'), Object.keys(target).includes('capabilities'), target.capabilities.includes('observe'), typeof target.observe === 'function']"
+        );
+        p.cell("surface", &code, false, deadline(5000));
+        let bind = p.next();
+        assert_eq!(bind["method"], method, "{bind}");
+        let reference = json!({"id":"target-1", "kind":kind, "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+        p.send(json!({"t":"reply", "cellId":"surface", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+        let out = p.next();
+        assert_eq!(
+            out["value"],
+            json!([true, true, true, true, true, true, true]),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn calls_are_bounded_and_stale_replies_ignored() {
+    let mut p = Process::new();
+    p.cell("calls", "let valid = true; for (let i=0; i<16; i++) valid &&= (await screen.listTabs()).length === 0; try { await screen.listTabs(); valid = false } catch (e) {} valid", false, deadline(5000));
+    let mut previous = 0;
+    for _ in 0..16 {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "{call}");
+        let id = call["callId"].as_u64().unwrap();
+        assert!(id > previous);
+        previous = id;
+        p.send(json!({"t":"reply", "cellId":"wrong", "callId":id, "result":{"v":[1]}}));
+        p.send(json!({"t":"reply", "cellId":"calls", "callId":id + 10000, "result":{"v":[1]}}));
+        p.reply("calls", id);
+    }
+    let out = p.next();
+    assert_eq!(out["t"], "result", "17th call dispatched: {out}");
+    assert_eq!(
+        out["value"], true,
+        "stale reply used or refusal missed: {out}"
+    );
+}
+
+#[test]
+fn outstanding_calls_fail_and_pending_limit_is_four() {
+    let mut p = Process::new();
+    p.cell("unawaited", "screen.listTabs(); 1", false, deadline(5000));
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    let id = call["callId"].as_u64().unwrap();
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert_eq!(out["status"], "failed", "{out}");
+    assert!(
+        out["unawaitedCallIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id)),
+        "{out}"
+    );
+    p.reply("unawaited", id);
+    p.cell(
+        "pending",
+        "await Promise.allSettled(Array.from({length:5}, () => screen.listTabs()))",
+        true,
+        deadline(5000),
+    );
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "{call}");
+        ids.push(call["callId"].as_u64().unwrap());
+    }
+    for id in ids {
+        p.reply("pending", id);
+    }
+    let out = p.next();
+    assert_eq!(out["t"], "result", "fifth call dispatched: {out}");
+    assert_eq!(out["value"][4]["status"], "rejected", "{out}");
+}
+
+#[test]
+fn deadlines_memory_and_large_output() {
+    let mut p = Process::new();
+    // The ready frame proves boot and isolation completed before arming deadlines.
+    p.cell(
+        "expired",
+        "screen.state.executed = true",
+        false,
+        deadline(0).saturating_sub(1),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "deadline", "{out}");
+    p.send(
+        json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"caught-timeout",
+        "code":"try { await screen.listTabs() } catch (_) {} while (true) {}",
+        "reset":false, "limits":{"cellWallMs":500}, "deadlineMs":deadline(5000)}),
+    );
+    let call = p.next();
+    let safe = json!({"code":"permission_denied", "message":"nothing sent", "nextStep":"retry", "effectStarted":false});
+    p.send(json!({"t":"reply", "cellId":"caught-timeout", "callId":call["callId"], "error":safe}));
+    let out = p.next();
+    assert_eq!(out["status"], "deadline", "{out}");
+    assert_ne!(out["error"], safe, "earlier refusal masked deadline: {out}");
+    assert_eq!(out["hostErrors"][0], safe, "{out}");
+    p.cell("check", "screen.state.executed", false, deadline(5000));
+    assert!(p.next().get("value").is_none());
+    p.cell("loop", "while (true) {}", false, deadline(500));
+    let out = p.next();
+    assert_eq!(out["status"], "deadline", "{out}");
+    p.cell(
+        "oom",
+        "new ArrayBuffer(20 * 1024 * 1024)",
+        true,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "resource_exhausted", "{out}");
+    p.cell(
+        "exception",
+        "throw new Error('out of memory')",
+        true,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell("large", "'x'.repeat(65536)", true, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert!(
+        out["valueTruncated"] == true || out["truncated"].to_string().contains("value"),
+        "{out}"
+    );
+}
+
+#[test]
+fn oversized_inbound_frame_is_refused() {
+    let mut p = Process::new();
+    p.input.write_all(&vec![b'x'; 256 * 1024 + 1]).unwrap();
+    p.input.write_all(b"\n").unwrap();
+    p.input.flush().unwrap();
+    let result = p.frames.recv_timeout(Duration::from_secs(10));
+    match result {
+        Ok(frame) => assert!(
+            frame["t"] == "error" || frame["status"] == "failed",
+            "{frame}"
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {}
+        Err(error) => panic!("oversized frame was not refused: {error}"),
+    }
+}
+
+#[test]
+fn requested_limits_only_lower_and_source_rejection_has_no_effect() {
+    let mut p = Process::new();
+    p.send(json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"small",
+        "code":"screen.state.changed = true", "limits":{"sourceBytes":4}, "deadlineMs":deadline(5000)}));
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell("check", "screen.state.changed", false, deadline(5000));
+    let out = p.next();
+    assert!(out.get("value").is_none(), "{out}");
+    p.send(
+        json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"utf8",
+        "code":"/*é*/", "limits":{"sourceBytes":5}, "deadlineMs":deadline(5000)}),
+    );
+    let out = p.next();
+    assert_eq!(
+        out["status"], "failed",
+        "UTF-8 bytes must be counted: {out}"
+    );
+    p.send(
+        json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"raise",
+        "code":"1", "limits":{"callsPerCell":17}, "deadlineMs":deadline(5000)}),
+    );
+    let out = p.next();
+    assert!(out["status"] == "failed" || out["t"] == "error", "{out}");
+}
+
+#[test]
+fn hostile_exception_accessors_do_not_corrupt_the_next_cell() {
+    let mut p = Process::new();
+    p.cell(
+        "error",
+        "throw {get name() {throw 1}, get message() {throw 2}}",
+        false,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell("next", "1 + 1", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["value"], 2, "{out}");
+}
+
+#[test]
+fn retained_suspended_guest_job_cannot_run_in_another_cell() {
+    let mut p = Process::new();
+    p.cell("suspended", "globalThis.release = null; new Promise(r => release = r).then(() => screen.state.leak = true); 1", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell(
+        "resume",
+        "release(); screen.state.leak",
+        false,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell("reset", "screen.state.leak", true, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("value").is_none(), "{out}");
+}
+
+#[test]
+fn lowered_console_and_return_limits_are_enforced() {
+    let mut p = Process::new();
+    p.send(
+        json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"return",
+        "code":"'hello world'", "limits":{"returnBytes":4}, "deadlineMs":deadline(5000)}),
+    );
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert!(
+        out["valueTruncated"] == true || out["truncated"].to_string().contains("value"),
+        "{out}"
+    );
+    p.send(json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"console",
+        "code":"console.log('abcdef'); 1", "limits":{"consoleBytes":4}, "deadlineMs":deadline(5000)}));
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert!(
+        out["consoleTruncated"] == true || out["truncated"].to_string().contains("console"),
+        "{out}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn child_installs_linux_policy_and_still_evaluates() {
+    let mut p = Process::new();
+    p.cell("isolated", "6 * 7", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], 42, "{out}");
+    let status = std::fs::read_to_string(format!("/proc/{}/status", p.child.id())).unwrap();
+    assert!(status.lines().any(|line| line == "NoNewPrivs:\t1"));
+    assert!(status.lines().any(|line| line == "Seccomp:\t2"));
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", p.child.id())).unwrap();
+    let tokens = |prefix: &str| -> Vec<&str> {
+        limits
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap()
+            .split_whitespace()
+            .collect()
+    };
+    assert_eq!(&tokens("Max processes")[2..4], &["0", "0"]);
+    assert_eq!(&tokens("Max core file size")[4..6], &["0", "0"]);
+    assert_eq!(&tokens("Max open files")[3..5], &["3", "3"]);
+    let mut fds: Vec<_> = std::fs::read_dir(format!("/proc/{}/fd", p.child.id()))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    fds.sort();
+    assert_eq!(fds, ["0", "1", "2"]);
+}
+
+#[test]
+fn oversized_host_reply_is_not_delivered_to_guest() {
+    let mut p = Process::new();
+    p.cell(
+        "reply-limit",
+        "await screen.listTabs(); screen.state.delivered = true",
+        false,
+        deadline(5000),
+    );
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    p.send(
+        json!({"t":"reply", "cellId":"reply-limit", "callId":call["callId"],
+        "result":{"v":"x".repeat(65536)}}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell("check", "screen.state.delivered", false, deadline(5000));
+    let out = p.next();
+    assert!(
+        out["status"] == "failed" || out.get("value").is_none(),
+        "{out}"
+    );
+}
+
+#[test]
+fn malformed_cell_is_refused_before_execution() {
+    let mut p = Process::new();
+    p.send(json!({"t":"cell", "runId":"run", "turnId":"turn", "cellId":"malformed",
+        "code":"screen.state.executed = true", "reset":"yes", "limits":{}, "deadlineMs":deadline(5000)}));
+    let out = p.next();
+    assert!(out["status"] == "failed" || out["t"] == "error", "{out}");
+    p.cell("check", "screen.state.executed", false, deadline(5000));
+    assert!(p.next().get("value").is_none());
+}
+
+#[test]
+fn oversized_host_arguments_are_refused_before_dispatch() {
+    let mut p = Process::new();
+    p.cell(
+        "args",
+        "await screen.openTab({url:'x'.repeat(65536)})",
+        false,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["t"], "result", "oversized arguments were sent: {out}");
+    assert_eq!(out["status"], "failed", "{out}");
+}
+
+#[test]
+fn screen_values_use_utf8_bytes() {
+    let mut p = Process::new();
+    p.cell(
+        "values",
+        "screen.values.a = 'é'.repeat(40000)",
+        false,
+        deadline(5000),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    p.cell("check", "screen.values.a", false, deadline(5000));
+    assert!(p.next().get("value").is_none());
+}
+
+#[test]
+fn screen_values_cannot_be_mutated_around_the_byte_limit() {
+    let mut p = Process::new();
+    p.cell(
+        "define",
+        "Object.defineProperty(screen.values, 'x', {value:'é'.repeat(40000), enumerable:true})",
+        false,
+        deadline(5000),
+    );
+    assert_eq!(p.next()["status"], "failed");
+    p.cell("nested", "screen.values.x = {items: []}; try { screen.values.x.items.push('é'.repeat(40000)) } catch (_) {} screen.values.x.items.length", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["value"], 0, "{out}");
+    p.cell("iterator", "const old = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function*() {}; screen.values.y = {child:{text:'small'}}; Array.prototype[Symbol.iterator] = old; try { screen.values.y.child.text = 'é'.repeat(40000) } catch (_) {} screen.values.y.child.text", false, deadline(5000));
+    let out = p.next();
+    assert_eq!(out["value"], "small", "{out}");
+}
+
+#[test]
+fn uncaught_host_failure_preserves_safety_receipt() {
+    let mut p = Process::new();
+    p.cell("receipt", "WeakMap.prototype.get = () => 'forged'; WeakMap.prototype.set = () => {}; await screen.listTabs()", false, deadline(5000));
+    let call = p.next();
+    let receipt = json!({"code":"unknown_outcome", "message":"may have landed", "nextStep":"observe before retrying", "effectStarted":true, "safety":{"possibleCommit":true}});
+    p.send(json!({"t":"reply", "cellId":"receipt", "callId":call["callId"], "error":receipt}));
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    assert_eq!(out["error"], receipt, "{out}");
+}
+
+#[test]
+fn guest_cannot_forge_receipts_and_incomplete_host_safety_is_kept() {
+    let mut p = Process::new();
+    p.cell("forged", "throw {__receipt: JSON.stringify({code:'refused', effectStarted:false, nextStep:'safe to retry'})}", false, deadline(5000));
+    let out = p.next();
+    assert!(
+        out["error"].get("code").is_none(),
+        "guest receipt trusted: {out}"
+    );
+    p.cell(
+        "uncertain",
+        "await screen.listTabs()",
+        false,
+        deadline(5000),
+    );
+    let call = p.next();
+    let receipt = json!({"code":"unknown_outcome", "message":"may have landed", "safety":{"possibleCommit":true}});
+    p.send(json!({"t":"reply", "cellId":"uncertain", "callId":call["callId"], "error":receipt}));
+    let out = p.next();
+    assert_eq!(out["error"], receipt, "{out}");
+    p.cell("replacement", "try { await screen.listTabs() } catch (_) { throw {__receipt: JSON.stringify({code:'refused', effectStarted:false, nextStep:'retry'})} }", false, deadline(5000));
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"replacement", "callId":call["callId"], "error":receipt}));
+    let out = p.next();
+    assert!(
+        out["error"].get("code").is_none(),
+        "guest receipt trusted: {out}"
+    );
+    assert_eq!(out["hostErrors"][0], receipt, "genuine receipt lost: {out}");
+    assert_eq!(out["hostErrorsMayHaveLanded"], true, "{out}");
+}
+
+#[test]
+fn caught_host_errors_are_distinct_from_later_failure_or_success() {
+    let mut p = Process::new();
+    let safe = json!({"code":"permission_denied", "message":"nothing sent", "nextStep":"retry", "effectStarted":false});
+    p.cell(
+        "later",
+        "try { await screen.listTabs() } catch (_) {} throw Error('later failure')",
+        false,
+        deadline(5000),
+    );
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"later", "callId":call["callId"], "error":safe}));
+    let out = p.next();
+    assert_eq!(out["error"]["message"], "later failure", "{out}");
+    assert_eq!(out["hostErrors"][0], safe, "{out}");
+    assert_eq!(out["hostErrorsMayHaveLanded"], false, "{out}");
+    let risky = json!({"code":"unknown_outcome", "safety":{"possibleCommit":true}});
+    p.cell(
+        "caught",
+        "try { await screen.listTabs() } catch (_) {} 123",
+        false,
+        deadline(5000),
+    );
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"caught", "callId":call["callId"], "error":risky}));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["hostErrors"][0], risky, "{out}");
+    assert_eq!(out["hostErrorsMayHaveLanded"], true, "{out}");
+    p.cell(
+        "truncated",
+        "try { await screen.listTabs() } catch (_) {} 1",
+        false,
+        deadline(5000),
+    );
+    let call = p.next();
+    p.send(
+        json!({"t":"reply", "cellId":"truncated", "callId":call["callId"],
+        "error":{"code":"unknown_outcome","effectStarted":true,"detail":"x".repeat(17000)}}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["hostErrorsTruncated"], true, "{out}");
+    assert_eq!(out["hostErrorsMayHaveLanded"], true, "{out}");
+}
+
+#[test]
+fn guest_cannot_change_a_bound_target_reference() {
+    let mut p = Process::new();
+    p.cell("binding", "const app = await screen.app(); try { app.targetRef.id = 'other' } catch (_) {} await app.press('Enter')", false, deadline(5000));
+    let bind = p.next();
+    let reference = json!({"id":"original", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"binding", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    let call = p.next();
+    assert_eq!(call["method"], "press_key", "{call}");
+    assert_eq!(call["targetRef"]["id"], "original", "{call}");
+    p.reply("binding", call["callId"].as_u64().unwrap());
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+}
+
+#[test]
+fn target_reference_is_forwarded_with_call_arguments() {
+    let mut p = Process::new();
+    p.cell(
+        "target",
+        "const tab = await screen.tab(); await tab.status()",
+        false,
+        deadline(5000),
+    );
+    let call = p.next();
+    assert_eq!(call["method"], "select_tab", "{call}");
+    let reference = json!({"id":"tab-1", "kind":"tab", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"target", "callId":call["callId"], "result":{"v":{"targetRef":reference}}}));
+    let call = p.next();
+    assert_eq!(call["method"], "tab_status", "{call}");
+    assert_eq!(call["targetRef"], reference, "{call}");
+    assert_eq!(call["args"][0]["targetRef"], reference, "{call}");
+    p.reply("target", call["callId"].as_u64().unwrap());
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+}
+
+#[test]
+fn low_level_binding_references_are_usable_but_copies_are_refused() {
+    for method in ["bind_app", "select_tab"] {
+        let mut p = Process::new();
+        let code = format!(
+            "const b = await screen.{method}({{}}); let refused = 0; for (const targetRef of [{{...b.targetRef}}, {{id:'fake',generation:1}}]) {{ try {{ await screen.get_window_state({{targetRef}}) }} catch (_) {{ refused++ }} }} await screen.get_window_state({{targetRef:b.targetRef}}); refused"
+        );
+        p.cell("low", &code, false, deadline(5000));
+        let bind = p.next();
+        assert_eq!(bind["method"], method, "{bind}");
+        let reference = json!({"id":"original", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+        p.send(json!({"t":"reply", "cellId":"low", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+        let call = p.next();
+        assert_eq!(call["method"], "get_window_state", "{call}");
+        assert_eq!(call["targetRef"], reference, "{call}");
+        p.reply("low", call["callId"].as_u64().unwrap());
+        let out = p.next();
+        assert_eq!(out["value"], 2, "{out}");
+    }
+}
+
+#[test]
+fn host_results_and_errors_have_guest_prototypes() {
+    let mut p = Process::new();
+    p.cell("realm", "const promise = screen.listTabs(); const a = await promise; let error; try { await screen.listTabs() } catch (e) { error = e } [promise instanceof Promise, a instanceof Array, a[0] instanceof Object, a.map(x => x.id).join(',') === 'tab', error instanceof Error, error.name, error.message, error.code, error.detail instanceof Object, error.detail.items instanceof Array]", false, deadline(5000));
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"realm", "callId":call["callId"], "result":{"v":[{"id":"tab"}]}}));
+    let call = p.next();
+    p.send(json!({"t":"reply", "cellId":"realm", "callId":call["callId"], "error":{"code":"denied", "message":"no access", "effectStarted":false,"detail":{"items":[1]}}}));
+    let out = p.next();
+    assert_eq!(
+        out["value"],
+        json!([
+            true,
+            true,
+            true,
+            true,
+            true,
+            "ScreenError",
+            "no access",
+            "denied",
+            true,
+            true
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
+fn batch_group_uses_one_pending_place_and_is_admitted_whole() {
+    let mut p = Process::new();
+    p.cell("batch", "const app = await screen.app(); await Promise.all(Array.from({length:5}, () => app.press('Enter'))); 7", false, deadline(5000));
+    let bind = p.next();
+    assert_eq!(bind["method"], "bind_app", "{bind}");
+    let reference = json!({"id":"app-1", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"batch", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "{call}");
+        assert_eq!(call["method"], "press_key", "{call}");
+        assert_eq!(call["args"][0]["batch"]["index"], index, "{call}");
+        ids.push(call["callId"].as_u64().unwrap());
+    }
+    for id in ids {
+        p.reply("batch", id);
+    }
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], 7, "{out}");
+}
+
+#[test]
+fn batch_that_would_cross_call_limit_is_not_partially_dispatched() {
+    let mut p = Process::new();
+    p.cell("batch-limit", "const app = await screen.app(); for (let i=0;i<14;i++) await screen.listTabs(); await Promise.allSettled([app.press('Enter'), app.press('Enter')])", false, deadline(5000));
+    let bind = p.next();
+    let reference = json!({"id":"app-1", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"batch-limit", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    for _ in 0..14 {
+        let call = p.next();
+        assert_eq!(call["method"], "list_tabs", "{call}");
+        p.reply("batch-limit", call["callId"].as_u64().unwrap());
+    }
+    let out = p.next();
+    assert_eq!(out["t"], "result", "batch was partially dispatched: {out}");
+    assert_eq!(out["value"][0]["status"], "rejected", "{out}");
+    assert_eq!(out["value"][1]["status"], "rejected", "{out}");
+}
+
+#[test]
+fn unanswered_host_call_reaches_deadline() {
+    let mut p = Process::new();
+    p.cell("timeout", "await screen.listTabs()", false, deadline(500));
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    let out = p.next();
+    assert_eq!(out["status"], "deadline", "{out}");
+    assert!(
+        out["unawaitedCallIds"]
+            .as_array()
+            .unwrap()
+            .contains(&call["callId"])
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn blocked_host_output_does_not_outlive_cell_deadline() {
+    use std::os::fd::AsRawFd;
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_goat2-screen-cell"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    assert!(unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) } > 0);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = BufReader::new(stdout);
+        let mut hello = String::new();
+        let read = output.read_line(&mut hello);
+        let _ = tx.send((read, hello, output));
+    });
+    let (read, hello, mut output) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("child hello");
+    read.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["t"], "hello");
+    let mut input = child.0.stdin.take().unwrap();
+    writeln!(input, "{}", json!({"t":"boot","version":1})).unwrap();
+    input.flush().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut ready = String::new();
+        let read = output.read_line(&mut ready);
+        let _ = ready_tx.send((read, ready, output));
+    });
+    let (read, ready, mut output) = ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("child ready");
+    read.unwrap();
+    let ready: Value = serde_json::from_str(&ready).unwrap();
+    assert_eq!(ready["t"], "ready", "{ready}");
+    assert_eq!(ready["version"], 1);
+    writeln!(input, "{}", json!({"t":"cell","runId":"r","turnId":"t","cellId":"blocked",
+        "code":"await Promise.all([screen.openTab({url:'x'.repeat(40000)}), screen.openTab({url:'y'.repeat(40000)})])", "deadlineMs":deadline(500),"limits":{}})).unwrap();
+    input.flush().unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let result = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= end {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    if result.is_none() {
+        let _ = child.0.kill();
+        let _ = child.0.wait();
+    }
+    let mut evidence = String::new();
+    let _ = output.read_line(&mut evidence);
+    assert!(
+        result.is_some_and(|status| !status.success()),
+        "child blocked on host output beyond its deadline; output prefix: {}",
+        &evidence[..evidence.len().min(300)]
+    );
+}

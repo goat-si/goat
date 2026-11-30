@@ -175,3 +175,16 @@ Newest at the bottom.
   is built now"): no screen waits for a Paper board, and lanes and the owner must NOT draw boards for every screen. Without a
   board, build from Paper's design sense (tokens, colours, spacing, window frame) + `docs/DESIGN.md` + GOAT 1's real UI code.
   Boards are drawn or updated only when Jun asks for a design or a new visual direction must be agreed before code.
+- **Composer shows only the context ring** (Jun 2026-11-30): the provider quota ring ("Weekly · N% left · resets …") is removed
+  from the thread composer; only the context-window ring stays (threads and bot chat). Provider quota stays on the Usage
+  surfaces (Settings › Providers / usage page), not next to the model chip.
+- **Bots always wear GOAT's own face** (Jun 2026-11-30): every bot avatar on desktop, mobile app and mobile Paper boards is drawn
+  with GOAT 1's face engine (`client-runtime/src/goatBot/face.ts`, `faceHead.ts`, `GoatBotFace.tsx`; mobile
+  `features/goat-bot/GoatBotFace.tsx` @ 916b5ccc1b2), never initials, emoji or generic avatars.
+- **Desktop thread rows are TWO lines, exactly GOAT 1 mobile ThreadListV2's card row** (Jun 2026-11-30, corrects the same-day
+  "three lines" entry, which was the owner's mistake): line 1 title (one line, ellipsis) + right status/time slot; line 2 GOAT 1's
+  meta line as v1 renders it (folder/project, origin, archive hint, PR badge, machine, provider logo). No preview line.
+- **Home gets a "Now" strip on top** (owner decision on Jun's "홈은 위에 하나 더", 2026-11-30): above the pinned bots on the
+  desktop bot home and the mobile Bots tab, one row of up to 3 compact cards across all machines: things that need you first
+  (blue dot, the question in one line, Answer), then running threads (live "Working 3m", machine, provider logo). Tap opens it.
+  Hidden when nothing needs you and nothing runs. No new data: it reads the existing cards/inbox feeds.

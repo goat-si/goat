@@ -28,7 +28,8 @@ use rusqlite::params;
 
 use super::{
     Delivered, Op, Prepared, Progress, SearchError, SearchIndex, SearchResult, alloc_rowid,
-    delete_thread_rows, is_message_text, lock, parse_ms, prepare, read_row, store_err, write_row,
+    alloc_rowids_below, delete_thread_rows, is_message_text, lock, parse_ms, prepare, read_row,
+    rowid_base, store_err, write_row,
 };
 use crate::store::ThreadStore;
 
@@ -332,7 +333,8 @@ impl SearchIndex {
         Ok(Step::Stalled)
     }
 
-    /// The threads still lacking, most recently updated first.
+    /// The threads still lacking, most recently updated first (card seq breaks a tie, as search
+    /// orders them).
     fn ensure_queue(&self, store: &dyn ThreadStore) -> SearchResult<()> {
         if lock(&self.backfill).queue.is_some() {
             return Ok(());
@@ -341,6 +343,7 @@ impl SearchIndex {
         cards.sort_by(|a, b| {
             parse_ms(&b.updated_at)
                 .cmp(&parse_ms(&a.updated_at))
+                .then_with(|| b.card_seq.cmp(&a.card_seq))
                 .then_with(|| b.id.as_str().cmp(a.id.as_str()))
         });
         let (rows, generation): (HashMap<String, (String, i64, i64)>, u64) = {
@@ -450,8 +453,23 @@ impl SearchIndex {
                 [id.as_str()],
             )?;
             tx.execute("DELETE FROM messages WHERE thread_id = ?1", [id.as_str()])?;
-            for m in &messages {
-                let rowid = alloc_rowid(&tx, &m.at)?;
+            // One block per millisecond below the threads written before (newer ones).
+            let mut per_ms: HashMap<i64, i64> = HashMap::new();
+            let bases: Vec<i64> = messages.iter().map(|m| rowid_base(&m.at)).collect();
+            for base in &bases {
+                *per_ms.entry(*base).or_default() += 1;
+            }
+            let mut next: HashMap<i64, Option<i64>> = HashMap::new();
+            for (m, base) in messages.iter().zip(bases) {
+                let slot = match next.get(&base) {
+                    Some(slot) => *slot,
+                    None => alloc_rowids_below(&tx, base, per_ms[&base])?,
+                };
+                next.insert(base, slot.map(|s| s + 1));
+                let rowid = match slot {
+                    Some(rowid) => rowid,
+                    None => alloc_rowid(&tx, &m.at)?,
+                };
                 tx.execute(
                     "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
                        indexed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

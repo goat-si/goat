@@ -165,6 +165,31 @@ fn prompt_completion(
     }
 }
 
+impl Grok {
+    /// Resolve the stored-key reader for `spec`: an explicit per-flavor reader (set by
+    /// [AcpFlavor::with_target] or tests), else the per-instance reader from [Self::auth].
+    fn stored_key_for(&self, spec: &SessionSpec) -> Option<StoredApiKey> {
+        if let Some(reader) = &self.stored_api_key {
+            return Some(Arc::clone(reader));
+        }
+        let auth = self.auth.as_ref()?;
+        let id = spec
+            .instance
+            .as_ref()
+            .map(|t| t.instance_id.as_str())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| {
+                let id = spec.engine.provider_instance_id.as_str();
+                if id.is_empty() || id == "probe" {
+                    self.driver()
+                } else {
+                    id
+                }
+            });
+        Some(auth.stored_key_reader(id))
+    }
+}
+
 impl AcpFlavor for Grok {
     fn driver(&self) -> &str {
         "grok"
@@ -201,7 +226,8 @@ impl AcpFlavor for Grok {
             .unwrap_or_else(|| PathBuf::from("grok"));
         let mut command = LaunchCommand::new(program, grok_spawn_args(mode))
             .env(GROK_OAUTH2_REFERRER_ENV, GOAT_OAUTH_REFERRER);
-        if let Some(key) = grok_auth::stored_key_variable(spec, self.stored_api_key.as_ref()) {
+        let stored = self.stored_key_for(spec);
+        if let Some(key) = grok_auth::stored_key_variable(spec, stored.as_ref()) {
             command = command.env(grok_auth::GROK_API_KEY_ENV, key);
         }
         Ok(command)
@@ -244,7 +270,8 @@ impl AcpFlavor for Grok {
     /// that masks an inherited key, with nothing stored, signs in with the cached token (final
     /// review 6 finding B2). `has_api_key` only answers [Self::auth_policy], which has no session.
     fn auth_policy_for(&self, spec: &SessionSpec) -> AuthPolicy {
-        let (has_key, _) = grok_auth::resolve_for_spec(spec, self.stored_api_key.as_ref());
+        let stored = self.stored_key_for(spec);
+        let (has_key, _) = grok_auth::resolve_for_spec(spec, stored.as_ref());
         AuthPolicy::OnRequired {
             method_id: Some(grok_auth::auth_method_id(has_key).into()),
         }

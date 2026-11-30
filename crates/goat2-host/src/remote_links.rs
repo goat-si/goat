@@ -490,16 +490,25 @@ pub fn test_switch() -> bool {
 struct DebugState {
     links: Arc<RemoteLinks>,
     token: String,
+    overflow: Arc<crate::ws::OverflowTrigger>,
 }
 
 /// The mesh debug routes (only merged when [test_switch] is on).
-pub fn debug_router(links: Arc<RemoteLinks>, token: String) -> axum::Router {
+pub fn debug_router(
+    links: Arc<RemoteLinks>,
+    token: String,
+    overflow: Arc<crate::ws::OverflowTrigger>,
+) -> axum::Router {
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/debug/mesh", get(debug_mesh))
         .route("/debug/overflow", post(debug_overflow))
         .route("/debug/mesh/remove", post(debug_remove))
-        .with_state(DebugState { links, token })
+        .with_state(DebugState {
+            links,
+            token,
+            overflow,
+        })
 }
 
 fn authorized(state: &DebugState, headers: &axum::http::HeaderMap) -> bool {
@@ -572,7 +581,7 @@ async fn debug_overflow(
     if !authorized(&state, &headers) {
         return axum::http::StatusCode::UNAUTHORIZED.into_response();
     }
-    let marked = crate::ws::debug_overflow::trigger();
+    let marked = state.overflow.trigger();
     axum::Json(serde_json::json!({ "cardSubscriptions": marked })).into_response()
 }
 

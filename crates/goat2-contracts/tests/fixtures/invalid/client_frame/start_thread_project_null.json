@@ -1,0 +1,12 @@
+{
+  "clientRequestId": "example",
+  "kind": "user",
+  "reqId": "example",
+  "type": "start_thread",
+  "modelSelection": {
+    "instanceId": "codex",
+    "model": "example"
+  },
+  "runtimeMode": "auto",
+  "projectId": null
+}

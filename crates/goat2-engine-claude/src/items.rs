@@ -194,43 +194,9 @@ pub fn tool_body(
 /// The goat_call tool of the GOAT MCP server the driver registers as `goat`.
 pub const GOAT_CALL_TOOL: &str = "mcp__goat__goat_call";
 
-/// Longest target kept for a goat_call (the Codex driver's `SUMMARY_MAX_CHARS`).
-const TARGET_MAX_CHARS: usize = 200;
-
-/// The GOAT tool a goat_call ran, as `{path}`: v1's fold of the call's spellings
-/// (packages/contracts/src/agentSurface/callArguments.ts:11-13,58-99: `path`, `name`, `tool`,
-/// or `resource` with `verb`), the same rule as the Codex driver's `goat_call_target`. Every
-/// spelling present must name the same string and the argument spellings (`args`, `arguments`,
-/// `input`) must agree, else the server refused the call and nothing is kept; one line of at most
-/// 200 characters. The call's args are never kept.
+/// Resolve the target without retaining the call's arguments.
 pub fn goat_call_target(arguments: &Value) -> Value {
-    let Some(arguments) = arguments.as_object() else {
-        return Value::Null;
-    };
-    let mut spellings: Vec<&Value> = ["path", "name", "tool"]
-        .into_iter()
-        .filter_map(|key| arguments.get(key))
-        .collect();
-    let joined = match (arguments.get("resource"), arguments.get("verb")) {
-        (Some(Value::String(resource)), Some(Value::String(verb))) => {
-            Some(Value::from(format!("{resource}.{verb}")))
-        }
-        _ => None,
-    };
-    spellings.extend(joined.as_ref());
-    let args: Vec<&Value> = ["args", "arguments", "input"]
-        .into_iter()
-        .filter_map(|key| arguments.get(key))
-        .collect();
-    let Some(Value::String(path)) = spellings.first().copied() else {
-        return Value::Null;
-    };
-    let agree = spellings.iter().all(|s| s.as_str() == Some(path.as_str()))
-        && args.windows(2).all(|pair| pair[0] == pair[1]);
-    if !agree || path.chars().count() > TARGET_MAX_CHARS || path.contains(['\n', '\r']) {
-        return Value::Null;
-    }
-    json!({ "path": path })
+    goat2_contracts::goat_call_target(arguments)
 }
 
 /// The output v1 stored for a finished Claude tool call (`claudeNativeToolOutputValue`,
@@ -594,4 +560,56 @@ pub fn removal_denial(
     Some(format!(
         "Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why. Warning: {reason}"
     ))
+}
+
+#[cfg(test)]
+mod nested_target_tests {
+    use super::*;
+
+    #[test]
+    fn nested_routes_preserve_target_or_fail_closed() {
+        for (arguments, expected, screen) in [
+            (
+                json!({"name":"surface.call", "input":{"tool":"html.render"}}),
+                json!({"path":"html.render"}),
+                false,
+            ),
+            (
+                json!({"tool":"goat_call", "arguments":{"resource":"screen", "verb":"run", "args":{"code":"private"}}}),
+                json!({"path":"screen.run"}),
+                true,
+            ),
+            (json!({"path":"surface.call", "args":{}}), Value::Null, true),
+            (
+                json!({"path":"surface.call", "args":{"path":"html.render", "name":"screen.run"}}),
+                Value::Null,
+                true,
+            ),
+            (
+                json!({"path":"surface.call", "args":{"path":"html.render"}, "input":{"path":"screen.run"}}),
+                Value::Null,
+                true,
+            ),
+        ] {
+            let TurnItemBody::DynamicTool {
+                tool_name, input, ..
+            } = tool_body(GOAT_CALL_TOOL, &arguments, None, false)
+            else {
+                panic!("expected dynamic tool")
+            };
+            assert_eq!(input, expected);
+            assert_eq!(
+                goat2_contracts::is_screen_tool_call(tool_name.as_deref(), &input),
+                screen
+            );
+            let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
+                "id":"item", "threadId":"thread", "ordinal":1, "status":"running",
+                "title":"provider title", "updatedAt":"2026-11-30T00:00:00Z",
+                "type":"dynamic_tool", "toolName":tool_name, "input":input
+            }))
+            .unwrap();
+            item.redact_screen_tool();
+            assert_eq!(item.title.as_deref() == Some("Screen tool"), screen);
+        }
+    }
 }

@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ThreadCard } from "../host/wire.ts";
+import {
+  ACTIVE_LOCAL_RUNS_POWER_KEY,
+  acquirePowerSaveHold,
+  getDesktopPathForFile,
+  hasActiveLocalRunningThread,
+  pickDesktopFolder,
+  registerOpenFileInThreadHandler,
+  resetDesktopBridgesForTest,
+  resolveOpenFileTarget,
+  sanitizeDeepLinkThreadId,
+  startDesktopFileDrag,
+  useDesktopBridges,
+  type DesktopThreadDeepLink,
+  type Goat2DesktopBridge,
+  type UseDesktopBridgesOptions,
+} from "./useDesktopBridges.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeCard(overrides: Partial<ThreadCard> & { id: string }): ThreadCard {
+  return {
+    kind: "user",
+    title: "Test thread",
+    projectId: null,
+    botId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-5" },
+      runtimeMode: "full-access",
+      cwd: "/repo/app",
+    },
+    engineRef: null,
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    children: { running: 0, waiting: 0, total: 0 },
+    followUpMode: "queue",
+    archivedAt: null,
+    updatedAt: "2026-11-30T00:00:00Z",
+    epoch: 1,
+    appliedSeq: 1,
+    cardSeq: 1,
+    ...overrides,
+  } as ThreadCard;
+}
+
+let unmount: (() => void) | null = null;
+
+afterEach(() => {
+  unmount?.();
+  unmount = null;
+  resetDesktopBridgesForTest();
+  delete (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop;
+  document.body.innerHTML = "";
+});
+
+function mountHook(props: UseDesktopBridgesOptions) {
+  function Harness(current: UseDesktopBridgesOptions) {
+    useDesktopBridges(current);
+    return null;
+  }
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(createElement(Harness, props)));
+  unmount = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return {
+    rerender(next: UseDesktopBridgesOptions) {
+      act(() => root.render(createElement(Harness, next)));
+    },
+    unmount() {
+      unmount?.();
+      unmount = null;
+    },
+  };
+}
+
+describe("useDesktopBridges", () => {
+  it("subscribes to onDeepLink and navigates to threads or bots", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    const unsubscribe = vi.fn();
+    const revealWindow = vi.fn().mockResolvedValue(undefined);
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onDeepLink: (listener) => {
+        deepLinkListener = listener;
+        return unsubscribe;
+      },
+      revealWindow,
+    };
+
+    const setUi = vi.fn();
+    const mounted = mountHook({
+      cards: {},
+      rows: [{ botId: "bot-main", threadId: "t-bot" }],
+      activeThreadId: null,
+      setUi,
+    });
+
+    expect(deepLinkListener).not.toBeNull();
+    act(() => {
+      deepLinkListener!({ kind: "thread", threadId: "t-user-1", url: "goat-thread://v1/t-user-1" });
+    });
+    expect(setUi).toHaveBeenCalledWith({ mode: "threads", threadId: "t-user-1" });
+    expect(revealWindow).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      deepLinkListener!({ kind: "thread", threadId: "t-bot", url: "goat-thread://v1/t-bot" });
+    });
+    expect(setUi).toHaveBeenCalledWith({ mode: "bots", botId: "bot-main", panelThreadId: null });
+    expect(revealWindow).toHaveBeenCalledTimes(2);
+
+    mounted.unmount();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("subscribes to onOpenFile and opens matched workspace files in the right-panel Files viewer", () => {
+    let openFileListener: ((filePath: string) => void) | null = null;
+    const revealWindow = vi.fn().mockResolvedValue(undefined);
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onOpenFile: (listener) => {
+        openFileListener = listener;
+        return () => {};
+      },
+      revealWindow,
+    };
+
+    const openedFiles: Array<{ threadId: string; relativePath: string | null }> = [];
+    registerOpenFileInThreadHandler((req) => openedFiles.push(req));
+
+    const setUi = vi.fn();
+    const cards = {
+      "t-root": makeCard({
+        id: "t-root",
+        engine: { ...makeCard({ id: "t-root" }).engine, cwd: "/repo" },
+      }),
+      "t-nested": makeCard({
+        id: "t-nested",
+        engine: { ...makeCard({ id: "t-nested" }).engine, cwd: "/repo/apps/web" },
+      }),
+    };
+
+    mountHook({
+      cards,
+      rows: [],
+      activeThreadId: "t-root",
+      setUi,
+    });
+
+    // Active thread matches /repo/README.md
+    act(() => openFileListener!("/repo/README.md"));
+    expect(setUi).toHaveBeenCalledWith({ mode: "threads", threadId: "t-root" });
+    expect(openedFiles.at(-1)).toEqual({ threadId: "t-root", relativePath: "README.md" });
+
+    // Non-active deepest match when activeThreadId is outside the path
+    setUi.mockClear();
+    const target = resolveOpenFileTarget("/repo/apps/web/src/App.tsx", cards, null);
+    expect(target).toEqual({
+      threadId: "t-nested",
+      cwd: "/repo/apps/web",
+      relativePath: "src/App.tsx",
+    });
+
+    // Exact workspace directory match opens Files tree with null relativePath
+    const dirTarget = resolveOpenFileTarget("/repo/apps/web/", cards, null);
+    expect(dirTarget?.relativePath).toBeNull();
+
+    // P1-4: reject .. traversal, relative/tilde paths, bot threads, and never stuff unmatched absolute path into Files panel
+    const cardsWithBotAndRoot = {
+      ...cards,
+      "t-bot": makeCard({
+        id: "t-bot",
+        kind: "bot",
+        botId: "bot-main",
+        engine: { ...makeCard({ id: "t-bot" }).engine, cwd: "/bot-ws" },
+      }),
+      "t-slash": makeCard({
+        id: "t-slash",
+        engine: { ...makeCard({ id: "t-slash" }).engine, cwd: "/" },
+      }),
+    };
+    expect(resolveOpenFileTarget("/repo/../etc/passwd", cards, "t-root")).toBeNull();
+    expect(resolveOpenFileTarget("relative/file.ts", cards, "t-root")).toBeNull();
+    expect(resolveOpenFileTarget("~/secret.txt", cards, "t-root")).toBeNull();
+    // Bot threads are skipped (V1FilesSurface is not mounted in Bot home)
+    expect(resolveOpenFileTarget("/bot-ws/notes.md", { "t-bot": cardsWithBotAndRoot["t-bot"] }, null)).toBeNull();
+    // Root "/" cwd produces clean relative path without "//"
+    expect(resolveOpenFileTarget("/etc/hosts", { "t-slash": cardsWithBotAndRoot["t-slash"] }, null)).toEqual({
+      threadId: "t-slash",
+      cwd: "/",
+      relativePath: "etc/hosts",
+    });
+    expect(resolveOpenFileTarget("/", { "t-slash": cardsWithBotAndRoot["t-slash"] }, null)).toEqual({
+      threadId: "t-slash",
+      cwd: "/",
+      relativePath: null,
+    });
+
+    // Unmatched out-of-workspace file must NOT pass raw absolute path into openFileInThreadPanel
+    const beforeCount = openedFiles.length;
+    setUi.mockClear();
+    act(() => openFileListener!("/outside/secret.txt"));
+    expect(openedFiles.length).toBe(beforeCount);
+    expect(setUi).not.toHaveBeenCalled();
+  });
+
+  it("validates deep-link threadId segments and ignores unsafe payloads", () => {
+    expect(sanitizeDeepLinkThreadId("t-valid_123")).toBe("t-valid_123");
+    expect(sanitizeDeepLinkThreadId("")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("  ")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("..")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("a/b")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("a\\b")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("t1?foo=bar")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("%2e%2e")).toBeNull();
+    expect(sanitizeDeepLinkThreadId("t1\u0000bad")).toBeNull();
+  });
+
+  it("restores lower power-save mode on mixed-mode release and survives synchronous throws", () => {
+    const calls: Array<[string, string | null]> = [];
+    const bridge: Goat2DesktopBridge = {
+      setPowerSaveBlock: (key, mode) => {
+        calls.push([key, mode]);
+        return Promise.resolve();
+      },
+    };
+    const relSuspension = acquirePowerSaveHold("mix", "prevent-app-suspension", bridge);
+    const relDisplay = acquirePowerSaveHold("mix", "prevent-display-sleep", bridge);
+    expect(calls).toEqual([
+      ["mix", "prevent-app-suspension"],
+      ["mix", "prevent-display-sleep"],
+    ]);
+    relDisplay();
+    expect(calls.at(-1)).toEqual(["mix", "prevent-app-suspension"]);
+    relSuspension();
+    expect(calls.at(-1)).toEqual(["mix", null]);
+
+    const throwingBridge: Goat2DesktopBridge = {
+      setPowerSaveBlock: () => {
+        throw new Error("sync boom");
+      },
+    };
+    const relThrow = acquirePowerSaveHold("err", "prevent-app-suspension", throwingBridge);
+    expect(() => relThrow()).not.toThrow();
+  });
+
+  it("holds setPowerSaveBlock while any local non-fenced thread is running and releases when idle or unmounted", () => {
+    const setPowerSaveBlock = vi.fn().mockResolvedValue(undefined);
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = { setPowerSaveBlock };
+
+    const idleCards = { t1: makeCard({ id: "t1", status: "idle" }) };
+    const runningLocal = { t1: makeCard({ id: "t1", status: "running" }) };
+    const runningRemote = {
+      t1: makeCard({
+        id: "t1",
+        status: "running",
+        machine: { nodeId: "peer-1", name: "Mac Studio" },
+      }),
+    };
+    const runningFenced = {
+      t1: makeCard({
+        id: "t1",
+        status: "running",
+        fenced: { reason: "disk_full", message: "fenced" } as unknown as NonNullable<ThreadCard["fenced"]>,
+      }),
+    };
+
+    expect(hasActiveLocalRunningThread(idleCards)).toBe(false);
+    expect(hasActiveLocalRunningThread(runningRemote)).toBe(false);
+    expect(hasActiveLocalRunningThread(runningFenced)).toBe(false);
+    expect(hasActiveLocalRunningThread(runningLocal)).toBe(true);
+
+    const setUi = vi.fn();
+    const mounted = mountHook({ cards: idleCards, rows: [], activeThreadId: null, setUi });
+    expect(setPowerSaveBlock).not.toHaveBeenCalled();
+
+    mounted.rerender({ cards: runningLocal, rows: [], activeThreadId: null, setUi });
+    expect(setPowerSaveBlock).toHaveBeenCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
+
+    // Transition to idle releases hold
+    mounted.rerender({ cards: idleCards, rows: [], activeThreadId: null, setUi });
+    expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, null);
+
+    // Transition back to running, then unmount releases cleanly
+    mounted.rerender({ cards: runningLocal, rows: [], activeThreadId: null, setUi });
+    expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, "prevent-app-suspension");
+    mounted.unmount();
+    expect(setPowerSaveBlock).toHaveBeenLastCalledWith(ACTIVE_LOCAL_RUNS_POWER_KEY, null);
+  });
+
+  it("ref-counts acquirePowerSaveHold cleanly and ignores duplicate release calls", () => {
+    const setPowerSaveBlock = vi.fn().mockResolvedValue(undefined);
+    const bridge: Goat2DesktopBridge = { setPowerSaveBlock };
+
+    const releaseA = acquirePowerSaveHold("k1", "prevent-app-suspension", bridge);
+    const releaseB = acquirePowerSaveHold("k1", "prevent-app-suspension", bridge);
+    expect(setPowerSaveBlock).toHaveBeenCalledTimes(1);
+
+    releaseA();
+    releaseA(); // idempotent
+    expect(setPowerSaveBlock).toHaveBeenCalledTimes(1);
+
+    releaseB();
+    expect(setPowerSaveBlock).toHaveBeenCalledTimes(2);
+    expect(setPowerSaveBlock).toHaveBeenLastCalledWith("k1", null);
+  });
+
+  it("forwards startDesktopFileDrag, pickDesktopFolder, and getDesktopPathForFile safely", async () => {
+    const startFileDrag = vi.fn().mockResolvedValue(true);
+    const pickFolder = vi.fn().mockResolvedValue("/Users/jun/repo");
+    const getPathForFile = vi.fn().mockReturnValue("/Users/jun/repo/file.txt");
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      startFileDrag,
+      pickFolder,
+      getPathForFile,
+    };
+
+    expect(await startDesktopFileDrag("/Users/jun/repo/file.txt")).toBe(true);
+    expect(startFileDrag).toHaveBeenCalledWith("/Users/jun/repo/file.txt");
+
+    expect(await pickDesktopFolder({ initialPath: "/Users/jun" })).toBe("/Users/jun/repo");
+    expect(pickFolder).toHaveBeenCalledWith({ initialPath: "/Users/jun" });
+
+    const file = new File(["hello"], "file.txt");
+    expect(getDesktopPathForFile(file)).toBe("/Users/jun/repo/file.txt");
+
+    delete (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop;
+    expect(await startDesktopFileDrag("/Users/jun/repo/file.txt")).toBe(false);
+    expect(await pickDesktopFolder()).toBeNull();
+    expect(getDesktopPathForFile(file)).toBeNull();
+  });
+});

@@ -27,7 +27,7 @@ export interface Goat2SidebarCard {
   readonly title: string;
   readonly fenced?: unknown;
   /** P5-W: a failed preparation shows the thread as a failed run. */
-  readonly workspace?: { readonly preparation: string | null } | null;
+  readonly workspace?: { readonly preparation: string | null; readonly branch?: string | null } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly sideChatOf?: string | undefined;
@@ -94,7 +94,11 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     modelSelection: card.engine.modelSelection,
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
-    branch: null,
+    // The thread's branch (v1 shows it in the row's details tooltip); the worktree path stays unset, so v1 runs no git
+    // lookups for it. Whoever wires live git status into the row (useSidebarBranch) must also set worktreePath
+    // for worktree cards, or v1 compares a worktree's branch with the project checkout and warns of a mismatch
+    // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
+    branch: card.workspace?.branch ?? null,
     worktreePath: null,
     lineage: { parentThreadId: card.parent?.threadId ?? null, relationshipToParent: null, rootThreadId: rootOf(card, cards) },
     ...(card.parent

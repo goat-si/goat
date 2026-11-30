@@ -392,6 +392,10 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
+  // GOAT 2 adaptation (lane F, owner 2026-11-30, docs/DECISIONS.md; recorded in scripts/v1-lift.d/sidebar.txt): the card
+  // laid out like v1 mobile ThreadListV2's card row, scaled to desktop: the project icon leads the title, the meta line is
+  // inset under the title and ends with the provider icon. Two lines, as v1.
+  mobileCard?: boolean | undefined;
   // The open subagent this row owns; subagents never get rows of their own.
   openSubagent: EnvironmentThreadShell | null;
   // A pending approval or question from one of this row's subagents.
@@ -1216,7 +1220,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
             <div className="flex h-5 min-w-0 items-center gap-1.5">
-              {providerEntry ? (
+              {props.mobileCard && props.project ? (
+                <ProjectFavicon project={props.project} className="size-[15px] shrink-0" />
+              ) : null}
+              {providerEntry && !props.mobileCard ? (
                 <ProviderInstanceIcon
                   driverKind={providerEntry.driverKind}
                   displayName={providerEntry.displayName}
@@ -1420,7 +1427,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )}
               {props.sweepAction !== null ? dragDestination : null}
             </div>
-            <div className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label">
+            <div className={cn("mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label", props.mobileCard && props.project && "pl-[21px]")}>
               <span className="min-w-0 flex-1 truncate">
                 {sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName}
               </span>
@@ -1452,6 +1459,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ) : // oxlint-enable goat/no-native-title-tooltip
                   null}
                 </span>
+                {providerEntry && props.mobileCard ? (
+                  <ProviderInstanceIcon
+                    driverKind={providerEntry.driverKind}
+                    displayName={providerEntry.displayName}
+                    accentColor={providerEntry.accentColor}
+                    acpRegistryAgentId={providerEntry.acpRegistryAgentId}
+                    acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
+                    showBadge={showInstanceBadge}
+                    badgeContent="none"
+                    badgeClassName="h-2 min-w-2 px-0"
+                    iconClassName="size-3.5 shrink-0 opacity-60"
+                  />
+                ) : null}
               </span>
             </div>
           </div>

@@ -368,6 +368,7 @@ async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             mode: None,
             side_chat_of: None,
             workspace_strategy: None,
+            project_id: None,
         })
         .await
         .unwrap()

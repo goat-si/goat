@@ -25,7 +25,7 @@ Compaction (perf finding 9): past 64 MiB, the lines before the next checkpoint w
 move into a sealed segment; seqs and epoch stay the same, replay never decompresses (stale cursors get a
 snapshot), `read_page` pages back into segments; see `crates/goat2-thread-store/DESIGN.md` (Compaction).
 
-## The 15 log events — `crates/goat2-contracts/src/log.rs`
+## The log events (15 + `provider.switched` from C5-24) — `crates/goat2-contracts/src/log.rs`
 
 | Event | Written when |
 |---|---|
@@ -42,8 +42,9 @@ snapshot), `read_page` pages back into segments; see `crates/goat2-thread-store/
 | `child.started` / `child.reported` | parent side of a worker thread |
 | `user.notified` | `send_to_user` ack / result |
 | `checkpoint` | `{card, fold}` after each run |
+| `provider.switched` | (G16, lane C C5-24, pending merge) a started thread moves to another provider instance, written only between runs; names its handoff. The next run delivers the handoff (`TurnItemBody::Handoff` with `coveredRunOrdinals {from,to}`, redacted like every item) |
 
-`Fold` (contracts `log.rs`, owned by lane C, shaped with lane A): `{activeRunId, activeRunInputIds, activeRunReachedEngine, queuedInputs [{inputId, text, mode, source, attachments?}], heldInputs, openRequests, runningChildIds, lastRunOutcome, counters {inputs, runs, items}}` — enough to continue from a checkpoint without the log before it (fields beyond the first cut requested by lane A 2026-11-28, pending lane C merge).
+`Fold` (contracts `log.rs`, owned by lane C, shaped with lane A; G16 adds `pendingHandoff`, card gains `handoffPending`): `{activeRunId, activeRunInputIds, activeRunReachedEngine, queuedInputs [{inputId, text, mode, source, attachments?}], heldInputs, openRequests, runningChildIds, lastRunOutcome, counters {inputs, runs, items}}` — enough to continue from a checkpoint without the log before it (fields beyond the first cut requested by lane A 2026-11-28, pending lane C merge).
 
 Input text over 64 KB is refused by the store; the host turns it into an attachment (`blobs/`) first. One type for `card.json` and `checkpoint`; the store never keeps its own.
 

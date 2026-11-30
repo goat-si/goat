@@ -193,7 +193,7 @@ async fn the_mesh_debug_routes_report_links_and_remove_one() {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = debug_router(links.clone(), "ui".into());
+    let router = debug_router(links.clone(), "ui".into(), Default::default());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::new();
     let denied = http.get(format!("{base}/debug/mesh")).send().await.unwrap();

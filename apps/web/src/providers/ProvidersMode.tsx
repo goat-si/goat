@@ -35,6 +35,11 @@ export function ProvidersMode({ ui, setUi, top, rail, nav }: { ui: UiState; setU
     providersKeptOff: (s.providersKeptOff ?? []).filter((id) => id !== instanceId),
     providersHidden: [...(s.providersHidden ?? []).filter((id) => id !== instanceId), instanceId],
   }));
+  // Deleted on the host: clear any local UI-state markers without hiding the id if re-added later.
+  const forget = (instanceId: string) => setUi((s) => ({
+    providersKeptOff: (s.providersKeptOff ?? []).filter((id) => id !== instanceId),
+    providersHidden: (s.providersHidden ?? []).filter((id) => id !== instanceId),
+  }));
 
   const refused = useProvidersRefused();
   let main: ReactNode;
@@ -42,7 +47,7 @@ export function ProvidersMode({ ui, setUi, top, rail, nav }: { ui: UiState; setU
   else if (!entries) main = <Centered>Loading providers…</Centered>;
   else if (view === "add") main = <Catalog entries={entries} keptOff={keptOff} hidden={hidden} onAdded={(id) => { setKeptOff(id, false); select(id); }} />;
   else if (!selected) main = <FirstRun entries={entries} keptOff={keptOff} hidden={hidden} onAdded={(id) => { setKeptOff(id, false); select(id); }} onBrowse={openCatalog} />;
-  else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onSelect={select} />;
+  else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} />;
 
   const list = (
     <ProvidersSidebar entries={added} checkedAt={entries ? latestCheck(entries.map((e) => e.probe.checkedAt)) : null} now={now}

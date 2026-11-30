@@ -5,16 +5,18 @@
 // optional calm bot presentation (`variant="bot"` for BotChat).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, RunId, ThreadId, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2RunStatus } from "@goat/contracts";
 import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import { useComposerReplyTarget } from "../../../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import { useDiffPanelStore } from "../../../diffPanelStore.ts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import type { OpenTurnDiff } from "../../diffPanelStore.ts";
+import { ComposerHandleContext, useThreadComposerHandleRef } from "../../composerHandleContext.ts";
 import { useChangesScopeStore } from "../../state/review.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
@@ -101,9 +103,32 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     rowsFilter,
   } = props;
   const listRef = useRef<LegendListRef | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const composerFormRef = useRef<HTMLFormElement | null>(null);
+  const composerHandleRef = useThreadComposerHandleRef(threadId);
+  const attachComposerReplyTarget = useComposerReplyTarget(composerFormRef, composerHandleRef);
+  const hasActiveComposer = composerHandleRef.current !== null;
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
   const [contentOverflows, setContentOverflows] = useState(false);
+
+  // Register the column's composer form with v1's composerReplyTarget registry so AssistantReplyButton works.
+  useEffect(() => {
+    if (!hasActiveComposer) return;
+    const form =
+      rootRef.current
+        ?.closest("[data-chat-column]")
+        ?.querySelector<HTMLFormElement>('[data-chat-composer-form="true"]') ?? null;
+    if (!form) return;
+    return attachComposerReplyTarget(form);
+  }, [attachComposerReplyTarget, composerHandleRef, hasActiveComposer, threadId]);
+
+  const handleCiteAssistantText = useCallback(
+    (citation: AssistantCitation): boolean => {
+      return composerHandleRef.current?.replyToResponse(citation) ?? false;
+    },
+    [composerHandleRef],
+  );
 
   // Reset scroll/lightbox state when switching threads.
   useEffect(() => {
@@ -212,7 +237,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     // P3-R / Wave 2C: rows that load a thread's kept files or workspace assets read threadId + cwd here.
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
+        <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
+          ref={rootRef}
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 flex-1 flex-col" : "relative flex min-h-0 flex-1 flex-col"}
         >
@@ -228,6 +255,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             turnDiffSummaries={turnDiffSummaries}
             runs={[]}
             retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
+            {...(hasActiveComposer ? { onCiteAssistantText: handleCiteAssistantText } : {})}
             {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
             {...(canRunShell ? { onRunShellCommand: runShellCommand } : {})}
             {...(effectiveOpenTurnDiff ? { onOpenTurnDiff: effectiveOpenTurnDiff } : {})}
@@ -274,6 +302,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
           ) : null}
         </div>
+        </ComposerHandleContext.Provider>
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );

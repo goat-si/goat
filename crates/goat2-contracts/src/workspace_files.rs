@@ -48,6 +48,40 @@ pub struct WorkspaceListing {
 }
 
 crate::open_enum! {
+    /// A path's git status for the Files tree's colours (lane P3-F, PRD part3/files.md: the
+    /// `@pierre/trees` `GitStatus` names GOAT 1's tree draws). `ignored` is not here: listings carry it.
+    /// Open: a newer host may add a status, which an older tree leaves uncoloured.
+    pub enum WorkspaceGitStatus {
+        Added => "added",
+        Deleted => "deleted",
+        Modified => "modified",
+        Renamed => "renamed",
+        Untracked => "untracked",
+    }
+}
+
+/// One changed path of `workspace_git_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitStatusEntry {
+    /// Relative to the workspace root, `/`-separated; an untracked folder ends in `/` (git lists it
+    /// once instead of its files). A renamed file is listed at its new path.
+    pub path: String,
+    pub status: WorkspaceGitStatus,
+}
+
+/// `workspace_git_status`: the workspace's changed paths, empty when it is not in a git work tree
+/// (outside a repository, inside `.git`, or a bare repository).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitStatusList {
+    pub entries: Vec<WorkspaceGitStatusEntry>,
+    /// More changes than [crate::limits::WORKSPACE_GIT_STATUS_MAX_ENTRIES] (or
+    /// [crate::limits::WORKSPACE_GIT_STATUS_MAX_PATH_BYTES] of paths) exist; these are the first.
+    pub truncated: bool,
+}
+
+crate::open_enum! {
     /// v1 `ProjectTextFormat.encoding` (project.ts:463-468). Open: a newer host may add encodings.
     pub enum WorkspaceTextEncoding {
         Utf8 => "utf-8",

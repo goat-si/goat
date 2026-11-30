@@ -184,15 +184,31 @@ const DEDUPE_KEEP: usize = 4096;
 pub(crate) struct Refused {
     error: CommandError,
     passing: bool,
+    reconcile_fork: bool,
 }
 
 impl Refused {
+    /// A fork exists, but its parent notification needs reconciliation on retry.
+    pub(super) fn fork_reconcile(error: CommandError) -> Self {
+        tracing::warn!(detail = %error.message, "fork parent reconciliation failed");
+        let mut outcome = command_error(
+            Reason::UnknownOutcome,
+            "the fork effect may exist; retry with the same key to reconcile",
+        );
+        outcome.retryable = true;
+        Self {
+            error: outcome,
+            passing: false,
+            reconcile_fork: true,
+        }
+    }
     /// A refusal of a passing condition given before the command wrote or sent anything. Use it
     /// only where both hold (see [passing_refusal] for the sites).
     pub(super) fn passing(reason: Reason, message: impl Into<String>) -> Self {
         Self {
             error: command_error(reason, message),
             passing: true,
+            reconcile_fork: false,
         }
     }
 
@@ -200,6 +216,7 @@ impl Refused {
     fn cached(self) -> Self {
         Self {
             passing: false,
+            reconcile_fork: false,
             ..self
         }
     }
@@ -211,6 +228,7 @@ impl From<CommandError> for Refused {
         Self {
             error,
             passing: false,
+            reconcile_fork: false,
         }
     }
 }
@@ -221,12 +239,19 @@ impl From<Box<CommandError>> for Refused {
     }
 }
 
+impl From<Box<Refused>> for Refused {
+    fn from(error: Box<Refused>) -> Self {
+        *error
+    }
+}
+
 /// An actor's refusal keeps its mark ([Refusal::passing]).
 impl From<Refusal> for Refused {
     fn from(r: Refusal) -> Self {
         Self {
             error: command_error(r.code, r.message),
             passing: r.passing,
+            reconcile_fork: false,
         }
     }
 }
@@ -307,6 +332,57 @@ fn store_error(e: StoreError) -> crate::api::CommandError {
         }
         other => command_error(Reason::Internal, other.to_string()),
     }
+}
+
+pub(super) fn admit_child(
+    host: &Host,
+    parent: ThreadId,
+    request_id: &str,
+) -> Result<(ParentRef, ThreadCard, super::ChildReservation), Box<Refused>> {
+    let card = host.inner.store.card(&parent).ok_or_else(|| {
+        Box::new(Refused::from(command_error(
+            Reason::ThreadNotFound,
+            "parent not found",
+        )))
+    })?;
+    if card.kind == ThreadKind::Worker {
+        return Err(Box::new(Refused::from(command_error(
+            Reason::NotAllowed,
+            "a worker cannot have children (depth 1)",
+        ))));
+    }
+    let reservation = host.reserve_child(&parent).ok_or_else(|| {
+        Box::new(Refused::passing(
+            Reason::ChildBudget,
+            "the parent already runs 4 children",
+        ))
+    })?;
+    Ok((
+        ParentRef {
+            thread_id: parent,
+            by_item_id: ItemId::new(format!("ui:{request_id}")),
+        },
+        card,
+        reservation,
+    ))
+}
+
+pub(super) fn record_child_started(
+    host: &Host,
+    parent: &ParentRef,
+    child: &ThreadId,
+    task: String,
+) -> Result<(), Box<CommandError>> {
+    host.append(
+        &parent.thread_id,
+        vec![LogEvent::ChildStarted(ChildStarted {
+            child_thread_id: child.clone(),
+            task,
+            by_item_id: parent.by_item_id.clone(),
+        })],
+    )
+    .map_err(|error| Box::new(store_error(error)))?;
+    Ok(())
 }
 
 /// Ask an actor and wait for its answer.
@@ -428,9 +504,18 @@ fn dedupe_args(frame: &Command) -> Value {
         Command::ProviderAuthRespond { .. } => true,
         // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
         Command::WorkspaceWriteFile { .. } => true,
-        // Environment values are write-only secrets too.
-        Command::SetProviderInstance { environment, .. } => {
+        // Environment values and secret config keys (e.g. Antigravity apiKey) are write-only secrets.
+        Command::SetProviderInstance {
+            environment,
+            config,
+            ..
+        } => {
             environment.iter().any(|e| e.value.is_some())
+                || config
+                    .0
+                    .get(crate::providers::settings::API_KEY)
+                    .and_then(Option::as_deref)
+                    .is_some()
         }
         _ => false,
     };
@@ -612,7 +697,8 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             unknown_on_drop: false,
         };
         let executed = execute(host, frame, arrived).await;
-        let rerun = passing_refusal(&executed);
+        let rerun = passing_refusal(&executed)
+            || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let reply = executed.map_err(|refused| refused.error);
         let _guard = host.inner.command_lock.lock().await;
         {
@@ -1313,6 +1399,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         Command::ForkThread {
             client_request_id,
             thread_id,
+            parent,
             run_id,
             title,
             worktree,
@@ -1321,6 +1408,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             host,
             client_request_id,
             thread_id,
+            parent,
             run_id,
             title,
             worktree,
@@ -1432,6 +1520,15 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "browsing the host's folders is not available in this host build yet",
         )),
+        // C5-22: P5-W wires projectId (validate, default cwd, record it); until then never start a
+        // thread without the project it was asked for.
+        Command::StartThread {
+            project_id: Some(_),
+            ..
+        } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "starting a thread in a project is not available in this host build yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,
@@ -1467,23 +1564,41 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     .store
                     .card(&thread_id)
                     .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-                let started = card.workspace.is_some()
-                    || host
-                        .inner
-                        .store
-                        .read_after(&thread_id, 0)
-                        .map_err(store_error)?
-                        .iter()
-                        .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
-                if started {
+                let has_message = host
+                    .inner
+                    .store
+                    .read_after(&thread_id, 0)
+                    .map_err(store_error)?
+                    .iter()
+                    .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
+                // A first send refused after its workspace was recorded (a hold, a fence) leaves
+                // the workspace and no message: the same strategy again is that retry.
+                let same_again = !has_message
+                    && card.workspace.is_some()
+                    && match crate::worktree::wiring::load_launch(
+                        &host.inner.opts.data_dir,
+                        &thread_id,
+                    ) {
+                        Ok(Some(launch)) => launch.strategy == strategy,
+                        _ => {
+                            card.workspace
+                                == Some(crate::worktree::prepare::initial_workspace(
+                                    std::path::Path::new(&card.engine.cwd),
+                                    &strategy,
+                                ))
+                        }
+                    };
+                if (has_message || card.workspace.is_some()) && !same_again {
                     return Err(command_error(
                         Reason::NotAllowed,
                         "The workspace is chosen with a thread's first message; this thread already has one.",
                     )
                     .into());
                 }
-                crate::worktree::wiring::record_workspace(host, &card, strategy)
-                    .map_err(store_error)?;
+                if !same_again {
+                    crate::worktree::wiring::record_workspace(host, &card, strategy)
+                        .map_err(store_error)?;
+                }
             }
             send_input(
                 host,
@@ -1574,28 +1689,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
-                    let parent_card = store
-                        .card(&parent)
-                        .ok_or_else(|| command_error(Reason::ThreadNotFound, "parent not found"))?;
-                    if parent_card.kind == ThreadKind::Worker {
-                        return Err(command_error(
-                            Reason::NotAllowed,
-                            "a worker cannot have children (depth 1)",
-                        )
-                        .into());
-                    }
+                    let (parent_ref, parent_card, guard) =
+                        admit_child(host, parent, &client_request_id)?;
                     parent_mode = Some(parent_card.engine.runtime_mode.clone());
-                    reservation = host.reserve_child(&parent);
-                    if reservation.is_none() {
-                        return Err(Refused::passing(
-                            Reason::ChildBudget,
-                            "the parent already runs 4 children",
-                        ));
-                    }
-                    Some(ParentRef {
-                        thread_id: parent,
-                        by_item_id: ItemId::new(format!("ui:{client_request_id}")),
-                    })
+                    reservation = Some(guard);
+                    Some(parent_ref)
                 }
                 (ThreadKind::Worker, None) => {
                     return Err(command_error(
@@ -1630,15 +1728,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                     .map_err(store_error)?;
             }
             if let Some(parent) = &parent_ref {
-                host.append(
-                    &parent.thread_id,
-                    vec![LogEvent::ChildStarted(ChildStarted {
-                        child_thread_id: card.id.clone(),
-                        task: text.clone().unwrap_or_default(),
-                        by_item_id: parent.by_item_id.clone(),
-                    })],
-                )
-                .map_err(store_error)?;
+                record_child_started(host, parent, &card.id, text.clone().unwrap_or_default())?;
             }
             let reply = match text.filter(|t| !t.trim().is_empty()) {
                 // The thread exists (and a child's start is in its parent's log) before this
@@ -1991,6 +2081,13 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 });
                 host.track(&task);
             }
+            Ok(CommandValue::default())
+        }
+        Command::DeleteProviderInstance { instance_id, .. } => {
+            host.inner
+                .providers
+                .delete_instance(host, instance_id.as_str())
+                .map_err(provider_refusal)?;
             Ok(CommandValue::default())
         }
         Command::UpdateBot {
@@ -3040,6 +3137,14 @@ impl WsHost for Host {
         self.inner.inbox_feed.watch()
     }
 
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(crate::bot::alerts::watch(self))
+    }
+
+    fn attention_after(&self, sequence: u64) -> Vec<goat2_contracts::ChannelAttentionEvent> {
+        crate::bot::alerts::events_after(self, sequence)
+    }
+
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
         let (pressure, disk) = self.pressure().to_contract();
         let admission = self.admission();
@@ -3068,6 +3173,10 @@ impl WsHost for Host {
 
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         self.inner.remote_links.get().map(|links| links.hub())
+    }
+
+    fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
+        self.inner.overflow_trigger.get().cloned()
     }
 
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
@@ -3578,6 +3687,33 @@ mod dedupe_tests {
         assert!(dedupe_args(&frame(None)).is_object());
     }
 
+    #[test]
+    fn antigravity_config_api_key_is_kept_only_as_a_keyed_digest() {
+        let frame = |api_key: Option<&str>| Command::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "k".into(),
+            instance_id: "antigravity".into(),
+            driver: "antigravity".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: None,
+            config: goat2_contracts::ProviderConfigPatch(
+                [(
+                    crate::providers::settings::API_KEY.to_owned(),
+                    api_key.map(str::to_owned),
+                )]
+                .into(),
+            ),
+            environment: Vec::new(),
+        };
+        let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
+        assert!(kept.is_string(), "expected keyed digest, got {kept}");
+        assert!(!kept.to_string().contains("AIza-SECRET-1"));
+        assert_ne!(kept, dedupe_args(&frame(Some("AIza-SECRET-2"))));
+        // Clearing apiKey carries no secret value: kept as object.
+        assert!(dedupe_args(&frame(None)).is_object());
+    }
+
     /// P3-T: the dedupe reruns only a refusal marked passing. The refusals given after work was
     /// done (the terminal UI failing to open once the engine session stopped, a registry answer
     /// that does not fit the wire, which can follow an install) are unmarked and replayed
@@ -3620,6 +3756,15 @@ mod dedupe_tests {
         }
         let Err(hold) = &rerun[0] else { unreachable!() };
         assert_eq!(hold.error, command_error(Reason::NotAllowed, TUI_HOLDS));
+    }
+
+    #[test]
+    fn fork_reconciliation_is_not_a_passing_refusal() {
+        let refusal = Refused::fork_reconcile(command_error(Reason::Internal, "append failed"));
+        assert!(!passing_refusal(&Err(refusal.clone())));
+        assert!(refusal.reconcile_fork);
+        assert_eq!(refusal.error.reason, "unknown_outcome");
+        assert!(refusal.error.retryable);
     }
 
     #[test]

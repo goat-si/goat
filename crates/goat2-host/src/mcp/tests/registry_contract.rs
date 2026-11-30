@@ -2,6 +2,50 @@
 use super::*;
 use std::collections::{HashMap, HashSet};
 
+#[test]
+fn screen_and_dispatcher_registry_spellings_match_contracts() {
+    let mut screen_count = 0;
+    let mut dispatch_count = 0;
+    for record in registry() {
+        let spellings = [record.get("path"), record.get("name")]
+            .into_iter()
+            .flatten()
+            .chain(
+                record
+                    .get("aliases")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            );
+        for spelling in spellings.filter_map(Value::as_str) {
+            let Some(resolved) = entry(spelling) else {
+                continue;
+            };
+            if resolved["path"] == "screen.run" {
+                screen_count += 1;
+                let direct = json!({"path":spelling});
+                let nested = json!({"path":"surface.call", "args":direct});
+                for input in [direct, nested] {
+                    assert!(
+                        goat2_contracts::is_screen_tool_call(Some("goat_call"), &input),
+                        "{spelling}: {input}"
+                    );
+                }
+            }
+            if resolved["path"] == "surface.call" {
+                dispatch_count += 1;
+                let nested = json!({"path":spelling, "args":{"path":"html.render"}});
+                assert_eq!(
+                    goat2_contracts::goat_call_target(&nested),
+                    json!({"path":"html.render"}),
+                    "{spelling}"
+                );
+            }
+        }
+    }
+    assert!(screen_count > 0 && dispatch_count > 0);
+}
+
 // Pinned independently from v1 permissionProfiles.ts, not the registry under test.
 const CAPABILITIES: &[&str] = &[
     "threads.launch",
