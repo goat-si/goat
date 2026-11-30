@@ -1,5 +1,6 @@
 //! `cards.sqlite`: the card index. A cache: one row per thread, rebuildable from the folders.
 
+use std::cell::Cell;
 use std::path::Path;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, params};
@@ -9,6 +10,12 @@ use crate::error::Result;
 
 pub const INDEX_FILE: &str = "cards.sqlite";
 pub const SCHEMA_VERSION: i64 = 1;
+/// Cap the WAL journal size after checkpoints (`perf.md` #9: 64 MiB).
+pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+/// Run passive WAL checkpoint + incremental vacuum every this many write/delete ops.
+const MAINTAIN_EVERY_OPS: u32 = 128;
+/// Reclaim up to this many freelist pages per maintenance pass without blocking hot writes.
+const INCREMENTAL_VACUUM_PAGES: i64 = 64;
 
 /// Why the index was rebuilt from the folders.
 #[derive(Debug, Clone)]
@@ -45,6 +52,7 @@ pub struct Row {
 pub struct Index {
     conn: Connection,
     fsync: bool,
+    ops_since_maintain: Cell<u32>,
 }
 
 pub fn is_corruption(err: &rusqlite::Error) -> bool {
@@ -114,8 +122,13 @@ impl Index {
             drop(conn);
             return Ok(Err(None));
         }
-        let index = Index { conn, fsync };
+        let index = Index {
+            conn,
+            fsync,
+            ops_since_maintain: Cell::new(0),
+        };
         index.configure()?;
+        let _ = index.maintain();
         Ok(Ok(index))
     }
 
@@ -130,7 +143,11 @@ impl Index {
     fn create(path: &Path, fsync: bool) -> Result<Index> {
         remove_files(path)?;
         let conn = Connection::open(path)?;
-        let index = Index { conn, fsync };
+        let index = Index {
+            conn,
+            fsync,
+            ops_since_maintain: Cell::new(0),
+        };
         index.configure()?;
         index.conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -158,8 +175,46 @@ impl Index {
 
     fn configure(&self) -> rusqlite::Result<()> {
         self.conn
+            .execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+        self.conn
             .query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))?;
+        self.conn.query_row(
+            &format!("PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}"),
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
         self.set_sync(false)
+    }
+
+    /// Reclaim a bounded batch of freelist pages and checkpoint the WAL passively without
+    /// blocking readers or hot writers (`perf.md` #9).
+    pub fn maintain(&self) -> rusqlite::Result<()> {
+        self.ops_since_maintain.set(0);
+        let _ = self.conn.execute_batch(&format!(
+            "PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES});"
+        ));
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            });
+        Ok(())
+    }
+
+    /// Run [`Self::maintain`] once enough write/delete operations have accumulated.
+    pub fn maybe_maintain(&self) {
+        if self.ops_since_maintain.get() >= MAINTAIN_EVERY_OPS {
+            let _ = self.maintain();
+        }
+    }
+
+    fn note_ops(&self, delta: u32) {
+        self.ops_since_maintain
+            .set(self.ops_since_maintain.get().saturating_add(delta));
     }
 
     fn set_sync(&self, durable: bool) -> rusqlite::Result<()> {
@@ -271,12 +326,15 @@ impl Index {
             )?;
         }
         tx.commit()?;
+        self.note_ops(rows.len().clamp(1, u32::MAX as usize) as u32);
         Ok(())
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM cards WHERE id = ?1", params![id])?;
+        self.note_ops(8);
+        self.maybe_maintain();
         Ok(())
     }
 
@@ -295,4 +353,55 @@ pub fn decode_doc(doc: &str) -> Option<CardFile> {
     serde_json::from_str::<CardFile>(doc)
         .ok()
         .filter(|f| f.v == crate::contract::CARD_FILE_FORMAT_VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_index_enables_incremental_auto_vacuum_wal_and_journal_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        let (index, reason) = Index::open(&path, true).unwrap();
+        assert!(matches!(reason, Some(RebuildReason::Missing)));
+
+        let journal_mode: String = index
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        // SQLite PRAGMA auto_vacuum: 0=NONE, 1=FULL, 2=INCREMENTAL.
+        let auto_vacuum: i64 = index
+            .conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2);
+
+        let limit: i64 = index
+            .conn
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(limit, JOURNAL_SIZE_LIMIT_BYTES);
+
+        // Mark complete and reopen to verify existing DB open preserves PRAGMAs and runs
+        // maintenance cleanly.
+        index.set_meta("complete", "1").unwrap();
+        drop(index);
+
+        let (reopened, reason) = Index::open(&path, true).unwrap();
+        assert!(reason.is_none(), "{reason:?}");
+        let reopened_limit: i64 = reopened
+            .conn
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reopened_limit, JOURNAL_SIZE_LIMIT_BYTES);
+        let reopened_vacuum: i64 = reopened
+            .conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reopened_vacuum, 2);
+        reopened.maintain().unwrap();
+    }
 }

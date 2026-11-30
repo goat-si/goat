@@ -2243,6 +2243,21 @@ impl Actor {
                     self.emit(EngineEvent::ProviderUsage { usage });
                 }
             }
+            Notification::TokenUsageUpdated { turn_id, usage, .. } => {
+                let target_turn = match (&turn_id, &self.owned) {
+                    (Some(t), Some(o)) if o.turn_id == *t => Some(t.clone()),
+                    (None, Some(o)) => Some(o.turn_id.clone()),
+                    _ => None,
+                };
+                if let Some(turn_id) = target_turn
+                    && let Some(snapshot) = crate::usage::parse_token_usage(&usage)
+                {
+                    self.emit(EngineEvent::TokenUsage {
+                        turn_id: Some(turn_id),
+                        usage: snapshot,
+                    });
+                }
+            }
             Notification::ServerRequestResolved { request_id, .. } => {
                 let key = self
                     .pending

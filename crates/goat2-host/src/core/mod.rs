@@ -412,7 +412,10 @@ pub(crate) struct Inner {
     pub bot: crate::bot::BotState,
     /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).
     pub inbox_feed: inbox_feed::InboxFeed,
-    pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
+    pub dedupe: Mutex<commands::DedupeCache>,
+    /// Threads whose queued messages are held by a Stop (persisted to `<dataDir>/held-queues.json`
+    /// so queued work does not auto-execute across a host restart).
+    held_queues: Mutex<HashSet<ThreadId>>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
@@ -583,6 +586,7 @@ impl Host {
             store.clone(),
             Some(opts.data_dir.clone()),
         ));
+        let held_queues = load_held_queues(&opts.data_dir);
         let host = Self {
             inner: Arc::new(Inner {
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -625,7 +629,8 @@ impl Host {
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::default(),
                 inbox_feed: inbox_feed::InboxFeed::default(),
-                dedupe: Mutex::new(HashMap::new()),
+                dedupe: Mutex::new(commands::DedupeCache::new()),
+                held_queues: Mutex::new(held_queues),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
@@ -1167,12 +1172,36 @@ impl Host {
         let _ordered = order.lock().expect("publish order");
         let (seq, result) = self.inner.store.delete_seq(id);
         if let Some(card_seq) = seq {
+            self.set_queue_held(id, false);
             let _ = self.inner.cards_tx.send(CardUpdate::Removed {
                 thread_id: id.clone(),
                 card_seq,
             });
         }
         (seq, result)
+    }
+
+    pub(crate) fn is_queue_held(&self, id: &ThreadId) -> bool {
+        self.inner
+            .held_queues
+            .lock()
+            .expect("held queues")
+            .contains(id)
+    }
+
+    pub(crate) fn set_queue_held(&self, id: &ThreadId, held: bool) {
+        let mut set = self.inner.held_queues.lock().expect("held queues");
+        let changed = if held {
+            set.insert(id.clone())
+        } else {
+            set.remove(id)
+        };
+        if !changed {
+            return;
+        }
+        if let Err(err) = save_held_queues(&self.inner.opts.data_dir, &set) {
+            tracing::warn!(thread = %id, held, %err, "could not persist held queue state");
+        }
     }
 
     /// Retire a deleted thread's actor (`tx`, the one that took [Msg::Delete]) once the store
@@ -1547,6 +1576,9 @@ impl Host {
             rt.process_generation = process_generation;
             rt.active_run = None;
             rt.run_slot = None;
+            rt.report = None;
+            rt.notified.clear();
+            rt.last_answer.clear();
             rt.start_gate = Some(StartGate {
                 run_id: run_id.clone(),
                 process_generation,
@@ -2163,6 +2195,42 @@ impl Drop for ChildReservation {
     }
 }
 
+const HELD_QUEUES_FILE: &str = "held-queues.json";
+
+fn load_held_queues(data_dir: &std::path::Path) -> HashSet<ThreadId> {
+    let path = data_dir.join(HELD_QUEUES_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return HashSet::new();
+    };
+    serde_json::from_slice::<Vec<ThreadId>>(&bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn save_held_queues(data_dir: &std::path::Path, held: &HashSet<ThreadId>) -> std::io::Result<()> {
+    let target = data_dir.join(HELD_QUEUES_FILE);
+    if held.is_empty() {
+        return match std::fs::remove_file(&target) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+    }
+    if !data_dir.exists() {
+        return Ok(());
+    }
+    let mut sorted: Vec<&str> = held.iter().map(ThreadId::as_str).collect();
+    sorted.sort_unstable();
+    let bytes = serde_json::to_vec(&sorted).map_err(std::io::Error::other)?;
+    let tmp = target.with_extension(format!("{}.tmp", crate::util::new_id("h")));
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, &target))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
 fn new_live() -> LiveThread {
     LiveThread {
         tx: broadcast::channel(1024).0,
@@ -2369,6 +2437,7 @@ mod shutdown_tests {
             "k1".into(),
             commands::DedupeEntry {
                 args: Some(serde_json::json!("other")),
+                rebuilt: None,
                 reply: Ok(Default::default()),
                 rerun: false,
             },

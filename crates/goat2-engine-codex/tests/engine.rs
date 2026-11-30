@@ -2728,6 +2728,77 @@ async fn a_session_reads_its_accounts_limits_as_it_opens() {
     finish(h).await;
 }
 
+/// Codex `thread/tokenUsage/updated` notifications for the owned turn reach the host as
+/// `EngineEvent::TokenUsage` with both current context fill (`last`) and thread totals (`total`).
+#[tokio::test]
+async fn token_usage_updated_notification_emits_engine_token_usage() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = t.entries.clone();
+    let complete_pos = entries
+        .iter()
+        .position(|e| method_of(e) == Some("turn/completed"))
+        .expect("turn/completed");
+    let turn_id = recorded_turn(&t);
+    let thread_id = recorded_thread(&t);
+    entries.insert(
+        complete_pos,
+        emit(json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "tokenUsage": {
+                    "total": {
+                        "totalTokens": 4200,
+                        "inputTokens": 4000,
+                        "cachedInputTokens": 1500,
+                        "cacheWriteInputTokens": 0,
+                        "outputTokens": 200,
+                        "reasoningOutputTokens": 40
+                    },
+                    "last": {
+                        "totalTokens": 2100,
+                        "inputTokens": 2000,
+                        "cachedInputTokens": 1000,
+                        "cacheWriteInputTokens": 0,
+                        "outputTokens": 100,
+                        "reasoningOutputTokens": 20
+                    },
+                    "modelContextWindow": 258400
+                }
+            }
+        })),
+    );
+    let t = synthetic("token-usage", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let started = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let events = until(&mut h, is_finished).await;
+    let usage = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::TokenUsage { turn_id: t, usage } => Some((t.as_deref(), usage)),
+            _ => None,
+        })
+        .expect("EngineEvent::TokenUsage emitted");
+    assert_eq!(usage.0, Some(turn_id.as_str()));
+    assert_eq!(usage.1.used_tokens, 2100);
+    assert_eq!(usage.1.total_processed_tokens, Some(4200));
+    assert_eq!(usage.1.max_tokens, Some(258400));
+    assert_eq!(usage.1.cached_input_tokens, Some(1500));
+    assert_eq!(usage.1.last_cached_input_tokens, Some(1000));
+    finish(h).await;
+}
+
 // ---- native subagents (src/subagents.rs) ----
 
 fn spawn_call(id: &str, status: &str, thread: &str, receivers: &[&str], states: Value) -> Value {

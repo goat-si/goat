@@ -438,6 +438,10 @@ struct Actor {
     auth_reprobed_at: Option<Instant>,
     /// `signin` requests the engine raised outside any turn, closed when the session ends.
     session_signins: Vec<RequestId>,
+    /// In-turn `signin` requests preserved across a failed turn (`TurnFinished(Failed)`) so the
+    /// person can still see and answer them; closed on a later completed/interrupted run, a
+    /// replacement `AuthRequired`, or when the engine session stops.
+    preserved_signins: Vec<RequestId>,
     signin_keys: Vec<(RequestId, String)>,
     /// Engine sign-in keys whose decline failed: retried at the next run end and before the
     /// engine stops, so no engine request is left waiting without a retry.
@@ -488,6 +492,21 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         rt.parent = parent.clone();
     });
     let tracker = host.clone();
+    // Only keep a persisted Stop hold when the thread actually has queued inputs waiting across
+    // the restart; a Stop pressed on an empty queue leaves no held queue behind.
+    let held = if host.is_queue_held(&card.id) {
+        let has_queued = host
+            .inner
+            .store
+            .fold(&card.id)
+            .is_some_and(|f| !pending_in(&f).is_empty());
+        if !has_queued {
+            host.set_queue_held(&card.id, false);
+        }
+        has_queued
+    } else {
+        false
+    };
     let mut actor = Actor {
         host,
         id: card.id.clone(),
@@ -497,7 +516,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         session: None,
         permit_wait: None,
         pgen: 0,
-        held: false,
+        held,
         fork_holds: std::collections::HashSet::new(),
         portable_delivered: false,
         starts_admitted: false,
@@ -509,6 +528,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         idle_gen: 0,
         auth_reprobed_at: None,
         session_signins: Vec::new(),
+        preserved_signins: Vec::new(),
         signin_keys: Vec::new(),
         undeclined_signin_keys: Vec::new(),
         settled_signin_keys: std::collections::HashSet::new(),
@@ -691,6 +711,16 @@ impl Actor {
             self.trip_fence();
             fenced_refusal()
         })
+    }
+
+    /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
+    /// until explicitly resumed, superseded by a new send, or emptied.
+    fn set_held(&mut self, held: bool) {
+        if self.held == held {
+            return;
+        }
+        self.held = held;
+        self.host.set_queue_held(&self.id, held);
     }
 
     /// Fence the thread: no further write or run until the host restarts. Shown to callers
@@ -967,6 +997,7 @@ impl Actor {
                     Phase::Idle => {}
                 }
                 self.stop_session("deleted").await;
+                self.set_held(false);
                 self.deleted = true;
                 let _ = reply.send(Ok(()));
             }
@@ -1045,7 +1076,7 @@ impl Actor {
             Msg::ResumeQueue(reply) => {
                 let result = self.check_tui_free().await;
                 if result.is_ok() {
-                    self.held = false;
+                    self.set_held(false);
                     self.maybe_start();
                 }
                 let _ = reply.send(result);
@@ -1537,7 +1568,7 @@ impl Actor {
             self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
         }
         if releases_hold {
-            self.held = false;
+            self.set_held(false);
         }
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
@@ -1729,8 +1760,9 @@ impl Actor {
         self.host.track(&task);
     }
 
-    /// Session-level sign-ins left open by an engine session that no longer exists (a host
-    /// restart, or a fenced write): the engine that asked is gone, so they close.
+    /// Sign-ins left open by an engine session that no longer exists (a host restart, or a fenced
+    /// write): the engine that asked is gone, so they close (both runless session sign-ins and
+    /// preserved failed-turn sign-ins).
     fn close_stale_session_signins(&self) {
         let Some(fold) = self.host.inner.store.fold(&self.id) else {
             return;
@@ -1738,7 +1770,7 @@ impl Actor {
         let stale: Vec<RequestId> = fold
             .open_requests
             .iter()
-            .filter(|r| r.run_id.is_none() && r.kind == RequestKind::Signin)
+            .filter(|r| r.kind == RequestKind::Signin)
             .map(|r| r.request_id.clone())
             .collect();
         let events = self.close_signins(&stale, "the engine that asked has stopped");
@@ -1790,7 +1822,7 @@ impl Actor {
             // Unknown which system inputs are continuations: hold the queue so none runs as a
             // prompt; the person's next message releases it.
             tracing::error!(thread = %self.id, "could not read the log to find stale continuations: queue held");
-            self.held = true;
+            self.set_held(true);
             return;
         };
         let continuations: Vec<InputId> = lines
@@ -2540,7 +2572,7 @@ impl Actor {
             }
             Err(reason) => {
                 self.host.revoke_tokens(&self.id);
-                self.fail_before_send(permit, &reason);
+                self.fail_before_send(permit, &reason).await;
             }
         }
     }
@@ -2548,7 +2580,7 @@ impl Actor {
     /// The engine never got the inputs: record a failed run whose inputs wait behind a resend
     /// request (resend or drop), visible and kept across a restart, so they are not retried in a
     /// loop. Resend is safe: nothing reached the engine.
-    fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
+    async fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
         let batch = take_batch(&self.pending());
         // Nothing left to run (the person cancelled the inputs while the engine was starting):
         // no run is written, as in begin_run. A resend request would have nothing to hold.
@@ -2558,10 +2590,13 @@ impl Actor {
             return;
         }
         let run_id = RunId::new(new_id("run"));
+        let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        // Held behind a resend request the person answers: no guard line for them.
+        crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
         self.append(vec![
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),
-                input_ids: batch.iter().map(|q| q.input_id.clone()).collect(),
+                input_ids,
                 generation: self.host.inner.opts.host_generation,
                 engine_ref: None,
             }),
@@ -2569,13 +2604,22 @@ impl Actor {
             LogEvent::RunFinished(RunFinished {
                 stopped_by: None,
                 token_usage: None,
-                run_id,
+                run_id: run_id.clone(),
                 outcome: RunOutcome::Failed,
                 reason: Some(reason.to_owned()),
             }),
         ]);
         drop(permit);
         self.phase = Phase::Idle;
+        self.host.runtime_update(&self.id, |rt| {
+            rt.report = None;
+            rt.notified.clear();
+            rt.last_answer.clear();
+        });
+        self.settle_after_run_ended(&run_id, &RunOutcome::Failed, &RunSteers::default());
+        self.last_run_end = Some((run_id.clone(), RunOutcome::Failed, RunSteers::default()));
+        self.after_run(Some(run_id), ChildResultStatus::Failed, Some(reason))
+            .await;
     }
 
     async fn begin_run(
@@ -2825,13 +2869,17 @@ impl Actor {
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
-                    reason: Some(reason),
+                    reason: Some(reason.clone()),
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
-                    .await;
+                self.after_run(
+                    Some(run_id_for_report),
+                    ChildResultStatus::Failed,
+                    Some(&reason),
+                )
+                .await;
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
@@ -2847,7 +2895,7 @@ impl Actor {
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
-                    reason: Some(reason),
+                    reason: Some(reason.clone()),
                 }));
                 events.extend(input_ids.iter().map(|id| {
                     LogEvent::InputChanged(InputChanged {
@@ -2862,8 +2910,12 @@ impl Actor {
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
-                    .await;
+                self.after_run(
+                    Some(run_id_for_report),
+                    ChildResultStatus::Failed,
+                    Some(&reason),
+                )
+                .await;
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
@@ -2882,6 +2934,7 @@ impl Actor {
                 // nothing and the inputs would be lost: they are held as maybe delivered instead,
                 // behind the same resend:<runId> request.
                 let run_id_for_report = run_id.clone();
+                let reason_for_report = reason.clone();
                 self.end_unstarted_run(&run_id_for_report, |actor| {
                     let fold = actor.host.inner.store.fold(&actor.id).unwrap_or_default();
                     let reached = fold.active_run_id.as_ref() == Some(&run_id)
@@ -2903,8 +2956,12 @@ impl Actor {
                 .await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
-                    .await;
+                self.after_run(
+                    Some(run_id_for_report),
+                    ChildResultStatus::Failed,
+                    Some(&reason_for_report),
+                )
+                .await;
             }
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
@@ -3484,8 +3541,25 @@ impl Actor {
         let request_id = match open {
             Some(request_id) => request_id,
             None => {
+                // Close any preserved sign-in from an earlier failed turn when a newer sign-in
+                // request replaces it so the thread never accumulates duplicate sign-in prompts.
+                let replaced = std::mem::take(&mut self.preserved_signins);
+                for old_id in &replaced {
+                    if let Some(index) = self.signin_keys.iter().position(|(id, _)| id == old_id) {
+                        let (_, old_key) = self.signin_keys.remove(index);
+                        if self.is_open(old_id) {
+                            self.decline_signin_key(
+                                &old_key,
+                                "a newer sign-in request replaced it",
+                            )
+                            .await;
+                        }
+                    }
+                }
+                let mut open_events =
+                    self.close_signins(&replaced, "a newer sign-in request replaced it");
                 let request_id = RequestId::new(new_id("req"));
-                let recorded = self.append(vec![LogEvent::RequestOpened(RequestOpened {
+                open_events.push(LogEvent::RequestOpened(RequestOpened {
                     opened_at: None,
                     request_id: request_id.clone(),
                     run_id: run_id.clone(),
@@ -3500,7 +3574,8 @@ impl Actor {
                     expires_at: None,
                     secret: None,
                     handoff: None,
-                })]);
+                }));
+                let recorded = self.append(open_events);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
                     // request now instead of holding its key.
@@ -3645,22 +3720,39 @@ impl Actor {
                 }));
             }
         }
-        for request_id in &run.signins {
-            if let Some(index) = self.signin_keys.iter().position(|(id, _)| id == request_id) {
-                let (_, key) = self.signin_keys.remove(index);
-                if self.is_open(request_id) {
-                    self.decline_signin_key(&key, "the run ended").await;
+        // Preserve open in-turn sign-in requests when the run failed while the session is still
+        // alive (e.g. Codex/Claude/ACP emit AuthRequired right before TurnFinished(Failed)), so
+        // the person actually sees and can answer the sign-in request. Successful completion,
+        // explicit cancel/interrupt, unknown outcome, or a dead session closes them cleanly.
+        let preserve_run_signins = outcome == RunOutcome::Failed && self.session.is_some();
+        if preserve_run_signins {
+            for request_id in &run.signins {
+                if self.is_open(request_id) && !self.preserved_signins.contains(request_id) {
+                    self.preserved_signins.push(request_id.clone());
                 }
             }
+            self.retry_undeclined_signin_keys().await;
+        } else {
+            let mut to_close = std::mem::take(&mut self.preserved_signins);
+            to_close.extend(run.signins.iter().cloned());
+            for request_id in &to_close {
+                if let Some(index) = self.signin_keys.iter().position(|(id, _)| id == request_id) {
+                    let (_, key) = self.signin_keys.remove(index);
+                    if self.is_open(request_id) {
+                        self.decline_signin_key(&key, "the run ended").await;
+                    }
+                }
+            }
+            self.retry_undeclined_signin_keys().await;
+            events.extend(self.close_signins(&to_close, "the run ended"));
         }
-        self.retry_undeclined_signin_keys().await;
-        events.extend(self.close_signins(&run.signins, "the run ended"));
         let reason = match (&outcome, reason) {
             (RunOutcome::Interrupted, None) => {
                 run.interrupted_by.as_ref().and_then(|i| i.reason.clone())
             }
             (_, reason) => reason,
         };
+        let reason_for_report = reason.clone();
         // stoppedBy only on an interrupted end (the store refuses it on any other outcome).
         let stopped_by = match outcome {
             RunOutcome::Interrupted => run
@@ -3748,7 +3840,8 @@ impl Actor {
         };
         self.settle_after_run_ended(&run_id, &outcome, &steers);
         self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
-        self.after_run(Some(run_id), status).await;
+        self.after_run(Some(run_id), status, reason_for_report.as_deref())
+            .await;
         self.arm_idle();
         self.maybe_start();
         self.try_settle_after().await;
@@ -3816,13 +3909,24 @@ impl Actor {
     }
 
     /// After a run of a worker: report to the parent (waiters first, then the parent's log).
-    async fn after_run(&mut self, run_id: Option<RunId>, mut status: ChildResultStatus) {
+    async fn after_run(
+        &mut self,
+        run_id: Option<RunId>,
+        mut status: ChildResultStatus,
+        reason: Option<&str>,
+    ) {
+        let mut last_answer = String::new();
+        let mut report = None;
+        self.host.runtime_update(&self.id, |rt| {
+            report = rt.report.take();
+            last_answer = std::mem::take(&mut rt.last_answer);
+            rt.notified.clear();
+        });
         let Some(parent) = self.parent.clone() else {
             return;
         };
-        let rt = self.host.runtime_of(&self.id).unwrap_or_default();
-        let mut summary = rt.last_answer.clone();
-        if let Some((outcome, text)) = rt.report {
+        let mut summary = last_answer;
+        if let Some((outcome, text)) = report {
             summary = match outcome {
                 ReportOutcome::Succeeded => text,
                 ReportOutcome::Failed => text,
@@ -3834,6 +3938,16 @@ impl Actor {
                 ReportOutcome::Failed | ReportOutcome::Blocked => ChildResultStatus::Failed,
                 ReportOutcome::Cancelled => ChildResultStatus::Interrupted,
             };
+        } else if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+            if summary.is_empty() {
+                summary = reason.to_owned();
+            } else if matches!(
+                status,
+                ChildResultStatus::Failed | ChildResultStatus::KnownUnknown
+            ) && !summary.contains(reason)
+            {
+                summary = format!("{summary}\n\n{reason}");
+            }
         }
         let store = &self.host.inner.store;
         let cursor = ThreadCursor {
@@ -3948,7 +4062,7 @@ impl Actor {
             };
         }
         if hold {
-            self.held = true;
+            self.set_held(true);
         }
         let Phase::Running(run) = &mut self.phase else {
             unreachable!("matched a running run");
@@ -3980,7 +4094,7 @@ impl Actor {
 
     async fn stop(&mut self, hold: bool) -> Option<RunId> {
         if hold {
-            self.held = true;
+            self.set_held(true);
         }
         // Whether an earlier stop (a parent's thread.stop, the cascade to wait children, an
         // interrupt) already reached this run: the person's Stop then marks nothing.
@@ -3993,7 +4107,7 @@ impl Actor {
             // counts preparing): hold, so the input waits once the preparation ends instead of
             // starting; the preparation itself finishes and records its outcome.
             Phase::Idle if self.preparing => {
-                self.held = true;
+                self.set_held(true);
                 None
             }
             Phase::Idle => None,
@@ -4001,7 +4115,7 @@ impl Actor {
             // starting work). Inputs stay queued under a hold; a late permit or process start is
             // ignored (phase/pgen fence).
             Phase::WaitingPermit | Phase::Starting(_) => {
-                self.held = true;
+                self.set_held(true);
                 // Withdraw a pending slot request: the thread no longer reads as waiting.
                 if let Some(wait) = self.permit_wait.take() {
                     wait.abort();
@@ -4300,6 +4414,7 @@ impl Actor {
             })?;
         }
         if request.kind == RequestKind::Signin {
+            self.preserved_signins.retain(|id| id != &r.request_id);
             self.host.forget_signin_link(&r.request_id);
         }
         Ok(())
@@ -4497,6 +4612,11 @@ impl Actor {
                 self.write(events)?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
+                // Discarding the last held queued input clears the Stop hold so future wakes
+                // are not silently stuck behind an empty queue.
+                if self.held && self.pending().is_empty() {
+                    self.set_held(false);
+                }
                 return Ok(());
             }
             QueueEdit::Reorder { input_ids } => {
@@ -4583,8 +4703,12 @@ impl Actor {
                 // failed, its wait-mode children stop, and the wait mode is forgotten.
                 self.stop_wait_children(&run_id);
                 self.host.forget_wait_mode(&run_id);
-                self.after_run(Some(run_id), ChildResultStatus::Failed)
-                    .await;
+                self.after_run(
+                    Some(run_id),
+                    ChildResultStatus::Failed,
+                    Some("the thread log could not be written"),
+                )
+                .await;
             }
         }
     }
@@ -4651,6 +4775,8 @@ impl Actor {
         self.live_subagents.clear();
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
+        let preserved = std::mem::take(&mut self.preserved_signins);
+        closed.extend(self.close_signins(&preserved, "the engine stopped"));
         // Runless requests live only as long as the session that raised them.
         self.settled_session_keys.clear();
         let requests: Vec<RequestId> = self.session_requests.drain(..).map(|(_, id)| id).collect();
@@ -4695,6 +4821,7 @@ impl Actor {
         self.prune_ended_subagents();
         self.session_requests.is_empty()
             && !self.session_signins.iter().any(|id| self.is_open(id))
+            && !self.preserved_signins.iter().any(|id| self.is_open(id))
             && self.live_subagents.is_empty()
             && self.continuations.is_empty()
     }

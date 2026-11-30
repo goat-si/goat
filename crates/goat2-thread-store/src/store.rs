@@ -2942,6 +2942,7 @@ impl Store {
                 first_error = Some(e);
             }
         }
+        lock(&self.shared).index.maybe_maintain();
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),
@@ -2950,7 +2951,9 @@ impl Store {
 
     /// Flush and release the store.
     pub fn close(self) -> Result<()> {
-        self.flush()
+        let flushed = self.flush();
+        let _ = lock(&self.shared).index.maintain();
+        flushed
     }
 
     /// The card of one thread (catching up its log tail on first touch).

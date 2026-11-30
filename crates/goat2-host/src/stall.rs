@@ -25,6 +25,26 @@ const KEEP: usize = 1024;
 /// `host.log` 50 MiB, lane G) the folder stays under 88 MiB, inside the owner's 100 MB.
 pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+/// System 1m/5m/15m load averages (rounded to 2 decimal places), or `None` when unavailable.
+pub fn system_load_avg() -> Option<[f64; 3]> {
+    #[cfg(unix)]
+    {
+        let mut avg = [0.0f64; 3];
+        // SAFETY: getloadavg writes at most 3 doubles into the array it is given.
+        if unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) } < 3 {
+            return None;
+        }
+        if avg.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Some(avg.map(|v| (v * 100.0).round() / 100.0));
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 #[derive(Clone)]
 pub struct StallRecorder {
     inner: Arc<Inner>,
@@ -68,8 +88,16 @@ impl StallRecorder {
     /// Append one record `{at, kind, ms, ...fields}`.
     pub fn record(&self, kind: &str, ms: u64, fields: Value) {
         let mut line = json!({ "at": now_rfc3339(), "kind": kind, "ms": ms });
-        if let (Some(obj), Value::Object(extra)) = (line.as_object_mut(), fields) {
-            obj.extend(extra);
+        if let Some(obj) = line.as_object_mut() {
+            if let Value::Object(extra) = fields {
+                obj.extend(extra);
+            }
+            if ms > 0
+                && !obj.contains_key("loadAvg")
+                && let Some(load) = system_load_avg()
+            {
+                obj.insert("loadAvg".to_owned(), json!(load));
+            }
         }
         if ms > 0 {
             let mut recent = self.inner.recent.lock().expect("stall");
@@ -244,7 +272,41 @@ mod tests {
         let line: Value = serde_json::from_str(text.lines().next().expect("a stall line")).unwrap();
         assert_eq!(line["kind"], "event_loop");
         assert!(line["ms"].as_u64().unwrap() >= 150, "{line}");
+        #[cfg(unix)]
+        {
+            let load = line["loadAvg"]
+                .as_array()
+                .expect("event_loop stall carries loadAvg on unix");
+            assert_eq!(load.len(), 3, "{line}");
+            assert!(
+                load.iter()
+                    .all(|v| v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)),
+                "{line}"
+            );
+        }
         assert!(rec.stalled_ms_since(start) >= 150);
+    }
+
+    #[test]
+    fn stall_records_carry_load_avg_and_zero_ms_notes_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        rec.note("startup", json!({ "threads": 3 }));
+        rec.record("actor", 180, json!({ "msg": "input" }));
+        let text = fs::read_to_string(rec.path()).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].get("loadAvg").is_none(), "{}", lines[0]);
+        #[cfg(unix)]
+        {
+            let load = lines[1]["loadAvg"]
+                .as_array()
+                .expect("stall carries loadAvg");
+            assert_eq!(load.len(), 3, "{}", lines[1]);
+        }
     }
 
     #[test]

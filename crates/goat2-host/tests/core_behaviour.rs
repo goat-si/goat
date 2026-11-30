@@ -9250,6 +9250,364 @@ async fn a_person_stop_after_an_interrupt_keeps_the_interrupts_record() {
 }
 
 #[tokio::test]
+async fn fail_before_send_wakes_waiting_parent_immediately_with_reason() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "fbs-bot", "delegate", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    // The bot's engine is already running; the child's engine start fails before send.
+    t.fake.set_script(FakeScript {
+        fail_start: Some("spawn exploded".into()),
+        ..manual()
+    });
+    let started = tokio::time::timeout(
+        Duration::from_secs(5),
+        t.host.thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "run child".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        ),
+    )
+    .await
+    .expect("waiting parent must wake immediately on fail_before_send");
+    let child = child_id(&started);
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("expected SurfaceResult::Ok, got: {started:?}");
+    };
+    assert_eq!(value["released"], "completed", "{value}");
+    assert_eq!(value["result"]["status"], "failed", "{value}");
+    let summary = value["result"]["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("spawn exploded"),
+        "expected failure reason in summary, got: {value}"
+    );
+    assert!(events(&t, &bot).iter().any(|e| matches!(
+        e,
+        LogEvent::ChildReported(r)
+            if r.child_thread_id == child
+                && r.status == ChildResultStatus::Failed
+                && r.summary.contains("spawn exploded")
+    )));
+}
+
+#[tokio::test]
+async fn after_run_preserves_run_finished_reason_in_child_report() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "arr-bot", "delegate", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "do work".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let child = child_id(&started);
+    eventually("child running", || running(&t, &child)).await;
+    let turn_id = t.fake.active_turn(&child).expect("child turn");
+    t.fake.emit(
+        &child,
+        goat2_host::engine::EngineEvent::TurnFinished {
+            turn_id,
+            outcome: goat2_host::engine::TurnOutcome::Failed {
+                reason: "upstream quota exceeded".into(),
+            },
+        },
+    );
+    eventually("parent got child failure with reason", || {
+        events(&t, &bot).iter().any(|e| {
+            matches!(
+                e,
+                LogEvent::ChildReported(r)
+                    if r.child_thread_id == child
+                        && r.status == ChildResultStatus::Failed
+                        && r.summary.contains("upstream quota exceeded")
+            )
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn in_turn_auth_required_stays_open_across_failed_turn_and_closes_on_completed_turn() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "auth-failed-turn", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).expect("active turn");
+    // Mirrors Codex/Claude/ACP: AuthRequired in-turn immediately followed by TurnFinished(Failed).
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: None,
+            turn_id: Some(turn_id.clone()),
+            url: Some("https://auth.example.invalid/reauth".into()),
+            message: "Credentials rejected".into(),
+        },
+    );
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::TurnFinished {
+            turn_id,
+            outcome: goat2_host::engine::TurnOutcome::Failed {
+                reason: "unauthorized".into(),
+            },
+        },
+    );
+    eventually("failed run recorded", || run_finishes(&t, &id).len() == 1).await;
+    let open = t.host.store().fold(&id).unwrap().open_requests;
+    assert_eq!(
+        open.len(),
+        1,
+        "in-turn AuthRequired must stay open after TurnFinished(Failed): {open:?}"
+    );
+    assert_eq!(open[0].kind, RequestKind::Signin);
+    let signin_id = open[0].request_id.clone();
+    assert_eq!(
+        t.host.signin_links().first().map(|l| l.url.as_str()),
+        Some("https://auth.example.invalid/reauth")
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .card(&id)
+            .and_then(|c| c.needs_you)
+            .map(|n| n.kind),
+        Some(RequestKind::Signin)
+    );
+    // Once a subsequent turn completes successfully, the preserved sign-in closes cleanly.
+    send(&t, &id, "auth-retry", "try again", InputMode::Followup).await;
+    eventually("second turn running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "ok");
+    eventually("preserved signin closed on success", || {
+        t.host.store().fold(&id).unwrap().open_requests.is_empty()
+    })
+    .await;
+    assert_eq!(
+        resolved_text(&t, &id, &signin_id),
+        Some("the run ended".into())
+    );
+    assert!(t.host.signin_links().is_empty());
+}
+
+#[tokio::test]
+async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "held-restart", Some("first")).await;
+            eventually("first running", || running(&t, &id)).await;
+            send(&t, &id, "held-2", "second", InputMode::Followup).await;
+            t.host
+                .command(ClientFrame::StopThread {
+                    req_id: "r".into(),
+                    client_request_id: "held-stop".into(),
+                    thread_id: id.clone(),
+                })
+                .await
+                .unwrap();
+            eventually("first stopped", || run_finishes(&t, &id).len() == 1).await;
+            assert_eq!(
+                t.host.store().fold(&id).unwrap().queued_inputs.len(),
+                1,
+                "second stays queued under Stop hold"
+            );
+            id
+        })
+    });
+
+    // Restart: queued message must stay held and NOT auto-execute.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        run_finishes(&t, &id).len(),
+        1,
+        "held queue must not start automatically after restart"
+    );
+    assert!(
+        !running(&t, &id),
+        "held thread must stay idle across restart"
+    );
+    assert_eq!(t.host.store().fold(&id).unwrap().queued_inputs.len(), 1);
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "no turn sent while queue is held"
+    );
+
+    // Explicit ResumeQueue releases the persisted hold and runs the queued message.
+    t.host
+        .command(ClientFrame::ResumeQueue {
+            req_id: "r".into(),
+            client_request_id: "held-resume".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("second running after resume", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "done second");
+    eventually("second finished", || run_finishes(&t, &id).len() == 2).await;
+}
+
+#[tokio::test]
+async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatch() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, input_id) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "dedupe-restart", None).await;
+            let sent = send(&t, &id, "dr-req-1", "hello world", InputMode::Followup).await;
+            eventually("running", || running(&t, &id)).await;
+            t.fake.finish_turn(&id, "done");
+            eventually("finished", || run_finishes(&t, &id).len() == 1).await;
+            (id, sent.input_id.expect("input_id"))
+        })
+    });
+
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    // Exact retry after restart replays the original input_id with deduped=true.
+    let retry = send(&t, &id, "dr-req-1", "hello world", InputMode::Followup).await;
+    assert_eq!(retry.input_id, Some(input_id));
+    assert_eq!(retry.deduped, Some(true));
+
+    // Reusing the same clientRequestId with different text must conflict, not silently replay.
+    let mismatch = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r2".into(),
+            client_request_id: "dr-req-1".into(),
+            thread_id: id.clone(),
+            text: "different message".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.reason, "idempotency_conflict");
+
+    // Reusing the same clientRequestId for a different command must also conflict.
+    let wrong_cmd = t
+        .host
+        .command(ClientFrame::StopThread {
+            req_id: "r3".into(),
+            client_request_id: "dr-req-1".into(),
+            thread_id: id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_cmd.reason, "idempotency_conflict");
+}
+
+#[tokio::test]
+async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_answer() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "stale-bot", "delegate", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "run 1".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let child = child_id(&started);
+    eventually("child run 1 running", || running(&t, &child)).await;
+    let child_caller = caller(&t, &child).await;
+    let reported = t
+        .host
+        .report_result(
+            &child_caller,
+            goat2_host::api::ReportResultArgs {
+                outcome: goat2_host::api::ReportOutcome::Succeeded,
+                summary: "run 1 ok".into(),
+            },
+        )
+        .await;
+    assert!(matches!(reported, SurfaceResult::Ok { .. }), "{reported:?}");
+    assert!(t.fake.finish_turn(&child, "run 1 assistant answer"));
+    eventually("parent got run 1 report", || {
+        events(&t, &bot).iter().any(|e| {
+            matches!(
+                e,
+                LogEvent::ChildReported(r)
+                    if r.child_thread_id == child
+                        && r.status == ChildResultStatus::Completed
+                        && r.summary == "run 1 ok"
+            )
+        })
+    })
+    .await;
+
+    // Tear down the child's engine session so Run 2 must spawn a new engine, then fail that spawn.
+    let child_token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == child => Some(mcp_token),
+            _ => None,
+        })
+        .expect("child start token");
+    assert!(t.fake.crash(&child, "session gone"));
+    eventually("child session dropped", || {
+        t.host.grant(&child_token).is_none()
+    })
+    .await;
+    t.fake.set_script(FakeScript {
+        fail_start: Some("run 2 spawn failed".into()),
+        ..manual()
+    });
+    send(&t, &child, "stale-run2", "run 2", InputMode::Followup).await;
+    eventually("parent got run 2 failure report", || {
+        events(&t, &bot)
+            .iter()
+            .filter(|e| matches!(e, LogEvent::ChildReported(r) if r.child_thread_id == child))
+            .count()
+            == 2
+    })
+    .await;
+    let second = events(&t, &bot)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::ChildReported(r) if r.child_thread_id == child => Some(r),
+            _ => None,
+        })
+        .nth(1)
+        .expect("second ChildReported");
+    assert_eq!(second.status, ChildResultStatus::Failed, "{second:?}");
+    assert!(
+        second.summary.contains("run 2 spawn failed"),
+        "expected run 2 reason, got: {second:?}"
+    );
+    assert!(
+        !second.summary.contains("run 1 ok") && !second.summary.contains("run 1 assistant answer"),
+        "stale run 1 report/answer leaked into run 2: {second:?}"
+    );
+}
+
+#[tokio::test]
 async fn operation_handoff_reads_store_without_an_active_run() {
     use goat2_host::api::HandoffObservation;
     let t = setup(manual()).await;

@@ -117,9 +117,9 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             !f.queued_inputs.is_empty()
                 || !f.held_inputs.is_empty()
                 || f.open_requests.iter().any(|r| {
-                    r.run_id.is_none()
-                        && (r.kind == goat2_contracts::RequestKind::Signin
-                            || r.item_id.as_ref().is_some_and(|i| {
+                    r.kind == goat2_contracts::RequestKind::Signin
+                        || (r.run_id.is_none()
+                            && r.item_id.as_ref().is_some_and(|i| {
                                 i.as_str()
                                     .starts_with(super::actor::SESSION_REQUEST_ITEM_PREFIX)
                             }))

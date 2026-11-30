@@ -1,13 +1,14 @@
 //! UI commands (`ClientFrame` command variants) and the [WsHost] implementation.
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
-    BotId, BotProfile, BotRole, ChildStarted, EngineConfig, FollowUpMode, InputSource, ItemId,
-    LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RuntimeMode, ThreadCard,
-    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus, TurnItemBody,
+    BotId, BotProfile, BotRole, ChatAttachment, ChildStarted, EngineConfig, FollowUpMode,
+    InputSource, ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RuntimeMode,
+    ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus, TurnItemBody,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
@@ -23,16 +24,150 @@ use crate::store::{StoreError, ThreadStore};
 use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
 
-/// A remembered command result. `args: None` = rebuilt from the log at startup (arguments
-/// unknown; the id alone matches).
+/// Arguments recovered from an `input.accepted` log line at startup so a retry matches the
+/// original send (or initial `start_thread`) while mismatched arguments or another command fail
+/// with `idempotency_conflict`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RebuiltInput {
+    pub thread_id: ThreadId,
+    pub text: String,
+    pub attachments: Vec<ChatAttachment>,
+    pub first_input: bool,
+}
+
+/// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
+/// `rebuilt` when recovered from `input.accepted`).
 #[derive(Debug, Clone)]
 pub struct DedupeEntry {
     pub args: Option<Value>,
+    pub(crate) rebuilt: Option<RebuiltInput>,
     pub reply: CommandReply,
     /// A state-free command (`handoff_take_over`) or a refusal of a passing condition
     /// ([passing_refusal]): the key is reserved with its arguments, so another command reusing it
     /// is a conflict, but an identical repeat runs again instead of replaying `reply`.
     pub rerun: bool,
+}
+
+impl DedupeEntry {
+    pub(crate) fn matches(&self, frame: &Command, args: &Value) -> bool {
+        if let Some(saved) = &self.args {
+            return saved == args;
+        }
+        if let Some(rebuilt) = &self.rebuilt {
+            return match frame {
+                Command::SendInput {
+                    thread_id,
+                    text,
+                    attachments,
+                    ..
+                } => {
+                    *thread_id == rebuilt.thread_id
+                        && *text == rebuilt.text
+                        && attachments.as_deref().unwrap_or(&[]) == rebuilt.attachments.as_slice()
+                }
+                Command::StartThread { text, .. } => {
+                    rebuilt.first_input && text.as_deref() == Some(rebuilt.text.as_str())
+                }
+                _ => false,
+            };
+        }
+        true
+    }
+}
+
+/// Bounded LRU dedupe cache: evicts only the least recently used entries past capacity instead of
+/// clearing the whole table at once.
+#[derive(Debug)]
+pub struct DedupeCache {
+    entries: HashMap<String, (u64, DedupeEntry)>,
+    order: VecDeque<(String, u64)>,
+    seq: u64,
+    capacity: usize,
+}
+
+impl DedupeCache {
+    pub fn new() -> Self {
+        Self::with_capacity(DEDUPE_KEEP)
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            seq: 0,
+            capacity,
+        }
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<DedupeEntry> {
+        let (entry_seq, entry) = self.entries.get_mut(key)?;
+        self.seq = self.seq.wrapping_add(1);
+        *entry_seq = self.seq;
+        self.order.push_back((key.to_owned(), self.seq));
+        let out = entry.clone();
+        self.compact_order();
+        Some(out)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn insert(&mut self, key: String, entry: DedupeEntry) {
+        if self.capacity == 0 {
+            return;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        self.entries.insert(key.clone(), (seq, entry));
+        self.order.push_back((key, seq));
+        self.evict_overflow();
+        self.compact_order();
+    }
+
+    pub fn insert_if_absent(&mut self, key: String, entry: DedupeEntry) {
+        if !self.entries.contains_key(&key) {
+            self.insert(key, entry);
+        }
+    }
+
+    fn evict_overflow(&mut self) {
+        while self.entries.len() > self.capacity {
+            let Some((old_key, old_seq)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .entries
+                .get(&old_key)
+                .is_some_and(|(cur, _)| *cur == old_seq)
+            {
+                self.entries.remove(&old_key);
+            }
+        }
+    }
+
+    fn compact_order(&mut self) {
+        let max_order = self.capacity.saturating_mul(2).max(16);
+        if self.order.len() > max_order {
+            let entries = &self.entries;
+            self.order
+                .retain(|(k, s)| entries.get(k).is_some_and(|(cur, _)| cur == s));
+        }
+    }
+}
+
+impl Default for DedupeCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -153,13 +288,11 @@ fn remember(
         reply.clone()
     };
     let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    if dedupe.len() >= DEDUPE_KEEP && !dedupe.contains_key(&key) {
-        dedupe.clear();
-    }
     dedupe.insert(
         key,
         DedupeEntry {
             args: Some(args),
+            rebuilt: None,
             reply: cached,
             rerun,
         },
@@ -461,13 +594,11 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         let _guard = host.inner.command_lock.lock().await;
         {
             let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-            if dedupe.len() >= DEDUPE_KEEP {
-                dedupe.clear();
-            }
             dedupe.insert(
                 key.clone(),
                 DedupeEntry {
                     args: Some(args),
+                    rebuilt: None,
                     reply: reply.clone(),
                     rerun,
                 },
@@ -476,9 +607,9 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         finish.answer(reply.clone());
         return reply;
     }
-    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key);
     if let Some(entry) = cached {
-        if entry.args.as_ref().is_some_and(|a| a != &args) {
+        if !entry.matches(&frame, &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
@@ -538,21 +669,17 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     {
         let reply = handoff_take_over(host, thread_id, request_id);
         let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        // Only a new reservation may evict: an identical repeat never clears the cache, so an
-        // unrelated command's retry still gets its cached reply.
-        if !dedupe.contains_key(&key) {
-            if dedupe.len() >= DEDUPE_KEEP {
-                dedupe.clear();
-            }
-            dedupe.insert(
-                key,
-                DedupeEntry {
-                    args: Some(args),
-                    reply: reply.clone(),
-                    rerun: true,
-                },
-            );
-        }
+        // Only a new reservation may evict: an identical repeat never changes eviction order
+        // beyond the LRU touch above.
+        dedupe.insert_if_absent(
+            key,
+            DedupeEntry {
+                args: Some(args),
+                rebuilt: None,
+                reply: reply.clone(),
+                rerun: true,
+            },
+        );
         drop(dedupe);
         drop(guard);
         return reply;
@@ -699,7 +826,7 @@ enum RefreshAdmission {
 
 fn fork_admission(host: &Host, key: &str, args: &Value, merge: bool) -> RefreshAdmission {
     let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
-    let cached = host.inner.dedupe.lock().expect("dedupe").get(key).cloned();
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(key);
     let mut in_flight = host.inner.in_flight.lock().expect("in flight");
     let conflict = || {
         RefreshAdmission::Reply(Box::new(Err(command_error(
@@ -771,10 +898,10 @@ async fn refresh_command(
     };
     let admission = {
         let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
-        let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+        let cached = host.inner.dedupe.lock().expect("dedupe").get(&key);
         let mut in_flight = host.inner.in_flight.lock().expect("in flight");
         match (cached, in_flight.get(&key)) {
-            (Some(entry), _) if entry.args.as_ref().is_some_and(|a| a != &args) => {
+            (Some(entry), _) if !entry.matches(&frame, &args) => {
                 RefreshAdmission::Reply(Box::new(conflict()))
             }
             (Some(entry), _) if !entry.rerun => {
@@ -2655,29 +2782,50 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
             let Ok(lines) = store.read_after(&id, 0) else {
                 continue;
             };
+            let mut seen_input = false;
             for line in lines {
-                if let LogEvent::InputAccepted(input) = line.event
-                    && matches!(input.from, InputSource::User)
-                {
-                    found.push((input.client_request_id, id.clone(), input.input_id));
+                if let LogEvent::InputAccepted(input) = line.event {
+                    let first_input = !seen_input;
+                    seen_input = true;
+                    if matches!(input.from, InputSource::User) {
+                        let rebuilt = RebuiltInput {
+                            thread_id: id.clone(),
+                            text: input.text,
+                            attachments: input.attachments,
+                            first_input,
+                        };
+                        found.push((
+                            line.at,
+                            input.client_request_id,
+                            id.clone(),
+                            input.input_id,
+                            rebuilt,
+                        ));
+                    }
                 }
             }
         }
+        // Oldest first so the newest DEDUPE_KEEP entries remain in the bounded cache.
+        found.sort_by(|a, b| a.0.cmp(&b.0));
         found
     })
     .await
     .unwrap_or_default();
     let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    for (key, thread_id, input_id) in found {
-        dedupe.entry(key).or_insert(DedupeEntry {
-            args: None,
-            rerun: false,
-            reply: Ok(CommandValue {
-                thread_id: Some(thread_id),
-                input_id: Some(input_id),
-                ..Default::default()
-            }),
-        });
+    for (_, key, thread_id, input_id, rebuilt) in found {
+        dedupe.insert_if_absent(
+            key,
+            DedupeEntry {
+                args: None,
+                rebuilt: Some(rebuilt),
+                rerun: false,
+                reply: Ok(CommandValue {
+                    thread_id: Some(thread_id),
+                    input_id: Some(input_id),
+                    ..Default::default()
+                }),
+            },
+        );
     }
 }
 
@@ -2734,13 +2882,11 @@ impl WsHost for Host {
             Some(entry) if entry.rerun && entry.args.as_ref() == Some(&args) => Ok(()),
             Some(_) => conflict(),
             None => {
-                if dedupe.len() >= DEDUPE_KEEP {
-                    dedupe.clear();
-                }
                 dedupe.insert(
                     client_request_id.to_owned(),
                     DedupeEntry {
                         args: Some(args),
+                        rebuilt: None,
                         reply: Ok(CommandValue::default()),
                         rerun: true,
                     },
@@ -3400,5 +3546,95 @@ mod dedupe_tests {
         }
         let Err(hold) = &rerun[0] else { unreachable!() };
         assert_eq!(hold.error, command_error(Reason::NotAllowed, TUI_HOLDS));
+    }
+
+    #[test]
+    fn dedupe_cache_evicts_lru_without_cliff_clear() {
+        let mut cache = DedupeCache::with_capacity(4);
+        let entry = |tag: &str| DedupeEntry {
+            args: Some(serde_json::json!(tag)),
+            rebuilt: None,
+            reply: Ok(CommandValue::default()),
+            rerun: false,
+        };
+        for key in ["k1", "k2", "k3", "k4"] {
+            cache.insert(key.into(), entry(key));
+        }
+        assert_eq!(cache.len(), 4);
+        // Touch k1 so k2 becomes the least recently used entry.
+        assert!(cache.get("k1").is_some());
+        cache.insert("k5".into(), entry("k5"));
+        assert_eq!(cache.len(), 4);
+        assert!(cache.contains_key("k1"), "recently accessed entry kept");
+        assert!(!cache.contains_key("k2"), "oldest unused entry evicted");
+        assert!(cache.contains_key("k3"));
+        assert!(cache.contains_key("k4"));
+        assert!(cache.contains_key("k5"));
+
+        // Sustained overflow keeps the most recent 4 entries instead of clearing all.
+        for i in 0..100 {
+            let key = format!("seq-{i}");
+            cache.insert(key.clone(), entry(&key));
+        }
+        assert_eq!(cache.len(), 4);
+        for i in 96..100 {
+            assert!(cache.contains_key(&format!("seq-{i}")));
+        }
+    }
+
+    #[test]
+    fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
+        let thread_id = ThreadId::new("thr-1");
+        let entry = DedupeEntry {
+            args: None,
+            rebuilt: Some(RebuiltInput {
+                thread_id: thread_id.clone(),
+                text: "hello".into(),
+                attachments: Vec::new(),
+                first_input: true,
+            }),
+            reply: Ok(CommandValue {
+                thread_id: Some(thread_id.clone()),
+                input_id: Some(goat2_contracts::InputId::new("in-1")),
+                ..Default::default()
+            }),
+            rerun: false,
+        };
+        let same_send = Command::SendInput {
+            req_id: "r1".into(),
+            client_request_id: "c1".into(),
+            thread_id: thread_id.clone(),
+            text: "hello".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        };
+        let diff_text = Command::SendInput {
+            req_id: "r2".into(),
+            client_request_id: "c1".into(),
+            thread_id: thread_id.clone(),
+            text: "other".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        };
+        let diff_cmd = Command::StopThread {
+            req_id: "r3".into(),
+            client_request_id: "c1".into(),
+            thread_id: thread_id.clone(),
+        };
+        let dummy = serde_json::Value::Null;
+        assert!(entry.matches(&same_send, &dummy));
+        assert!(!entry.matches(&diff_text, &dummy));
+        assert!(!entry.matches(&diff_cmd, &dummy));
+
+        // Explicit args: None without rebuilt metadata stays preserved as wildcard.
+        let wildcard = DedupeEntry {
+            args: None,
+            rebuilt: None,
+            reply: Ok(CommandValue::default()),
+            rerun: false,
+        };
+        assert!(wildcard.matches(&diff_cmd, &dummy));
     }
 }

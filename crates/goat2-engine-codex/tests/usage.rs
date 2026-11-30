@@ -228,3 +228,52 @@ fn unchanged_windows_are_verified_again_after_a_minute() {
     // A clock that went back never re-sends early.
     assert!(usage.changed(&instance, t0).is_none());
 }
+
+#[test]
+fn token_usage_updated_payload_maps_to_thread_token_usage_snapshot() {
+    use goat2_engine_codex::usage::parse_token_usage;
+
+    let payload = json!({
+        "total": {
+            "totalTokens": 47211,
+            "inputTokens": 47195,
+            "cachedInputTokens": 32256,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 16,
+            "reasoningOutputTokens": 4
+        },
+        "last": {
+            "totalTokens": 25785,
+            "inputTokens": 25777,
+            "cachedInputTokens": 21248,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 8,
+            "reasoningOutputTokens": 2
+        },
+        "modelContextWindow": 258400
+    });
+    let snap = parse_token_usage(&payload).expect("parsed token usage");
+    assert_eq!(snap.used_tokens, 25785);
+    assert_eq!(snap.total_processed_tokens, Some(47211));
+    assert_eq!(snap.max_tokens, Some(258400));
+    assert_eq!(snap.input_tokens, Some(47195));
+    assert_eq!(snap.cached_input_tokens, Some(32256));
+    assert_eq!(snap.output_tokens, Some(16));
+    assert_eq!(snap.reasoning_output_tokens, Some(4));
+    assert_eq!(snap.last_used_tokens, Some(25785));
+    assert_eq!(snap.last_input_tokens, Some(25777));
+    assert_eq!(snap.last_cached_input_tokens, Some(21248));
+    assert_eq!(snap.last_output_tokens, Some(8));
+    assert_eq!(snap.last_reasoning_output_tokens, Some(2));
+
+    // Malformed or empty payloads are ignored cleanly; non-positive context window is omitted.
+    assert!(parse_token_usage(&Value::Null).is_none());
+    assert!(parse_token_usage(&json!({})).is_none());
+    let no_window = parse_token_usage(&json!({
+        "last": {"totalTokens": 100, "inputTokens": 80, "outputTokens": 20},
+        "modelContextWindow": 0
+    }))
+    .expect("valid without window");
+    assert_eq!(no_window.used_tokens, 100);
+    assert_eq!(no_window.max_tokens, None);
+}

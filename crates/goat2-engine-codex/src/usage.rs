@@ -15,9 +15,11 @@
 //! snapshot's checkedAt says when the windows were last verified.
 
 use goat2_contracts::{
-    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageWindow, UsageWindowKind,
+    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageWindow, ThreadTokenUsageSnapshot,
+    UsageWindowKind,
 };
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 const SESSION_MINS: i64 = 5 * 60;
 const WEEK_MINS: i64 = 7 * 24 * 60;
@@ -295,4 +297,111 @@ impl AccountUsage {
             status: None,
         })
     }
+}
+
+#[derive(Debug, Default)]
+struct TokenBreakdown {
+    total_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    reasoning_output_tokens: Option<u64>,
+}
+
+fn safe_token_count(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    if let Some(n) = value.as_u64() {
+        return (n <= MAX_SAFE_INTEGER).then_some(n);
+    }
+    if let Some(n) = value.as_i64() {
+        return u64::try_from(n).ok().filter(|v| *v <= MAX_SAFE_INTEGER);
+    }
+    let f = value.as_f64()?;
+    if !f.is_finite() || f < 0.0 {
+        return None;
+    }
+    let n = f.round() as u64;
+    (n <= MAX_SAFE_INTEGER).then_some(n)
+}
+
+fn parse_breakdown(value: Option<&Value>) -> Option<TokenBreakdown> {
+    let obj = value?.as_object()?;
+    let input_tokens = safe_token_count(obj.get("inputTokens"));
+    let cached_input_tokens = safe_token_count(obj.get("cachedInputTokens"));
+    let output_tokens = safe_token_count(obj.get("outputTokens"));
+    let reasoning_output_tokens = safe_token_count(obj.get("reasoningOutputTokens"));
+    let total_tokens = safe_token_count(obj.get("totalTokens")).or_else(|| {
+        if input_tokens.is_some() || output_tokens.is_some() {
+            let sum = input_tokens
+                .unwrap_or(0)
+                .saturating_add(output_tokens.unwrap_or(0));
+            (sum <= MAX_SAFE_INTEGER).then_some(sum)
+        } else {
+            None
+        }
+    });
+    if total_tokens.is_none()
+        && input_tokens.is_none()
+        && cached_input_tokens.is_none()
+        && output_tokens.is_none()
+        && reasoning_output_tokens.is_none()
+    {
+        return None;
+    }
+    Some(TokenBreakdown {
+        total_tokens,
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        reasoning_output_tokens,
+    })
+}
+
+/// Parse Codex `thread/tokenUsage/updated` `tokenUsage` payload into a [ThreadTokenUsageSnapshot].
+///
+/// `used_tokens` tracks the latest request's context fill (`last.totalTokens`, falling back to
+/// `total.totalTokens`), while `total_processed_tokens` and the top-level token breakdowns record
+/// the cumulative thread totals (`total.*`) and `last_*` record the latest turn breakdown.
+pub fn parse_token_usage(value: &Value) -> Option<ThreadTokenUsageSnapshot> {
+    let obj = value.as_object()?;
+    let last = parse_breakdown(obj.get("last"));
+    let total = parse_breakdown(obj.get("total"));
+    if last.is_none() && total.is_none() {
+        return None;
+    }
+    let max_tokens = safe_token_count(obj.get("modelContextWindow")).filter(|w| *w > 0);
+    let last_used = last.as_ref().and_then(|b| b.total_tokens);
+    let total_used = total.as_ref().and_then(|b| b.total_tokens);
+    let used_tokens = last_used.filter(|v| *v > 0).or(total_used).or(last_used)?;
+    Some(ThreadTokenUsageSnapshot {
+        used_tokens,
+        total_processed_tokens: total_used,
+        max_tokens,
+        input_tokens: total
+            .as_ref()
+            .and_then(|b| b.input_tokens)
+            .or_else(|| last.as_ref().and_then(|b| b.input_tokens)),
+        cached_input_tokens: total
+            .as_ref()
+            .and_then(|b| b.cached_input_tokens)
+            .or_else(|| last.as_ref().and_then(|b| b.cached_input_tokens)),
+        output_tokens: total
+            .as_ref()
+            .and_then(|b| b.output_tokens)
+            .or_else(|| last.as_ref().and_then(|b| b.output_tokens)),
+        reasoning_output_tokens: total
+            .as_ref()
+            .and_then(|b| b.reasoning_output_tokens)
+            .or_else(|| last.as_ref().and_then(|b| b.reasoning_output_tokens)),
+        last_used_tokens: last_used,
+        last_input_tokens: last.as_ref().and_then(|b| b.input_tokens),
+        last_cached_input_tokens: last.as_ref().and_then(|b| b.cached_input_tokens),
+        last_output_tokens: last.as_ref().and_then(|b| b.output_tokens),
+        last_reasoning_output_tokens: last.as_ref().and_then(|b| b.reasoning_output_tokens),
+        tool_uses: None,
+        duration_ms: None,
+        auto_compact_threshold: None,
+        compacts_automatically: None,
+        cost: None,
+    })
 }
