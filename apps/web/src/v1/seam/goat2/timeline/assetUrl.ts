@@ -4,6 +4,8 @@
 // v1: AssetAccess createUrl through the environment (state/assets.ts @916b5ccc1b2) and resolveAssetUrl.
 import type { AssetResource } from "@goat/contracts";
 import type { HostClient } from "../../../../host/client.ts";
+import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
+export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 
 export interface MintedAssetUrl {
   readonly url: string;
@@ -20,22 +22,6 @@ const ENCODED_UNSAFE_PATH_RE = /%(?:00|2f|5c)/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 /** The host's HTTP origin from its WebSocket URL (desktop preload or ?host=); null for the in-page fake host. */
-export function hostHttpBase(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
-  const ws =
-    (typeof window !== "undefined" ? window.goat2Host?.wsUrl : undefined) ??
-    (loc ? new URLSearchParams(loc.search).get("host") : null);
-  if (!ws) return null;
-  try {
-    const url = new URL(ws);
-    if (url.protocol !== "ws:" && url.protocol !== "wss:" && url.protocol !== "http:" && url.protocol !== "https:") {
-      return null;
-    }
-    url.protocol = url.protocol === "wss:" || url.protocol === "https:" ? "https:" : "http:";
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Validates that a URL is safe to bind to <img src>, <video src>, or <audio src>.

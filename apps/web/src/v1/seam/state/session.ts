@@ -6,6 +6,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useHostSelector } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_OWNER_SESSION } from "../goat2/environment";
 import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
 export const environmentSession = {
   sessionStateAtom: Atom.family((id: EnvironmentId) =>
@@ -52,8 +54,11 @@ export function useEnvironmentSessionState(environmentId: EnvironmentId) {
 }
 
 /** wp7: no v1 prepared connection in GOAT 2 (the host WebSocket is GOAT 2's own). */
-export function readPreparedConnection(_environmentId: EnvironmentId): { readonly target: { readonly label: string }; readonly httpBaseUrl: string } | null {
-  return null;
+export function readPreparedConnection(environmentId: EnvironmentId): { readonly target: { readonly label: string }; readonly httpBaseUrl: string } | null {
+  const client = appAtomRegistry.get(timelineHostAtom);
+  const base = client?.uploadHttpBase ?? null;
+  return environmentId === GOAT2_ENVIRONMENT_ID && client?.getSnapshot().connection === "open" && base
+    ? { target: { label: "GOAT 2" }, httpBaseUrl: base } : null;
 }
 
 /** P3-F (lifted FilePreviewPanel retries its media once the connection is back): GOAT 2's one host while connected,

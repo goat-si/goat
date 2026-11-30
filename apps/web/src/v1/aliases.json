@@ -37,6 +37,7 @@
   "@goat/client-runtime/pull-request-link-input": "apps/web/src/v1/packages/client-runtime/src/pullRequestLinkInput.ts",
   "@goat/client-runtime/source-control-clients": "apps/web/src/v1/packages/client-runtime/src/sourceControlClients.ts",
   "@goat/client-runtime/state/assets": "apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts",
+  "@goat/client-runtime/state/attachmentUploadRegistry": "apps/web/src/v1/packages/client-runtime/src/state/attachmentUploadRegistry.ts",
   "@goat/client-runtime/state/attachments": "apps/web/src/v1/seam/packages/client-runtime/src/state/attachments.ts",
   "@goat/client-runtime/state/cloud-task": "apps/web/src/v1/packages/client-runtime/src/state/cloudTask.ts",
   "@goat/client-runtime/state/command-output": "apps/web/src/v1/packages/client-runtime/src/state/commandOutput.ts",

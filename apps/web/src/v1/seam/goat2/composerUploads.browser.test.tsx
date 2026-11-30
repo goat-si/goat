@@ -1,0 +1,111 @@
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it } from "vitest";
+import { ATTACHMENT_FILE_MAX_BYTES } from "@goat2/contracts-rs";
+import { HostClient } from "../../../host/client.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { demoWorld } from "../../../host/demoWorld.ts";
+import { HostProvider } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
+
+const cleanup: Array<() => void> = [];
+afterEach(() => { for (const close of cleanup.splice(0)) close(); history.replaceState({}, "", location.pathname); });
+function mount(enabled: boolean, threadId: string | null) {
+  history.replaceState({}, "", "?fake=composer-attachments");
+  const host = new FakeHost(demoWorld(), { now: () => new Date().toISOString() });
+  // Disabled: a host page that serves HTTP but answers not_available (a host without C5-36).
+  if (enabled) host.enableComposerAttachments(); else host.uploadHttpBase = location.origin;
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+  const div = document.createElement("div"); document.body.append(div);
+  const root = createRoot(div);
+  let current: ComposerUploads | undefined;
+  function Harness({ target }: { target: string | null }) { current = useComposerAttachmentUploads({ threadId: target }); return <span>{current.items.map((item) => item.status).join(",")}</span>; }
+  const render = (target: string | null) => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Harness target={target} /></HostProvider>);
+  render(threadId);
+  cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
+  return { host, client, render, get: () => current! };
+}
+
+it("uploads image and file, sends them, and resolves the image asset", async () => {
+  const { host, client, get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File([new Uint8Array([137, 80, 78, 71])], "image.png", { type: "image/png" }), new File(["hello"], "readme.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().attachments.length).toBe(2);
+  expect(get().pending).toBe(false);
+  expect(get().items[0]?.previewUrl).toMatch(/^blob:/);
+  const attachments = get().attachments;
+  const result = await client.command({ type: "send_input", threadId: "t-copy", text: "hello", mode: "followup", attachments });
+  expect(result.ok).toBe(true);
+  expect(host.world.threads["t-copy"]!.lines).toContainEqual(expect.objectContaining({ type: "input.accepted", attachments }));
+  const image = attachments.find((item) => item.type === "image")!;
+  const asset = await client.command({ type: "create_asset_url", threadId: "t-copy", attachmentId: image.id });
+  expect(asset.value?.assetUrl?.relativeUrl).toBe("data:image/png;base64,iVBORw==");
+});
+
+it("does not expose the previous thread's uploads after switching threads", async () => {
+  const { get, render } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File(["x"], "a.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().attachments.length).toBe(1);
+  render("t-attachments");
+  await expect.poll(() => get().items.length).toBe(0);
+  expect(get().attachments).toEqual([]);
+});
+
+it("rejects an oversized file with v1's message", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File([new Uint8Array(ATTACHMENT_FILE_MAX_BYTES + 1)], "large.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().items[0]?.reason).toBe("'large.txt' exceeds the 50 MB attachment limit.");
+});
+
+it("rejects image MIME types outside the upload contract", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File(["x"], "photo.avif", { type: "image/avif" })]);
+  await expect.poll(() => get().items[0]?.reason).toBe("'photo.avif' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.");
+  expect(get().attachments).toEqual([]);
+});
+
+it("stages SVG MIME types as files", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File(["<svg/>"], "drawing", { type: "image/svg+xml" })]);
+  await expect.poll(() => get().attachments.length).toBe(1);
+  expect(get().attachments[0]).toMatchObject({ type: "file", name: "drawing", mimeType: "image/svg+xml" });
+});
+
+it("disables attachment uploads after the host refuses them", async () => {
+  const { get } = mount(false, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File(["x"], "a.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().available).toBe(false);
+  await expect.poll(() => get().items[0]?.status).toBe("failed");
+});
+
+it("reports the interim failure for a new-thread draft", async () => {
+  const { get } = mount(true, null);
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File(["x"], "a.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().items[0]?.reason).toBe("Attachments can be added after the thread starts.");
+});
+
+it("enforces the attachment count across repeated add calls", async () => {
+  const { get } = mount(false, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add(Array.from({ length: 100 }, (_, i) => new File(["x"], `${i}.txt`, { type: "text/plain" })));
+  get().add([new File(["x"], "excess.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().items.find((item) => item.name === "excess.txt")?.reason).toBe("You can attach up to 100 files per message.");
+});
+
+it("enforces the combined image-byte limit across a batch", async () => {
+  const { get } = mount(false, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  const files = Array.from({ length: 9 }, (_, i) => {
+    const file = new File(["x"], `${i}.png`, { type: "image/png" });
+    Object.defineProperty(file, "size", { value: 10 * 1024 * 1024 });
+    return file;
+  });
+  get().add(files);
+  await expect.poll(() => get().items.find((item) => item.name === "8.png")?.reason).toBe("Images can total at most 80 MB per message.");
+});

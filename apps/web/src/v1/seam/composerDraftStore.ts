@@ -58,6 +58,8 @@ interface Goat2DraftSession {
 }
 
 interface Goat2DraftStoreState {
+  readonly setFileUpload: (target: ComposerThreadTarget, id: string, environmentId: EnvironmentId, attachmentId: string) => void;
+  readonly markFileUploadMissing: (target: ComposerThreadTarget, id: string, environmentId: EnvironmentId, attachmentId: string) => boolean;
   readonly draftThreadsByThreadKey: Readonly<Record<string, { environmentId: EnvironmentId; threadId: ThreadId }>>;
   readonly setProviderModelOptions: (...args: ReadonlyArray<unknown>) => void;
   readonly getDraftSession: (draftId: DraftId) => Goat2DraftSession | null;
@@ -114,6 +116,20 @@ function withComments(
 
 const store = create<Goat2DraftStoreState>()((set, get) => ({
   draftThreadsByThreadKey: {},
+  setFileUpload: (target, id, environmentId, attachmentId) => set((state) => {
+    const key = draftKey(target), draft = state.draftsByThreadKey[key];
+    if (!draft) return state;
+    return { draftsByThreadKey: { ...state.draftsByThreadKey, [key]: { ...draft, files: draft.files.map((file) => file.id === id ? { ...file, uploadEnvironmentId: environmentId, uploadedAttachmentId: attachmentId } : file) } } };
+  }),
+  markFileUploadMissing: (target, id, environmentId, attachmentId) => {
+    const key = draftKey(target), draft = get().draftsByThreadKey[key];
+    if (!draft?.files.some((file) => file.id === id && file.file === null && file.uploadEnvironmentId === environmentId && file.uploadedAttachmentId === attachmentId)) return false;
+    set((state) => ({ draftsByThreadKey: { ...state.draftsByThreadKey, [key]: { ...draft, files: draft.files.map((file) => {
+      if (file.id !== id) return file;
+      const copy = { ...file }; delete copy.uploadEnvironmentId; delete copy.uploadedAttachmentId; return copy;
+    }) } } }));
+    return true;
+  },
   setProviderModelOptions: () => {
     throw new Error("GOAT 2 has no v1 composer drafts; pass onModelOptionsChange to TraitsPicker.");
   },

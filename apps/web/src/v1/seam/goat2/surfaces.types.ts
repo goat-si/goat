@@ -3,6 +3,9 @@
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
+export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean };
+export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 

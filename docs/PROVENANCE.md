@@ -1,5 +1,11 @@
 # Provenance
 
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `apps/web/src/v1/lib/attachmentUploadQueue.ts` | `apps/web/src/lib/attachmentUploadQueue.ts` @ `916b5ccc1b2` | Adapted: pass the draft target to the mint cycle and surface the new-thread refusal because C5-36 mints per thread; v1 minted per environment. POST and queue behavior remain v1. |
+| `apps/web/src/v1/packages/client-runtime/src/state/attachmentUploadRegistry.ts` | `packages/client-runtime/src/state/attachmentUploadRegistry.ts` @ `916b5ccc1b2` | Verbatim lift. |
+| `apps/web/src/composer/useComposerAttachmentUploads.ts` and `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/components/chat/composerAttachmentFiles.ts:64-100,123-139,188-190`, `useComposerAttachmentIntake.ts:187-203,265-279`, and `packages/client-runtime/src/state/attachments.ts:220-227` @ `916b5ccc1b2` | GOAT 2 hook over the lifted queue; uses contract size limits and the v1 intake messages, with thread-scoped uploads. |
+
 P3-A: `apps/web/src/v1/components/chat/ProviderSubagentBar.tsx` is lifted verbatim from
 `goat-si/goat` commit `25cd07b7ba54d311791dc9ecbb012c6f181357a0`, same path (MIT).
 It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapter is in

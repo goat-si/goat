@@ -119,6 +119,9 @@
       "@goat/client-runtime/state/assets": [
         "./src/v1/seam/packages/client-runtime/src/state/assets.ts"
       ],
+      "@goat/client-runtime/state/attachmentUploadRegistry": [
+        "./src/v1/packages/client-runtime/src/state/attachmentUploadRegistry.ts"
+      ],
       "@goat/client-runtime/state/attachments": [
         "./src/v1/seam/packages/client-runtime/src/state/attachments.ts"
       ],

@@ -1,0 +1,102 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput } from "@goat2/contracts-rs";
+import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
+import { newId } from "../../../host/client.ts";
+import { readAttachmentUpload, releaseAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import { ALLOW_UNBOUND_ATTACHMENT_UPLOADS, attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { installTimelineHost } from "./timeline/hostItems";
+
+type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string };
+export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean };
+
+const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+
+export function useComposerAttachmentUploads({ threadId }: { threadId: string | null }): ComposerUploads {
+  const client = useClient();
+  const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
+  const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
+  const transport = client.uploadHttpBase !== null;
+  const available = connected && transport && allowed;
+  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const entriesRef = useRef(entries);
+  const owner = useRef({ client, threadId });
+  entriesRef.current = entries;
+  const visibleEntries = owner.current.client === client && owner.current.threadId === threadId ? entries : [];
+  const uploadStates = useAttachmentUploadStore((state) => state.uploadsByImageId);
+
+  useEffect(() => installTimelineHost(client), [client]);
+  useEffect(() => () => {
+    for (const { attachment } of entriesRef.current) {
+      releaseAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
+      if (attachment.type === "image") URL.revokeObjectURL(attachment.previewUrl);
+    }
+    entriesRef.current = [];
+  }, [client, threadId]);
+  useEffect(() => { owner.current = { client, threadId }; setEntries([]); }, [client, threadId]);
+
+  const add = useCallback((files: File[]) => {
+    const added: FileEntry[] = [];
+    const existing = entriesRef.current.filter((entry) => !entry.error);
+    let count = existing.length;
+    let imageBytes = existing.reduce((total, entry) => total + (entry.attachment.mimeType.toLowerCase().startsWith("image/") ? entry.attachment.sizeBytes : 0), 0);
+    for (const file of files) {
+      const name = file.name || "file";
+      let mimeType = file.type.toLowerCase();
+      if (!mimeType || mimeType === "application/octet-stream") mimeType = imageExtensions[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? mimeType;
+      const imageLike = mimeType.startsWith("image/");
+      const image = imageLike && mimeType !== "image/svg+xml";
+      const id = newId();
+      const entry: FileEntry = image
+        ? { attachment: { type: "image", id, name, mimeType, sizeBytes: file.size, file, previewUrl: URL.createObjectURL(file) } }
+        : { attachment: { type: "file", id, name, mimeType: mimeType || "application/octet-stream", sizeBytes: file.size, file } };
+      if (image && !imageTypes.has(mimeType)) entry.error = `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`;
+      else if (image && file.size > ATTACHMENT_IMAGE_MAX_BYTES) entry.error = `'${name}' is too large to attach, even after compression.`;
+      else if (!image && file.size > ATTACHMENT_FILE_MAX_BYTES) entry.error = `'${name}' exceeds the 50 MB attachment limit.`;
+      else if (file.size === 0) entry.error = `'${name}' is empty or could not be read.`;
+      else if (count >= ATTACHMENTS_PER_INPUT_MAX) entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
+      else if (imageLike && imageBytes + file.size > ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX) entry.error = "Images can total at most 80 MB per message.";
+      else if (!threadId && !ALLOW_UNBOUND_ATTACHMENT_UPLOADS) entry.error = "Attachments can be added after the thread starts.";
+      else if (!available) entry.error = "Attachments are unavailable.";
+      else {
+        count++;
+        if (imageLike) imageBytes += file.size;
+        startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: entry.attachment, ...(threadId ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {}) });
+      }
+      added.push(entry);
+    }
+    entriesRef.current = [...entriesRef.current, ...added];
+    setEntries(entriesRef.current);
+  }, [threadId, available]);
+
+  const remove = useCallback((id: string) => {
+    const found = entriesRef.current.find(({ attachment }) => attachment.id === id);
+    if (found) {
+      releaseAttachmentUpload(id, GOAT2_ENVIRONMENT_ID);
+      if (found.attachment.type === "image") URL.revokeObjectURL(found.attachment.previewUrl);
+    }
+    entriesRef.current = entriesRef.current.filter(({ attachment }) => attachment.id !== id);
+    setEntries(entriesRef.current);
+  }, []);
+  const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, error }) => {
+    const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
+    return { id: attachment.id, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType,
+      ...(attachment.type === "image" ? { previewUrl: attachment.previewUrl } : {}),
+      status: error ? "failed" : state?.status ?? "uploading",
+      ...(error ? { reason: error } : state?.status === "failed" ? { reason: state.reason } : {}),
+      ...(state?.status === "uploading" ? { progress: state.progress } : {}) };
+  });
+  const seen = new Set<string>();
+  const attachments: ChatAttachmentInput[] = visibleEntries.flatMap(({ attachment, error }) => {
+    const state = uploadStates[attachment.id];
+    if (error || state?.status !== "ready" || seen.has(state.attachmentId)) return [];
+    seen.add(state.attachmentId);
+    return [{ type: attachment.type, id: state.attachmentId, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }];
+  });
+  return { available, add, remove, items, attachments, pending: items.some((item) => item.status === "uploading") };
+}

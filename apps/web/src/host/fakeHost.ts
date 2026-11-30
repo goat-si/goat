@@ -3,8 +3,9 @@
 // (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
+import type { AttachmentUploadRequest, ChatAttachment, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
@@ -183,6 +184,11 @@ export class FakeHost implements Transport {
   private tuiTerminals = new Map<string, string>();
   private readonly opts: Required<FakeOptions>;
   private closed = false;
+  private uploadScene = false;
+  uploadHttpBase: string | null = null;
+  private restoreUploadXhr: (() => void) | null = null;
+  private uploadSeq = 0;
+  private uploads = new Map<string, { threadId: string; attachment: AttachmentUploadRequest; attachmentId: string; expiresAt: number; bytes?: Uint8Array }>();
   readonly world: FakeWorld;
   /** Every client frame received (tests). */
   readonly received: ClientFrame[] = [];
@@ -276,7 +282,31 @@ export class FakeHost implements Transport {
   // ------------------------------------------------------------ Transport
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  close() { this.closed = true; this.drop(); }
+  close() { this.closed = true; this.restoreUploadXhr?.(); this.restoreUploadXhr = null; this.drop(); }
+
+  /** Install only for the composer-attachments scene. */
+  enableComposerAttachments() {
+    this.uploadScene = true;
+    if (typeof window !== "undefined") this.uploadHttpBase = window.location.origin;
+    if (typeof window !== "undefined" && !this.restoreUploadXhr) this.restoreUploadXhr = installFakeUploadXhr((token, bytes) => this.uploadBytes(token, bytes));
+  }
+
+  private uploadBytes(token: string, bytes: Uint8Array): { status: number; attachment?: ChatAttachment } {
+    const upload = this.uploads.get(token);
+    if (!upload || Date.parse(this.opts.now()) >= upload.expiresAt) return { status: 404 };
+    const limit = upload.attachment.type === "image" ? ATTACHMENT_IMAGE_MAX_BYTES : ATTACHMENT_FILE_MAX_BYTES;
+    if (bytes.length > limit) return { status: 413 };
+    if (bytes.length !== upload.attachment.sizeBytes) return { status: 400 };
+    if (upload.bytes && (upload.bytes.length !== bytes.length || upload.bytes.some((byte, i) => byte !== bytes[i]))) return { status: 409 };
+    upload.bytes = bytes.slice();
+    const thread = this.world.threads[upload.threadId];
+    if (!thread) return { status: 404 };
+    const chunks: string[] = [];
+    for (let offset = 0; offset < bytes.length; offset += 16384) chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
+    const binary = chunks.join("");
+    (thread.assets ??= {})[upload.attachmentId] = { mime: upload.attachment.mimeType, body: `data:${upload.attachment.mimeType};base64,${btoa(binary)}` };
+    return { status: 200, attachment: { ...upload.attachment, id: upload.attachmentId } };
+  }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
     this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.terminals.resetConnection();
@@ -641,6 +671,15 @@ export class FakeHost implements Transport {
           return this.ok();
         }
       case "create_attachment_upload_url":
+        if (this.uploadScene) {
+          if (!frame.threadId) return this.fail("not_available", "Unbound uploads are not available in this demo.");
+          if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
+          const token = `demo-${++this.uploadSeq}`;
+          const attachmentId = `upload-${this.uploadSeq}`;
+          const expiresAt = Date.parse(this.opts.now()) + ATTACHMENT_UPLOAD_URL_TTL_MS;
+          this.uploads.set(token, { threadId: frame.threadId, attachment: frame.attachment, attachmentId, expiresAt });
+          return this.ok({ attachmentUpload: { attachmentId, relativeUrl: `/api/attachments/upload/${token}`, expiresAt } });
+        }
         return this.fail("not_available", "Attachment uploads are not available in this demo.");
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
@@ -695,6 +734,9 @@ export class FakeHost implements Transport {
       case "send_input": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (this.uploadScene && frame.attachments?.some((attachment) => ![...this.uploads.values()].some((upload) => upload.threadId === frame.threadId && upload.attachmentId === attachment.id && upload.bytes))) {
+          return this.unavailable("attachment_not_uploaded", "not_found", "Attachment has not been uploaded.");
+        }
         if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         if (frame.workspaceStrategy !== undefined) {
           // As P5-W's host (goat2 ef82434, core/commands.rs): only a thread's first message chooses its workspace.

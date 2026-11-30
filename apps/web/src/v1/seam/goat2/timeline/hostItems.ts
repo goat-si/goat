@@ -14,11 +14,16 @@ import { appAtomRegistry } from "../../../rpc/atomRegistry";
 
 export const timelineHostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);
 const hostAtom = timelineHostAtom;
+const installedHosts = new Map<HostClient, number>();
 
 export function installTimelineHost(client: HostClient): () => void {
+  installedHosts.set(client, (installedHosts.get(client) ?? 0) + 1);
   appAtomRegistry.set(hostAtom, client);
   return () => {
-    if (appAtomRegistry.get(hostAtom) === client) appAtomRegistry.set(hostAtom, null);
+    const remaining = (installedHosts.get(client) ?? 1) - 1;
+    if (remaining > 0) installedHosts.set(client, remaining);
+    else installedHosts.delete(client);
+    if (remaining <= 0 && appAtomRegistry.get(hostAtom) === client) appAtomRegistry.set(hostAtom, [...installedHosts.keys()].at(-1) ?? null);
   };
 }
 

@@ -7,8 +7,9 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
+import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
+import { hostHttpBase } from "./hostHttpBase.ts";
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
@@ -30,6 +31,7 @@ export type ProviderFeedState = {
 };
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
 export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
+export type AttachmentUploadUrlAnswer = { readonly ok: true; readonly value: AttachmentUploadUrl } | { readonly ok: false; readonly kind: "unavailable" | "failed"; readonly error?: CommandError };
 
 type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
 
@@ -716,6 +718,17 @@ export class HostClient {
       this.pending.set(reqId, (r) => { clearTimeout(timer); resolve(r); });
       this.send({ ...body, reqId, clientRequestId } as unknown as ClientFrame);
     });
+  }
+
+  /** Where attachment bytes are POSTed: the host page's origin, or the demo host's own (C5-36). */
+  get uploadHttpBase(): string | null { return hostHttpBase() ?? this.transport.uploadHttpBase ?? null; }
+
+  async createAttachmentUploadUrl(input: { threadId?: string; attachment: AttachmentUploadRequest; clientRequestId?: string }): Promise<AttachmentUploadUrlAnswer> {
+    const { threadId, attachment, clientRequestId } = input;
+    const result = await this.command({ type: "create_attachment_upload_url", ...(threadId === undefined ? {} : { threadId }), attachment }, clientRequestId);
+    if (!result.ok) return { ok: false, kind: result.error?.reason === "not_available" ? "unavailable" : "failed", ...(result.error ? { error: result.error } : {}) };
+    if (!result.value?.attachmentUpload) return { ok: false, kind: "failed" };
+    return { ok: true, value: result.value.attachmentUpload };
   }
 
   /** Subscribe to a thread while at least one view shows it. */

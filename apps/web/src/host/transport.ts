@@ -8,6 +8,8 @@ import type { ClientFrame, HostFrame } from "./wire.ts";
 export type ConnectionState = "connecting" | "open" | "closed";
 
 export interface Transport {
+  /** HTTP base for attachment uploads when the page is not served by the host (the demo host intercepts its own upload path). */
+  readonly uploadHttpBase?: string | null;
   send(frame: ClientFrame): void;
   onFrame(cb: (frame: HostFrame) => void): () => void;
   onState(cb: (state: ConnectionState) => void): () => void;
