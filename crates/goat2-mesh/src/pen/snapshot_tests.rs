@@ -83,23 +83,30 @@ async fn a_refusal_a_bad_line_and_a_close_each_end_the_watch_with_their_reason()
     assert_eq!(w.await.unwrap(), WatchStale::Closed);
 }
 
+/// Lane D G1c (200 members): a consumer busy for a while (the host registering) used to lose the watch 16 lines
+/// behind. Every snapshot is the whole state, so the reader keeps draining the node and hands the busy consumer the
+/// queued ones and then only the newest; the watch never lags (this replaces v1's Lagged rule, review of 211cd9fa2b9).
 #[tokio::test]
-async fn a_reader_that_falls_16_lines_behind_ends_the_watch_as_lagged() {
-    // 16 lines wait in order; the 17th finds the reader 16 behind (review of 211cd9fa2b9, P3 4)
-    let (s, _h) = node((1..=17).map(line).collect()).await;
-    let (tx, mut rx) = mpsc::channel(16); // nobody reads
-    assert_eq!(run_watch(s, tx).await, WatchStale::Lagged);
-    for g in 1..=16 {
-        assert_eq!(rx.recv().await.unwrap().generation, g);
+async fn a_busy_consumer_gets_the_newest_snapshot_and_the_watch_never_lags() {
+    let (s, _h) = node((1..=40).map(line).collect()).await;
+    let (tx, mut rx) = mpsc::channel(16);
+    // nobody reads while the node sends 40 lines and then closes
+    let w = tokio::spawn(run_watch(s, tx));
+    while !w.is_finished() && rx.len() < 16 {
+        tokio::task::yield_now().await;
     }
-    assert!(rx.recv().await.is_none());
-    let (s, _h) = node((1..=16).map(line).collect()).await;
-    let (tx, _rx) = mpsc::channel(16);
+    let mut got = Vec::new();
+    while let Some(snapshot) = rx.recv().await {
+        got.push(snapshot.generation);
+    }
     assert_eq!(
-        run_watch(s, tx).await,
+        w.await.unwrap(),
         WatchStale::Closed,
-        "16 behind is not lagged yet"
+        "ended by the close, never Lagged"
     );
+    assert_eq!(&got[..16], &(1..=16).collect::<Vec<_>>()[..]);
+    assert_eq!(got.last(), Some(&40), "the newest arrives: {got:?}");
+    assert!(got.windows(2).all(|p| p[0] < p[1]), "in order: {got:?}");
 }
 
 #[tokio::test]

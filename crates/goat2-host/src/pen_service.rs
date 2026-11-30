@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_mesh::pen::{
-    DeliveryListener, PenChannel, PenNode, Registration, RegistrationEvent, ServiceKey,
+    DeliveryListener, PenChannel, PenNode, Registration, RegistrationEvent, ServiceKey, WatchStale,
     listen_deliveries, register, watch_snapshots,
 };
 use tokio::sync::{mpsc, watch};
@@ -25,8 +25,62 @@ use crate::ws::peer::{PeerAccess, accept_delivery, peer_router, serve_peers};
 /// The service name other hosts dial.
 pub const SERVICE: &str = "goat2";
 
-/// After a node was not found or a watch ended, try again this much later.
+/// When no node runs here (or it is in no mesh), look again this much later; also the longest wait after a run ended.
 const RETRY: Duration = Duration::from_secs(30);
+/// A run that ended (its registration, watch or identity changed) starts again after this, doubling up to [RETRY]
+/// while runs keep ending quickly; a flat 30 s dropped every link for 30 s (lane D G1b, 200 members).
+const RESTART_FIRST: Duration = Duration::from_secs(1);
+/// A run that lasted this long resets the restart wait.
+const STABLE_RUN: Duration = Duration::from_secs(60);
+
+/// Watch reopens within one run: the first after [REOPEN_FIRST], doubling to [REOPEN_MAX] while they keep coming within
+/// [REOPEN_QUIET]; [REOPEN_BURST] in [REOPEN_WINDOW] end the run (then the run's restart backoff applies).
+#[derive(Default)]
+struct Reopens {
+    wait: Duration,
+    last: Option<std::time::Instant>,
+    recent: std::collections::VecDeque<std::time::Instant>,
+}
+
+const REOPEN_FIRST: Duration = Duration::from_millis(250);
+const REOPEN_MAX: Duration = Duration::from_secs(4);
+const REOPEN_QUIET: Duration = Duration::from_secs(30);
+const REOPEN_WINDOW: Duration = Duration::from_secs(60);
+const REOPEN_BURST: usize = 8;
+
+impl Reopens {
+    /// The wait before the next reopen at now, or None when the run should end.
+    fn next(&mut self, now: std::time::Instant) -> Option<Duration> {
+        while self
+            .recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > REOPEN_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= REOPEN_BURST {
+            return None;
+        }
+        self.recent.push_back(now);
+        self.wait = match self.last {
+            Some(last) if now.duration_since(last) < REOPEN_QUIET => {
+                (self.wait * 2).clamp(REOPEN_FIRST, REOPEN_MAX)
+            }
+            _ => REOPEN_FIRST,
+        };
+        self.last = Some(now);
+        Some(self.wait)
+    }
+}
+
+/// The wait before the next run, after one that ended having lasted ran, when the previous wait was wait.
+fn next_restart(wait: Duration, ran: Duration) -> Duration {
+    if ran >= STABLE_RUN {
+        RESTART_FIRST
+    } else {
+        (wait * 2).clamp(RESTART_FIRST, RETRY)
+    }
+}
 
 /// The Pen channel of a host: the Dev app's data folder `.goat2-dev` (exactly that name) is Dev, any other release
 /// (lane E P3 on 680b773895: a scratch folder named "x-dev" must not pick Dev).
@@ -75,10 +129,21 @@ pub fn spawn(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let node = pen_node(&data_dir);
+        let mut restart = Duration::ZERO;
         loop {
             if node.check_channel().is_ok() && !node.left_mesh() {
+                let started = std::time::Instant::now();
                 match session(&host, &node, options, &mesh).await {
-                    Ok(()) => tracing::info!("pen service goat2 ended; starting it again later"),
+                    Ok(reason) => {
+                        restart = next_restart(restart, started.elapsed());
+                        tracing::info!(
+                            %reason,
+                            wait_ms = restart.as_millis() as u64,
+                            "pen service goat2 ended; starting it again"
+                        );
+                        tokio::time::sleep(restart).await;
+                        continue;
+                    }
                     Err(reason) => tracing::debug!(%reason, "pen service goat2 not running"),
                 }
             }
@@ -93,7 +158,7 @@ async fn session(
     node: &PenNode,
     options: WsOptions,
     mesh: &MeshParts,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut snapshots = watch_snapshots(node).await.map_err(|e| e.to_string())?;
     let first = snapshots
         .snapshots
@@ -161,10 +226,11 @@ async fn session(
     }
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
+    let mut reopens = Reopens::default();
     loop {
         tokio::select! {
             delivery = listener.deliveries.recv() => {
-                let Some(delivery) = delivery else { return Ok(()) };
+                let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
                 if let goat2_mesh::pen::ServiceFrom::Pairing(pairing) = &delivery.identity.from {
                     let pairing = pairing.clone();
                     tracing::info!("phone pairing stream accepted");
@@ -178,10 +244,28 @@ async fn session(
                 }
             }
             snapshot = snapshots.snapshots.recv() => {
-                let Some(snapshot) = snapshot else { return Ok(()) };
+                let Some(snapshot) = snapshot else {
+                    // a watch that ended (a gen gap, lag, or the node closing it) is opened again in place: the run,
+                    // its registration and its links stay (lane D G1b/G1c: ending the run dropped every link); a bad
+                    // line or a refusal ends the run. Reopens keep a floor (lane E P2 on 1720d106688).
+                    let stale = (&mut snapshots.stale).await.ok();
+                    if !matches!(
+                        stale,
+                        Some(WatchStale::Lagged) | Some(WatchStale::Gap { .. }) | Some(WatchStale::Closed)
+                    ) {
+                        return Ok(format!("the snapshot watch ended: {stale:?}"));
+                    }
+                    let Some(wait) = reopens.next(std::time::Instant::now()) else {
+                        return Ok(format!("the snapshot watch kept ending: {stale:?}"));
+                    };
+                    tracing::debug!(?stale, wait_ms = wait.as_millis() as u64, "pen snapshot watch ended; opening it again");
+                    tokio::time::sleep(wait).await;
+                    snapshots = watch_snapshots(node).await.map_err(|e| e.to_string())?;
+                    continue;
+                };
                 if snapshot.mesh != first.mesh || snapshot.self_id != first.self_id {
                     // another mesh or node identity: every stream of this run ends and the service starts over
-                    return Ok(());
+                    return Ok("the node's mesh or identity changed".into());
                 }
                 access.set_members(member_ids(&snapshot));
                 mesh.phones.set_node(node_info(node, &snapshot));
@@ -194,10 +278,10 @@ async fn session(
                 Some(RegistrationEvent::Line(_))
                 | Some(RegistrationEvent::InviteExhausted { .. })
                 | Some(RegistrationEvent::InviteBurned { .. }) => {}
-                Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok(()),
+                Some(RegistrationEvent::Replaced { .. }) | Some(RegistrationEvent::Closed) | None => return Ok("the registration ended".into()),
             },
             // the node did not take the phone list: a broken registration stays broken, so register again
-            () = mesh.phones.rejoin_wanted() => return Ok(()),
+            () = mesh.phones.rejoin_wanted() => return Ok("the node did not take the phone list".into()),
         }
     }
 }
@@ -279,5 +363,225 @@ mod tests {
         // a scratch data folder (every test host) finds no node: nothing is registered anywhere
         let scratch = tempfile::tempdir().unwrap();
         assert!(pen_node(scratch.path()).check_channel().is_err());
+    }
+
+    /// A run that ends quickly restarts after 1 s, doubling to 30 s; one that lasted a minute starts over at 1 s.
+    #[test]
+    fn a_run_that_ended_restarts_soon_and_backs_off() {
+        let s = Duration::from_secs;
+        assert_eq!(next_restart(Duration::ZERO, s(2)), s(1));
+        assert_eq!(next_restart(s(1), s(2)), s(2));
+        assert_eq!(next_restart(s(16), s(2)), s(30));
+        assert_eq!(next_restart(s(30), s(2)), s(30));
+        assert_eq!(next_restart(s(30), s(61)), s(1));
+    }
+
+    /// Reopens keep a floor: 250 ms, doubling to 4 s while they keep coming, back to 250 ms after 30 s of quiet; the
+    /// eighth within a minute ends the run instead (lane E P2 on 1720d106688: no hot loop).
+    #[test]
+    fn watch_reopens_keep_a_floor_and_a_burst_ends_the_run() {
+        let t0 = std::time::Instant::now();
+        let ms = Duration::from_millis;
+        let mut r = Reopens::default();
+        assert_eq!(r.next(t0), Some(ms(250)));
+        assert_eq!(r.next(t0 + ms(300)), Some(ms(500)));
+        assert_eq!(r.next(t0 + ms(900)), Some(ms(1000)));
+        assert_eq!(r.next(t0 + ms(2000)), Some(ms(2000)));
+        assert_eq!(r.next(t0 + ms(4100)), Some(ms(4000)));
+        assert_eq!(r.next(t0 + ms(8200)), Some(ms(4000)));
+        assert_eq!(r.next(t0 + ms(12300)), Some(ms(4000)));
+        assert_eq!(r.next(t0 + ms(16400)), Some(ms(4000)));
+        assert_eq!(r.next(t0 + ms(20500)), None, "eight in a minute");
+        let mut quiet = Reopens::default();
+        assert_eq!(quiet.next(t0), Some(ms(250)));
+        assert_eq!(quiet.next(t0 + Duration::from_secs(31)), Some(ms(250)));
+    }
+
+    /// What a fake node's watch connection number n sends: these lines, then it closes (true) or holds the line open.
+    type WatchScript = fn(usize) -> (Vec<String>, bool);
+
+    /// A fake Pen node on a real control socket in a fresh data folder: its watch connections follow the script,
+    /// service.register is answered and held (service.clients answered); every event is reported.
+    #[cfg(unix)]
+    async fn fake_pen(
+        script: WatchScript,
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        mpsc::UnboundedReceiver<&'static str>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        // a Unix socket path is short (SUN_LEN): the default temp folder on macOS is too deep, so this socket's folder
+        // is under /tmp (the AGENTS.md exception for sockets); it goes with the TempDir
+        let dir = tempfile::Builder::new()
+            .prefix("rdpen")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+        let (seen, events) = mpsc::unbounded_channel::<&'static str>();
+        let watches = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (seen, watches) = (seen.clone(), watches.clone());
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(stream);
+                    let mut line = String::new();
+                    r.read_line(&mut line).await.unwrap();
+                    let op: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if op["op"] == "watch.snapshot" {
+                        let n = watches.fetch_add(1, Ordering::SeqCst);
+                        let _ = seen.send("watch");
+                        let (lines, close) = script(n);
+                        // a reader that went away (the host reopened its watch) ends this connection
+                        let sent = r.get_mut().write_all(lines.concat().as_bytes()).await;
+                        if close || sent.is_err() {
+                            return;
+                        }
+                        let mut rest = String::new();
+                        while r.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                    } else if op["op"] == "service.register" {
+                        let _ = seen.send("register");
+                        let answer = serde_json::json!({"t": "registered", "id": "r1", "name": "goat2", "port": op["port"]});
+                        r.get_mut()
+                            .write_all(format!("{answer}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        loop {
+                            let mut next = String::new();
+                            if r.read_line(&mut next).await.unwrap_or(0) == 0 {
+                                let _ = seen.send("register_closed");
+                                return;
+                            }
+                            let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+                            let answer = serde_json::json!({"t": "clients", "gen": v["gen"]});
+                            r.get_mut()
+                                .write_all(format!("{answer}\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        (dir, data, events)
+    }
+
+    /// One snapshot line: this node alone, with one relay (the phone list's node info shows which line was applied).
+    fn snapshot_line(seq: u64, relay: &str) -> String {
+        let me = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        serde_json::json!({"t": "snapshot", "gen": seq, "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm", "self": me,
+            "members": [{"nodeId": me, "noisePub": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY", "name": "Me", "online": true}],
+            "revoked": [], "relays": [{"url": relay, "uplink": "up"}]})
+        .to_string()
+            + "\n"
+    }
+
+    /// Runs the Pen service against the fake until the phone list shows relay, then checks the run's registration:
+    /// exactly one, never closed. Returns how many watches were opened.
+    #[cfg(unix)]
+    async fn run_until_applied(script: WatchScript, relay: &str) -> usize {
+        let (_dir, data, mut events) = fake_pen(script).await;
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        let phones = Arc::new(crate::phones::Phones::in_memory());
+        let mesh = MeshParts {
+            links: crate::remote_links::RemoteLinks::new(),
+            bindings: Arc::new(crate::pen_links::Bindings::load(&data)),
+            alerts: Arc::new(Default::default()),
+            current: Arc::new(std::sync::Mutex::new(None)),
+            phones: phones.clone(),
+        };
+        let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let relays = phones.node_for_test().map(|n| n.relays);
+            if relays == Some(vec![relay.to_owned()]) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "not applied: {relays:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut got = Vec::new();
+        while let Ok(e) = events.try_recv() {
+            got.push(e);
+        }
+        run.abort();
+        assert_eq!(
+            got.iter().filter(|e| **e == "register").count(),
+            1,
+            "{got:?}"
+        );
+        assert!(!got.contains(&"register_closed"), "the run ended: {got:?}");
+        got.iter().filter(|e| **e == "watch").count()
+    }
+
+    /// Lane D G1b: a watch that skips gens is opened again inside the run (one registration, never closed), and the
+    /// reopened watch's snapshot is applied.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_watch_that_skips_gens_is_opened_again_without_ending_the_run() {
+        let watches = run_until_applied(
+            |n| match n {
+                0 => (
+                    vec![
+                        snapshot_line(1, "https://first.example"),
+                        snapshot_line(5, "https://first.example"),
+                    ],
+                    false,
+                ),
+                _ => (vec![snapshot_line(7, "https://second.example")], false),
+            },
+            "https://second.example",
+        )
+        .await;
+        assert_eq!(watches, 2);
+    }
+
+    /// Lane D G1c: right as the host registers, the node publishes a burst of gens (200 members coming online). The run
+    /// keeps its one watch and applies the newest.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_burst_of_snapshots_at_registration_keeps_the_watch_and_the_run() {
+        let watches = run_until_applied(
+            |_| {
+                let mut lines: Vec<String> = (1..40)
+                    .map(|g| snapshot_line(g, "https://early.example"))
+                    .collect();
+                lines.push(snapshot_line(40, "https://newest.example"));
+                (lines, false)
+            },
+            "https://newest.example",
+        )
+        .await;
+        assert_eq!(watches, 1, "never reopened");
+    }
+
+    /// A node that closes the watch (it drops a watcher it finds behind) gets it opened again within the run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_watch_the_node_closes_is_opened_again_without_ending_the_run() {
+        let watches = run_until_applied(
+            |n| match n {
+                0 => (vec![snapshot_line(1, "https://first.example")], true),
+                _ => (vec![snapshot_line(9, "https://second.example")], false),
+            },
+            "https://second.example",
+        )
+        .await;
+        assert_eq!(watches, 2);
     }
 }

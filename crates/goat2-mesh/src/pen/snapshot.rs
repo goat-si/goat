@@ -155,9 +155,10 @@ impl Drop for SnapshotWatch {
     }
 }
 
-/// Opens `watch.snapshot` on `node` (its channel record checked first) (snapshot.ts:98-167). Snapshots arrive in order
-/// with consecutive `gen`; the first one may start anywhere. The channel holds 16 lines, as many as the
-/// node lets a watcher fall behind; a reader slower than that loses the watch, never a line.
+/// Opens `watch.snapshot` on `node` (its channel record checked first) (snapshot.ts:98-167). The node's lines are read as
+/// they come, each checked for a consecutive `gen` (the first may start anywhere), so the node never finds this watcher
+/// behind. Every snapshot is the whole state, so a consumer that is busy gets only the newest one when it reads again
+/// (lane D G1c: 200 members coming online while the host registered lagged the watch out).
 pub async fn watch_snapshots(node: &PenNode) -> Result<SnapshotWatch, ControlError> {
     let stream = connect(node).await?;
     let (tx, snapshots) = mpsc::channel(16);
@@ -187,15 +188,31 @@ where
     }
     let mut previous: Option<u64> = None;
     let mut line = Vec::new();
+    // the newest snapshot the consumer has not taken yet (an older one it never took is replaced: each is whole)
+    let mut pending: Option<Snapshot> = None;
     loop {
-        line.clear();
-        match (&mut r)
-            .take(SNAPSHOT_LINE_CAP as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .await
-        {
+        // read_until is cancel-safe: bytes read before the other branch won stay in line, and the next call goes on
+        let limit = (SNAPSHOT_LINE_CAP + 1).saturating_sub(line.len()) as u64;
+        let mut limited = (&mut r).take(limit);
+        let read = tokio::select! {
+            permit = tx.reserve(), if pending.is_some() => {
+                match permit {
+                    Ok(permit) => permit.send(pending.take().expect("checked")),
+                    Err(_) => return WatchStale::Closed,
+                }
+                continue;
+            }
+            read = limited.read_until(b'\n', &mut line) => read,
+        };
+        match read {
             Err(_) => return WatchStale::Closed,
-            Ok(0) => return WatchStale::Closed,
+            Ok(0) if line.is_empty() => {
+                // the newest snapshot still goes to the consumer before the watch ends
+                if let Some(last) = pending.take() {
+                    let _ = tx.send(last).await;
+                }
+                return WatchStale::Closed;
+            }
             Ok(_) => {}
         }
         // The cap counts the LF, as v1 does (snapshot.ts:133-139; review of 211cd9fa2b9, P3 2).
@@ -205,7 +222,8 @@ where
         if line.last() != Some(&b'\n') {
             return WatchStale::Closed; // EOF in the middle of a line
         }
-        let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+        let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
+        line.clear();
         let Some(snapshot) = parse_snapshot(&text) else {
             let refused = serde_json::from_str::<Value>(&text)
                 .ok()
@@ -221,10 +239,14 @@ where
             };
         }
         previous = Some(snapshot.generation);
-        // A full channel means this reader fell behind as the node would have dropped it: end the watch.
+        if pending.is_some() {
+            pending = Some(snapshot);
+            continue;
+        }
         match tx.try_send(snapshot) {
             Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => return WatchStale::Lagged,
+            // the consumer is busy: keep only this newest one until it reads again (never Lagged)
+            Err(mpsc::error::TrySendError::Full(s)) => pending = Some(s),
             Err(mpsc::error::TrySendError::Closed(_)) => return WatchStale::Closed,
         }
     }

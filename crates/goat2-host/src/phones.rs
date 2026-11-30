@@ -459,6 +459,12 @@ impl Phones {
         *self.node.lock().unwrap_or_else(|p| p.into_inner()) = node;
     }
 
+    /// Tests: the node as the Pen service last set it.
+    #[cfg(test)]
+    pub(crate) fn node_for_test(&self) -> Option<NodeInfo> {
+        self.node.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// Tests: an invite of this id is this machine's live one (as create_invite leaves it), with no Pen node.
     #[cfg(test)]
     pub(crate) fn live_invite_for_test(&self, id: &str) {
