@@ -47,6 +47,38 @@ pub enum ExternalMcpTransport {
     },
 }
 
+/// Minimum trimmed length for an external MCP `env`/`headers` value to be fed into driver
+/// output/tool redactors, preventing short strings (`"1"`, `"true"`, `"/"`) from poisoning output.
+const MIN_REDACTABLE_SECRET_LEN: usize = 8;
+
+/// Matches the `secretName` pattern from `packages/secret-redaction/rules.json`
+/// (`token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv`,
+/// ASCII case-insensitive) without pulling `regex` into `goat2-engine-api`.
+fn is_secret_env_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if lower == "auth" {
+        return true;
+    }
+    const NEEDLES: &[&str] = &[
+        "token",
+        "secret",
+        "passw",
+        "session",
+        "cookie",
+        "credential",
+        "authoriz",
+        "api_key",
+        "api-key",
+        "apikey",
+        "csrf",
+        "xsrf",
+        "otp",
+        "cvc",
+        "cvv",
+    ];
+    NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
 impl ExternalMcpTransport {
     /// Yields every non-empty secret value (`env` or `headers`) carried by this transport, so
     /// engine drivers can feed them into output/tool redaction.
@@ -56,6 +88,28 @@ impl ExternalMcpTransport {
             Self::Http { headers, .. } => headers,
         };
         map.values().map(String::as_str).filter(|v| !v.is_empty())
+    }
+
+    /// Yields non-poisoning secret values suitable for driver output/tool redactors.
+    ///
+    /// Requires `value.trim().len() >= 8` and either an `Http` header or a secret-like `Stdio`
+    /// env key (so benign env vars such as `DEBUG=1` or `NODE_ENV=production` never over-redact
+    /// driver output while real tokens, API keys, and HTTP headers are scrubbed).
+    pub fn redactable_secret_values(&self) -> impl Iterator<Item = &str> {
+        let (map, is_http) = match self {
+            Self::Stdio { env, .. } => (env, false),
+            Self::Http { headers, .. } => (headers, true),
+        };
+        map.iter().filter_map(move |(key, value)| {
+            if value.trim().len() < MIN_REDACTABLE_SECRET_LEN {
+                return None;
+            }
+            if is_http || is_secret_env_key(key) {
+                Some(value.as_str())
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -98,6 +152,12 @@ impl ResolvedExternalMcpServer {
     /// drivers can feed them into output/tool redaction.
     pub fn secret_values(&self) -> impl Iterator<Item = &str> {
         self.transport.secret_values()
+    }
+
+    /// Yields non-poisoning secret values suitable for driver output/tool redactors (delegates to
+    /// [ExternalMcpTransport::redactable_secret_values]).
+    pub fn redactable_secret_values(&self) -> impl Iterator<Item = &str> {
+        self.transport.redactable_secret_values()
     }
 }
 
@@ -1010,5 +1070,65 @@ mod launch_spec_tests {
 
         let http_secrets: Vec<&str> = http.secret_values().collect();
         assert_eq!(http_secrets, vec!["Bearer http-canary-67890"]);
+    }
+
+    #[test]
+    fn redactable_secret_values_filters_benign_and_short_env_vars() {
+        let stdio = ResolvedExternalMcpServer {
+            name: "filesystem".into(),
+            provider_name: "filesystem_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: [
+                    ("DEBUG".to_owned(), "1".to_owned()),
+                    ("NODE_ENV".to_owned(), "production".to_owned()),
+                    ("AUTHOR".to_owned(), "Christopher Nolan".to_owned()),
+                    ("API_KEY".to_owned(), "short".to_owned()),
+                    ("GITHUB_TOKEN".to_owned(), "   1234567   ".to_owned()),
+                    (
+                        "OPENAI_API_KEY".to_owned(),
+                        "sk-stdio-canary-12345".to_owned(),
+                    ),
+                    ("AUTH".to_owned(), "auth-secret-99999".to_owned()),
+                    ("DB_PASSWORD".to_owned(), "pw-secret-abcdef".to_owned()),
+                ]
+                .into(),
+            },
+        };
+        let http = ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: [
+                    ("X-Flag".to_owned(), "1".to_owned()),
+                    (
+                        "X-Custom-Header".to_owned(),
+                        "custom-header-secret".to_owned(),
+                    ),
+                    (
+                        "Authorization".to_owned(),
+                        "Bearer http-canary-67890".to_owned(),
+                    ),
+                ]
+                .into(),
+            },
+        };
+
+        let stdio_redacted: Vec<&str> = stdio.redactable_secret_values().collect();
+        assert_eq!(
+            stdio_redacted,
+            vec![
+                "auth-secret-99999",
+                "pw-secret-abcdef",
+                "sk-stdio-canary-12345",
+            ]
+        );
+        let http_redacted: Vec<&str> = http.redactable_secret_values().collect();
+        assert_eq!(
+            http_redacted,
+            vec!["Bearer http-canary-67890", "custom-header-secret"]
+        );
     }
 }

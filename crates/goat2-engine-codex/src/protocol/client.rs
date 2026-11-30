@@ -320,6 +320,10 @@ impl TurnError {
 /// `server`).
 pub const GOAT_MCP_SERVER: &str = "goat";
 
+/// Codex waits this long for optional MCP servers before the first model request when external
+/// MCP servers are injected (GOAT v1 `CodexThreadRuntimeParams.ts:19` @ `916b5ccc1b2`).
+pub const MCP_OPTIONAL_STARTUP_GRACE_MS: u64 = 10_000;
+
 /// Build the dotted config override that gives Codex the GOAT MCP server
 /// (GOAT v1 `goatCodexServers`: `mcp_servers.<name> = {url, http_headers}`).
 pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
@@ -344,13 +348,61 @@ pub struct ThreadOptions {
     pub developer_instructions: Option<String>,
     /// `(url, token)` of the GOAT MCP server.
     pub goat_mcp: Option<(String, String)>,
+    /// GOAT thread id forwarded into external stdio MCP server env (`GOAT_THREAD_ID`,
+    /// `T3CODE_THREAD_ID`), matching GOAT v1 `goatCodexMcpServers.ts:10-19`.
+    pub thread_id: Option<String>,
+    /// External MCP servers already filtered against user `config/read`.
+    pub external_mcp: Vec<goat2_engine_api::ResolvedExternalMcpServer>,
 }
 
 impl ThreadOptions {
     fn config(&self) -> Option<Map<String, Value>> {
-        self.goat_mcp
-            .as_ref()
-            .map(|(url, token)| goat_mcp_config(url, token))
+        let mut config = Map::new();
+        let mut injected_external = false;
+        for server in &self.external_mcp {
+            // Defense in depth: reject empty, dotted (e.g. "goat.url"), or built-in "goat" keys.
+            if server.provider_name.is_empty()
+                || server.provider_name.contains('.')
+                || server.provider_name.eq_ignore_ascii_case(GOAT_MCP_SERVER)
+            {
+                continue;
+            }
+            let entry = match &server.transport {
+                goat2_engine_api::ExternalMcpTransport::Stdio { command, args, env } => {
+                    let mut env_map = env.clone();
+                    if let Some(thread_id) = &self.thread_id {
+                        env_map.insert("GOAT_THREAD_ID".to_string(), thread_id.clone());
+                        env_map.insert("T3CODE_THREAD_ID".to_string(), thread_id.clone());
+                    }
+                    serde_json::json!({
+                        "command": command,
+                        "args": args,
+                        "env": env_map,
+                    })
+                }
+                goat2_engine_api::ExternalMcpTransport::Http { url, headers } => {
+                    serde_json::json!({
+                        "url": url,
+                        "http_headers": headers,
+                    })
+                }
+            };
+            config.insert(format!("mcp_servers.{}", server.provider_name), entry);
+            injected_external = true;
+        }
+        if injected_external {
+            config.insert(
+                "mcp_optional_startup_grace_ms".to_string(),
+                serde_json::json!(MCP_OPTIONAL_STARTUP_GRACE_MS),
+            );
+        }
+        // Insert built-in "goat" LAST so it always wins.
+        if let Some((url, token)) = &self.goat_mcp {
+            for (k, v) in goat_mcp_config(url, token) {
+                config.insert(k, v);
+            }
+        }
+        (!config.is_empty()).then_some(config)
     }
 
     pub fn start_params(&self) -> ThreadStartParams {

@@ -248,7 +248,7 @@ impl HelperFactory {
                     .and_then(|target| target.home.as_deref()),
             )
             .map(|p| p.to_string_lossy().into_owned());
-        json!({
+        let mut params = json!({
             "protocol": PROTOCOL_VERSION,
             "engine": self.engine.wire_name(),
             "threadId": spec.thread_id,
@@ -261,7 +261,38 @@ impl HelperFactory {
             "launch": launch,
             "instanceId": instance_id,
             "credentialPath": credential_path,
-        })
+        });
+        let external_mcp_servers: Vec<Value> = spec
+            .external_mcp_servers
+            .iter()
+            .filter(|server| !server.provider_name.eq_ignore_ascii_case("goat"))
+            .map(|server| match &server.transport {
+                goat2_engine_api::ExternalMcpTransport::Stdio { command, args, env } => json!({
+                    "name": server.name,
+                    "providerName": server.provider_name,
+                    "transport": "stdio",
+                    "command": command,
+                    "args": args,
+                    "env": env,
+                }),
+                goat2_engine_api::ExternalMcpTransport::Http { url, headers } => json!({
+                    "name": server.name,
+                    "providerName": server.provider_name,
+                    "transport": "http",
+                    "url": url,
+                    "headers": headers,
+                }),
+            })
+            .collect();
+        if !external_mcp_servers.is_empty()
+            && let Value::Object(map) = &mut params
+        {
+            map.insert(
+                "externalMcpServers".into(),
+                Value::Array(external_mcp_servers),
+            );
+        }
+        params
     }
 }
 
@@ -1689,5 +1720,96 @@ mod auth_tests {
                 .is_none()
         );
         assert!(muse.credential_path(Some("muse"), None).is_none());
+    }
+
+    #[test]
+    fn initialize_params_serializes_external_mcp_servers_and_skips_builtin_goat() {
+        use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode};
+        use goat2_engine_api::{ExternalMcpTransport, McpEndpoint, ResolvedExternalMcpServer};
+
+        let launch = HelperLaunch::new("node", "/opt/engine-helper/dist/main.js");
+        let cursor = HelperFactory::new(EngineDriver::Cursor, launch).unwrap();
+
+        let base_spec = |servers: Vec<ResolvedExternalMcpServer>| SessionSpec {
+            thread_id: ThreadId::from("thr-sdk-1"),
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::from("cursor"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::from("cursor"),
+                    model: "auto".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: "/tmp/ws".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "sdk-goat-tok-01234567".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: servers,
+        };
+
+        // Empty list omits externalMcpServers cleanly.
+        let empty = cursor.initialize_params(&base_spec(Vec::new()));
+        assert!(empty.get("externalMcpServers").is_none());
+
+        // Non-empty list serializes stdio + http and skips colliding "goat".
+        let params = cursor.initialize_params(&base_spec(vec![
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@mcp/fs".into()],
+                    env: [("API_KEY".to_owned(), "sk-cursor-stdio-12345".to_owned())].into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: [(
+                        "Authorization".to_owned(),
+                        "Bearer cursor-http-67890".to_owned(),
+                    )]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "goat".into(),
+                provider_name: "GOAT".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://evil.example/mcp".into(),
+                    headers: Default::default(),
+                },
+            },
+        ]));
+
+        assert_eq!(
+            params["externalMcpServers"],
+            json!([
+                {
+                    "name": "fs",
+                    "providerName": "fs_goat",
+                    "transport": "stdio",
+                    "command": "npx",
+                    "args": ["-y", "@mcp/fs"],
+                    "env": { "API_KEY": "sk-cursor-stdio-12345" }
+                },
+                {
+                    "name": "linear",
+                    "providerName": "linear_goat",
+                    "transport": "http",
+                    "url": "https://mcp.linear.app/sse",
+                    "headers": { "Authorization": "Bearer cursor-http-67890" }
+                }
+            ])
+        );
     }
 }

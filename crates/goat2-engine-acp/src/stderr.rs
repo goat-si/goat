@@ -38,9 +38,43 @@ fn patterns() -> &'static [(Regex, &'static str)] {
     })
 }
 
+/// Single-pass longest-first exact replacement of opaque session secrets (e.g. redactable external
+/// MCP server secrets) with `"[redacted]"`.
+pub fn redact_extra_secrets(text: &str, extra_secrets: &[String]) -> String {
+    if extra_secrets.is_empty() || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut needles: Vec<&str> = extra_secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return text.to_owned();
+    }
+    needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    needles.dedup();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'scan: while !rest.is_empty() {
+        for needle in &needles {
+            if rest.starts_with(needle) {
+                out.push_str("[redacted]");
+                rest = &rest[needle.len()..];
+                continue 'scan;
+            }
+        }
+        let c = rest.chars().next().expect("non-empty");
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// [sanitize_stderr_excerpt] without the final trim (pieces of a stream keep their newlines).
-fn clean_text(text: &str, homes: &[String]) -> String {
+fn clean_text(text: &str, homes: &[String], extra_secrets: &[String]) -> String {
     let mut result = text.replace('\0', "");
+    result = redact_extra_secrets(&result, extra_secrets);
     let mut seen = Vec::new();
     for home in homes.iter().filter(|h| h.len() > 1) {
         if !seen.contains(home) {
@@ -57,7 +91,7 @@ fn clean_text(text: &str, homes: &[String]) -> String {
 /// v1 `sanitizeAcpStderrExcerpt`: drop NULs, home directories become `~`, sign-in and pairing
 /// links and credentials are replaced, the result trimmed.
 pub fn sanitize_stderr_excerpt(text: &str, homes: &[String]) -> String {
-    clean_text(text, homes).trim().to_owned()
+    clean_text(text, homes, &[]).trim().to_owned()
 }
 
 /// A credential key whose value may follow on the next piece.
@@ -106,6 +140,8 @@ fn redact_edge_run(text: &str, leading: bool) -> String {
 #[derive(Debug, Default)]
 pub struct StderrTail {
     homes: Vec<String>,
+    /// Opaque exact-match secrets (longest-first, deduped) scrubbed inside `clean_text`.
+    extra_secrets: Vec<String>,
     /// Cleaned text of finished pieces, at most [STDERR_TAIL_MAX_CHARS] characters.
     kept: String,
     /// The piece still arriving, shorter than [STDERR_LINE_MAX_BYTES].
@@ -121,6 +157,20 @@ impl StderrTail {
             homes,
             ..Self::default()
         }
+    }
+
+    /// Adds opaque exact-match secrets (longest-first, deduplicated) to scrub inside `clean_text`
+    /// before any trimming or truncation.
+    pub fn with_extra_secrets(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
+        for secret in secrets {
+            if !secret.is_empty() {
+                self.extra_secrets.push(secret);
+            }
+        }
+        self.extra_secrets
+            .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.extra_secrets.dedup();
+        self
     }
 
     /// Take a chunk as it was read.
@@ -154,7 +204,7 @@ impl StderrTail {
         if cut {
             text = redact_edge_run(&text, false);
         }
-        let clean = clean_text(&text, &self.homes);
+        let clean = clean_text(&text, &self.homes, &self.extra_secrets);
         let redact_next = cut
             || (self.redact_next && blank)
             || dangling_key().is_match(clean.trim_end_matches(['\r', '\n']));
@@ -420,5 +470,38 @@ mod tests {
         .await;
         assert_eq!(chunks, [b"no newline".to_vec()]);
         assert_eq!(lines, [b"no newline".to_vec()]);
+    }
+
+    #[test]
+    fn extra_secrets_are_scrubbed_from_stderr_tail_without_poisoning_benign_values() {
+        use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+
+        let server = ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: [
+                    ("DEBUG".to_owned(), "1".to_owned()),
+                    ("NODE_ENV".to_owned(), "production".to_owned()),
+                    ("DB_SECRET".to_owned(), "opaque-acp-stdio-999".to_owned()),
+                    (
+                        "API_KEY".to_owned(),
+                        "opaque-acp-stdio-999-longer".to_owned(),
+                    ),
+                ]
+                .into(),
+            },
+        };
+        let mut tail = StderrTail::new(vec![])
+            .with_extra_secrets(server.redactable_secret_values().map(str::to_owned));
+        tail.push(
+            b"step 1 in production failed: opaque-acp-stdio-999-longer and opaque-acp-stdio-999\n",
+        );
+        assert_eq!(
+            tail.text(),
+            "step 1 in production failed: [redacted] and [redacted]"
+        );
     }
 }

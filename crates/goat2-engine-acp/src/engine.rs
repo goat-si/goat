@@ -378,6 +378,8 @@ struct Shared {
     program: PathBuf,
     /// The session's GOAT MCP token and the instance's private home, kept out of MCP rows.
     tool_redaction: Arc<crate::tool_redaction::ToolRedaction>,
+    /// Opaque redactable external MCP secrets scrubbed from handshake errors and exit reasons.
+    extra_secrets: Vec<String>,
     /// Fresh per engine launch: the turn counter restarts with each launch, and a relaunch on
     /// the same resumed session must not reuse an earlier launch's turn and item ids.
     launch_nonce: String,
@@ -2040,6 +2042,7 @@ impl Shared {
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
+        let reason = crate::stderr::redact_extra_secrets(&reason, &self.extra_secrets);
         abort_url_auth_waits(&self.url_auth_waits);
         let mut out = Vec::new();
         {
@@ -2705,7 +2708,12 @@ fn launch_for(flavor: &dyn AcpFlavor, spec: &SessionSpec) -> Result<Launch, Engi
     Ok(launch)
 }
 
-fn handshake_error(step: &str, error: agent_client_protocol::Error, stderr: &str) -> EngineError {
+fn handshake_error(
+    step: &str,
+    error: agent_client_protocol::Error,
+    stderr: &str,
+    extra_secrets: &[String],
+) -> EngineError {
     let tail: String = stderr
         .lines()
         .rev()
@@ -2715,11 +2723,12 @@ fn handshake_error(step: &str, error: agent_client_protocol::Error, stderr: &str
         .rev()
         .collect::<Vec<_>>()
         .join("\n");
-    if tail.is_empty() {
-        EngineError::StartFailed(format!("{step}: {error}"))
+    let raw = if tail.is_empty() {
+        format!("{step}: {error}")
     } else {
-        EngineError::StartFailed(format!("{step}: {error}\n{tail}"))
-    }
+        format!("{step}: {error}\n{tail}")
+    };
+    EngineError::StartFailed(crate::stderr::redact_extra_secrets(&raw, extra_secrets))
 }
 
 /// A started session with its concrete controller (probes read the negotiated state from it).
@@ -3159,6 +3168,15 @@ impl AcpEngineFactory {
             spec.engine.provider_instance_id.as_str(),
         );
 
+        let mut extra_secrets: Vec<String> = spec
+            .external_mcp_servers
+            .iter()
+            .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
+            .map(str::to_owned)
+            .collect();
+        extra_secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        extra_secrets.dedup();
+
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             thread_id: spec.thread_id.clone(),
@@ -3191,10 +3209,14 @@ impl AcpEngineFactory {
             deferred_finalize: self.deferred_finalize,
             cwd: spec.engine.cwd.clone(),
             program: launch.program.clone(),
-            tool_redaction: Arc::new(crate::tool_redaction::ToolRedaction::new(
-                &spec.mcp.bearer_token,
-                spec.instance.as_ref().and_then(|i| i.home.as_deref()),
-            )),
+            tool_redaction: Arc::new(
+                crate::tool_redaction::ToolRedaction::new(
+                    &spec.mcp.bearer_token,
+                    spec.instance.as_ref().and_then(|i| i.home.as_deref()),
+                )
+                .with_extra_secrets(extra_secrets.iter().map(String::as_str)),
+            ),
+            extra_secrets: extra_secrets.clone(),
             launch_nonce: launch_nonce(),
         });
 
@@ -3221,16 +3243,17 @@ impl AcpEngineFactory {
             }) as crate::process::StderrHook
         };
         let mut child =
-            ChildProcess::spawn_with_stderr(&launch, Some(stderr_hook)).map_err(|e| {
-                // Home folders as ~ (final review 7-1 finding 2; the D2 rule for probe errors).
-                EngineError::Unavailable(format!(
-                    "{}: {e}",
-                    crate::probe::support::redact_home(
-                        &launch.program.display().to_string(),
-                        &crate::stderr::home_directories(),
-                    )
-                ))
-            })?;
+            ChildProcess::spawn_with_stderr_and_secrets(&launch, Some(stderr_hook), extra_secrets)
+                .map_err(|e| {
+                    // Home folders as ~ (final review 7-1 finding 2; the D2 rule for probe errors).
+                    EngineError::Unavailable(format!(
+                        "{}: {e}",
+                        crate::probe::support::redact_home(
+                            &launch.program.display().to_string(),
+                            &crate::stderr::home_directories(),
+                        )
+                    ))
+                })?;
         if let Ok(pgid) = i32::try_from(child.pid()) {
             let _ = shared.pgid.set(pgid);
         }
@@ -3477,7 +3500,12 @@ impl AcpEngineFactory {
                         error.data.as_ref(),
                     ));
                 }
-                return Err(handshake_error("initialize", error, &stderr().await));
+                return Err(handshake_error(
+                    "initialize",
+                    error,
+                    &stderr().await,
+                    &shared.extra_secrets,
+                ));
             }
         };
         let init = InitializeInfo::from_value(&init_value);
@@ -3503,18 +3531,29 @@ impl AcpEngineFactory {
             {
                 match flavor.auth_failure(i32::from(error.code), &error.message) {
                     AuthFailure::Default => {
-                        shared.auth_required(
-                            None,
-                            Some(format!("Sign-in with {method_id} failed: {error}")),
+                        let detail = crate::stderr::redact_extra_secrets(
+                            &format!("Sign-in with {method_id} failed: {error}"),
+                            &shared.extra_secrets,
                         );
-                        return Err(EngineError::StartFailed(format!("authenticate: {error}")));
+                        shared.auth_required(None, Some(detail));
+                        return Err(EngineError::StartFailed(
+                            crate::stderr::redact_extra_secrets(
+                                &format!("authenticate: {error}"),
+                                &shared.extra_secrets,
+                            ),
+                        ));
                     }
                     AuthFailure::SignIn(message) => {
                         shared.auth_required(None, Some(message.clone()));
                         return Err(EngineError::StartFailed(message));
                     }
                     AuthFailure::Plain => {
-                        return Err(handshake_error("authenticate", error, &stderr().await));
+                        return Err(handshake_error(
+                            "authenticate",
+                            error,
+                            &stderr().await,
+                            &shared.extra_secrets,
+                        ));
                     }
                 }
             }
@@ -3728,15 +3767,23 @@ impl AcpEngineFactory {
                             shared.auth_required(None, Some(message.clone()));
                             return Err(EngineError::StartFailed(message));
                         }
-                        return Err(EngineError::StartFailed(format!(
-                            "session setup after sign-in: {e}"
-                        )));
+                        return Err(EngineError::StartFailed(
+                            crate::stderr::redact_extra_secrets(
+                                &format!("session setup after sign-in: {e}"),
+                                &shared.extra_secrets,
+                            ),
+                        ));
                     }
                 }
             }
             Err(error) => {
                 let tail = stderr().await;
-                return Err(handshake_error("session setup", error, &tail));
+                return Err(handshake_error(
+                    "session setup",
+                    error,
+                    &tail,
+                    &shared.extra_secrets,
+                ));
             }
         };
         let session_id = setup.session_id.clone();
@@ -3863,5 +3910,47 @@ impl AcpEngineFactory {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod external_mcp_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn handshake_error_scrubs_opaque_external_stdio_secrets_without_poisoning_benign_values() {
+        let server = goat2_engine_api::ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: goat2_engine_api::ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: [
+                    ("DEBUG".to_owned(), "1".to_owned()),
+                    ("NODE_ENV".to_owned(), "production".to_owned()),
+                    (
+                        "DB_SECRET".to_owned(),
+                        "opaque-acp-rpc-secret-999".to_owned(),
+                    ),
+                ]
+                .into(),
+            },
+        };
+        let extra: Vec<String> = server
+            .redactable_secret_values()
+            .map(str::to_owned)
+            .collect();
+        let rpc_err = agent_client_protocol::Error::internal_error()
+            .data("step 1 in production failed: opaque-acp-rpc-secret-999");
+        let err = handshake_error(
+            "session setup",
+            rpc_err,
+            "stderr line 1 in production: opaque-acp-rpc-secret-999",
+            &extra,
+        );
+        let msg = err.to_string();
+        assert!(!msg.contains("opaque-acp-rpc-secret-999"), "{msg}");
+        assert!(msg.contains("step 1 in production"), "{msg}");
+        assert!(msg.contains("[redacted]"), "{msg}");
     }
 }

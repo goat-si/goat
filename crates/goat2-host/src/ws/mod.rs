@@ -631,7 +631,7 @@ async fn settings_feed(
             HostFrame::Settings {
                 sub_id: sub_id.clone(),
                 settings,
-                external_mcp_injection_enabled: Some(false),
+                external_mcp_injection_enabled: Some(true),
             },
         );
         if rx.changed().await.is_err() {
@@ -7620,7 +7620,7 @@ mod tests {
         let url = format!("ws://{addr}/ws");
         let mut ws = connect(&url).await;
 
-        // 1. subscribe_settings reports defaults and externalMcpInjectionEnabled: false.
+        // 1. subscribe_settings reports defaults and externalMcpInjectionEnabled: true.
         write(
             &mut ws,
             json!({"type": "subscribe_settings", "subId": "s1"}),
@@ -7628,7 +7628,7 @@ mod tests {
         .await;
         let initial = read(&mut ws).await;
         assert_eq!(initial["type"], "settings");
-        assert_eq!(initial["externalMcpInjectionEnabled"], false);
+        assert_eq!(initial["externalMcpInjectionEnabled"], true);
         assert_eq!(initial["settings"]["agentToolListing"], "core");
         assert_eq!(initial["settings"]["enableAgentThemeWrites"], false);
         assert_eq!(initial["settings"]["disabledBuiltInSkills"], json!([]));

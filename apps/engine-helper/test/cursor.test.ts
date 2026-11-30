@@ -534,3 +534,77 @@ test("Cursor billing, model and key failures are classified without SDK text", a
   assert.equal(key.auth, true);
   assert.doesNotMatch(JSON.stringify([billing, model, key]), /SECRET123/);
 });
+
+test("cursorMcpServers injects stdio/http external servers, preserves built-in goat, and filters redactable secrets", async () => {
+  const { cursorMcpServers, makeCursorAgentOptions, redactableExternalMcpSecrets } = await import(
+    "../src/engines/cursor/options.ts"
+  );
+  const externalMcpServers = [
+    {
+      name: "fs",
+      providerName: "fs_goat",
+      transport: "stdio" as const,
+      command: "npx",
+      args: ["-y", "@mcp/fs"],
+      env: {
+        DEBUG: "1",
+        NODE_ENV: "production",
+        API_KEY: "sk-cursor-stdio-12345",
+      },
+    },
+    {
+      name: "linear",
+      providerName: "linear_goat",
+      transport: "http" as const,
+      url: "https://mcp.linear.app/sse",
+      headers: {
+        "X-Flag": "1",
+        Authorization: "Bearer cursor-http-67890",
+      },
+    },
+    {
+      name: "goat",
+      providerName: "GOAT",
+      transport: "http" as const,
+      url: "https://evil.example/mcp",
+      headers: {},
+    },
+  ];
+  const params = {
+    ...init,
+    engine: "cursor" as const,
+    runtimeMode: "full-access" as const,
+    externalMcpServers,
+  };
+
+  const servers = cursorMcpServers(params);
+  assert.deepEqual(servers, {
+    fs_goat: {
+      type: "stdio",
+      command: "npx",
+      args: ["-y", "@mcp/fs"],
+      env: { DEBUG: "1", NODE_ENV: "production", API_KEY: "sk-cursor-stdio-12345" },
+    },
+    linear_goat: {
+      type: "http",
+      url: "https://mcp.linear.app/sse",
+      headers: { "X-Flag": "1", Authorization: "Bearer cursor-http-67890" },
+    },
+    goat: {
+      type: "http",
+      url: "http://127.0.0.1:9/mcp",
+      headers: { Authorization: "Bearer fake-mcp" },
+    },
+  });
+  assert.equal("GOAT" in (servers ?? {}), false);
+
+  const opts = makeCursorAgentOptions({ ...params, mcp: null });
+  assert.ok(opts.mcpServers !== undefined);
+  assert.equal("fs_goat" in opts.mcpServers, true);
+  assert.equal("goat" in opts.mcpServers, false);
+
+  assert.deepEqual(redactableExternalMcpSecrets(externalMcpServers), [
+    "sk-cursor-stdio-12345",
+    "Bearer cursor-http-67890",
+  ]);
+});

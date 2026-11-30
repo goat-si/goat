@@ -374,8 +374,8 @@ impl McpServerStore {
     /// 6. Resolves stored values and P3-V `SecretReference`s without ever aborting session start;
     ///    if any key on a server fails resolution, that server alone is skipped and none of its
     ///    partially resolved secrets are registered in `approval_values`.
-    /// 7. Registers every non-empty secret value on accepted servers in `approval_values` and
-    ///    returns their lifetime guards alongside the resolved servers.
+    /// 7. Registers values on accepted servers that satisfy [should_register_approval_secret] in
+    ///    `approval_values` and returns their lifetime guards alongside the resolved servers.
     pub async fn resolve_for_session(
         &self,
         driver: &EngineDriver,

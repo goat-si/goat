@@ -356,13 +356,20 @@ fn ensure_symlink(shared: &Path, effective: &Path, name: &str) -> Result<bool, H
 
 /// What [Redactor] puts in place of the private home.
 pub const REDACTED: &str = "<instance home>";
+/// What [Redactor] puts in place of opaque session secrets (such as external MCP secrets).
+pub const REDACTED_SECRET: &str = "[redacted]";
 
-/// Replaces an instance's private home in outward text (errors, Codex's stderr, RPC messages,
-/// probe messages): home paths are never logged or shown. Both the path as given and its
-/// canonical form are replaced.
+/// Replaces an instance's private home (and any attached session secrets) in outward text
+/// (errors, Codex's stderr, RPC messages, probe messages, events): home paths and secrets are
+/// never logged or shown. Both the path as given and its canonical form are replaced.
 #[derive(Clone, Default)]
 pub struct Redactor {
+    /// Private home path spellings alone (returned by [Self::needles] for `OutputRedaction`).
     needles: Vec<String>,
+    /// All `(needle, replacement)` pairs (home paths + extra secrets), sorted longest-first for
+    /// single-pass replacement so replacement text is never re-scanned and shorter substrings
+    /// never fragment longer secrets.
+    replacements: Vec<(String, &'static str)>,
 }
 
 impl Redactor {
@@ -376,28 +383,64 @@ impl Redactor {
             needles.push(canonical.display().to_string());
         }
         needles.retain(|n| !n.is_empty());
-        needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         needles.dedup();
-        Self { needles }
+        let replacements = needles.iter().map(|n| (n.clone(), REDACTED)).collect();
+        Self {
+            needles,
+            replacements,
+        }
     }
 
-    /// `text` with the private home replaced by "<instance home>".
+    /// Adds opaque exact-match secrets (such as redactable external MCP server secrets) to be
+    /// replaced with `"[redacted]"` in both [Self::apply] and [Self::diagnostic].
+    pub fn with_extra_secrets(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
+        for secret in secrets {
+            if !secret.is_empty() {
+                self.replacements.push((secret, REDACTED_SECRET));
+            }
+        }
+        self.replacements
+            .sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.replacements.dedup_by(|a, b| a.0 == b.0);
+        self
+    }
+
+    /// `text` with the private home replaced by `"<instance home>"` and any extra secrets
+    /// replaced by `"[redacted]"` in a single longest-first pass.
     pub fn apply(&self, text: &str) -> String {
-        self.needles
-            .iter()
-            .fold(text.to_string(), |t, n| t.replace(n.as_str(), REDACTED))
+        if self.replacements.is_empty() || text.is_empty() {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        'scan: while !rest.is_empty() {
+            for (needle, replacement) in &self.replacements {
+                if rest.starts_with(needle.as_str()) {
+                    out.push_str(replacement);
+                    rest = &rest[needle.len()..];
+                    continue 'scan;
+                }
+            }
+            let c = rest.chars().next().expect("non-empty");
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        out
     }
 
-    /// Diagnostic text (a failure, exit or refusal reason, an error): the private home
-    /// replaced and credential-shaped tokens removed by the single ruleset's diagnostic profile
-    /// (goat2-secret-redaction, packages/secret-redaction/rules.json).
+    /// Diagnostic text (a failure, exit or refusal reason, an error): the private home and extra
+    /// secrets replaced, and credential-shaped tokens removed by the single ruleset's diagnostic
+    /// profile (goat2-secret-redaction, packages/secret-redaction/rules.json).
     pub fn diagnostic(&self, text: &str) -> String {
         goat2_secret_redaction::redact_diagnostic(&self.apply(text))
     }
 
-    /// Whether `text` names the private home.
+    /// Whether `text` names the private home or an extra secret.
     pub fn mentions(&self, text: &str) -> bool {
-        self.needles.iter().any(|n| text.contains(n.as_str()))
+        self.replacements
+            .iter()
+            .any(|(n, _)| text.contains(n.as_str()))
     }
 
     /// The private home's spellings (for the chunk-aware command-output redaction).
@@ -406,9 +449,10 @@ impl Redactor {
     }
 
     /// A serde value (a TurnItem with its commands, paths, prompts and summaries) with the
-    /// private home replaced in every string and object key. Untouched unless it names the home.
+    /// private home and extra secrets replaced in every string and object key. Untouched unless
+    /// it mentions one.
     pub fn value<T: serde::Serialize + serde::de::DeserializeOwned>(&self, value: T) -> T {
-        if self.needles.is_empty() {
+        if self.replacements.is_empty() {
             return value;
         }
         let Ok(mut json) = serde_json::to_value(&value) else {

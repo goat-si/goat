@@ -79,10 +79,42 @@ pub fn base64(bytes: &[u8]) -> String {
 /// Diagnostic text without credentials: the GOAT MCP bearer token and any `Bearer <value>` are
 /// replaced, as Claude's errors can echo request headers.
 pub fn redact_secrets(text: &str, token: &str) -> String {
-    let mut out = if token.is_empty() {
+    redact_secrets_with_extra(text, token, &[])
+}
+
+/// Like [redact_secrets], also scrubbing `extra` exact-match secret needles (longest-first,
+/// single-pass so replacement text is never re-scanned).
+pub fn redact_secrets_with_extra(text: &str, token: &str, extra: &[String]) -> String {
+    let mut needles: Vec<&str> = Vec::with_capacity(extra.len() + usize::from(!token.is_empty()));
+    if !token.is_empty() {
+        needles.push(token);
+    }
+    for secret in extra {
+        if !secret.is_empty() {
+            needles.push(secret.as_str());
+        }
+    }
+    needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    needles.dedup();
+
+    let mut out = if needles.is_empty() {
         text.to_string()
     } else {
-        text.replace(token, "[redacted]")
+        let mut scrubbed = String::with_capacity(text.len());
+        let mut rest = text;
+        'scan: while !rest.is_empty() {
+            for needle in &needles {
+                if rest.starts_with(needle) {
+                    scrubbed.push_str("[redacted]");
+                    rest = &rest[needle.len()..];
+                    continue 'scan;
+                }
+            }
+            let c = rest.chars().next().expect("non-empty");
+            scrubbed.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        scrubbed
     };
     let mut from = 0;
     while let Some(found) = out[from..].find("Bearer ") {
@@ -153,5 +185,19 @@ mod tests {
             "a directory is not read"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redact_secrets_with_extra_scrubs_real_secrets_without_poisoning_benign_values() {
+        let extra = vec![
+            "sk-claude-canary-99999".to_string(),
+            "linear-claude-header-secret".to_string(),
+        ];
+        let text = "step 1 in production failed with sk-claude-canary-99999 and linear-claude-header-secret and goat-tok-01234567";
+        let scrubbed = redact_secrets_with_extra(text, "goat-tok-01234567", &extra);
+        assert_eq!(
+            scrubbed,
+            "step 1 in production failed with [redacted] and [redacted] and [redacted]"
+        );
     }
 }

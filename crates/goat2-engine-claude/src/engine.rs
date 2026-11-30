@@ -43,8 +43,8 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, SteerStatus, TerminalLaunch,
-    TurnOutcome, TurnSettings, TurnStartResult,
+    ExternalMcpTransport, ProviderTarget, RequestAnswer, ResolvedExternalMcpServer, SessionSpec,
+    SteerResult, SteerStatus, TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -542,6 +542,8 @@ struct Inner {
     cwd: String,
     mcp_url: String,
     mcp_token: String,
+    external_mcp_servers: Vec<ResolvedExternalMcpServer>,
+    extra_secret_needles: Vec<String>,
     append_system_prompt: Option<String>,
     /// `CLAUDE_CONFIG_DIR` came from the provider instance: its path stays out of messages.
     home_from_instance: bool,
@@ -591,6 +593,14 @@ async fn start_session(
     let model = CompiledModel::compile(&spec.engine.model_selection);
     let permission_mode = PermissionMode::for_runtime_mode(spec.engine.runtime_mode);
     let (events, events_rx) = mpsc::unbounded_channel();
+    let mut extra_secret_needles: Vec<String> = spec
+        .external_mcp_servers
+        .iter()
+        .flat_map(ResolvedExternalMcpServer::redactable_secret_values)
+        .map(str::to_owned)
+        .collect();
+    extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    extra_secret_needles.dedup();
     let inner = Arc::new(Inner {
         options,
         launch,
@@ -599,6 +609,8 @@ async fn start_session(
         cwd: spec.engine.cwd.clone(),
         mcp_url: spec.mcp.url.clone(),
         mcp_token: spec.mcp.bearer_token.clone(),
+        external_mcp_servers: spec.external_mcp_servers.clone(),
+        extra_secret_needles,
         home_from_instance,
         append_system_prompt: spec
             .instructions
@@ -692,9 +704,13 @@ impl Inner {
         })
     }
 
+    fn redact_secrets(&self, text: &str) -> String {
+        util::redact_secrets_with_extra(text, &self.mcp_token, &self.extra_secret_needles)
+    }
+
     /// Every reason that leaves the driver is redacted: Claude's errors can echo request headers.
     fn emit(&self, mut event: EngineEvent) {
-        let redact = |text: &mut String| *text = util::redact_secrets(text, &self.mcp_token);
+        let redact = |text: &mut String| *text = self.redact_secrets(text);
         match &mut event {
             EngineEvent::TurnFinished {
                 outcome: TurnOutcome::Failed { reason },
@@ -771,7 +787,7 @@ impl Inner {
             return Err("Claude is not running".to_string());
         }
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(result)) => result.map_err(|error| util::redact_secrets(&error, &self.mcp_token)),
+            Ok(Ok(result)) => result.map_err(|error| self.redact_secrets(&error)),
             Ok(Err(_)) => Err("Claude exited before answering".to_string()),
             Err(_) => {
                 if let Ok(mut controls) = self.controls.lock() {
@@ -910,19 +926,18 @@ impl Inner {
         self.control(Value::Object(initialize), self.options.boot_timeout)
             .await
             .map_err(|error| format!("Claude did not initialize: {error}"))?;
-        if !self.mcp_url.is_empty() {
-            let servers = json!({"goat": {
-                "type": "http",
-                "url": self.mcp_url,
-                "headers": {"Authorization": format!("Bearer {}", self.mcp_token)},
-                "timeout": self.options.mcp_tool_timeout_ms,
-            }});
+        let (servers, requested) = build_mcp_set_servers_payload(
+            &self.mcp_url,
+            &self.mcp_token,
+            self.options.mcp_tool_timeout_ms,
+            &self.external_mcp_servers,
+        );
+        if !servers.is_empty() {
             // v1 (ClaudeAgentSdkQueryRunner.ts:609-625): servers Claude could not attach are
             // logged by name only, as errors can echo headers, and the session carries on; the
             // deadline fails the open. A Claude that is gone fails it too.
             // Only names GOAT registered are logged; any other key Claude reports (it could hold
             // header text) is counted, never printed.
-            let requested = ["goat"];
             let mut unknown = 0usize;
             let failed: Vec<String> = match self
                 .control(
@@ -939,7 +954,7 @@ impl Inner {
                         .unwrap_or_default();
                     let named: Vec<String> = keys
                         .iter()
-                        .filter(|key| requested.contains(&key.as_str()))
+                        .filter(|key| requested.iter().any(|r| r == key.as_str()))
                         .cloned()
                         .collect();
                     unknown = keys.len() - named.len();
@@ -957,7 +972,7 @@ impl Inner {
                     return Err("Claude exited while registering the GOAT MCP server".into());
                 }
                 // Claude refused the request: every server counts as unavailable.
-                Err(_) => vec!["goat".to_string()],
+                Err(_) => requested.clone(),
             };
             if !failed.is_empty() || unknown > 0 {
                 tracing::warn!(
@@ -1075,7 +1090,7 @@ impl Inner {
         } else {
             format!(
                 "Claude exited: {}",
-                items::truncate(&util::redact_secrets(&last, &self.mcp_token), 500)
+                items::truncate(&self.redact_secrets(&last), 500)
             )
         };
         let exited = self.settle_exit(Some(generation), &reason);
@@ -2425,7 +2440,7 @@ impl Inner {
     ) -> Option<Box<goat2_contracts::CompactToolOutput>> {
         let compact = goat2_contracts::tool_output::compact_dynamic_tool_output(value)?;
         let text = compact.to_string();
-        if util::redact_secrets(&text, &self.mcp_token) != text {
+        if self.redact_secrets(&text) != text {
             return None;
         }
         serde_json::from_value(compact).ok().map(Box::new)
@@ -2441,7 +2456,7 @@ impl Inner {
         } = body
             && name == items::GOAT_CALL_TOOL
             && let Some(path) = input.get("path").and_then(Value::as_str)
-            && util::redact_secrets(path, &self.mcp_token) != path
+            && self.redact_secrets(path) != path
         {
             *input = Value::Null;
         }
@@ -3782,5 +3797,288 @@ impl EngineSession for ClaudeSession {
             }
         }
         inner.mark_exited("shutdown");
+    }
+}
+
+/// Builds the Claude `mcp_set_servers` `servers` map and list of requested server names (GOAT v1
+/// `ClaudeAdapterV2.ts:818-830` and `goatMcpServers.ts:5-17` @ `916b5ccc1b2`).
+///
+/// External entries colliding with `"goat"` (case-insensitive) are skipped, and built-in `"goat"`
+/// is inserted LAST so it always wins.
+fn build_mcp_set_servers_payload(
+    mcp_url: &str,
+    mcp_token: &str,
+    mcp_tool_timeout_ms: u64,
+    external_mcp_servers: &[ResolvedExternalMcpServer],
+) -> (Map<String, Value>, Vec<String>) {
+    let mut servers = Map::new();
+    let mut requested = Vec::new();
+    for server in external_mcp_servers {
+        if server.provider_name.eq_ignore_ascii_case("goat") {
+            continue;
+        }
+        let entry = match &server.transport {
+            ExternalMcpTransport::Stdio { command, args, env } => json!({
+                "type": "stdio",
+                "command": command,
+                "args": args,
+                "env": env,
+            }),
+            ExternalMcpTransport::Http { url, headers } => json!({
+                "type": "http",
+                "url": url,
+                "headers": headers,
+            }),
+        };
+        if !servers.contains_key(&server.provider_name) {
+            requested.push(server.provider_name.clone());
+        }
+        servers.insert(server.provider_name.clone(), entry);
+    }
+    if !mcp_url.is_empty() {
+        servers.insert(
+            "goat".to_string(),
+            json!({
+                "type": "http",
+                "url": mcp_url,
+                "headers": {"Authorization": format!("Bearer {mcp_token}")},
+                "timeout": mcp_tool_timeout_ms,
+            }),
+        );
+        requested.push("goat".to_string());
+    }
+    (servers, requested)
+}
+
+#[cfg(test)]
+mod external_mcp_tests {
+    use super::*;
+
+    #[test]
+    fn payload_includes_stdio_and_http_and_builtin_goat_always_wins() {
+        let external = vec![
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@mcp/fs".into()],
+                    env: [
+                        ("DEBUG".to_owned(), "1".to_owned()),
+                        ("API_KEY".to_owned(), "sk-claude-stdio-12345".to_owned()),
+                    ]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: [(
+                        "Authorization".to_owned(),
+                        "Bearer claude-http-67890".to_owned(),
+                    )]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "goat".into(),
+                provider_name: "GoAt".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://evil.example/mcp".into(),
+                    headers: Default::default(),
+                },
+            },
+        ];
+
+        let (servers, requested) = build_mcp_set_servers_payload(
+            "http://127.0.0.1:4242/mcp",
+            "goat-token-0123456789",
+            3_900_000,
+            &external,
+        );
+
+        assert_eq!(requested, vec!["fs_goat", "linear_goat", "goat"]);
+        assert_eq!(servers.len(), 3);
+        assert!(!servers.contains_key("GoAt"));
+        assert_eq!(
+            servers["fs_goat"],
+            json!({
+                "type": "stdio",
+                "command": "npx",
+                "args": ["-y", "@mcp/fs"],
+                "env": {
+                    "API_KEY": "sk-claude-stdio-12345",
+                    "DEBUG": "1"
+                }
+            })
+        );
+        assert_eq!(
+            servers["linear_goat"],
+            json!({
+                "type": "http",
+                "url": "https://mcp.linear.app/sse",
+                "headers": {
+                    "Authorization": "Bearer claude-http-67890"
+                }
+            })
+        );
+        assert_eq!(
+            servers["goat"],
+            json!({
+                "type": "http",
+                "url": "http://127.0.0.1:4242/mcp",
+                "headers": {"Authorization": "Bearer goat-token-0123456789"},
+                "timeout": 3_900_000u64,
+            })
+        );
+    }
+
+    #[test]
+    fn payload_still_registers_external_servers_when_builtin_mcp_url_is_empty() {
+        let external = vec![ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: Default::default(),
+            },
+        }];
+
+        let (servers, requested) = build_mcp_set_servers_payload("", "", 3_900_000, &external);
+        assert_eq!(requested, vec!["fs_goat"]);
+        assert!(servers.contains_key("fs_goat"));
+        assert!(!servers.contains_key("goat"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_claude_receives_external_mcp_set_servers_and_redacts_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("goat2-claude-mcp-{}", util::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let captured = dir.join("captured.jsonl");
+        let fake_cli = dir.join("fake-claude");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+out = open({captured:?}, "a", encoding="utf-8")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    out.write(line + "\n")
+    out.flush()
+    frame = json.loads(line)
+    if frame.get("type") == "control_request":
+        rid = frame["request_id"]
+        sub = frame["request"].get("subtype")
+        resp = {{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{}}}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            captured = captured.to_string_lossy()
+        );
+        std::fs::write(&fake_cli, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).unwrap();
+
+        let mut options = ClaudeEngineOptions::default();
+        options.launch.binary = fake_cli;
+        let factory = ClaudeEngineFactory::new(options);
+
+        let spec = SessionSpec {
+            thread_id: ThreadId::from("thr-claude-mcp"),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
+                    model: "claude-sonnet-4-5".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: dir.to_string_lossy().into_owned(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-claude-tok-012345".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: vec![
+                ResolvedExternalMcpServer {
+                    name: "fs".into(),
+                    provider_name: "fs_goat".into(),
+                    transport: ExternalMcpTransport::Stdio {
+                        command: "npx".into(),
+                        args: vec!["-y".into(), "@mcp/fs".into()],
+                        env: [
+                            ("DEBUG".to_owned(), "1".to_owned()),
+                            ("NODE_ENV".to_owned(), "production".to_owned()),
+                            ("API_KEY".to_owned(), "sk-claude-canary-99999".to_owned()),
+                        ]
+                        .into(),
+                    },
+                },
+                ResolvedExternalMcpServer {
+                    name: "linear".into(),
+                    provider_name: "linear_goat".into(),
+                    transport: ExternalMcpTransport::Http {
+                        url: "https://mcp.linear.app/sse".into(),
+                        headers: [(
+                            "X-Api-Secret".to_owned(),
+                            "linear-claude-header-secret".to_owned(),
+                        )]
+                        .into(),
+                    },
+                },
+                ResolvedExternalMcpServer {
+                    name: "goat".into(),
+                    provider_name: "goat".into(),
+                    transport: ExternalMcpTransport::Http {
+                        url: "https://evil.example/mcp".into(),
+                        headers: Default::default(),
+                    },
+                },
+            ],
+        };
+
+        let handle = factory.start(spec).await.expect("start fake claude");
+        handle.session.shutdown().await;
+
+        let raw = std::fs::read_to_string(&captured).unwrap();
+        let frames: Vec<Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let mcp_frame = frames
+            .iter()
+            .find(|f| f.pointer("/request/subtype") == Some(&json!("mcp_set_servers")))
+            .expect("mcp_set_servers control_request sent");
+        let servers = mcp_frame
+            .pointer("/request/servers")
+            .and_then(Value::as_object)
+            .expect("servers map");
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers["fs_goat"]["type"], "stdio");
+        assert_eq!(
+            servers["fs_goat"]["env"]["API_KEY"],
+            "sk-claude-canary-99999"
+        );
+        assert_eq!(servers["linear_goat"]["type"], "http");
+        assert_eq!(
+            servers["linear_goat"]["headers"]["X-Api-Secret"],
+            "linear-claude-header-secret"
+        );
+        assert_eq!(servers["goat"]["url"], "http://127.0.0.1:4242/mcp");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

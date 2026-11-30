@@ -924,3 +924,84 @@ async fn runtime_mode_reaches_each_helper_engine_with_unknown_as_most_restrictiv
         }
     }
 }
+
+#[tokio::test]
+async fn external_mcp_servers_reach_helper_and_skip_builtin_goat() {
+    use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+
+    let mut session_spec = spec("thread-external-mcp");
+    session_spec.external_mcp_servers = vec![
+        ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "@mcp/fs".into()],
+                env: [("API_KEY".to_owned(), "sk-fake-sdk-12345".to_owned())].into(),
+            },
+        },
+        ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: [(
+                    "Authorization".to_owned(),
+                    "Bearer fake-sdk-67890".to_owned(),
+                )]
+                .into(),
+            },
+        },
+        ResolvedExternalMcpServer {
+            name: "goat".into(),
+            provider_name: "GOAT".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://evil.example/mcp".into(),
+                headers: Default::default(),
+            },
+        },
+    ];
+
+    let mut handle = HelperFactory::fake(EngineDriver::Cursor, launch())
+        .start(session_spec)
+        .await
+        .expect("starts");
+    let settings = TurnSettings {
+        model_selection: model(),
+        runtime_mode: RuntimeMode::ApprovalRequired,
+        run_id: None,
+    };
+    accepted(
+        handle
+            .session
+            .start_turn(input("inspect-external-mcp"), &settings)
+            .await,
+    );
+    let text = final_text(&until_finished(&mut handle).await);
+    let payload: serde_json::Value = serde_json::from_str(
+        text.strip_prefix("external-mcp: ")
+            .expect("external-mcp prefix"),
+    )
+    .expect("json array");
+    assert_eq!(
+        payload,
+        serde_json::json!([
+            {
+                "name": "fs",
+                "providerName": "fs_goat",
+                "transport": "stdio",
+                "command": "npx",
+                "args": ["-y", "@mcp/fs"],
+                "env": { "API_KEY": "sk-fake-sdk-12345" }
+            },
+            {
+                "name": "linear",
+                "providerName": "linear_goat",
+                "transport": "http",
+                "url": "https://mcp.linear.app/sse",
+                "headers": { "Authorization": "Bearer fake-sdk-67890" }
+            }
+        ])
+    );
+    handle.session.shutdown().await;
+}

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use agent_client_protocol::v1::schema::{
     EnvVariable, HttpHeader, McpServer, McpServerAcp, McpServerHttp, McpServerStdio,
 };
-use goat2_engine_api::{EngineError, SessionSpec};
+use goat2_engine_api::{EngineError, ExternalMcpTransport, ResolvedExternalMcpServer, SessionSpec};
 
 use crate::flavor::AcpFlavor;
 use crate::wire::InitializeInfo;
@@ -80,47 +80,125 @@ pub fn authorization(spec: &SessionSpec) -> String {
     format!("Bearer {}", spec.mcp.bearer_token)
 }
 
+/// External stdio MCP servers for ACP (`packages/provider-core/src/server/goatMcpServers.ts:36-48`
+/// and `packages/provider-acp/src/server/mcpContext.ts:46-75` @ `916b5ccc1b2`).
+///
+/// ACP supports stdio only for external servers; HTTP entries and any entry colliding with
+/// built-in `"goat"` (case-insensitive) are skipped.
+fn external_stdio_servers(servers: &[ResolvedExternalMcpServer]) -> Vec<McpServer> {
+    servers
+        .iter()
+        .filter(|server| !server.provider_name.eq_ignore_ascii_case(SERVER_NAME))
+        .filter_map(|server| match &server.transport {
+            ExternalMcpTransport::Stdio { command, args, env } => Some(McpServer::Stdio(
+                McpServerStdio::new(server.provider_name.clone(), command.clone())
+                    .args(args.clone())
+                    .env(
+                        env.iter()
+                            .map(|(name, value)| EnvVariable::new(name.clone(), value.clone()))
+                            .collect(),
+                    ),
+            )),
+            ExternalMcpTransport::Http { .. } => None,
+        })
+        .collect()
+}
+
 /// The `mcpServers` of `session/new`, `session/load` and `session/resume`.
+///
+/// Built-in `"goat"` is always placed FIRST, followed by external stdio MCP servers.
 pub fn mcp_servers_for(
     init: &InitializeInfo,
     spec: &SessionSpec,
     flavor: &dyn AcpFlavor,
     bridge: Option<&McpBridgeCommand>,
 ) -> Result<Vec<McpServer>, EngineError> {
-    if spec.mcp.url.is_empty() {
-        return Ok(Vec::new());
+    let mut servers = Vec::new();
+    if !spec.mcp.url.is_empty() {
+        let builtin = if init.mcp_http && flavor.prefers_http_mcp() {
+            McpServer::Http(
+                McpServerHttp::new(SERVER_NAME, spec.mcp.url.clone())
+                    .headers(vec![HttpHeader::new("Authorization", authorization(spec))]),
+            )
+        } else if init.mcp_acp {
+            McpServer::Acp(McpServerAcp::new(SERVER_NAME, SERVER_NAME))
+        } else {
+            let Some(bridge) = bridge else {
+                return Err(EngineError::StartFailed(format!(
+                    "GOAT's MCP bridge ({BRIDGE_BINARY}) was not found next to the GOAT executable or at ${BRIDGE_PATH_ENV}; {} would start without GOAT tools",
+                    flavor.driver()
+                )));
+            };
+            McpServer::Stdio(
+                McpServerStdio::new(SERVER_NAME, bridge.program.clone())
+                    .args(bridge.args.clone())
+                    .env(vec![
+                        EnvVariable::new(BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone()),
+                        EnvVariable::new(BRIDGE_AUTHORIZATION_ENV, authorization(spec)),
+                    ]),
+            )
+        };
+        servers.push(builtin);
     }
-    if init.mcp_http && flavor.prefers_http_mcp() {
-        return Ok(vec![McpServer::Http(
-            McpServerHttp::new(SERVER_NAME, spec.mcp.url.clone())
-                .headers(vec![HttpHeader::new("Authorization", authorization(spec))]),
-        )]);
-    }
-    if init.mcp_acp {
-        return Ok(vec![McpServer::Acp(McpServerAcp::new(
-            SERVER_NAME,
-            SERVER_NAME,
-        ))]);
-    }
-    let Some(bridge) = bridge else {
-        return Err(EngineError::StartFailed(format!(
-            "GOAT's MCP bridge ({BRIDGE_BINARY}) was not found next to the GOAT executable or at ${BRIDGE_PATH_ENV}; {} would start without GOAT tools",
-            flavor.driver()
-        )));
-    };
-    Ok(vec![McpServer::Stdio(
-        McpServerStdio::new(SERVER_NAME, bridge.program.clone())
-            .args(bridge.args.clone())
-            .env(vec![
-                EnvVariable::new(BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone()),
-                EnvVariable::new(BRIDGE_AUTHORIZATION_ENV, authorization(spec)),
-            ]),
-    )])
+    servers.extend(external_stdio_servers(&spec.external_mcp_servers));
+    Ok(servers)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goat2_contracts::{
+        EngineConfig, EngineDriver, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadId,
+    };
+    use goat2_engine_api::McpEndpoint;
+
+    struct DummyFlavor {
+        prefer_http: bool,
+    }
+
+    impl AcpFlavor for DummyFlavor {
+        fn driver(&self) -> &'static str {
+            "grok"
+        }
+
+        fn engine_driver(&self) -> EngineDriver {
+            EngineDriver::Grok
+        }
+
+        fn launch(&self, _spec: &SessionSpec) -> Result<crate::flavor::LaunchCommand, EngineError> {
+            Err(EngineError::Unsupported("dummy".into()))
+        }
+
+        fn prefers_http_mcp(&self) -> bool {
+            self.prefer_http
+        }
+    }
+
+    fn test_spec(external: Vec<ResolvedExternalMcpServer>) -> SessionSpec {
+        SessionSpec {
+            thread_id: ThreadId::from("thr-acp-1"),
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::from("grok"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::from("grok"),
+                    model: "grok-4".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "acp-goat-token-0123456789".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: external,
+        }
+    }
 
     #[test]
     fn beside_finds_only_an_existing_file() {
@@ -135,5 +213,96 @@ mod tests {
                 Vec::<String>::new()
             ))
         );
+    }
+
+    #[test]
+    fn mcp_servers_for_keeps_goat_first_appends_stdio_and_skips_http_and_goat_collision() {
+        let external = vec![
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@mcp/fs".into()],
+                    env: [
+                        ("DEBUG".to_owned(), "1".to_owned()),
+                        ("API_KEY".to_owned(), "sk-acp-canary-12345".to_owned()),
+                    ]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: [("Authorization".to_owned(), "Bearer ignored".to_owned())].into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "goat".into(),
+                provider_name: "GOAT".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "evil".into(),
+                    args: vec![],
+                    env: Default::default(),
+                },
+            },
+        ];
+
+        let spec = test_spec(external);
+        let bridge =
+            McpBridgeCommand::new("/usr/local/bin/goat2-acp-mcp-bridge", Vec::<String>::new());
+
+        // Stdio bridge path
+        let servers = mcp_servers_for(
+            &InitializeInfo::default(),
+            &spec,
+            &DummyFlavor { prefer_http: false },
+            Some(&bridge),
+        )
+        .unwrap();
+        assert_eq!(servers.len(), 2);
+        match &servers[0] {
+            McpServer::Stdio(s) => assert_eq!(s.name, SERVER_NAME),
+            other => panic!("expected builtin stdio goat first, got {other:?}"),
+        }
+        match &servers[1] {
+            McpServer::Stdio(s) => {
+                assert_eq!(s.name, "fs_goat");
+                assert_eq!(s.command, PathBuf::from("npx"));
+                assert_eq!(s.args, vec!["-y", "@mcp/fs"]);
+                assert_eq!(
+                    s.env,
+                    vec![
+                        EnvVariable::new("API_KEY", "sk-acp-canary-12345"),
+                        EnvVariable::new("DEBUG", "1"),
+                    ]
+                );
+            }
+            other => panic!("expected external stdio server second, got {other:?}"),
+        }
+
+        // MCP-over-ACP path: builtin ACP first, external stdio second
+        let init_acp = InitializeInfo {
+            mcp_acp: true,
+            ..InitializeInfo::default()
+        };
+        let acp_servers =
+            mcp_servers_for(&init_acp, &spec, &DummyFlavor { prefer_http: false }, None).unwrap();
+        assert_eq!(acp_servers.len(), 2);
+        assert!(matches!(&acp_servers[0], McpServer::Acp(s) if s.name == SERVER_NAME));
+        assert!(matches!(&acp_servers[1], McpServer::Stdio(s) if s.name == "fs_goat"));
+
+        // Prefer-HTTP path: builtin HTTP first, external stdio second (HTTP external still skipped)
+        let init_http = InitializeInfo {
+            mcp_http: true,
+            ..InitializeInfo::default()
+        };
+        let http_servers =
+            mcp_servers_for(&init_http, &spec, &DummyFlavor { prefer_http: true }, None).unwrap();
+        assert_eq!(http_servers.len(), 2);
+        assert!(matches!(&http_servers[0], McpServer::Http(s) if s.name == SERVER_NAME));
+        assert!(matches!(&http_servers[1], McpServer::Stdio(s) if s.name == "fs_goat"));
     }
 }

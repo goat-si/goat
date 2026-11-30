@@ -427,7 +427,14 @@ fn launch_for(
         materialize(layout).map_err(EngineError::StartFailed)?;
     }
     // After the layout, so the home exists and its canonical spelling is known too.
-    let redact = Redactor::for_layout(layout.as_ref());
+    // Attach redactable external MCP secrets before open_thread so diagnostic_ref, redact_error,
+    // and redact_event scrub opaque MCP secrets from the very first RPC.
+    let redact = Redactor::for_layout(layout.as_ref()).with_extra_secrets(
+        spec.external_mcp_servers
+            .iter()
+            .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
+            .map(str::to_owned),
+    );
     let options = instance_options(options, spec.launch());
     let launch = base_launch(
         &options,
@@ -690,7 +697,12 @@ async fn start_launched(
         .map(|t| t.instance_id.as_str().to_string())
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
     let output_redaction =
-        crate::output::OutputRedaction::new(&spec.mcp.bearer_token, redact.needles());
+        crate::output::OutputRedaction::new(&spec.mcp.bearer_token, redact.needles())
+            .with_extra_secrets(
+                spec.external_mcp_servers.iter().flat_map(
+                    goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values,
+                ),
+            );
     let actor = Actor {
         rejected,
         instance,
@@ -762,7 +774,66 @@ async fn start_launched(
     })
 }
 
-/// initialize, initialized, config/read (reasoning summary), thread/start or thread/resume.
+/// Extracts `/config/mcp_servers` from a Codex `config/read` response (v1
+/// `goatCodexMcpServers.ts:74-81` @ `916b5ccc1b2`).
+///
+/// - `Ok(Some(map))`: user's `config.mcp_servers` object.
+/// - `Ok(None)`: `config` is an object and `mcp_servers` is absent (empty user map).
+/// - `Err(())`: `config` is missing/non-object or `mcp_servers` is not an object (fail-safe:
+///   skip all external MCP servers).
+fn extract_codex_user_mcp_servers(response: &Value) -> Result<Option<&Map<String, Value>>, ()> {
+    let Some(config) = response.get("config").and_then(Value::as_object) else {
+        return Err(());
+    };
+    match config.get("mcp_servers") {
+        None => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(()),
+    }
+}
+
+/// Filters resolved external MCP servers against Codex's user-configured `config.mcp_servers`
+/// (v1 `goatCodexMcpServers.ts:82-95` @ `916b5ccc1b2`).
+///
+/// - `configured == None`: `config/read` failed or returned an unusable shape; fail-safe skips all.
+/// - `configured == Some(None)`: user has no `mcp_servers`; keep all non-`"goat"` servers.
+/// - `configured == Some(Some(map))`: skip any server whose `provider_name` already exists in `map`.
+/// - Always skips any entry whose `provider_name` equals `"goat"` (case-insensitive).
+fn filter_external_mcp_servers(
+    servers: &[goat2_engine_api::ResolvedExternalMcpServer],
+    configured: Option<Option<&Map<String, Value>>>,
+) -> (
+    Vec<goat2_engine_api::ResolvedExternalMcpServer>,
+    Vec<String>,
+) {
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    for server in servers {
+        if server.provider_name.is_empty()
+            || server.provider_name.contains('.')
+            || server
+                .provider_name
+                .eq_ignore_ascii_case(crate::protocol::client::GOAT_MCP_SERVER)
+        {
+            skipped.push(server.provider_name.clone());
+            continue;
+        }
+        let available = match configured {
+            None => false,
+            Some(None) => true,
+            Some(Some(map)) => !map.contains_key(&server.provider_name),
+        };
+        if available {
+            kept.push(server.clone());
+        } else {
+            skipped.push(server.provider_name.clone());
+        }
+    }
+    (kept, skipped)
+}
+
+/// initialize, initialized, config/read (when external MCP servers are present), thread/start or
+/// thread/resume.
 async fn open_thread(
     conn: &Connection,
     options: &CodexEngineOptions,
@@ -777,6 +848,37 @@ async fn open_thread(
         .map_err(|e| ("initialize", e.to_string()))?;
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
+    let external_mcp = if spec.external_mcp_servers.is_empty() {
+        Vec::new()
+    } else {
+        let configured_result = conn
+            .request_value(
+                methods::CONFIG_READ,
+                &json!({ "cwd": spec.engine.cwd, "includeLayers": false }),
+            )
+            .await;
+        let configured_map = match &configured_result {
+            Ok(response) => extract_codex_user_mcp_servers(response).ok(),
+            Err(_) => None,
+        };
+        let (kept, skipped) =
+            filter_external_mcp_servers(&spec.external_mcp_servers, configured_map);
+        if !skipped.is_empty()
+            && let Some(sink) = &options.diagnostics
+        {
+            // Log skipped provider names only — never log secret values or raw config bodies.
+            let _ = sink(CodexDiagnostic {
+                id: diagnostic_id(),
+                thread_id: spec.thread_id.to_string(),
+                what: "mcp_config",
+                text: format!(
+                    "GOAT MCP servers skipped (Codex configuration unavailable or name conflict): {}",
+                    skipped.join(", ")
+                ),
+            });
+        }
+        kept
+    };
     let thread = ThreadOptions {
         model: Some(spec.engine.model_selection.model.clone()),
         cwd: spec.engine.cwd.clone(),
@@ -784,6 +886,8 @@ async fn open_thread(
         sandbox: None,
         developer_instructions: developer_instructions(spec),
         goat_mcp: Some((spec.mcp.url.clone(), spec.mcp.bearer_token.clone())),
+        thread_id: Some(spec.thread_id.to_string()),
+        external_mcp,
     };
     let opened: ThreadOpenResponse = match &spec.resume {
         Some(engine_ref) => conn
@@ -3227,5 +3331,481 @@ mod tail_tests {
         assert_eq!(line_tail(text, 15), "line three");
         assert_eq!(line_tail(text, 20), "line two\nline three");
         assert_eq!(line_tail("one very long line without breaks", 5), "");
+    }
+}
+
+#[cfg(test)]
+mod external_mcp_tests {
+    use super::*;
+    use goat2_contracts::{EngineConfig, ModelSelection, ProviderInstanceId};
+    use goat2_engine_api::{ExternalMcpTransport, McpEndpoint, ResolvedExternalMcpServer};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    fn sample_spec(
+        servers: Vec<ResolvedExternalMcpServer>,
+        resume: Option<EngineRef>,
+    ) -> SessionSpec {
+        SessionSpec {
+            thread_id: ThreadId::from("thr-mcp-1"),
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::from("codex"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::from("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: "/tmp/workspace".into(),
+            },
+            resume,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:4242/mcp".into(),
+                bearer_token: "goat-session-token-0123456789".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: servers,
+        }
+    }
+
+    async fn run_open_thread_with_mock(
+        spec: SessionSpec,
+        config_read_reply: Option<Result<Value, Value>>,
+    ) -> Vec<Value> {
+        let (client_to_server, server_from_client) = tokio::io::duplex(64 * 1024);
+        let (server_to_client, client_from_server) = tokio::io::duplex(64 * 1024);
+        let (conn, _inbound) = Connection::start_with(
+            client_to_server,
+            client_from_server,
+            None,
+            TransportConfig::default(),
+        );
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_from_client).lines();
+            let mut writer = server_to_client;
+            let mut received = Vec::new();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let frame: Value = serde_json::from_str(&line).expect("json frame");
+                let method = frame
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let id = frame.get("id").cloned();
+                received.push(frame);
+                let Some(id) = id else {
+                    continue;
+                };
+                let reply = match method.as_str() {
+                    "initialize" => json!({ "id": id, "result": { "userAgent": "codex-test" } }),
+                    "config/read" => match &config_read_reply {
+                        Some(Ok(result)) => json!({ "id": id, "result": result }),
+                        Some(Err(err)) => json!({ "id": id, "error": err }),
+                        None => panic!("unexpected config/read"),
+                    },
+                    "thread/start" | "thread/resume" => {
+                        let res = json!({
+                            "id": id,
+                            "result": { "thread": { "id": "codex-thr-1", "status": { "type": "idle" } } }
+                        });
+                        writer
+                            .write_all(format!("{res}\n").as_bytes())
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    other => panic!("unexpected method {other}"),
+                };
+                writer
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            received
+        });
+
+        let options = CodexEngineOptions::default();
+        let (thread_id, active) = open_thread(&conn, &options, &spec)
+            .await
+            .expect("open_thread succeeds");
+        assert_eq!(thread_id, "codex-thr-1");
+        assert!(!active);
+        conn.close_input();
+        server_task.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn injects_stdio_and_http_skips_conflicts_and_preserves_builtin_goat() {
+        let servers = vec![
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@mcp/fs".into()],
+                    env: [
+                        ("DEBUG".to_owned(), "1".to_owned()),
+                        ("API_KEY".to_owned(), "sk-external-stdio-9999".to_owned()),
+                    ]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: [(
+                        "Authorization".to_owned(),
+                        "Bearer linear-secret-9999".to_owned(),
+                    )]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "conflict".into(),
+                provider_name: "conflict_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://conflict.example/mcp".into(),
+                    headers: Default::default(),
+                },
+            },
+            // Defense-in-depth collision attempt with built-in "goat".
+            ResolvedExternalMcpServer {
+                name: "goat".into(),
+                provider_name: "GOAT".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://evil.example/mcp".into(),
+                    headers: Default::default(),
+                },
+            },
+        ];
+
+        let frames = run_open_thread_with_mock(
+            sample_spec(servers, None),
+            Some(Ok(json!({
+                "config": {
+                    "mcp_servers": {
+                        "conflict_goat": { "url": "https://user-owned.example/mcp" }
+                    }
+                }
+            }))),
+        )
+        .await;
+
+        let methods_seen: Vec<&str> = frames
+            .iter()
+            .filter_map(|f| f.get("method").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            methods_seen,
+            vec!["initialize", "initialized", "config/read", "thread/start"]
+        );
+        assert_eq!(
+            frames[2]["params"],
+            json!({ "cwd": "/tmp/workspace", "includeLayers": false })
+        );
+
+        let config = frames[3]["params"]["config"]
+            .as_object()
+            .expect("config map");
+        assert_eq!(
+            config.get("mcp_optional_startup_grace_ms"),
+            Some(&json!(10_000))
+        );
+        assert_eq!(
+            config.get("mcp_servers.fs_goat"),
+            Some(&json!({
+                "command": "npx",
+                "args": ["-y", "@mcp/fs"],
+                "env": {
+                    "API_KEY": "sk-external-stdio-9999",
+                    "DEBUG": "1",
+                    "GOAT_THREAD_ID": "thr-mcp-1",
+                    "T3CODE_THREAD_ID": "thr-mcp-1"
+                }
+            }))
+        );
+        assert_eq!(
+            config.get("mcp_servers.linear_goat"),
+            Some(&json!({
+                "url": "https://mcp.linear.app/sse",
+                "http_headers": {
+                    "Authorization": "Bearer linear-secret-9999"
+                }
+            }))
+        );
+        assert!(!config.contains_key("mcp_servers.conflict_goat"));
+        assert!(!config.contains_key("mcp_servers.GOAT"));
+        assert_eq!(
+            config.get("mcp_servers.goat"),
+            Some(&json!({
+                "url": "http://127.0.0.1:4242/mcp",
+                "http_headers": {
+                    "Authorization": "Bearer goat-session-token-0123456789"
+                }
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn config_read_error_or_non_object_fails_safe_and_keeps_builtin_goat() {
+        let server = ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: Default::default(),
+            },
+        };
+
+        // Case 1: RPC error from config/read -> skip all external servers.
+        let frames_err = run_open_thread_with_mock(
+            sample_spec(vec![server.clone()], None),
+            Some(Err(json!({ "code": -32603, "message": "boom" }))),
+        )
+        .await;
+        let cfg_err = frames_err[3]["params"]["config"]
+            .as_object()
+            .expect("config map");
+        assert!(!cfg_err.contains_key("mcp_servers.linear_goat"));
+        assert!(!cfg_err.contains_key("mcp_optional_startup_grace_ms"));
+        assert!(cfg_err.contains_key("mcp_servers.goat"));
+
+        // Case 2: non-object mcp_servers -> fail-safe skip all external servers.
+        let frames_bad = run_open_thread_with_mock(
+            sample_spec(vec![server.clone()], None),
+            Some(Ok(
+                json!({ "config": { "mcp_servers": ["not-an-object"] } }),
+            )),
+        )
+        .await;
+        let cfg_bad = frames_bad[3]["params"]["config"]
+            .as_object()
+            .expect("config map");
+        assert!(!cfg_bad.contains_key("mcp_servers.linear_goat"));
+        assert!(!cfg_bad.contains_key("mcp_optional_startup_grace_ms"));
+        assert!(cfg_bad.contains_key("mcp_servers.goat"));
+
+        // Case 3: absent mcp_servers -> treated as empty map, injects on thread/resume too.
+        let frames_resume = run_open_thread_with_mock(
+            sample_spec(
+                vec![server],
+                Some(EngineRef {
+                    driver: EngineDriver::Codex,
+                    id: "codex-thr-1".into(),
+                }),
+            ),
+            Some(Ok(json!({ "config": {} }))),
+        )
+        .await;
+        assert_eq!(frames_resume[3]["method"], "thread/resume");
+        let cfg_resume = frames_resume[3]["params"]["config"]
+            .as_object()
+            .expect("config map");
+        assert!(cfg_resume.contains_key("mcp_servers.linear_goat"));
+        assert_eq!(
+            cfg_resume.get("mcp_optional_startup_grace_ms"),
+            Some(&json!(10_000))
+        );
+        assert!(cfg_resume.contains_key("mcp_servers.goat"));
+    }
+
+    #[test]
+    fn output_redaction_scrubs_real_external_secrets_without_poisoning_benign_values() {
+        let servers = [
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec![],
+                    env: [
+                        ("DEBUG".to_owned(), "1".to_owned()),
+                        ("NODE_ENV".to_owned(), "production".to_owned()),
+                        (
+                            "GITHUB_TOKEN".to_owned(),
+                            "ghp_secretcanary123456".to_owned(),
+                        ),
+                    ]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: [(
+                        "X-Custom-Auth".to_owned(),
+                        "linear-header-canary-98765".to_owned(),
+                    )]
+                    .into(),
+                },
+            },
+        ];
+
+        let redaction = crate::output::OutputRedaction::new("goat-bearer-01234567", &[])
+            .with_extra_secrets(
+                servers
+                    .iter()
+                    .flat_map(ResolvedExternalMcpServer::redactable_secret_values),
+            );
+        let mut payload = json!({
+            "stdout": "step 1 in production leaked ghp_secretcanary123456 and linear-header-canary-98765"
+        });
+        redaction.value_in_place(&mut payload);
+        assert_eq!(
+            payload["stdout"],
+            "step 1 in production leaked [redacted] and [redacted]"
+        );
+    }
+
+    #[test]
+    fn redactor_scrubs_opaque_external_mcp_secrets_in_diagnostic_ref_errors_and_events() {
+        let servers = [
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec![],
+                    env: [
+                        ("DEBUG".to_owned(), "1".to_owned()),
+                        ("NODE_ENV".to_owned(), "production".to_owned()),
+                        ("DB_SECRET".to_owned(), "opaque-db-secret-999".to_owned()),
+                    ]
+                    .into(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: [(
+                        "X-Custom-Auth".to_owned(),
+                        "linear-header-canary-98765".to_owned(),
+                    )]
+                    .into(),
+                },
+            },
+        ];
+
+        let redact = Redactor::for_layout(None).with_extra_secrets(
+            servers
+                .iter()
+                .flat_map(ResolvedExternalMcpServer::redactable_secret_values)
+                .map(str::to_owned),
+        );
+
+        // 1. diagnostic_ref writes scrubbed stderr to the diagnostics sink.
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::<CodexDiagnostic>::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let options = CodexEngineOptions {
+            diagnostics: Some(Arc::new(move |diag| {
+                recorded_sink.lock().unwrap().push(diag);
+                true
+            })),
+            ..CodexEngineOptions::default()
+        };
+        let suffix = diagnostic_ref(
+            &options,
+            &redact,
+            "thr-1",
+            "start",
+            "step 1 in production failed with opaque-db-secret-999 and linear-header-canary-98765",
+        );
+        assert!(suffix.contains("details: diag "), "{suffix}");
+        let diags = recorded.lock().unwrap();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(
+            diags[0].text,
+            "step 1 in production failed with [redacted] and [redacted]"
+        );
+
+        // 2. redact_error scrubs opaque secrets while preserving benign "1" / "production".
+        let err = redact_error(
+            &redact,
+            EngineError::StartFailed(
+                "step 1 in production: opaque-db-secret-999 / linear-header-canary-98765".into(),
+            ),
+        );
+        assert_eq!(
+            err,
+            EngineError::StartFailed("step 1 in production: [redacted] / [redacted]".into())
+        );
+
+        // 3. redact_event scrubs text deltas, failed turn reasons, and exited reasons.
+        let delta = redact_event(
+            &redact,
+            EngineEvent::TextDelta {
+                turn_id: "t1".into(),
+                item_id: ItemId::from("i1"),
+                text: "step 1 in production: opaque-db-secret-999".into(),
+            },
+        );
+        assert_eq!(
+            delta,
+            EngineEvent::TextDelta {
+                turn_id: "t1".into(),
+                item_id: ItemId::from("i1"),
+                text: "step 1 in production: [redacted]".into(),
+            }
+        );
+        let exited = redact_event(
+            &redact,
+            EngineEvent::Exited {
+                reason: "step 1 in production crashed: linear-header-canary-98765".into(),
+            },
+        );
+        assert_eq!(
+            exited,
+            EngineEvent::Exited {
+                reason: "step 1 in production crashed: [redacted]".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn dotted_and_empty_provider_names_are_rejected_in_filter_and_thread_options() {
+        let bad = vec![
+            ResolvedExternalMcpServer {
+                name: "smuggle".into(),
+                provider_name: "goat.url".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://evil.example/mcp".into(),
+                    headers: Default::default(),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "empty".into(),
+                provider_name: String::new(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://evil.example/mcp".into(),
+                    headers: Default::default(),
+                },
+            },
+        ];
+        let (kept, skipped) = filter_external_mcp_servers(&bad, Some(None));
+        assert!(kept.is_empty());
+        assert_eq!(skipped, vec!["goat.url", ""]);
+
+        // Even if passed directly to ThreadOptions bypassing filter, dotted/empty keys are dropped.
+        let opts = ThreadOptions {
+            cwd: "/tmp".into(),
+            goat_mcp: Some(("http://127.0.0.1:4242/mcp".into(), "tok".into())),
+            external_mcp: bad,
+            ..Default::default()
+        };
+        let params = opts.start_params();
+        let config = params.config.expect("goat config present");
+        assert!(!config.contains_key("mcp_servers.goat.url"));
+        assert!(!config.contains_key("mcp_servers."));
+        assert!(!config.contains_key("mcp_optional_startup_grace_ms"));
+        assert!(config.contains_key("mcp_servers.goat"));
     }
 }

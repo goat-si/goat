@@ -39,6 +39,7 @@ fn options(mcp: bool) -> ThreadOptions {
                 "token0123456789abcdef".into(),
             )
         }),
+        ..Default::default()
     }
 }
 

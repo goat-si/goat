@@ -43,9 +43,23 @@ impl ToolRedaction {
                 }
             }
         }
-        needles.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+        needles.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         needles.dedup_by(|a, b| a.0 == b.0);
         Self { needles }
+    }
+
+    /// Adds additional exact-match secret needles (for example redactable external MCP server
+    /// secrets), maintaining longest-first order and deduplication.
+    pub fn with_extra_secrets<'a>(mut self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
+        for secret in secrets {
+            if !secret.is_empty() {
+                self.needles.push((secret.to_owned(), REDACTED_CREDENTIAL));
+            }
+        }
+        self.needles
+            .sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.needles.dedup_by(|a, b| a.0 == b.0);
+        self
     }
 
     fn replace_all(&self, text: &str) -> String {
@@ -261,6 +275,45 @@ mod tests {
         assert!(
             values.contains(&&json!(1)) && values.contains(&&json!(2)),
             "{extra:?}"
+        );
+    }
+
+    #[test]
+    fn extra_secrets_scrub_real_mcp_secrets_without_poisoning_benign_env_values() {
+        use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+
+        let servers = [ResolvedExternalMcpServer {
+            name: "fs".into(),
+            provider_name: "fs_goat".into(),
+            transport: ExternalMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: [
+                    ("DEBUG".to_owned(), "1".to_owned()),
+                    ("NODE_ENV".to_owned(), "production".to_owned()),
+                    ("API_KEY".to_owned(), "sk-acp-secret-canary-999".to_owned()),
+                ]
+                .into(),
+            },
+        }];
+
+        let redaction = ToolRedaction::new("goat-acp-tok-012345", None).with_extra_secrets(
+            servers
+                .iter()
+                .flat_map(ResolvedExternalMcpServer::redactable_secret_values),
+        );
+        let mut item = body(
+            json!({"path": "html.render"}),
+            json!({
+                "threadId": "thr-1",
+                "summary": "step 1 in production leaked sk-acp-secret-canary-999"
+            }),
+        );
+        redaction.scrub_mcp_body(&mut item);
+        let kept = meta_of(&item).expect("metadata kept");
+        assert_eq!(
+            kept.extra["summary"],
+            "step 1 in production leaked [redacted]"
         );
     }
 }

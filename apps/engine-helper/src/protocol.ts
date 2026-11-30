@@ -26,6 +26,23 @@ export interface McpEndpoint {
   readonly bearerToken: string;
 }
 
+export type ExternalMcpServer =
+  | {
+      readonly name: string;
+      readonly providerName: string;
+      readonly transport: "stdio";
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly env: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly name: string;
+      readonly providerName: string;
+      readonly transport: "http";
+      readonly url: string;
+      readonly headers: Readonly<Record<string, string>>;
+    };
+
 export interface LaunchSpec {
   readonly binary?: string | null;
   readonly args?: ReadonlyArray<string>;
@@ -55,6 +72,8 @@ export interface InitializeParams {
   readonly instanceId?: string | null;
   /** Private file path for instance-scoped stored credentials (e.g. Cursor OAuth). */
   readonly credentialPath?: string | null;
+  /** User-configured external MCP servers resolved by the host for this session. */
+  readonly externalMcpServers?: ReadonlyArray<ExternalMcpServer>;
 }
 
 /** `probe`: install, version, sign-in state and models without a session. */

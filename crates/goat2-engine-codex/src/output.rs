@@ -40,9 +40,23 @@ impl OutputRedaction {
         for path in home_paths.iter().filter(|p| !p.is_empty()) {
             needles.push((path.clone(), crate::home_layout::REDACTED));
         }
-        needles.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+        needles.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         needles.dedup_by(|a, b| a.0 == b.0);
         Self { needles }
+    }
+
+    /// Adds additional exact-match secret needles (for example redactable external MCP server
+    /// secrets), preserving longest-first order and deduplication.
+    pub fn with_extra_secrets<'a>(mut self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
+        for secret in secrets {
+            if !secret.is_empty() {
+                self.needles.push((secret.to_string(), REDACTED_CREDENTIAL));
+            }
+        }
+        self.needles
+            .sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.needles.dedup_by(|a, b| a.0 == b.0);
+        self
     }
 
     fn replace_all(&self, text: &str) -> String {

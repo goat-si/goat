@@ -363,6 +363,15 @@ impl ChildProcess {
         launch: &Launch,
         on_stderr_line: Option<StderrHook>,
     ) -> io::Result<Self> {
+        Self::spawn_with_stderr_and_secrets(launch, on_stderr_line, Vec::new())
+    }
+
+    /// [Self::spawn_with_stderr], also scrubbing `extra_secrets` from the bounded stderr tail.
+    pub fn spawn_with_stderr_and_secrets(
+        launch: &Launch,
+        on_stderr_line: Option<StderrHook>,
+        extra_secrets: Vec<String>,
+    ) -> io::Result<Self> {
         let program = resolve_program(
             &launch.program,
             launch.child_path().as_deref(),
@@ -429,9 +438,9 @@ impl ChildProcess {
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
-        let stderr_tail = Arc::new(Mutex::new(StderrTail::new(
-            crate::stderr::home_directories(),
-        )));
+        let stderr_tail = Arc::new(Mutex::new(
+            StderrTail::new(crate::stderr::home_directories()).with_extra_secrets(extra_secrets),
+        ));
         let (closed_tx, stderr_closed) = tokio::sync::watch::channel(child.stderr.is_none());
         if let Some(stderr) = child.stderr.take() {
             let tail = Arc::clone(&stderr_tail);

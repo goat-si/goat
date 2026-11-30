@@ -24,6 +24,7 @@ import { assistantMessage, item, reasoning } from "../items.ts";
 import {
   HelperError,
   type EngineInput,
+  type ExternalMcpServer,
   type InitializeParams,
   type RequestAnswer,
   type SteerResult,
@@ -57,10 +58,19 @@ class FakeSession implements EngineSession {
 
   readonly unreadSteersCancelledOnExit: boolean;
   readonly #initialMode: string;
+  readonly #externalMcpServers: ReadonlyArray<ExternalMcpServer>;
 
-  constructor(engineRef: string, host: EngineHost, allowSetConfig: boolean, unreadSteersCancelledOnExit = false, initialMode = "") {
+  constructor(
+    engineRef: string,
+    host: EngineHost,
+    allowSetConfig: boolean,
+    unreadSteersCancelledOnExit = false,
+    initialMode = "",
+    externalMcpServers: ReadonlyArray<ExternalMcpServer> = [],
+  ) {
     this.engineRef = engineRef;
     this.#initialMode = initialMode;
+    this.#externalMcpServers = externalMcpServers;
     this.unreadSteersCancelledOnExit = unreadSteersCancelledOnExit;
     this.#host = host;
     if (allowSetConfig) {
@@ -244,6 +254,7 @@ class FakeSession implements EngineSession {
       default: {
         const config = this.#config;
         reply = text === "inspect-mode" ? `mode: ${this.#initialMode}` :
+          text === "inspect-external-mcp" ? `external-mcp: ${JSON.stringify(this.#externalMcpServers)}` :
           `echo: ${text}` +
           (config === undefined ? "" : ` [model: ${config.modelSelection.model}, mode: ${config.runtimeMode}]`);
         const half = Math.ceil(reply.length / 2);
@@ -295,7 +306,7 @@ export const fakeEngine: EngineModule = {
     }
     const allowSetConfig = params.launch?.env?.["GOAT2_FAKE_NO_SET_CONFIG"] !== "1";
     const cancelledOnExit = params.launch?.env?.["GOAT2_FAKE_STEERS_CANCELLED_ON_EXIT"] === "1";
-    return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit, params.runtimeMode);
+    return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit, params.runtimeMode, params.externalMcpServers ?? []);
   },
   async generateText(params, _host, signal) {
     const pidFile = params.launch?.env?.["GOAT2_FAKE_TEXT_PID_FILE"];
