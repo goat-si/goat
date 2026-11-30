@@ -1898,7 +1898,11 @@ async fn a_finished_mcp_html_render_keeps_its_page_as_output_meta() {
     let r1 = completed_value(&events, &turn_id, "r1");
     assert_eq!(r1["toolName"], "goat.html_render");
     assert_eq!(r1["outputMeta"], serde_json::json!({"htmlRender": page}));
-    assert_eq!(r1["input"], Value::Null);
+    // html.render's match keys for the host (no height sent here); never its html.
+    assert_eq!(
+        r1["input"],
+        serde_json::json!({"path": "html.render", "title": "Report"})
+    );
     let r2 = completed_value(&events, &turn_id, "r2");
     assert_eq!(r2["toolName"], "goat.goat_call");
     assert_eq!(r2["outputMeta"], serde_json::json!({"htmlRender": page}));
@@ -2034,4 +2038,195 @@ async fn mcp_rows_never_show_the_session_token_or_the_private_home() {
     );
     assert_eq!(items[1]["input"], Value::Null);
     assert_eq!(items[2]["input"], Value::Null);
+}
+
+/// P2-B for P3-R's host recovery (goat2-host html_render/recover.rs): an html.render row keeps the
+/// page's title (one line, at most 200 characters) and height, the two keys the host matches a
+/// recorded page on; no other argument.
+#[tokio::test]
+async fn an_html_render_goat_call_logs_its_title_and_height() {
+    let long = "y".repeat(250);
+    let goat_call = |id: &str, arguments: Value| {
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "MCP Tool goat_call", "kind": "execute", "status": "completed",
+            "rawInput": {"ServerName": "goat", "ToolName": "goat_call", "Arguments": arguments}, "rawOutput": "Summary of published"}})
+    };
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        goat_call("args", serde_json::json!({"path": "html.render", "args": {"html": "<p>private page body</p>", "title": "  Weekly chart ", "height": 240, "apiKey": "secret-value"}})),
+        goat_call("arguments", serde_json::json!({"name": "html.render", "arguments": {"path": "/private/page.html", "title": "Two\nlines", "height": 99999.5}})),
+        goat_call("input", serde_json::json!({"tool": "html.render", "input": {"html": "x", "title": long, "height": -3}})),
+        goat_call("leading", serde_json::json!({"path": "html.render", "args": {"html": "x", "title": "\r\n  Chart\r\n", "height": 300}})),
+        goat_call("other", serde_json::json!({"path": "thread.send", "args": {"title": "Not a page", "height": 300}})),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let input = |id: &str| completed_value(&events, &turn_id, id)["input"].clone();
+    assert_eq!(
+        input("args"),
+        serde_json::json!({"path": "html.render", "title": "  Weekly chart ", "height": 240})
+    );
+    assert_eq!(
+        input("arguments"),
+        serde_json::json!({"path": "html.render", "title": "Two", "height": 99999.5})
+    );
+    assert_eq!(
+        input("input"),
+        serde_json::json!({"path": "html.render", "title": "y".repeat(200), "height": -3})
+    );
+    assert_eq!(
+        input("leading"),
+        serde_json::json!({"path": "html.render", "title": "  Chart", "height": 300})
+    );
+    assert_eq!(input("other"), serde_json::json!({"path": "thread.send"}));
+    for id in ["args", "arguments", "input", "leading"] {
+        let item = completed_value(&events, &turn_id, id);
+        assert!(item.get("outputMeta").is_none(), "{id}: {item}");
+        let text = item.to_string();
+        assert!(
+            !text.contains("private")
+                && !text.contains("secret-value")
+                && !text.contains("Summary"),
+            "{text}"
+        );
+    }
+}
+
+/// A title or height that is missing or of the wrong type is left out; the host then takes no page.
+#[tokio::test]
+async fn html_render_keys_missing_or_of_the_wrong_type_are_omitted() {
+    let goat_call = |id: &str, args: Value| {
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "mcp__goat__goat_call", "kind": "other", "status": "completed",
+            "rawInput": {"path": "html.render", "args": args}, "rawOutput": "Summary"}})
+    };
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        goat_call("none", serde_json::json!({"html": "x"})),
+        goat_call(
+            "types",
+            serde_json::json!({"html": "x", "title": 7, "height": "240"}),
+        ),
+        goat_call(
+            "title",
+            serde_json::json!({"html": "x", "title": "Report", "height": null}),
+        ),
+        goat_call(
+            "height",
+            serde_json::json!({"html": "x", "title": ["Report"], "height": 240}),
+        ),
+        goat_call(
+            "string",
+            serde_json::json!("{\"title\": \"Report\", \"height\": 240}"),
+        ),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let input = |id: &str| completed_value(&events, &turn_id, id)["input"].clone();
+    for id in ["none", "types", "string"] {
+        assert_eq!(
+            input(id),
+            serde_json::json!({"path": "html.render"}),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        input("title"),
+        serde_json::json!({"path": "html.render", "title": "Report"})
+    );
+    assert_eq!(
+        input("height"),
+        serde_json::json!({"path": "html.render", "height": 240})
+    );
+}
+
+/// Antigravity's own GOAT tool (title "Running html_render", agy 1.3/1.4) answers with a summary in
+/// place of the MCP result: the row is goat.html_render with the host-recovery input
+/// {path: "html.render", title, height} and no metadata, running and finished.
+#[tokio::test]
+async fn an_antigravity_html_render_summary_row_has_the_host_recovery_input() {
+    let (events, outcome, turn_id) = tool_rows_turn(&[
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "agy", "title": "Running html_render", "kind": "other", "status": "pending",
+            "rawInput": {"html": "<p>private page body</p>", "title": "Weekly chart", "height": 240}}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "agy", "status": "completed",
+            "rawOutput": "Summary of published"}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bare", "title": "Ran goat_html_render", "kind": "other", "status": "completed",
+            "rawInput": {"html": "x"}, "rawOutput": "Summary"}}),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let expected =
+        serde_json::json!({"path": "html.render", "title": "Weekly chart", "height": 240});
+    let started = started_items(&events);
+    let running = serde_json::to_value(&started[0].1).unwrap();
+    assert_eq!(running["toolName"], "goat.html_render");
+    assert_eq!(running["input"], expected);
+    let done = completed_value(&events, &turn_id, "agy");
+    assert_eq!(done["toolName"], "goat.html_render");
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["input"], expected);
+    assert!(done.get("outputMeta").is_none(), "{done}");
+    assert!(!done.to_string().contains("private"), "{done}");
+    let bare = completed_value(&events, &turn_id, "bare");
+    assert_eq!(bare["toolName"], "goat.html_render");
+    assert_eq!(bare["input"], serde_json::json!({"path": "html.render"}));
+}
+
+/// A title the token or private-home rules would change is dropped; path and height stay.
+#[tokio::test]
+async fn an_html_render_title_changed_by_redaction_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("provider-homes").join("mock-3");
+    std::fs::create_dir_all(&home).unwrap();
+    let home_text = home.to_string_lossy().into_owned();
+    let token = "goat-session-token-fedcba9876543210";
+    let call = |id: &str, title: String| {
+        serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "mcp__goat__goat_call", "kind": "other", "status": "completed",
+            "rawInput": {"path": "html.render", "args": {"html": "x", "title": title, "height": 320}}, "rawOutput": "Summary"}})
+    };
+    let steps = script(
+        dir.path(),
+        &[
+            call("token", format!("Report {token}")),
+            call("home", format!("{home_text}/page.html")),
+            call(
+                "credential",
+                "Bearer abcdefghijklmnopqrstuvwxyz0123456789".into(),
+            ),
+            call("plain", "Report".into()),
+        ],
+    );
+    let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", steps.to_str().unwrap())]);
+    let mut spec = spec(dir.path(), RuntimeMode::FullAccess);
+    spec.mcp.bearer_token = token.into();
+    spec.instance = Some(goat2_engine_api::ProviderTarget {
+        instance_id: ProviderInstanceId::new("mock-3"),
+        launch: None,
+        home: Some(home.clone()),
+        shared_home: None,
+    });
+    let mut handle = start(flavor, spec).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("not accepted")
+    };
+    let (events, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    for id in ["token", "home", "credential"] {
+        let item = completed_value(&events, &turn_id, id);
+        assert_eq!(
+            item["input"],
+            serde_json::json!({"path": "html.render", "height": 320}),
+            "{id}"
+        );
+        let text = item.to_string();
+        assert!(
+            !text.contains(token) && !text.contains(&home_text),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        completed_value(&events, &turn_id, "plain")["input"],
+        serde_json::json!({"path": "html.render", "title": "Report", "height": 320})
+    );
 }

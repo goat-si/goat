@@ -87,9 +87,11 @@ impl ToolRedaction {
     }
 
     /// An MCP row's input (a goat_call target) and metadata through the rules. A target either
-    /// changes is dropped (no GOAT tool is named by a secret); metadata either changes is kept
-    /// only while it still reads as the contract's type within its bound (a replacement can be
-    /// longer than a short secret it replaced).
+    /// changes is dropped (no GOAT tool is named by a secret); of html.render's match keys
+    /// (crate::mcp_tool::goat_call_target) one either changes is dropped alone, so path and the
+    /// other key stay; metadata either changes is kept only while it still reads as the
+    /// contract's type within its bound (a replacement can be longer than a short secret it
+    /// replaced).
     pub fn scrub_mcp_body(&self, body: &mut TurnItemBody) {
         let TurnItemBody::DynamicTool {
             input, output_meta, ..
@@ -97,9 +99,7 @@ impl ToolRedaction {
         else {
             return;
         };
-        if !input.is_null() && self.scrub(input) {
-            *input = Value::Null;
-        }
+        self.scrub_target(input);
         let Some(meta) = output_meta.as_deref() else {
             return;
         };
@@ -113,6 +113,31 @@ impl ToolRedaction {
                 goat2_contracts::compact_tool_output_bytes(meta) <= COMPACT_TOOL_OUTPUT_MAX_BYTES
             })
             .map(Box::new);
+    }
+
+    /// Each key of a target through the rules on its own (a credential-named key is judged by its
+    /// name): a changed path drops the whole target, any other changed key is removed.
+    fn scrub_target(&self, input: &mut Value) {
+        let Value::Object(map) = input else {
+            if !input.is_null() && self.scrub(input) {
+                *input = Value::Null;
+            }
+            return;
+        };
+        let mut changed = Vec::new();
+        for (key, value) in map.iter() {
+            let mut alone = Value::Object(Map::from_iter([(key.clone(), value.clone())]));
+            if self.scrub(&mut alone) {
+                changed.push(key.clone());
+            }
+        }
+        if changed.iter().any(|key| key == "path") {
+            *input = Value::Null;
+            return;
+        }
+        for key in changed {
+            map.remove(&key);
+        }
     }
 
     /// Token, home and credential rules over one value; whether anything changed.
