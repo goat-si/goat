@@ -58,6 +58,11 @@ app-server) overrides the Codex program; the engine process inherits the host en
 `GOAT_*`, `T3CODE_*`, Codex identity variables and `GOAT2_HOST_TOKEN`. A relative data dir is made
 absolute. `<dataDir>/generation` counts host starts.
 
+The headless host probes the login shell for its environment by default. Set
+`GOAT2_SHELL_PROBE=0` to opt out; desktop-prepared hosts skip the probe via
+`GOAT2_SHELL_ENV=desktop`. Account lookup is bounded to two seconds, and the
+whole startup environment discovery has a 37-second budget.
+
 ## Known limits
 
 - A real Codex turn through the host is covered by the ignored test

@@ -10,36 +10,107 @@ mod posix {
 
     const NAMES: [&str; 4] = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "JAVA_HOME"];
 
-    fn account() -> (Option<String>, Option<String>) {
-        // SAFETY: called on the single main thread before the runtime or other threads exist;
-        // copy the fields immediately while the libc-owned passwd record remains valid.
-        unsafe {
-            let pw = libc::getpwuid(libc::getuid());
-            if pw.is_null() {
-                return (None, None);
-            }
-            let read = |p: *const libc::c_char| {
-                if p.is_null() {
-                    None
-                } else {
-                    Some(CStr::from_ptr(p).to_string_lossy().into_owned())
+    const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(2);
+    // v1: up to three 5s candidates, one 20s retry and a 2s launchctl fallback.
+    const STARTUP_BUDGET: Duration = Duration::from_secs(37);
+    type Account = (Option<String>, Option<String>);
+    static STARTUP: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    static ACCOUNT: AccountCache = AccountCache(std::sync::OnceLock::new());
+
+    struct AccountCache(std::sync::OnceLock<Option<Account>>);
+
+    impl AccountCache {
+        fn get(
+            &self,
+            timeout: Duration,
+            lookup: impl FnOnce() -> Account + Send + 'static,
+        ) -> Option<Account> {
+            self.0.get_or_init(|| {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                if std::thread::Builder::new().name("account-lookup".into()).spawn(move || {
+                    let _ = sender.send(lookup());
+                }).is_err() {
+                    eprintln!("goat2-host: could not start account lookup");
+                    return None;
                 }
-            };
-            (read((*pw).pw_dir), read((*pw).pw_shell))
+                match receiver.recv_timeout(timeout) {
+                    Ok(account) => Some(account),
+                    Err(_) => {
+                        eprintln!("goat2-host: account lookup did not finish; keeping inherited environment");
+                        None
+                    }
+                }
+            }).clone()
         }
     }
 
-    pub fn restore_home() {
-        if std::env::var("HOME")
-            .ok()
-            .is_none_or(|v| v.trim().is_empty())
-        {
-            if let Some(home) = account().0.filter(|v| !v.is_empty()) {
-                // SAFETY: main calls this before any thread is started.
-                unsafe { std::env::set_var("HOME", home) };
-            } else {
-                eprintln!("goat2-host: could not restore HOME from the user account");
+    fn lookup_account() -> Account {
+        // SAFETY: getpwuid_r writes only to our owned buffers. Unlike v1's synchronous
+        // userInfo lookup, this runs on a bounded helper; it never accesses Rust's env API.
+        unsafe {
+            let mut record: libc::passwd = std::mem::zeroed();
+            let mut result = std::ptr::null_mut();
+            let mut size = 16 * 1024;
+            loop {
+                let mut buffer = vec![0u8; size];
+                let rc = libc::getpwuid_r(
+                    libc::getuid(),
+                    &mut record,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    &mut result,
+                );
+                if rc == libc::ERANGE && size < 1024 * 1024 {
+                    size *= 2;
+                    continue;
+                }
+                if rc != 0 || result.is_null() {
+                    return (None, None);
+                }
+                let read = |p: *const libc::c_char| {
+                    if p.is_null() {
+                        None
+                    } else {
+                        Some(CStr::from_ptr(p).to_string_lossy().into_owned())
+                    }
+                };
+                return (read(record.pw_dir), read(record.pw_shell));
             }
+        }
+    }
+
+    fn account() -> Option<Account> {
+        let deadline = *STARTUP.get_or_init(Instant::now) + STARTUP_BUDGET;
+        ACCOUNT.get(
+            ACCOUNT_TIMEOUT.min(deadline.saturating_duration_since(Instant::now())),
+            lookup_account,
+        )
+    }
+
+    fn restored_home(
+        home: Option<String>,
+        account: impl FnOnce() -> Option<Account>,
+    ) -> Option<String> {
+        if home.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            return home;
+        }
+        account()
+            .and_then(|value| value.0)
+            .filter(|v| !v.is_empty())
+            .or(home)
+    }
+
+    pub fn restore_home() {
+        STARTUP.get_or_init(Instant::now);
+        let home = std::env::var("HOME").ok();
+        let restored = restored_home(home.clone(), account);
+        if restored != home {
+            if let Some(value) = restored {
+                // SAFETY: account lookup completed before this change; the helper uses no env API.
+                unsafe { std::env::set_var("HOME", value) };
+            }
+        } else if home.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            eprintln!("goat2-host: could not restore HOME from the user account");
         }
     }
 
@@ -122,24 +193,160 @@ mod posix {
             .collect()
     }
 
-    // The detached probe group is disposable, even after the shell exits successfully.
-    struct Probe(Child);
+    const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            // SAFETY: setsid made the child's PID its process group ID.
-            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = self.0.wait();
+    // Keep the leader unreaped until the group has been killed: its zombie pins the pgid.
+    struct Probe {
+        child: Child,
+        killed: bool,
+    }
+
+    impl Probe {
+        fn kill_group(&mut self) {
+            if !self.killed {
+                // SAFETY: setsid made the unreaped child's PID its process group ID.
+                unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
+                self.killed = true;
+            }
+        }
+
+        fn cleanup_with(
+            &mut self,
+            timeout: Duration,
+            mut reap: impl FnMut(&mut Child) -> io::Result<Option<std::process::ExitStatus>>,
+        ) -> io::Result<Option<std::process::ExitStatus>> {
+            self.kill_group();
+            let deadline = Instant::now() + timeout;
+            loop {
+                match reap(&mut self.child) {
+                    Ok(Some(status)) => return Ok(Some(status)),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    result => return result,
+                }
+            }
         }
     }
 
-    // Nonblocking stdout avoids a reader thread: environment mutation remains single-threaded.
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            // Covers early returns and unwinding without ever waiting indefinitely.
+            if !self.killed
+                && !matches!(
+                    self.cleanup_with(CLEANUP_TIMEOUT, Child::try_wait),
+                    Ok(Some(_))
+                )
+            {
+                eprintln!(
+                    "goat2-host: probe cleanup incomplete for pid {}",
+                    self.child.id()
+                );
+            }
+        }
+    }
+
+    fn exited_unreaped(pid: u32) -> io::Result<bool> {
+        // SAFETY: siginfo is zero initialized as required by waitid; pid is our child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == -1 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(err)
+            }
+        } else {
+            // SAFETY: waitid initialized siginfo; si_pid is zero when no child has exited.
+            Ok(unsafe { info.si_pid() } != 0)
+        }
+    }
+
+    #[derive(Debug)]
+    struct RunError {
+        error: io::Error,
+        cleanup_failed: bool,
+    }
+
+    fn run_on_worker(
+        timeout: Duration,
+        work: impl FnOnce(std::sync::mpsc::Sender<Result<String, RunError>>) + Send + 'static,
+    ) -> Result<String, RunError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("shell-probe".into())
+            .spawn(move || work(sender))
+            .map_err(|error| RunError {
+                error,
+                cleanup_failed: true,
+            })?;
+        receiver.recv_timeout(timeout).unwrap_or_else(|error| {
+            Err(RunError {
+                error: io::Error::other(format!("shell probe worker did not finish: {error}")),
+                cleanup_failed: true,
+            })
+        })
+    }
+
     fn run(
         program: &str,
         args: &[&str],
         timeout: Duration,
+        deadline: Instant,
+    ) -> Result<String, RunError> {
+        let program = program.to_owned();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        // SAFETY: only this helper uses Command's standard environment capture, which uses
+        // std's environment lock. On a deadline the caller returns without mutating the
+        // environment; otherwise it waits for this helper to finish before any set_var.
+        // An abandoned helper does not access environment variables after its spawn.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(RunError {
+                error: io::Error::new(io::ErrorKind::TimedOut, "startup budget exhausted"),
+                cleanup_failed: true,
+            });
+        }
+        run_on_worker((timeout + CLEANUP_TIMEOUT).min(remaining), move |sender| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = run_with_reaper(
+                (&program, &args),
+                timeout,
+                || Ok(()),
+                CLEANUP_TIMEOUT,
+                Child::try_wait,
+                Command::spawn,
+                |child| {
+                    let _ = sender.send(Err(RunError {
+                        error: io::Error::other("probe cleanup incomplete"),
+                        cleanup_failed: true,
+                    }));
+                    // Detached worker holds no host locks and eventually reaps a stuck child.
+                    let _ = child.wait();
+                },
+            );
+            let _ = sender.send(result);
+        })
+    }
+
+    fn run_with_reaper(
+        command_spec: (&str, &[&str]),
+        timeout: Duration,
         started: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<String> {
+        cleanup_timeout: Duration,
+        reap: impl FnMut(&mut Child) -> io::Result<Option<std::process::ExitStatus>>,
+        spawn: impl FnOnce(&mut Command) -> io::Result<Child>,
+        on_abandon: impl FnOnce(&mut Child),
+    ) -> Result<String, RunError> {
+        let (program, args) = command_spec;
         let mut command = Command::new(program);
         command
             .args(args)
@@ -156,35 +363,87 @@ mod posix {
                 }
             });
         }
-        let mut child = Probe(command.spawn()?);
-        let mut stdout = child.0.stdout.take().expect("piped stdout");
-        use std::os::fd::AsRawFd;
-        // SAFETY: stdout is a live owned descriptor; flags are read and updated on it only.
-        let flags_ok = unsafe {
-            let flags = libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL);
-            flags != -1
-                && libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+        let child = spawn(&mut command).map_err(|error| RunError {
+            error,
+            cleanup_failed: false,
+        })?;
+        let mut probe = Probe {
+            child,
+            killed: false,
         };
-        if !flags_ok {
-            return Err(io::Error::last_os_error());
-        }
-        started()?;
-        let deadline = Instant::now() + timeout;
-        let mut bytes = Vec::new();
-        let mut buffer = [0; 8192];
-        loop {
-            drain(&mut stdout, &mut bytes, &mut buffer, deadline)?;
-            if let Some(status) = child.0.try_wait()? {
-                // The shell may have written between the last read and try_wait.
+        let result = (|| -> io::Result<String> {
+            let mut stdout = probe.child.stdout.take().expect("piped stdout");
+            use std::os::fd::AsRawFd;
+            // SAFETY: stdout is a live owned descriptor; flags are read and updated on it only.
+            let flags_ok = unsafe {
+                let flags = libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL);
+                flags != -1
+                    && libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+                        != -1
+            };
+            if !flags_ok {
+                return Err(io::Error::last_os_error());
+            }
+            started()?;
+            let deadline = Instant::now() + timeout;
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 8192];
+            loop {
                 drain(&mut stdout, &mut bytes, &mut buffer, deadline)?;
-                return if status.success() {
-                    Ok(String::from_utf8_lossy(&bytes).into_owned())
+                if exited_unreaped(probe.child.id())? {
+                    drain(&mut stdout, &mut bytes, &mut buffer, deadline)?;
+                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })();
+        let cleanup_deadline = Instant::now() + cleanup_timeout;
+        let status = match probe.cleanup_with(cleanup_timeout, reap) {
+            Ok(Some(status)) => {
+                loop {
+                    // SAFETY: signal zero only checks for members of this probe group.
+                    let alive = unsafe { libc::kill(-(probe.child.id() as libc::pid_t), 0) } == 0
+                        || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                    if !alive {
+                        break status;
+                    }
+                    if Instant::now() >= cleanup_deadline {
+                        eprintln!(
+                            "goat2-host: probe cleanup incomplete for pid {}",
+                            probe.child.id()
+                        );
+                        return Err(RunError {
+                            error: io::Error::other("probe cleanup incomplete"),
+                            cleanup_failed: true,
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            _ => {
+                eprintln!(
+                    "goat2-host: probe cleanup incomplete for pid {}",
+                    probe.child.id()
+                );
+                on_abandon(&mut probe.child);
+                return Err(RunError {
+                    error: io::Error::other("probe cleanup incomplete"),
+                    cleanup_failed: true,
+                });
+            }
+        };
+        result
+            .and_then(|output| {
+                if status.success() {
+                    Ok(output)
                 } else {
                     Err(io::Error::other(format!("exit {status}")))
-                };
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+                }
+            })
+            .map_err(|error| RunError {
+                error,
+                cleanup_failed: false,
+            })
     }
 
     fn drain(
@@ -263,12 +522,60 @@ mod posix {
         Some(path)
     }
 
+    fn probe_candidates(
+        candidates: Vec<String>,
+        inherited: Option<&str>,
+        mut runner: impl FnMut(&str, &str, Duration) -> Result<String, RunError>,
+    ) -> Option<HashMap<String, String>> {
+        let mut found = HashMap::new();
+        let mut retried = false;
+        for shell in candidates {
+            let command = capture_command(&shell, inherited.unwrap_or(""));
+            let mut result = runner(&shell, &command, Duration::from_secs(5));
+            if result.as_ref().is_err_and(|e| e.cleanup_failed) {
+                return None;
+            }
+            if result
+                .as_ref()
+                .is_err_and(|e| e.error.kind() == io::ErrorKind::TimedOut)
+                && !retried
+            {
+                retried = true;
+                eprintln!("goat2-host: login shell {shell} timed out; retrying for 20 seconds");
+                result = runner(&shell, &command, Duration::from_secs(20));
+            }
+            if result.as_ref().is_err_and(|e| e.cleanup_failed) {
+                return None;
+            }
+            match result {
+                Ok(output) => {
+                    found = parse(&output);
+                    if found.contains_key("PATH") {
+                        eprintln!("goat2-host: PATH discovered from login shell {shell}");
+                        break;
+                    }
+                }
+                Err(err) => eprintln!("goat2-host: login shell {shell} failed: {}", err.error),
+            }
+        }
+        Some(found)
+    }
+
     pub fn hydrate() {
+        hydrate_with(account);
+    }
+
+    fn hydrate_with(account_lookup: impl FnOnce() -> Option<Account>) {
+        let deadline = *STARTUP.get_or_init(Instant::now) + STARTUP_BUDGET;
+        // A timed-out lookup may still be inside NSS; preserve the inherited environment.
+        let Some(account) = account_lookup() else {
+            return;
+        };
         let inherited = std::env::var("PATH").ok();
         let mut candidates = Vec::new();
         for candidate in [
             std::env::var("SHELL").ok(),
-            account().1,
+            account.1,
             Some(
                 if cfg!(target_os = "macos") {
                     "/bin/zsh"
@@ -286,47 +593,26 @@ mod posix {
                 candidates.push(candidate);
             }
         }
-        let mut found = HashMap::new();
-        let mut retried = false;
-        for shell in candidates {
-            let command = capture_command(&shell, inherited.as_deref().unwrap_or(""));
-            let mut result = run(&shell, &["-ilc", &command], Duration::from_secs(5), || {
-                Ok(())
-            });
-            if result
-                .as_ref()
-                .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
-                && !retried
-            {
-                retried = true;
-                eprintln!("goat2-host: login shell {shell} timed out; retrying for 20 seconds");
-                result = run(&shell, &["-ilc", &command], Duration::from_secs(20), || {
-                    Ok(())
-                });
-            }
-            match result {
-                Ok(output) => {
-                    found = parse(&output);
-                    if found.contains_key("PATH") {
-                        eprintln!("goat2-host: PATH discovered from login shell {shell}");
-                        break;
-                    }
-                }
-                Err(err) => eprintln!("goat2-host: login shell {shell} failed: {err}"),
-            }
-        }
+        let Some(found) = probe_candidates(
+            candidates,
+            inherited.as_deref(),
+            |shell, command, timeout| run(shell, &["-ilc", command], timeout, deadline),
+        ) else {
+            return;
+        };
         let shell_path = found.get("PATH");
         let fallback = if cfg!(target_os = "macos") && shell_path.is_none() {
             match run(
                 "/bin/launchctl",
                 &["getenv", "PATH"],
                 Duration::from_secs(2),
-                || Ok(()),
+                deadline,
             ) {
                 Ok(value) if !value.trim().is_empty() => {
                     eprintln!("goat2-host: PATH discovered from launchctl fallback");
                     Some(value.trim_end_matches(['\r', '\n']).to_string())
                 }
+                Err(e) if e.cleanup_failed => return,
                 _ => None,
             }
         } else {
@@ -380,6 +666,49 @@ mod posix {
         }
 
         #[test]
+        fn stuck_account_is_bounded_and_cached_for_home_and_hydration() {
+            use std::sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            };
+            let cache = AccountCache(std::sync::OnceLock::new());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_worker = Arc::clone(&calls);
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let before = Instant::now();
+            let restored = restored_home(None, || {
+                cache.get(Duration::from_millis(200), move || {
+                    calls_worker.fetch_add(1, Ordering::SeqCst);
+                    ready_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                    (Some("/unexpected".into()), Some("/unexpected-shell".into()))
+                })
+            });
+            ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(restored, None);
+            let path = std::env::var_os("PATH");
+            let home = std::env::var_os("HOME");
+            hydrate_with(|| cache.get(Duration::from_secs(2), || panic!("cached lookup repeated")));
+            assert_eq!(std::env::var_os("PATH"), path);
+            assert_eq!(std::env::var_os("HOME"), home);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(before.elapsed() < Duration::from_secs(10));
+            release_tx.send(()).unwrap();
+        }
+
+        #[test]
+        fn exhausted_startup_budget_refuses_a_new_probe() {
+            let result = run(
+                "/bin/sh",
+                &["-c", "exit 0"],
+                Duration::from_secs(5),
+                Instant::now(),
+            );
+            assert!(result.unwrap_err().cleanup_failed);
+        }
+
+        #[test]
         fn captures_chatter_and_shell_syntax() {
             let values = parse("hello\n__GOAT_ENV_PATH_START__\n/a:/b\n__GOAT_ENV_PATH_END__\nbye");
             assert_eq!(values.get("PATH").unwrap(), "/a:/b");
@@ -422,24 +751,30 @@ mod posix {
             )
             .unwrap();
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let output = run(
-                fake.to_str().unwrap(),
-                &["-ilc", "ignored"],
+            let output = run_with_reaper(
+                (fake.to_str().unwrap(), &["-ilc", "ignored"]),
                 Duration::from_secs(5),
                 || wait_ready(&ready),
+                CLEANUP_TIMEOUT,
+                Child::try_wait,
+                Command::spawn,
+                |_| {},
             )
             .unwrap();
             assert_eq!(parse(&output).get("PATH").unwrap(), "/fake");
             std::fs::remove_file(&ready).unwrap();
             let script = format!("#!/bin/sh\ntouch '{}'; exec sleep 30\n", ready.display());
             std::fs::write(&fake, script).unwrap();
-            let result = run(
-                fake.to_str().unwrap(),
-                &["-ilc", "ignored"],
+            let result = run_with_reaper(
+                (fake.to_str().unwrap(), &["-ilc", "ignored"]),
                 Duration::from_millis(100),
                 || wait_ready(&ready),
+                CLEANUP_TIMEOUT,
+                Child::try_wait,
+                Command::spawn,
+                |_| {},
             );
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(result.unwrap_err().error.kind(), io::ErrorKind::TimedOut);
         }
         #[test]
         fn probe_kills_background_stdout_holder() {
@@ -449,9 +784,15 @@ mod posix {
                 "sleep 30 & echo $! > '{}'; printf '__GOAT_ENV_PATH_START__\\n/fake\\n__GOAT_ENV_PATH_END__\\n'",
                 pidfile.display()
             );
-            let output = run("/bin/sh", &["-c", &script], Duration::from_secs(5), || {
-                wait_ready(&pidfile)
-            })
+            let output = run_with_reaper(
+                ("/bin/sh", &["-c", &script]),
+                Duration::from_secs(5),
+                || wait_ready(&pidfile),
+                CLEANUP_TIMEOUT,
+                Child::try_wait,
+                Command::spawn,
+                |_| {},
+            )
             .unwrap();
             assert_eq!(parse(&output).get("PATH").unwrap(), "/fake");
             let pid: libc::pid_t = std::fs::read_to_string(pidfile)
@@ -473,15 +814,150 @@ mod posix {
         }
 
         #[test]
+        fn cleanup_timeout_aborts_candidates() {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let script = format!("touch '{}'; exec sleep 30", ready.display());
+            let mut calls = 0;
+            let mut pid = 0;
+            let before = Instant::now();
+            let found = probe_candidates(vec!["first".into(), "second".into()], None, |_, _, _| {
+                calls += 1;
+                run_with_reaper(
+                    ("/bin/sh", &["-c", &script]),
+                    Duration::from_millis(20),
+                    || wait_ready(&ready),
+                    Duration::from_millis(100),
+                    |child| {
+                        pid = child.id();
+                        Ok(None)
+                    },
+                    Command::spawn,
+                    |child| {
+                        child.wait().unwrap();
+                    },
+                )
+            });
+            assert!(found.is_none());
+            assert_eq!(calls, 1);
+            assert!(before.elapsed() < Duration::from_secs(10));
+            let mut status = 0;
+            assert_eq!(
+                unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) },
+                -1
+            );
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(libc::ECHILD)
+            );
+        }
+
+        #[test]
+        fn stuck_spawn_aborts_hydration_without_next_candidate() {
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let mut calls = 0;
+            let mut release_rx = Some(release_rx);
+            let before = Instant::now();
+            let found = probe_candidates(
+                vec!["first".into(), "second".into()],
+                Some("/inherited"),
+                |_, _, _| {
+                    calls += 1;
+                    let ready_tx = ready_tx.clone();
+                    // This injectable worker models spawn stuck in exec. It releases only after
+                    // the caller has returned, so the test does not leak a thread.
+                    let release_rx = release_rx.take().unwrap();
+                    run_on_worker(Duration::from_secs(2), move |sender| {
+                        let result = run_with_reaper(
+                            ("/bin/sh", &[]),
+                            Duration::from_secs(1),
+                            || Ok(()),
+                            CLEANUP_TIMEOUT,
+                            Child::try_wait,
+                            |_| {
+                                ready_tx.send(()).unwrap();
+                                let _ = release_rx.recv();
+                                Err(io::Error::other("simulated stuck spawn released"))
+                            },
+                            |_| {},
+                        );
+                        let _ = sender.send(result);
+                    })
+                },
+            );
+            ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(found.is_none());
+            assert_eq!(calls, 1);
+            assert!(before.elapsed() < Duration::from_secs(10));
+            release_tx.send(()).unwrap();
+        }
+
+        #[test]
+        fn leader_is_reaped_once_after_group_kill() {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let leader = dir.path().join("leader");
+            let script = format!(
+                "echo $$ > '{}'; sleep 30 & echo $! > '{}'; exit 0",
+                leader.display(),
+                ready.display()
+            );
+            let mut reaps = 0;
+            let result = run_with_reaper(
+                ("/bin/sh", &["-c", &script]),
+                Duration::from_secs(5),
+                || {
+                    wait_ready(&ready)?;
+                    let pid: u32 = std::fs::read_to_string(&leader)?.trim().parse().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !exited_unreaped(pid)? {
+                        if Instant::now() >= deadline {
+                            return Err(io::Error::other("shell did not exit"));
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                CLEANUP_TIMEOUT,
+                |child| {
+                    // The leader is still a waitable zombie when cleanup begins.
+                    assert!(exited_unreaped(child.id())?);
+                    let result = child.try_wait()?;
+                    if result.is_some() {
+                        reaps += 1;
+                    }
+                    Ok(result)
+                },
+                Command::spawn,
+                |_| {},
+            );
+            assert!(result.is_ok(), "{:?}", result.err());
+            assert_eq!(reaps, 1);
+            let pid: libc::pid_t = std::fs::read_to_string(ready)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        }
+
+        #[test]
         fn probe_refuses_output_over_limit() {
             let dir = tempfile::tempdir().unwrap();
             let ready = dir.path().join("ready");
             let script = format!("touch '{}'; head -c 1100000 /dev/zero", ready.display());
-            let error = run("/bin/sh", &["-c", &script], Duration::from_secs(5), || {
-                wait_ready(&ready)
-            })
+            let error = run_with_reaper(
+                ("/bin/sh", &["-c", &script]),
+                Duration::from_secs(5),
+                || wait_ready(&ready),
+                CLEANUP_TIMEOUT,
+                Child::try_wait,
+                Command::spawn,
+                |_| {},
+            )
             .unwrap_err();
-            assert!(error.to_string().contains("exceeded 1 MiB"));
+            assert!(error.error.to_string().contains("exceeded 1 MiB"));
         }
     }
 }

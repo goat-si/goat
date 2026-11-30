@@ -63,9 +63,7 @@ fn main() {
         }
     };
     // Desktop prepares this environment; all changes here precede runtime threads.
-    // Off by default until the probe's cleanup is bounded (S3 review r2 P1: a shell stuck in
-    // uninterruptible I/O after SIGKILL blocks the reap); GOAT2_SHELL_PROBE=1 turns it on.
-    if std::env::var("GOAT2_SHELL_PROBE").as_deref() == Ok("1")
+    if std::env::var("GOAT2_SHELL_PROBE").as_deref() != Ok("0")
         && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")
     {
         shell_environment::hydrate();
