@@ -5414,6 +5414,283 @@ async fn a_failed_log_write_fences_the_thread() {
     assert_eq!(turns(), before, "a fenced thread starts no run");
 }
 
+type CardsWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// The host's cards feed on a local port (the real ws router over this Host).
+async fn serve_cards(host: &Host) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = goat2_host::ws::router(Arc::new(host.clone()));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("ws://{addr}/ws?token=ui-token")
+}
+
+async fn next_frame(ws: &mut CardsWs) -> serde_json::Value {
+    use futures_util::StreamExt;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("frame in time")
+            .expect("open")
+            .expect("ok");
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+/// Subscribe to cards; returns the socket, the cards sent before `cards_caught_up` and its cursor.
+async fn subscribe_cards(
+    url: &str,
+    frame: serde_json::Value,
+) -> (CardsWs, Vec<serde_json::Value>, serde_json::Value) {
+    use futures_util::SinkExt;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        frame.to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut cards = Vec::new();
+    loop {
+        let f = next_frame(&mut ws).await;
+        match f["type"].as_str() {
+            Some("card_changed") => cards.push(f["card"].clone()),
+            Some("cards_caught_up") => return (ws, cards, f["cursor"].clone()),
+            _ => {}
+        }
+    }
+}
+
+/// C5-3: when a failed log write fences a thread, its card goes out again at the same cardSeq
+/// with `fenced` {log_write_failed}: live to a subscriber holding it, in a fresh snapshot and in
+/// a resumed one at that cardSeq. It is never stored, and a restart clears it.
+#[tokio::test]
+async fn a_fenced_thread_card_carries_the_fence_until_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let first = path.clone();
+    let id = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let path = first;
+            let fake = FakeEngine::new(manual());
+            let (inner, _) = LaneAStore::open(&path).unwrap();
+            let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let store = FlakyStore {
+                inner,
+                fail: fail.clone(),
+                fail_type: Arc::new(std::sync::Mutex::new(None)),
+                folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let stall = StallRecorder::open(&path).unwrap();
+            let host = Host::open(
+                opts(&path, 1),
+                Arc::new(store),
+                Arc::new(fake.clone()),
+                stall,
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let t = T {
+                host,
+                fake,
+                _dir: None,
+            };
+            let id = start_user_thread(&t, "fence-card", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            let url = serve_cards(&t.host).await;
+            let (mut live, _, _) = subscribe_cards(
+                &url,
+                serde_json::json!({"type":"subscribe_cards","subId":"c"}),
+            )
+            .await;
+            fail.store(true, std::sync::atomic::Ordering::SeqCst);
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::RequestOpened {
+                    turn_id: t.fake.active_turn(&id).unwrap(),
+                    key: "key-fence-card".into(),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "Run the command?".into(),
+                    item: None,
+                },
+            );
+            let stored = loop {
+                let f = next_frame(&mut live).await;
+                if f["type"] == "card_changed"
+                    && f["card"]["id"] == id.to_string()
+                    && f["card"].get("fenced").is_some()
+                {
+                    break f["card"].clone();
+                }
+            };
+            let card_seq = t.host.store().card(&id).unwrap().card_seq;
+            assert_eq!(
+                stored["cardSeq"], card_seq,
+                "same cardSeq: tripping writes nothing"
+            );
+            assert_eq!(stored["fenced"]["reason"], "log_write_failed", "{stored}");
+            let at = stored["fenced"]["at"].as_str().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+
+            // A fresh subscription's snapshot carries the fence.
+            let (_fresh, cards, cursor) = subscribe_cards(
+                &url,
+                serde_json::json!({"type":"subscribe_cards","subId":"c2"}),
+            )
+            .await;
+            let mine = cards.iter().find(|c| c["id"] == id.to_string()).unwrap();
+            assert_eq!(mine["fenced"], stored["fenced"], "{mine}");
+            // So does one resumed at that cardSeq (no delta for the thread otherwise).
+            let (_resumed, cards, _) = subscribe_cards(
+                &url,
+                serde_json::json!({"type":"subscribe_cards","subId":"c3",
+                    "after":{"epoch":cursor["epoch"],"cardSeq":card_seq}}),
+            )
+            .await;
+            let mine = cards.iter().find(|c| c["id"] == id.to_string());
+            assert_eq!(
+                mine.map(|c| &c["fenced"]),
+                Some(&stored["fenced"]),
+                "{cards:?}"
+            );
+
+            // Never stored: not in the store's card, not in card.json.
+            assert!(t.host.store().card(&id).unwrap().fenced.is_none());
+            let file = std::fs::read_to_string(
+                path.join("threads").join(id.to_string()).join("card.json"),
+            )
+            .unwrap();
+            assert!(!file.contains("fenced"), "{file}");
+            id
+        })
+    })
+    .join()
+    .unwrap();
+
+    // A restart on the same data dir clears the fence (it lives in memory).
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let url = serve_cards(&t.host).await;
+    let (_ws, cards, _) = subscribe_cards(
+        &url,
+        serde_json::json!({"type":"subscribe_cards","subId":"c"}),
+    )
+    .await;
+    let mine = cards.iter().find(|c| c["id"] == id.to_string()).unwrap();
+    assert!(mine.get("fenced").is_none(), "{mine}");
+    drop(keep);
+}
+
+/// C5-3 beyond the cards feed: a fenced child reads as fenced to its parent (thread_list and
+/// thread_read carry `fenced`) and leaves the fleet's work counters, though its stored card still
+/// says running.
+#[tokio::test]
+async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(manual());
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let fail_type = Arc::new(std::sync::Mutex::new(None));
+    let store = FlakyStore {
+        inner,
+        fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        fail_type: fail_type.clone(),
+        folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(
+        opts(&path, 4),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    let parent = start_user_thread(&t, "fence-parent", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let me = caller(&t, &parent).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "child work".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    eventually("child running", || running(&t, &child)).await;
+    let counted = |n: u32| t.host.fleet_work().is_some_and(|w| w.running == n);
+    eventually("both counted as running", || counted(2)).await;
+
+    // Only the child's request.opened fails to write: the child fences, the parent does not.
+    *fail_type.lock().unwrap() = Some("request.opened");
+    t.fake.emit(
+        &child,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: t.fake.active_turn(&child).unwrap(),
+            key: "key-fence-child".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run the command?".into(),
+            item: None,
+        },
+    );
+    eventually("engine stopped", || shut_down(&t, &child)).await;
+    *fail_type.lock().unwrap() = None;
+    eventually("the fenced child stops counting", || counted(1)).await;
+    assert_eq!(
+        t.host.store().card(&child).unwrap().status,
+        goat2_contracts::ThreadStatus::Running,
+        "the stored card keeps its last written status"
+    );
+
+    let SurfaceResult::Ok { value: list } = t
+        .host
+        .thread_list(&me, goat2_host::api::ThreadListArgs::default())
+        .await
+    else {
+        panic!("thread_list failed");
+    };
+    let row = list["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["threadId"] == child.to_string())
+        .unwrap()
+        .clone();
+    assert_eq!(row["fenced"]["reason"], "log_write_failed", "{row}");
+    let SurfaceResult::Ok { value: read } = t
+        .host
+        .thread_read(
+            &me,
+            goat2_host::api::ThreadReadArgs {
+                thread_id: child.clone(),
+                before: None,
+                limit: None,
+            },
+        )
+        .await
+    else {
+        panic!("thread_read failed");
+    };
+    assert_eq!(read["card"]["fenced"], row["fenced"], "{read}");
+    // The parent is not fenced: its own row in a list has no fence and it still runs.
+    assert!(running(&t, &parent));
+    assert!(t.host.store().card(&parent).unwrap().fenced.is_none());
+}
+
 #[tokio::test]
 async fn a_session_signin_left_by_a_restart_is_closed() {
     let keep = tempfile::tempdir().unwrap();

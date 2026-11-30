@@ -42,8 +42,10 @@ pub enum CardUpdate {
         card_seq: u64,
     },
     BotChanged(Arc<BotProfile>),
-    /// The same card served again with UI state changed (`unread` after `mark_read`); sent
-    /// whatever the subscriber's card_seq.
+    /// The same card version served again with host-derived state changed (`unread` after
+    /// `mark_read`, `fenced` when the thread's actor trips its write fence): cardSeq does not
+    /// move, so it goes only to subscribers that already have this version (CardsSeen::has); one
+    /// that does not gets the state with the card itself.
     Refreshed(Arc<ThreadCard>),
     BotRemoved {
         bot_id: goat2_contracts::BotId,
@@ -95,9 +97,15 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
-    /// A card as the UI sees it (host-derived UI fields such as `unread`).
+    /// A card as clients see it: the stored card with host-derived state overlaid (`unread`, and
+    /// `fenced` from the host's memory). Every card a cards subscription hands out goes through this.
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
         card
+    }
+    /// Threads whose card carries host-only state now (fenced threads): a resumed cards
+    /// subscription sends them even when their cardSeq is at or below its cursor.
+    fn overlaid_threads(&self) -> Vec<ThreadId> {
+        Vec::new()
     }
     /// Subscribe before reading so no change is missed; dedupe by `cardSeq`.
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate>;

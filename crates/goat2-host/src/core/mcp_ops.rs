@@ -46,8 +46,11 @@ fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     })
 }
 
+/// A child as its parent reads it. `fenced` (C5-3, only when set): the host stopped writing the
+/// thread after a failed log write; its run and requests are gone until the host restarts, whatever
+/// the last written status says. Pass the card through [Host::with_fence].
 fn card_json(card: &ThreadCard) -> serde_json::Value {
-    json!({
+    let mut value = json!({
         "threadId": card.id,
         "title": card.title,
         "status": card.status,
@@ -55,7 +58,11 @@ fn card_json(card: &ThreadCard) -> serde_json::Value {
         "needsYou": card.needs_you,
         "updatedAt": card.updated_at,
         "link": format!("[{}](goat-thread://v1/{})", card.title, card.id),
-    })
+    });
+    if let Some(fenced) = &card.fenced {
+        value["fenced"] = json!(fenced);
+    }
+    value
 }
 
 impl Host {
@@ -609,7 +616,7 @@ impl McpHost for Host {
             Ok(Ok((lines, has_more))) => {
                 let next_before = lines.first().map(|l| l.seq);
                 SurfaceResult::ok(json!({
-                    "card": card_json(&card),
+                    "card": card_json(&self.with_fence(card)),
                     "lines": lines,
                     "hasMore": has_more,
                     "nextBefore": if has_more { next_before } else { None },
@@ -629,7 +636,7 @@ impl McpHost for Host {
             .into_iter()
             .filter(|c| c.parent.as_ref().map(|p| &p.thread_id) == Some(&caller.thread_id))
             .filter(|c| include_finished || self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
-            .map(|c| card_json(&c))
+            .map(|c| card_json(&self.with_fence(c)))
             .collect();
         SurfaceResult::ok(
             json!({ "children": children, "running": self.busy_children(&caller.thread_id) }),

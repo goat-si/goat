@@ -2686,6 +2686,9 @@ impl WsHost for Host {
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
     }
+    fn overlaid_threads(&self) -> Vec<ThreadId> {
+        self.fenced_threads()
+    }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
@@ -2756,7 +2759,7 @@ impl WsHost for Host {
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
-        crate::bot::attention::serve(self, card)
+        crate::bot::attention::serve(self, self.with_fence(card))
     }
 
     fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {

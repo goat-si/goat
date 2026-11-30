@@ -18,8 +18,13 @@ pub struct ThreadWork {
     pub attention: bool,
 }
 
-/// A card's share: None when it neither runs nor needs the person.
+/// A card's share: None when it neither runs nor needs the person. A fenced card (C5-3: the host
+/// stopped writing the thread after a failed log write) does neither: its run and requests are gone
+/// until the host restarts, whatever its last written status says.
 pub fn thread_work(card: &ThreadCard) -> Option<ThreadWork> {
+    if card.fenced.is_some() {
+        return None;
+    }
     let attention = card.open_asks + card.open_resends.unwrap_or(0) > 0;
     let running = card.status == ThreadStatus::Running;
     (attention || running).then(|| ThreadWork {
@@ -195,6 +200,25 @@ mod tests {
         // Equals what serde writes and reads back as lane C's type.
         let json = serde_json::to_string(&w).unwrap();
         assert_eq!(serde_json::from_str::<FleetMachineWork>(&json).unwrap(), w);
+    }
+
+    /// The host republishes a fenced card at the same cardSeq: it stops counting, running or not.
+    #[test]
+    fn a_fenced_thread_counts_as_stopped() {
+        let mut c = WorkCounter::default();
+        c.update(&card("a", 3, "running", 0, None, "codex"));
+        c.update(&card("b", 3, "running", 1, None, "codex"));
+        assert_eq!((c.work().running, c.work().attention), (1, 1));
+        for id in ["a", "b"] {
+            let mut fenced = card(id, 3, "running", u32::from(id == "b"), None, "codex");
+            fenced.fenced = Some(goat2_contracts::ThreadFence {
+                at: goat2_contracts::IsoDateTime("2026-11-30T00:00:00.000Z".into()),
+                reason: goat2_contracts::FenceReason::LogWriteFailed,
+            });
+            assert!(c.update(&fenced), "same cardSeq, fenced: {id}");
+        }
+        assert_eq!((c.work().running, c.work().attention), (0, 0));
+        assert!(c.work().agents.is_empty());
     }
 
     #[test]

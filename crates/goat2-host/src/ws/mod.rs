@@ -850,8 +850,9 @@ async fn cards(
                         },
                     );
                 }
-                // The same card with UI state changed (unread after mark_read): re-sent once the
-                // subscriber has this version, never ahead of it.
+                // The same card with host-derived state changed (unread after mark_read, fenced
+                // after a failed log write): re-sent once the subscriber has this version, never
+                // ahead of it.
                 Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
                     send(
                         &tx,
@@ -1357,6 +1358,24 @@ fn cards_answer(
     }
     for card in read.cards {
         if seen.fresh(&card.id, card.card_seq) {
+            send(
+                tx,
+                HostFrame::CardChanged {
+                    sub_id: sub_id.to_owned(),
+                    card: Box::new(host.serve_card(card)),
+                },
+            );
+        }
+    }
+    // The store answers only cards changed after the cursor. A fenced thread's card at or below
+    // it is in the client's cache without its fence (a fence moves no cardSeq): send it now, same
+    // cardSeq, the client replaces it. Also after an overflow, where a Refreshed may have dropped.
+    let store = host.store();
+    for id in host.overlaid_threads() {
+        if !seen.by_thread.contains_key(&id)
+            && let Some(card) = store.card(&id)
+            && seen.has(&card.id, card.card_seq)
+        {
             send(
                 tx,
                 HostFrame::CardChanged {

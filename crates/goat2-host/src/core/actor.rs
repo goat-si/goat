@@ -695,9 +695,30 @@ impl Actor {
 
     /// Fence the thread: no further write or run until the host restarts. Shown to callers
     /// through the runtime snapshot; the actor loop stops the engine and settles the phase.
+    /// Every caller is a failed log write. Tripping writes nothing, so the card is republished
+    /// at the same cardSeq with `fenced` set (C5-3); the first trip's time and reason stay.
     fn trip_fence(&self) {
         self.fenced.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.host.runtime_update(&self.id, |rt| rt.fenced = true);
+        let mut first = false;
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.fenced.is_none() {
+                first = true;
+                rt.fenced = Some(goat2_contracts::ThreadFence {
+                    at: goat2_contracts::IsoDateTime(crate::util::now_rfc3339()),
+                    reason: goat2_contracts::FenceReason::LogWriteFailed,
+                });
+            }
+        });
+        // Read after the fence is recorded: a card published meanwhile is served with it too.
+        if first && let Some(card) = self.host.inner.store.card(&self.id) {
+            let _ = self
+                .host
+                .inner
+                .cards_tx
+                .send(crate::api::CardUpdate::Refreshed(Arc::new(
+                    self.host.with_fence(card),
+                )));
+        }
     }
 
     fn active_run_id(&self) -> Option<RunId> {

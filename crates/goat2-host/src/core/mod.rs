@@ -171,7 +171,8 @@ pub struct Runtime {
     /// The active run's scheduler slot, parked while the run waits on a child.
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.
-    pub fenced: bool,
+    /// In memory only (a restart clears it); served on the thread's card as `fenced`.
+    pub fenced: Option<goat2_contracts::ThreadFence>,
     /// A start in flight on an engine that reports TurnStarted: its run is published for the
     /// agent's GOAT calls only once the engine says the turn GOAT started is running.
     pub start_gate: Option<StartGate>,
@@ -454,6 +455,31 @@ pub(crate) struct Inner {
     /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
     /// MCP router and the host's commands.
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
+}
+
+impl Inner {
+    /// [Host::with_fence]: the stored card with the thread's in-memory fence overlaid.
+    pub(crate) fn with_fence(
+        &self,
+        mut card: goat2_contracts::ThreadCard,
+    ) -> goat2_contracts::ThreadCard {
+        card.fenced = self
+            .runtime
+            .lock()
+            .expect("runtime")
+            .get(&card.id)
+            .and_then(|rt| rt.fenced.clone());
+        card
+    }
+
+    /// Every stored card with its fence overlaid.
+    fn cards_with_fence(&self) -> Vec<goat2_contracts::ThreadCard> {
+        self.store
+            .cards()
+            .into_iter()
+            .map(|card| self.with_fence(card))
+            .collect()
+    }
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -1466,6 +1492,24 @@ impl Host {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
     }
 
+    /// The stored card (which never holds wire-only fields) with the thread's in-memory fence
+    /// overlaid. `WsHost::serve_card` adds the UI state (unread) on top for cards subscriptions.
+    pub(crate) fn with_fence(
+        &self,
+        card: goat2_contracts::ThreadCard,
+    ) -> goat2_contracts::ThreadCard {
+        self.inner.with_fence(card)
+    }
+
+    /// Threads fenced since this host started.
+    pub(crate) fn fenced_threads(&self) -> Vec<ThreadId> {
+        let rt = self.inner.runtime.lock().expect("runtime");
+        rt.iter()
+            .filter(|(_, rt)| rt.fenced.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// A starting run on an engine that reports TurnStarted: the session is live for this
     /// process generation, but the run is not the active run for GOAT calls yet.
     pub(crate) fn open_start_gate(
@@ -1805,7 +1849,7 @@ impl Host {
                 // Subscribe before reading the index: no change falls between the two.
                 let rx = inner.cards_tx.subscribe();
                 let mut counter = goat2_fleet::work::WorkCounter::default();
-                counter.reset(inner.store.cards().iter());
+                counter.reset(inner.cards_with_fence().iter());
                 *inner.fleet_work.lock().expect("fleet work") = Some(counter);
                 inner.sched.touch();
                 rx
@@ -1813,20 +1857,32 @@ impl Host {
             loop {
                 let msg = rx.recv().await;
                 let Some(inner) = weak.upgrade() else { return };
+                // Cards are counted as clients see them, so a fenced thread (C5-3) counts as
+                // stopped. The fence is read before the counter's lock, never under it.
+                let served = match &msg {
+                    Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
+                        Some(inner.with_fence((**card).clone()))
+                    }
+                    _ => None,
+                };
+                let reread = matches!(msg, Err(broadcast::error::RecvError::Lagged(_)))
+                    .then(|| inner.cards_with_fence());
                 let changed = {
                     let mut guard = inner.fleet_work.lock().expect("fleet work");
                     let Some(counter) = guard.as_mut() else {
                         return;
                     };
                     match msg {
-                        Ok(CardUpdate::Changed(card)) => counter.update(&card),
+                        Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
+                            served.as_ref().is_some_and(|card| counter.update(card))
+                        }
                         Ok(CardUpdate::Removed {
                             thread_id,
                             card_seq,
                         }) => counter.remove(thread_id.as_str(), card_seq),
                         Ok(_) => false,
                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                            counter.reset(inner.store.cards().iter());
+                            counter.reset(reread.iter().flatten());
                             true
                         }
                         Err(broadcast::error::RecvError::Closed) => return,

@@ -84,7 +84,7 @@ fn settle_quiet(host: &Host, card: &ThreadCard, at: i64, now: i64) -> bool {
         .lock()
         .expect("runtime")
         .get(id)
-        .is_some_and(|rt| rt.fenced);
+        .is_some_and(|rt| rt.fenced.is_some());
     if fenced {
         return false;
     }
@@ -246,7 +246,7 @@ pub(crate) fn wake(host: &Host, card: &ThreadCard) -> WakeResult {
         .lock()
         .expect("runtime")
         .get(&card.id)
-        .is_some_and(|rt| rt.fenced);
+        .is_some_and(|rt| rt.fenced.is_some());
     if fenced {
         return WakeResult::Done;
     }
