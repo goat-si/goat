@@ -50,3 +50,37 @@ def gates(sample):
         'zeroPeerLinesOpened': sample['peerLinesOpened'] == 0,
         'zeroCardSubscriptions': sample['cardSubscriptions'] == 0,
     }
+
+
+def relay_counts(relay, remote, members, observed, cutoff_wall):
+    """Count observed relay traffic; member windows are upper bounds, not RTTs."""
+    starts = [e for e in relay if e.get('ev') == 'start']
+    if len(starts) != 1:
+        raise ValueError('relay log must contain one start event')
+    origin = starts[0]['wall_ms']
+    cutoff = cutoff_wall - origin
+    relay = [e for e in relay if e['ts_ms'] <= cutoff]
+    remote = [e for e in remote if e['at'] <= cutoff_wall]
+    ids = set(members.values())
+    msgs = [e for e in relay if e['ev'] == 'msg']
+    per_member = {str(i): sum(e['node'] == node for e in msgs) for i, node in members.items()}
+    mesh = [e for e in relay if e['ev'] == 'session_open' and e.get('from') == observed and e.get('to') in ids]
+    services = [e for e in relay if e['ev'] == 'service_open' and e.get('from') == observed and e.get('to') in ids and e.get('name') == 'goat2']
+    closed = [e for e in relay if e['ev'] == 'service_close' and e.get('from') == observed and e.get('to') in ids and e.get('name') == 'goat2']
+    result = {}
+    for e in closed:
+        result[e['result']] = result.get(e['result'], 0) + 1
+    bounds = {}
+    for index, node in members.items():
+        dial = [e['ts_ms'] for e in services if e['to'] == node]
+        caught = [e['at'] - origin for e in remote if e['member'] == str(index) and e['kind'] == 'cards_caught_up']
+        if dial and caught:
+            start, end = min(dial), min(caught)
+            bounds[str(index)] = {'messagesUpperBound': sum(e['node'] == node and start <= e['ts_ms'] <= end for e in msgs),
+                                  'startRelayMs': start, 'endRelayMs': end,
+                                  'label': 'all member-node messages during dial window; upper bound, not round trips'}
+    return {'relayMessages': len(msgs), 'relayMessagesPerMember': per_member,
+            'meshSessionsOpenedByObserved': len(mesh), 'serviceStreamsOpenedByObserved': len(services),
+            'serviceStreamsClosedByObserved': len(closed), 'serviceCloseResults': result,
+            'dialWindowBoundsPerMember': bounds, 'perSessionRequestAnswerPairs': None,
+            'note': 'Per-session pairs not measured: message events omit socket/session ID and frame type.'}
