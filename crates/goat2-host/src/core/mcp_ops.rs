@@ -192,6 +192,74 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    async fn project_list(
+        &self,
+        _: &Caller,
+        args: goat2_contracts::ProjectListInput,
+    ) -> SurfaceResult {
+        if args.host.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "host is not supported",
+            );
+        }
+        let projects = match &self.inner.projects {
+            Ok(projects) => projects.list(false),
+            Err(reason) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                );
+            }
+        };
+        let start = usize::try_from(args.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
+        let end = start.saturating_add(args.limit.unwrap_or(20) as usize);
+        let page = projects
+            .iter()
+            .skip(start)
+            .take(args.limit.unwrap_or(20) as usize)
+            .cloned()
+            .collect();
+        SurfaceResult::ok(goat2_contracts::ProjectListResult {
+            projects: page,
+            next_cursor: (end < projects.len()).then_some(end as u64),
+            host: None,
+        })
+    }
+
+    async fn project_read(
+        &self,
+        _: &Caller,
+        args: goat2_contracts::ProjectReadInput,
+    ) -> SurfaceResult {
+        if args.host.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "host is not supported",
+            );
+        }
+        let projects = match &self.inner.projects {
+            Ok(projects) => projects,
+            Err(reason) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                );
+            }
+        };
+        match projects.get(&args.project_id, false) {
+            Some(project) => SurfaceResult::ok(goat2_contracts::ProjectReadResult {
+                project,
+                host: None,
+            }),
+            None => err(ErrorCode::NotFound, "not_found", "Project not found"),
+        }
+    }
+
     async fn handoff_read(
         &self,
         thread: &ThreadId,

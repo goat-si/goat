@@ -21,6 +21,23 @@ struct Fake {
 }
 #[async_trait]
 impl McpHost for Fake {
+    async fn project_list(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ProjectListInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn project_read(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ProjectReadInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("project.read");
+        SurfaceResult::ok(json!({}))
+    }
+
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
     }
@@ -376,6 +393,12 @@ fn registry_examples_decode() {
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
                 "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
+                "project.list" => {
+                    serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
+                }
+                "project.read" => {
+                    serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
+                }
                 "thread.read" => serde_json::from_value::<api::ThreadReadArgs>(a).map(|_| ()),
                 "thread.list" => serde_json::from_value::<api::ThreadListArgs>(a).map(|_| ()),
                 "thread.wait" => serde_json::from_value::<api::ThreadWaitArgs>(a).map(|_| ()),
@@ -457,6 +480,8 @@ fn registry_schema_fields_match_structs() {
         match e["path"].as_str().unwrap() {
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
+            "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
+            "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
             "thread.read" => fields::<api::ThreadReadArgs>(e),
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields::<api::ThreadWaitArgs>(e),
@@ -525,7 +550,9 @@ async fn every_canonical_example_reaches_a_handler() {
                     );
                     assert_eq!(&recorded[before..], &["thread.start"]);
                 }
-                "thread.send"
+                "project.list"
+                | "project.read"
+                | "thread.send"
                 | "thread.read"
                 | "thread.list"
                 | "thread.wait"
