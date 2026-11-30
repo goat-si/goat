@@ -19,6 +19,9 @@ impl KeyDomain for CancelDomain {
             params![now],
         )
     }
+    fn name(&self) -> &'static str {
+        "operation"
+    }
 }
 
 /// Bind a normalized request before invoking any cooperative cancel. No result is cached.
