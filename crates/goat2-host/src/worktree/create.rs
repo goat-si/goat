@@ -1455,6 +1455,10 @@ pub(crate) mod test_hooks {
 
     pub(crate) static PAUSE_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
         LazyLock::new(Default::default);
+    /// Branches whose create reached the pause above (`git worktree add` done), so a test can
+    /// wait for that before cancelling instead of racing a fixed timeout.
+    pub(crate) static PAUSED_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(Default::default);
     /// Free space a test stands in for the creation of a branch.
     pub(crate) static DISK_SPACE: LazyLock<
         Mutex<std::collections::HashMap<String, super::DiskSpace>>,
@@ -1487,6 +1491,9 @@ pub(crate) mod test_hooks {
     pub(crate) async fn pause_after_add(branch: Option<&str>) {
         let paused = branch.is_some_and(|b| PAUSE_AFTER_ADD.lock().unwrap().contains(b));
         if paused {
+            if let Some(b) = branch {
+                PAUSED_AFTER_ADD.lock().unwrap().insert(b.to_owned());
+            }
             std::future::pending::<()>().await;
         }
     }
