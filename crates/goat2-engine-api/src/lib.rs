@@ -354,7 +354,12 @@ pub enum EngineEvent {
 }
 
 /// Engine error outside turn results (start, resume, transport).
+///
+/// A message never carries a prompt, model output or a secret; provider detail is redacted or
+/// goes to the host's diagnostics log. `Refused`'s message is fixed, value-free text. New
+/// variants may be added, so a match keeps a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum EngineError {
     #[error("engine unavailable: {0}")]
     Unavailable(String),
@@ -365,6 +370,27 @@ pub enum EngineError {
     /// The driver does not support this operation (see its capabilities).
     #[error("not supported by this engine: {0}")]
     Unsupported(String),
+    /// The provider refused the request for a reason a retry cannot fix (v1's non-retryable
+    /// auth, permission and quota failures). A driver returns it only on positive evidence: an
+    /// error code or exit status the provider documents, never a guess from stderr text;
+    /// anything unclassified stays `Transport` or `StartFailed`. Callers stop retrying on it.
+    #[error("refused by the provider: {message}")]
+    Refused {
+        reason: RefusalReason,
+        message: String,
+    },
+}
+
+/// Why a provider refused a request for good ([EngineError::Refused]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefusalReason {
+    /// Not signed in, or the sign-in is no longer valid.
+    Auth,
+    /// Signed in, but not allowed (the account or the organisation forbids it).
+    Permission,
+    /// A usage or rate limit that waiting a few seconds does not lift.
+    Quota,
 }
 
 /// A started engine process for one thread.

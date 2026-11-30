@@ -113,7 +113,7 @@ pub enum FakeCall {
 struct Shared {
     /// What generate_text answers (None: Unsupported, Some(Err): a driver error) and how long
     /// it takes.
-    text_answer: Option<Result<serde_json::Value, String>>,
+    text_answer: Option<Result<serde_json::Value, EngineError>>,
     text_delay: Duration,
     /// While set, generate_text waits for a permit before answering ([FakeEngine::hold_text]).
     text_hold: Option<Arc<tokio::sync::Semaphore>>,
@@ -250,6 +250,15 @@ impl FakeEngine {
     pub fn set_text_answer(
         &self,
         answer: Option<Result<serde_json::Value, String>>,
+        delay: Duration,
+    ) {
+        self.set_text_result(answer.map(|a| a.map_err(EngineError::Transport)), delay);
+    }
+
+    /// Like [FakeEngine::set_text_answer], with the driver error given as it is (a refusal).
+    pub fn set_text_result(
+        &self,
+        answer: Option<Result<serde_json::Value, EngineError>>,
         delay: Duration,
     ) {
         let mut shared = self.shared.lock().expect("fake");
@@ -713,7 +722,7 @@ impl EngineFactory for FakeEngine {
         match answer {
             None => Err(EngineError::Unsupported("generate_text".into())),
             Some(Ok(value)) => Ok(value),
-            Some(Err(message)) => Err(EngineError::Transport(message)),
+            Some(Err(error)) => Err(error),
         }
     }
 

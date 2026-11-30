@@ -879,6 +879,31 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
     let _ = status;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_first_title_is_tried_once() {
+    // Review cc-01 P3 on 93fa2a1ed4 / lane E: v1 never retries an auth, permission or quota
+    // refusal; the title fails at once with the fixed sentence.
+    let t = open(Duration::from_secs(30)).await;
+    t.fake.set_text_result(
+        Some(Err(goat2_engine_api::EngineError::Refused {
+            reason: goat2_engine_api::RefusalReason::Auth,
+            message: "not signed in".into(),
+        })),
+        Duration::ZERO,
+    );
+    let id = start_untitled(&t, "refused", "plan the release").await;
+    eventually("done", || outcome(&t, &id).is_some()).await;
+    assert_eq!(text_calls(&t).len(), 1, "a refusal is not retried");
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+    assert_eq!(card(&t, &id).title, "plan the release");
+}
+
 /// Cards' lines for one thread.
 fn lines(t: &T, id: &ThreadId) -> Vec<goat2_contracts::LogLine> {
     t.host.store().read_after(id, 0).unwrap()

@@ -512,8 +512,9 @@ async fn read_context(
 }
 
 /// Ask the background model for the title and read its answer. The automatic first-message title
-/// is tried up to three times, 2 s and 4 s apart, as v1 retries an initial title (every driver
-/// error is retried here: GOAT 2's driver errors carry no provider text to tell a refusal by).
+/// is tried up to three times, 2 s and 4 s apart, as v1 retries an initial title; a provider's
+/// refusal for good (`EngineError::Refused`: auth, permission, quota) ends it at once, as v1 never
+/// retries those. A sign-in prompt is left to the thread's own session.
 #[allow(clippy::too_many_arguments)]
 async fn generate_title(
     host: &Host,
@@ -565,6 +566,9 @@ async fn generate_title(
             Err(e) => {
                 // Driver errors are fixed text (EngineFactory::generate_text rules); kept in the log.
                 tracing::warn!(thread = %id, error = %e, attempt, "title generation failed");
+                if matches!(e, goat2_engine_api::EngineError::Refused { .. }) {
+                    break;
+                }
             }
         }
     }

@@ -598,6 +598,12 @@ fn redact_error(redact: &Redactor, error: EngineError) -> EngineError {
         EngineError::StartFailed(m) => EngineError::StartFailed(redact.diagnostic(&m)),
         EngineError::Transport(m) => EngineError::Transport(redact.diagnostic(&m)),
         EngineError::Unsupported(m) => EngineError::Unsupported(redact.diagnostic(&m)),
+        EngineError::Refused { reason, message } => EngineError::Refused {
+            reason,
+            message: redact.diagnostic(&message),
+        },
+        // A variant added later is passed on as it is; its text is fixed by the contract.
+        other => other,
     }
 }
 
