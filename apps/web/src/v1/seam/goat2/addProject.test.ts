@@ -24,11 +24,16 @@ describe("addProject (v1 CommandPalette.tsx:1870-1975 over open_project_folder)"
   it("a new folder becomes a project and a new thread opens in it", async () => {
     expect(await run({})).toEqual([["open", "/w/app"], ["new", "app"]]);
   });
-  it("an existing project opens its latest open thread; a settled latest starts a new thread", async () => {
+  it("an existing project opens its newest thread that is neither settled nor snoozed (v1 topLevelThreadCandidates)", async () => {
     const existing = { openProjectFolder: async () => ({ project: project("app"), created: false }) };
     const cards = { a: card("a", "app", "2026-11-28T01:00:00Z"), b: card("b", "app", "2026-11-28T02:00:00Z"), c: card("c", "other", "2026-11-28T03:00:00Z") };
     expect(await run(existing, cards)).toEqual([["thread", "b"]]);
-    expect(await run(existing, { ...cards, b: card("b", "app", "2026-11-28T02:00:00Z", { settledOverride: "settled" }) })).toEqual([["new", "app"]]);
+    // A newer settled or snoozed thread is skipped; the older open one opens (review P2).
+    expect(await run(existing, { ...cards, b: card("b", "app", "2026-11-28T02:00:00Z", { settledOverride: "settled" }) })).toEqual([["thread", "a"]]);
+    expect(await run(existing, { ...cards, b: card("b", "app", "2026-11-28T02:00:00Z", { snoozedUntil: "2999-01-01T00:00:00Z" }) })).toEqual([["thread", "a"]]);
+    // Every thread settled: a new thread.
+    const settled = { settledOverride: "settled" } as Partial<ThreadCard>;
+    expect(await run(existing, { a: card("a", "app", "2026-11-28T01:00:00Z", settled), b: card("b", "app", "2026-11-28T02:00:00Z", settled) })).toEqual([["new", "app"]]);
   });
   it("side chats, children and archived threads are never the project's latest thread", () => {
     const cards = {
@@ -43,6 +48,10 @@ describe("addProject (v1 CommandPalette.tsx:1870-1975 over open_project_folder)"
     expect(await run({ pickFolder: async () => null })).toEqual([]);
     expect((await run({ pickFolder: undefined }))[0]?.[1]).toBe("Failed to add project");
     expect(await run({ openProjectFolder: async () => ({ error: "Projects are not available yet." }) })).toEqual([["toast", "Failed to add project", "Projects are not available yet."]]);
+    // The host refuses projects: the reason shows before any folder dialog (review P3-3).
+    let picked = false;
+    expect(await run({ projectsUnavailable: () => "the projects module is not on this host yet", pickFolder: async () => { picked = true; return "/w/app"; } })).toEqual([["toast", "Failed to add project", "Projects are not available yet: the projects module is not on this host yet"]]);
+    expect(picked).toBe(false);
   });
 });
 

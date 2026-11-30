@@ -10,7 +10,7 @@ async function open(page: Page) {
   // The desktop bridge's folder picker answers with window.__nextPick (null = the person cancelled).
   await page.addInitScript(() => {
     const w = window as unknown as { goat2Desktop?: object; __nextPick?: string | null };
-    w.goat2Desktop = { ...(w.goat2Desktop ?? {}), setNotificationBadge: () => {}, pickFolder: async () => w.__nextPick ?? null };
+    w.goat2Desktop = { ...(w.goat2Desktop ?? {}), setNotificationBadge: () => Promise.resolve(), pickFolder: async () => w.__nextPick ?? null };
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
