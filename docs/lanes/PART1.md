@@ -117,7 +117,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
      - **Every review answers "what does GOAT 1 do here that this slice doesn't?"** (cite v1 `file:line` at the pin): missed
        v1 conditions, half-merged features and cross-lane halves are the bugs reviews kept missing (G12, G16).
   5. **Host changes are checked on macOS and Linux.** A squash that touches `crates/goat2-host` (or a crate it depends on)
-     merged from a Linux machine gets a post-merge `cargo test -p goat2-host` on mac-studio within the hour, and from a
+     merged from a Linux machine gets a post-merge `cargo test -p goat2-host` on macbookpro2 within the hour (owner 2026-11-30: mac-studio is reserved for lane G's Dev build gate and its own lanes; its load hit 37-40 on 16 cores from parallel post-merge checks and turned timing tests red). Any Mac gate or check waits while the 1-minute load is above the machine's core count, and from a
      Mac a post-merge run on a Linux lane machine; the merging lane owns any OS-only red it finds (fix forward at once).
   6. **Split features ship behind a switch.** When one feature lands in pieces across lanes (host half + web half), the
      first piece ships disabled (a host capability or settings flag) until the last piece lands, so a half feature is
