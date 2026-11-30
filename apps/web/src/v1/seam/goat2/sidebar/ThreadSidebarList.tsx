@@ -75,6 +75,7 @@ import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
+import { openSubagent } from "./subagentIndex.ts";
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
@@ -337,10 +338,12 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId } = props;
   const now = new Date().toISOString();
+  const openedChild = openSubagent(cards, activeThreadId);
   const cardList = Object.values(cards);
   const shells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
   for (const card of cardList) {
+    if (card.parent) continue; // Subagents only appear while open, beneath their owner.
     const shell = cardShell(card, cards);
     // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
     if (!shell || isSideChatThread(shell)) continue;
@@ -353,7 +356,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   useLayoutEffect(() => {
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: ++sidebarCommits });
   }, [cards]);
-  const activeKey = activeThreadId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, activeThreadId as never)) : null;
+  const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
+  const activeKey = routeOwnerId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, routeOwnerId as never)) : null;
+  const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
   const search = useThreadSidebarSearch();
@@ -627,7 +632,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         section={isSnoozed ? "snoozed" : section}
         reorderable={reorderablePin}
         dropPending={pinDrop !== null}
-        openSubagent={null}
+        openSubagent={openedChild?.ownerId === card.id ? openChildShell : null}
         childAttention={liftedChildAttention(fold.liftByKey.get(key))}
         launchGroup={
           children === undefined ? undefined : (

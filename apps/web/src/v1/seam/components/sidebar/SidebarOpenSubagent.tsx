@@ -1,5 +1,33 @@
-// Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/components/sidebar/SidebarOpenSubagent.tsx @916b5cc. GOAT 2 children are threads of their own (folded under their launcher, structure/72), never an open subagent inside the parent row, so the row's openSubagent is always null and this draws nothing.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
-export function SidebarOpenSubagent(_props: Record<string, unknown>): null {
-  return null;
+// Adapted from v1 SidebarOpenSubagent.tsx:23-103 @ 916b5ccc1b2; GOAT 2 uses its host's run-fenced stop port.
+import { useState } from "react";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import type { ScopedThreadRef } from "@goat/contracts";
+import { BotIcon, SquareIcon } from "../../../components/solar/index.tsx";
+import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
+import { createStopAgentsPort } from "../../../../agents/stopAgents.ts";
+
+export function SidebarOpenSubagent({ thread, onOpen }: { thread: EnvironmentThreadShell; onOpen: (ref: ScopedThreadRef) => void; onStop?: (ref: ScopedThreadRef) => void; onContextMenu?: (ref: ScopedThreadRef, position: {x: number; y: number}) => void; isStopping?: boolean }) {
+  const client = useClient();
+  const card = useHostSelector(s => s.state.cards[thread.id], Object.is);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const runId = card?.activeRunId;
+  const ownerId = card?.parent?.threadId;
+  const enabled = !!runId && !!ownerId && !card?.fenced && !card?.archivedAt;
+  const label = card?.needsYou ? "needs input" : runId ? "running" : card?.status ?? "finished";
+  const stop = async () => {
+    if (!runId || !ownerId || pending || !enabled) return;
+    setPending(true); setError(null);
+    try {
+      const results = await createStopAgentsPort(client, ownerId)([{ key: thread.id, target: { kind: "thread", threadId: thread.id, expectedRunId: runId } }]);
+      if (!results[0] || !["stopped", "stopping"].includes(results[0].status)) setError(results[0]?.message ?? `Could not stop task: ${results[0]?.status ?? "no result"}`);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setPending(false); }
+  };
+  return <ul role="group" aria-label="Open subagent" onPointerDown={e => e.stopPropagation()}><li className="group/delegated-child flex h-7 items-center rounded-md bg-sidebar-row-active pl-6 pr-2 text-xs text-sidebar-foreground hover:bg-sidebar-row-hover">
+    <button type="button" aria-current="page" aria-label={`${thread.title}, ${label}`} onClick={() => onOpen(scopeThreadRef(thread.environmentId, thread.id))} className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><BotIcon aria-hidden className="size-3 shrink-0" /><span className="min-w-0 flex-1 truncate">{thread.title}</span><span className="shrink-0 tabular-nums">{label}</span></button>
+    <span tabIndex={enabled ? undefined : 0} aria-label={enabled ? undefined : "No active run to stop"} className="ml-1 shrink-0 opacity-0 focus:opacity-100 focus-within:opacity-100 group-hover/delegated-child:opacity-100" title={enabled ? "Stop task" : "No active run to stop"}><button type="button" aria-label={`Stop task ${thread.title}`} disabled={!enabled || pending} onClick={() => void stop()}><SquareIcon aria-hidden className="size-3" /></button></span>
+    {error && <span role="alert">{error}</span>}
+  </li></ul>;
 }
