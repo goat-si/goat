@@ -83,7 +83,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(30),
             "timed out waiting for: {what}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -240,37 +240,33 @@ async fn next(rx: &mut watch::Receiver<InboxItems>) -> InboxItems {
     rx.borrow_and_update().clone()
 }
 
-/// Lists published within `window`, counted.
-async fn published_within(rx: &mut watch::Receiver<InboxItems>, window: Duration) -> usize {
-    let end = tokio::time::Instant::now() + window;
-    let mut n = 0;
-    while let Ok(changed) = tokio::time::timeout_at(end, rx.changed()).await {
-        changed.unwrap();
-        rx.borrow_and_update();
-        n += 1;
-    }
-    n
+/// Lists published since the last read (0 or 1: a watch keeps the newest), marked read.
+fn lists_since(rx: &mut watch::Receiver<InboxItems>) -> usize {
+    let changed = rx.has_changed().unwrap();
+    rx.borrow_and_update();
+    usize::from(changed)
 }
 
-/// Waits until the feed has been quiet (no recompute) for `quiet`; the recompute count then.
-async fn settled_recomputes(t: &T, quiet: Duration) -> u64 {
+/// Waits for the feed to settle (it has taken in every card the store announced, every poke and
+/// route change, and has nothing owed, waiting or running: a milestone, never a quiet window);
+/// the recompute count then.
+async fn settled_recomputes(t: &T) -> u64 {
     let start = Instant::now();
-    let mut last = t.host.inbox_recomputes();
-    loop {
-        tokio::time::sleep(quiet).await;
-        let now = t.host.inbox_recomputes();
-        if now == last {
-            return now;
-        }
-        last = now;
+    while !t.host.inbox_feed_settled() {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the feed never settled"
+            start.elapsed() < Duration::from_secs(60),
+            "the inbox feed never settled"
         );
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    t.host.inbox_recomputes()
 }
 
-const QUIET: Duration = Duration::from_millis(300);
+/// No list beyond the ones already read once the feed has settled.
+async fn no_more_lists(t: &T, rx: &mut watch::Receiver<InboxItems>) -> usize {
+    settled_recomputes(t).await;
+    lists_since(rx)
+}
 
 /// The inbox folds only threads whose card shows needsYou (decisions::inbox). A resend hold and
 /// a usage limit, the two open requests no agent asks for, on threads with no run and nothing
@@ -385,8 +381,8 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     say(&t, &id, "f-1", "plan the release").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    settled_recomputes(&t, QUIET).await;
-    assert_eq!(published_within(&mut rx, Duration::ZERO).await, 0);
+    settled_recomputes(&t).await;
+    assert_eq!(lists_since(&mut rx), 0);
 
     // A card change: the bot's own ask.
     assert!(matches!(
@@ -397,11 +393,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0].title, "Mine?");
     assert_eq!(*items, decisions::inbox(&t.host));
-    assert_eq!(
-        published_within(&mut rx, QUIET).await,
-        0,
-        "one change, one list"
-    );
+    assert_eq!(no_more_lists(&t, &mut rx).await, 0, "one change, one list");
 
     // A routing change: a worker's decision goes to the bot first; the bot escalates it.
     let worker = start_worker(&t, &me, "Prepare it").await;
@@ -425,7 +417,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
         );
         let _ = tokio::time::timeout(Duration::from_millis(100), rx.changed()).await;
     }
-    settled_recomputes(&t, QUIET).await;
+    settled_recomputes(&t).await;
     rx.borrow_and_update();
     let item_id = rx
         .borrow()
@@ -448,11 +440,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     let items = next(&mut rx).await;
     assert_eq!(routed(&items), Some(goat2_contracts::DecisionRoute::Person));
     assert_eq!(*items, decisions::inbox(&t.host));
-    assert_eq!(
-        published_within(&mut rx, QUIET).await,
-        0,
-        "one change, one list"
-    );
+    assert_eq!(no_more_lists(&t, &mut rx).await, 0, "one change, one list");
 }
 
 /// Card churn from a streaming run (appliedSeq, timestamps) recomputes nothing; a change of an
@@ -464,7 +452,14 @@ async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
     let id = bot(&t);
     say(&t, &id, "n-1", "work").await;
     eventually("running", || running(&t, &id)).await;
-    let before = settled_recomputes(&t, QUIET).await;
+    eventually("the store shows the run", || {
+        t.host
+            .store()
+            .card(&id)
+            .is_some_and(|c| c.active_run_id.is_some())
+    })
+    .await;
+    let before = settled_recomputes(&t).await;
     rx.borrow_and_update();
     let applied = |t: &T| t.host.store().card(&id).map_or(0, |c| c.applied_seq);
     let applied_before = applied(&t);
@@ -487,9 +482,8 @@ async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
         applied(&t) >= applied_before + 10
     })
     .await;
-    tokio::time::sleep(QUIET).await;
     assert_eq!(
-        t.host.inbox_recomputes(),
+        settled_recomputes(&t).await,
         before,
         "streaming churn recomputed the inbox"
     );
@@ -497,14 +491,16 @@ async fn card_changes_outside_the_inbox_fields_do_not_recompute() {
     // The run ends: status and active run change, so the inbox is recomputed; it is still
     // empty, so nothing is published.
     t.fake.finish_turn(&id, "Done.");
-    eventually("idle", || !running(&t, &id)).await;
-    let after = settled_recomputes(&t, QUIET).await;
+    eventually("the store shows the run ended", || {
+        t.host
+            .store()
+            .card(&id)
+            .is_some_and(|c| c.active_run_id.is_none())
+    })
+    .await;
+    let after = settled_recomputes(&t).await;
     assert!(after > before, "the run's end did not recompute");
-    assert_eq!(
-        published_within(&mut rx, Duration::ZERO).await,
-        0,
-        "an unchanged list was published"
-    );
+    assert_eq!(lists_since(&mut rx), 0, "an unchanged list was published");
 }
 
 /// Review r1 P1: a worker's item routed to its bot while the bot's wake waits in its queue goes to
@@ -537,7 +533,7 @@ async fn a_cancelled_parent_wake_routes_the_item_to_the_person() {
         .find(|q| q.text.contains("asked you to decide"))
         .expect("the wake waits behind the bot's running turn")
         .input_id;
-    settled_recomputes(&t, QUIET).await;
+    settled_recomputes(&t).await;
     rx.borrow_and_update();
     let card_before = t.host.store().card(&id).unwrap();
     let frame: ClientFrame = serde_json::from_value(serde_json::json!({
@@ -585,7 +581,7 @@ async fn a_usage_limit_closing_under_a_later_ask_leaves_the_list() {
     eventually("the limit is listed", || rx.borrow().len() == 1).await;
     t.host.request_ask(&me, decision_args("Mine?")).await;
     eventually("both listed", || rx.borrow().len() == 2).await;
-    settled_recomputes(&t, QUIET).await;
+    settled_recomputes(&t).await;
     rx.borrow_and_update();
     let card_before = t.host.store().card(&id).unwrap();
     assert!(t.fake.emit(
@@ -638,7 +634,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
         },
     ));
     eventually("listed", || rx.borrow().len() == 1).await;
-    settled_recomputes(&t, QUIET).await;
+    settled_recomputes(&t).await;
     let questions = |items: &InboxItems| {
         items[0]
             .pending
@@ -726,10 +722,11 @@ async fn the_attention_feed_serves_a_bots_question() {
     );
 }
 
-/// Twenty renames of a thread with an open item, 5 ms apart (each one a change of the list),
-/// share recomputes: the 50 ms window takes several at once, where one recompute per change
-/// would run twenty times (a recompute here takes well under 5 ms). The last list carries the
-/// last title.
+/// A burst of changes during a recompute costs one more recompute, never one per change: with
+/// the feed's recompute parked (its hold), one rename starts a recompute, nineteen more arrive
+/// while it is held, and after it is released exactly one follow-up runs (the changes coalesced
+/// into it) and the last list carries the last title. Milestones only: the recompute's start,
+/// the feed taking in every renamed card, the feed settling.
 #[tokio::test]
 async fn a_burst_of_changes_is_coalesced() {
     let t = setup().await;
@@ -740,29 +737,56 @@ async fn a_burst_of_changes_is_coalesced() {
     let me = caller(&t, &id).await;
     t.host.request_ask(&me, decision_args("Mine?")).await;
     eventually("listed", || rx.borrow().len() == 1).await;
-    let before = settled_recomputes(&t, QUIET).await;
+    let before = settled_recomputes(&t).await;
     rx.borrow_and_update();
-    for n in 0..20 {
-        let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+    let rename = |n: usize| {
+        serde_json::from_value::<ClientFrame>(serde_json::json!({
             "type": "rename_thread", "reqId": "r", "clientRequestId": format!("rn-{n}"),
             "threadId": id, "title": format!("Title {n}"),
         }))
-        .unwrap();
-        t.host.command(frame).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        .unwrap()
+    };
+    let feed = t.host.inbox_feed();
+    let started = feed.recomputes_started();
+    let held = feed.hold_recomputes().await;
+    t.host.command(rename(0)).await.unwrap();
+    eventually("a recompute started and parked", || {
+        feed.recomputes_started() > started
+    })
+    .await;
+    for n in 1..20 {
+        t.host.command(rename(n)).await.unwrap();
     }
-    let lists = published_within(&mut rx, Duration::from_millis(500)).await;
-    let recomputes = settled_recomputes(&t, QUIET).await - before;
-    let title = rx.borrow()[0].from.thread_title.clone();
+    let newest = t.host.store().card(&id).unwrap().card_seq;
+    eventually("the feed took in every renamed card", || {
+        feed.card_seq_seen() >= newest
+    })
+    .await;
+    assert_eq!(
+        t.host.inbox_recomputes(),
+        before,
+        "the parked recompute finished"
+    );
+    // One recompute at a time: the changes are owed to one follow-up, whose window opens only
+    // once the parked recompute is done.
+    assert_eq!(
+        feed.owed(),
+        (true, false),
+        "a second recompute was set up while one ran"
+    );
+    assert_eq!(feed.recomputes_started(), started + 1);
+    drop(held);
+    let recomputes = settled_recomputes(&t).await - before;
+    assert_eq!(
+        recomputes, 2,
+        "20 changes: the parked recompute and one follow-up"
+    );
+    assert!(
+        rx.has_changed().unwrap(),
+        "the renamed title was not published"
+    );
+    let title = rx.borrow_and_update()[0].from.thread_title.clone();
     assert_eq!(title.as_deref(), Some("Title 19"));
-    assert!(
-        (1..=8).contains(&recomputes),
-        "{recomputes} recomputes for 20 changes"
-    );
-    assert!(
-        lists as u64 <= recomputes,
-        "{lists} lists, {recomputes} recomputes"
-    );
 }
 
 /// Cost of one inbox read on a store with 2,000 cards and 50 open requests (lane E asked for it;

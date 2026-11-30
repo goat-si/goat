@@ -44,15 +44,20 @@ pub struct InboxFeed {
     items: OnceLock<watch::Sender<InboxItems>>,
     recomputes: AtomicU64,
     /// Woken by [Host::publish] for lines that change open requests or a queue ([touches_inbox]).
-    poke: tokio::sync::Notify,
+    poke: watch::Sender<u64>,
     /// The recompute in flight: a blocking job holding a Host clone that reads the store, so
     /// shutdown waits for it ([InboxFeed::take_job]).
     job: Mutex<Option<tokio::task::AbortHandle>>,
-    /// Tests: each recompute sleeps this long first, after counting its start here.
+    /// Tests: each recompute sleeps this long first.
     #[cfg(test)]
     pub(crate) compute_delay_ms: AtomicU64,
-    #[cfg(test)]
+    /// Test probes (no behaviour depends on them): recomputes started, a hold every recompute
+    /// takes before it reads (a test holds it to park recomputes), the newest cardSeq the feed
+    /// has taken in, the pokes and route generation it has seen, and whether it has nothing
+    /// owed, waiting or running ([Host::inbox_feed_settled]).
     pub(crate) computes_started: AtomicU64,
+    hold: tokio::sync::RwLock<()>,
+    probe: Mutex<Probe>,
 }
 
 impl InboxFeed {
@@ -68,9 +73,75 @@ impl InboxFeed {
 
     /// Lines were appended that can change the inbox without any card field showing it.
     pub(crate) fn poke(&self) {
-        self.poke.notify_one();
+        // Counting a poke and waking the feed are one step (a watch), so the feed never counts
+        // a poke whose wake is still on its way.
+        self.poke.send_modify(|n| *n += 1);
     }
 
+    /// Tests: parks every recompute (before it reads anything) until the guard drops.
+    pub async fn hold_recomputes(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.hold.write().await
+    }
+
+    /// Tests: a recompute is owed (a change came after the last one started), and whether its
+    /// coalescing window is open (it opens only while no recompute runs).
+    pub fn owed(&self) -> (bool, bool) {
+        let probe = self.probe.lock().unwrap_or_else(|p| p.into_inner());
+        (probe.owed, probe.window_open)
+    }
+
+    /// Tests: the newest cardSeq the feed has taken in.
+    pub fn card_seq_seen(&self) -> u64 {
+        self.probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .card_seq
+    }
+
+    /// Tests: how many recomputes started (a held one counts as started).
+    pub fn recomputes_started(&self) -> u64 {
+        self.computes_started.load(Ordering::SeqCst)
+    }
+
+    /// Tests: the feed has taken in every card up to `newest_card_seq`, every poke and the
+    /// route generation `route_gen`, and has no recompute owed, waiting or running.
+    /// The targets are read first, then the feed's state in one locked snapshot (the feed
+    /// writes it once per loop turn), so idle and progress always belong together.
+    pub fn settled(&self, newest_card_seq: u64, route_gen: u64) -> bool {
+        let pokes = *self.poke.borrow();
+        let probe = self.probe.lock().unwrap_or_else(|p| p.into_inner());
+        probe.idle
+            && probe.card_seq >= newest_card_seq
+            && probe.pokes >= pokes
+            && probe.routes >= route_gen
+    }
+}
+
+/// The feed's state for the test probes, written once per loop turn under one lock.
+#[derive(Debug, Default)]
+struct Probe {
+    idle: bool,
+    owed: bool,
+    window_open: bool,
+    /// Newest cardSeq taken in from the ordered relay (or a full reread's store cursor).
+    card_seq: u64,
+    /// Pokes and route generation taken in.
+    pokes: u64,
+    routes: u64,
+}
+
+impl Probe {
+    fn note(&mut self, idle: bool, owed: bool, window_open: bool, progress: (u64, u64, u64)) {
+        self.idle = idle;
+        self.owed = owed;
+        self.window_open = window_open;
+        self.card_seq = self.card_seq.max(progress.0);
+        self.pokes = self.pokes.max(progress.1);
+        self.routes = self.routes.max(progress.2);
+    }
+}
+
+impl InboxFeed {
     /// The recompute in flight, if any (shutdown, once the feed task has ended).
     pub(crate) fn take_job(&self) -> Option<tokio::task::AbortHandle> {
         self.job.lock().expect("inbox job").take()
@@ -241,17 +312,21 @@ impl Seen {
 
 /// One recompute: every card first when `read_cards`, then the inbox (in that order: a change
 /// between the two is in the list or arrives as an update the map has not seen yet).
-fn compute(host: &Host, read_cards: bool) -> (Option<Seen>, Vec<DecisionItem>) {
+fn compute(host: &Host, read_cards: bool) -> (Option<(Seen, u64)>, Vec<DecisionItem>) {
+    let feed = &host.inner.inbox_feed;
+    feed.computes_started.fetch_add(1, Ordering::SeqCst);
+    // Always on a blocking thread (spawn_blocking), where a blocking read is allowed.
+    let _held = feed.hold.blocking_read();
     #[cfg(test)]
-    {
-        let feed = &host.inner.inbox_feed;
-        feed.computes_started.fetch_add(1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(
-            feed.compute_delay_ms.load(Ordering::SeqCst),
-        ));
-    }
+    std::thread::sleep(Duration::from_millis(
+        feed.compute_delay_ms.load(Ordering::SeqCst),
+    ));
     let started = Instant::now();
-    let seen = read_cards.then(|| Seen::from_cards(&host.store().cards()));
+    // Every card with the store's newest cardSeq (deletions included), read in one step.
+    let seen = read_cards.then(|| {
+        let read = host.store().cards_after(None);
+        (Seen::from_cards(&read.cards), read.cursor.card_seq)
+    });
     let items = crate::bot::decisions::inbox(host);
     host.inner
         .inbox_feed
@@ -272,30 +347,41 @@ pub(crate) async fn start(host: &Host) {
     // the read and the task is lost: a route change during the read stays unseen for the task.
     let cards = host.inner.cards_tx.subscribe();
     let mut routes = crate::bot::decisions::watch(host);
-    routes.borrow_and_update();
+    let generation = *routes.borrow_and_update();
+    let mut pokes = host.inner.inbox_feed.poke.subscribe();
+    let poked = *pokes.borrow_and_update();
     let h = host.clone();
     let (seen, items) = match tokio::task::spawn_blocking(move || compute(&h, true)).await {
-        Ok((seen, items)) => (seen.unwrap_or_default(), items),
+        Ok((read, items)) => (read.unwrap_or_default(), items),
         Err(err) => {
             tracing::error!(%err, "the first inbox read failed; the feed starts empty");
-            (Seen::default(), Vec::new())
+            (Default::default(), Vec::new())
         }
     };
+    let (seen, newest) = seen;
     let (tx, _) = watch::channel(Arc::new(items));
-    if host.inner.inbox_feed.items.set(tx.clone()).is_err() {
+    let feed = &host.inner.inbox_feed;
+    feed.probe.lock().unwrap_or_else(|p| p.into_inner()).note(
+        true,
+        false,
+        false,
+        (newest, poked, generation),
+    );
+    if feed.items.set(tx.clone()).is_err() {
         return;
     }
     let h = host.clone();
-    let task = tokio::spawn(async move { run(h, cards, routes, seen, tx).await });
+    let task = tokio::spawn(async move { run(h, cards, routes, pokes, seen, tx).await });
     host.track(&task);
 }
 
-type Job = tokio::task::JoinHandle<(Option<Seen>, Vec<DecisionItem>)>;
+type Job = tokio::task::JoinHandle<(Option<(Seen, u64)>, Vec<DecisionItem>)>;
 
 async fn run(
     host: Host,
     mut cards: broadcast::Receiver<CardUpdate>,
     mut routes: watch::Receiver<u64>,
+    mut pokes: watch::Receiver<u64>,
     mut seen: Seen,
     tx: watch::Sender<InboxItems>,
 ) {
@@ -305,12 +391,21 @@ async fn run(
     let mut lagged = false;
     let mut window: Option<Pin<Box<tokio::time::Sleep>>> = None;
     let mut job: Option<Job> = None;
+    // Test probes' progress (the newest relayed cardSeq, pokes and route generation taken in),
+    // written with the idle state in one locked step at the end of each turn.
+    let feed = &host.inner.inbox_feed;
+    let (mut card_hw, mut pokes_hw, mut routes_hw) = (0u64, 0u64, 0u64);
     loop {
         tokio::select! {
             update = cards.recv() => match update {
                 // The host's card relay fell behind the store and missed cards: as after a lag.
                 Ok(CardUpdate::Reset(_)) => { lagged = true; dirty = true; }
-                Ok(update) => dirty |= seen.affects(&update),
+                Ok(update) => {
+                    dirty |= seen.affects(&update);
+                    if let Some(seq) = card_seq(&update) {
+                        card_hw = card_hw.max(seq);
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => { lagged = true; dirty = true; }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
@@ -318,10 +413,16 @@ async fn run(
                 if changed.is_err() {
                     return;
                 }
-                routes.borrow_and_update();
+                routes_hw = routes_hw.max(*routes.borrow_and_update());
                 dirty = true;
             }
-            () = host.inner.inbox_feed.poke.notified() => dirty = true,
+            changed = pokes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                pokes_hw = pokes_hw.max(*pokes.borrow_and_update());
+                dirty = true;
+            }
             () = wait(&mut window) => {
                 window = None;
                 // Everything up to now is read by this recompute.
@@ -337,8 +438,9 @@ async fn run(
                 host.inner.inbox_feed.job.lock().expect("inbox job").take();
                 match done {
                     Ok((read, items)) => {
-                        if let Some(read) = read {
+                        if let Some((read, newest)) = read {
                             seen.merge(read);
+                            card_hw = card_hw.max(newest);
                         }
                         tx.send_if_modified(|current| {
                             if **current == items {
@@ -355,6 +457,23 @@ async fn run(
         if dirty && window.is_none() && job.is_none() {
             window = Some(Box::pin(tokio::time::sleep(COALESCE)));
         }
+        feed.probe.lock().unwrap_or_else(|p| p.into_inner()).note(
+            !dirty && window.is_none() && job.is_none(),
+            dirty,
+            window.is_some(),
+            (card_hw, pokes_hw, routes_hw),
+        );
+    }
+}
+
+/// The cardSeq of an update the store's ordered relay carries (core::card_forward, the only
+/// source of Changed and Removed): a Refreshed card comes straight from the host, out of that
+/// order, so it never moves the probe's watermark.
+fn card_seq(update: &CardUpdate) -> Option<u64> {
+    match update {
+        CardUpdate::Changed(card) if card.machine.is_none() => Some(card.card_seq),
+        CardUpdate::Removed { card_seq, .. } => Some(*card_seq),
+        _ => None,
     }
 }
 

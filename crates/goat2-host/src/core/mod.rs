@@ -922,6 +922,23 @@ impl Host {
         self.inner.inbox_feed.recomputes()
     }
 
+    /// Tests: the inbox feed has taken in every card the store has announced, every poke and
+    /// route change, and has no recompute owed, waiting or running (a milestone in place of a
+    /// wall-clock wait).
+    #[doc(hidden)]
+    pub fn inbox_feed_settled(&self) -> bool {
+        // The store's newest cardSeq, deletions included.
+        let newest = self.inner.store.cards_after(None).cursor.card_seq;
+        let route_gen = *self.inner.bot.inbox_gen.borrow();
+        self.inner.inbox_feed.settled(newest, route_gen)
+    }
+
+    /// Tests: the inbox feed's probes and hold ([inbox_feed::InboxFeed]).
+    #[doc(hidden)]
+    pub fn inbox_feed(&self) -> &inbox_feed::InboxFeed {
+        &self.inner.inbox_feed
+    }
+
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
