@@ -81,6 +81,366 @@ async fn next_listing(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Change>) -> 
     }
 }
 
+mod search_tests {
+    use super::super::ignore_rules::IgnoreCache;
+    use super::super::search::{self, SearchFailure};
+    use goat2_contracts::project_search::{ProjectSearchContentsInput, ProjectSearchEntriesInput};
+    use std::path::Path;
+
+    fn ws(files: &[(&str, &[u8])]) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        // A git workspace: the listing (and so search) answers ignore questions as git does.
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for (rel, bytes) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        (dir, root.to_str().unwrap().to_owned())
+    }
+    fn names(cwd: &str, extra: serde_json::Value) -> Result<Vec<String>, SearchFailure> {
+        let mut input = serde_json::json!({"cwd": cwd, "query": "", "limit": 50});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let input: ProjectSearchEntriesInput = serde_json::from_value(input).unwrap();
+        search::search_entries(&IgnoreCache::default(), &input).map(|r| {
+            r.entries
+                .into_iter()
+                .map(|e| e.path.as_str().to_owned())
+                .collect()
+        })
+    }
+    fn grep(
+        cwd: &str,
+        extra: serde_json::Value,
+    ) -> goat2_contracts::project_search::ProjectSearchContentsResult {
+        let mut input = serde_json::json!({"cwd": cwd, "query": "x", "limit": 50,
+            "caseSensitive": false, "wholeWord": false, "useRegex": false});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let input: ProjectSearchContentsInput = serde_json::from_value(input).unwrap();
+        search::search_contents(&IgnoreCache::default(), &input).unwrap()
+    }
+
+    #[test]
+    fn names_match_in_order_skip_ignored_and_filter_kinds() {
+        let (_d, cwd) = ws(&[
+            (".gitignore", b"node_modules/\n"),
+            ("src/main.rs", b""),
+            ("src/domain/maintenance.rs", b""),
+            ("docs/[id]/page.md", b""),
+            ("node_modules/main.js", b""),
+            ("logo.png", b""),
+        ]);
+        let found = names(&cwd, serde_json::json!({"query": "main"})).unwrap();
+        assert_eq!(
+            found[0], "src/main.rs",
+            "a name starting with the word comes first: {found:?}"
+        );
+        assert!(found.contains(&"src/domain/maintenance.rs".to_owned()));
+        assert!(
+            !found
+                .iter()
+                .any(|p| p.starts_with("node_modules") || p.starts_with(".git/"))
+        );
+        assert_eq!(
+            names(&cwd, serde_json::json!({"query": "sm r"})).unwrap()[0],
+            "src/main.rs",
+            "words and scattered letters"
+        );
+        assert!(
+            names(&cwd, serde_json::json!({"query": "[id]"}))
+                .unwrap()
+                .contains(&"docs/[id]".to_owned())
+        );
+        assert_eq!(
+            names(
+                &cwd,
+                serde_json::json!({"query": "src", "kind": "directory"})
+            )
+            .unwrap(),
+            vec!["src", "src/domain"]
+        );
+        assert_eq!(
+            names(&cwd, serde_json::json!({"imageOnly": true})).unwrap(),
+            vec!["logo.png"]
+        );
+        let input: ProjectSearchEntriesInput =
+            serde_json::from_value(serde_json::json!({"cwd": cwd, "query": "", "limit": 2}))
+                .unwrap();
+        let limited = search::search_entries(&IgnoreCache::default(), &input).unwrap();
+        assert!(limited.truncated && limited.entries.len() == 2);
+        let gone = format!("{cwd}/missing");
+        assert_eq!(
+            names(&gone, serde_json::json!({})).unwrap_err(),
+            SearchFailure::RootNotFound
+        );
+        assert_eq!(
+            SearchFailure::RootNotFound.to_command_error().reason,
+            "workspace_root_not_found"
+        );
+    }
+
+    #[test]
+    fn contents_match_with_v1_options_and_utf16_ranges() {
+        let (_d, cwd) = ws(&[
+            ("a.rs", "let Foo = foo_bar + foo;\n😀 foo\n".as_bytes()),
+            ("bin.dat", b"foo\0foo"),
+            (".gitignore", b"skip.txt\n"),
+            ("skip.txt", b"foo"),
+        ]);
+        let any = grep(&cwd, serde_json::json!({"query": "foo"}));
+        assert!(
+            any.matches.iter().all(|m| m.path.as_str() == "a.rs"),
+            "binary and ignored files are skipped"
+        );
+        assert_eq!(any.matches[0].line_number, 1);
+        assert_eq!(any.matches[0].match_ranges.len(), 3, "any case");
+        // UTF-16 offsets: the emoji is two units, then a space.
+        assert_eq!(
+            (
+                any.matches[1].match_ranges[0].start,
+                any.matches[1].match_ranges[0].end
+            ),
+            (3, 6)
+        );
+        let exact = grep(
+            &cwd,
+            serde_json::json!({"query": "Foo", "caseSensitive": true}),
+        );
+        assert_eq!(exact.matches.len(), 1);
+        assert_eq!(exact.matches[0].match_ranges.len(), 1);
+        let words = grep(&cwd, serde_json::json!({"query": "foo", "wholeWord": true}));
+        assert_eq!(
+            words.matches[0].match_ranges.len(),
+            2,
+            "foo_bar is not the word foo"
+        );
+        let regex = grep(
+            &cwd,
+            serde_json::json!({"query": "fo+_b", "useRegex": true}),
+        );
+        assert_eq!(regex.matches.len(), 1);
+        let broken = grep(&cwd, serde_json::json!({"query": "foo(", "useRegex": true}));
+        assert!(
+            broken.regex_fallback_error.is_some(),
+            "an invalid pattern is searched literally"
+        );
+        assert!(broken.matches.is_empty());
+    }
+
+    /// Review on 486e0179c: search sees what the Files listing sees. A link out of the workspace or
+    /// into .git is neither listed nor read; a tracked file that .gitignore also matches is searched;
+    /// globs work; whole words know Unicode marks; an unreadable file marks the answer incomplete.
+    #[cfg(unix)]
+    #[test]
+    fn search_follows_the_listing_policy_and_reports_what_it_could_not_read() {
+        let (_o, outside) = ws(&[("secret.txt", b"needle outside")]);
+        let (_d, cwd) = ws(&[
+            ("src/a.rs", "needle\ncafe\u{301} cafe\u{301}s\n".as_bytes()),
+            ("src/b.ts", b""),
+            ("tracked.log", b"needle tracked"),
+        ]);
+        let root = Path::new(&cwd);
+        std::os::unix::fs::symlink(Path::new(&outside).join("secret.txt"), root.join("out.txt"))
+            .unwrap();
+        std::fs::write(root.join(".git/note"), "needle in git").unwrap();
+        std::os::unix::fs::symlink(root.join(".git/note"), root.join("git.txt")).unwrap();
+        // Tracked, then ignored: git keeps showing it, and so does search.
+        assert!(
+            std::process::Command::new("git")
+                .args(["add", "-f", "tracked.log"])
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        let hits = grep(&cwd, serde_json::json!({"query": "needle"}));
+        let paths: Vec<&str> = hits.matches.iter().map(|m| m.path.as_str()).collect();
+        assert!(
+            paths.contains(&"src/a.rs") && paths.contains(&"tracked.log"),
+            "{paths:?}"
+        );
+        assert!(
+            !paths
+                .iter()
+                .any(|p| *p == "out.txt" || *p == "git.txt" || p.starts_with(".git")),
+            "{paths:?}"
+        );
+        let found = names(&cwd, serde_json::json!({"query": "txt"})).unwrap();
+        assert!(
+            !found.iter().any(|p| p == "out.txt" || p == "git.txt"),
+            "{found:?}"
+        );
+        assert_eq!(
+            names(&cwd, serde_json::json!({"query": "*.rs"})).unwrap(),
+            vec!["src/a.rs"]
+        );
+        assert_eq!(
+            names(&cwd, serde_json::json!({"query": "src/*.{rs,ts}"}))
+                .unwrap()
+                .len(),
+            2
+        );
+        // "café" written with a combining accent: "café" is a whole word, the "cafe" in it is not.
+        let words = grep(
+            &cwd,
+            serde_json::json!({"query": "cafe", "wholeWord": true}),
+        );
+        assert!(
+            words.matches.is_empty(),
+            "the mark continues the word: {:?}",
+            words.matches
+        );
+        std::fs::write(root.join("locked.txt"), "needle").unwrap();
+        std::fs::set_permissions(
+            root.join("locked.txt"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o000),
+        )
+        .unwrap();
+        if std::fs::read(root.join("locked.txt")).is_err() {
+            assert!(
+                grep(&cwd, serde_json::json!({"query": "needle"})).truncated,
+                "an unreadable file is reported"
+            );
+        }
+    }
+
+    #[test]
+    fn contents_stop_at_the_limit_and_the_per_file_cap() {
+        let many = "hit\n".repeat(search::CONTENT_MAX_MATCHES_PER_FILE + 20);
+        let (_d, cwd) = ws(&[("a.txt", many.as_bytes()), ("b.txt", b"hit\nhit\n")]);
+        let capped = grep(&cwd, serde_json::json!({"query": "hit", "limit": 500}));
+        assert_eq!(
+            capped
+                .matches
+                .iter()
+                .filter(|m| m.path.as_str() == "a.txt")
+                .count(),
+            search::CONTENT_MAX_MATCHES_PER_FILE
+        );
+        assert!(capped.truncated, "hits past the per-file cap were left out");
+        let limited = grep(&cwd, serde_json::json!({"query": "hit", "limit": 5}));
+        assert!(limited.truncated && limited.matches.len() == 5);
+        let long = format!("{}needle", "x".repeat(600));
+        let (_e, cwd2) = ws(&[("long.txt", long.as_bytes())]);
+        let past_cap = grep(&cwd2, serde_json::json!({"query": "needle"}));
+        assert_eq!(
+            past_cap.matches.len(),
+            1,
+            "a hit past the shown part still counts"
+        );
+        assert!(past_cap.matches[0].match_ranges.is_empty());
+        assert_eq!(past_cap.matches[0].line_content.chars().count(), 512);
+        let _ = Path::new(&cwd);
+    }
+
+    /// Review on 2a5a534cc: `**/` also matches no folder, a brace query that finds nothing as a
+    /// glob is searched again without `{` (v1 :694-701), and a file longer than the read cap marks
+    /// the answer incomplete.
+    #[test]
+    fn globstar_brace_fallback_and_the_read_cap() {
+        let mut big = b"needle\n".to_vec();
+        big.resize(1024 * 1024 + 10, b'a');
+        let (_d, cwd) = ws(&[
+            ("main.rs", b"fn main() {}".as_slice()),
+            ("src/lib.rs", b""),
+            ("a{b}.txt", b""),
+            ("big.txt", &big),
+        ]);
+        assert_eq!(
+            names(&cwd, serde_json::json!({"query": "**/*.rs"})).unwrap(),
+            vec!["main.rs", "src/lib.rs"]
+        );
+        assert_eq!(
+            names(&cwd, serde_json::json!({"query": "a{b}"})).unwrap(),
+            vec!["a{b}.txt"]
+        );
+        let cut = grep(&cwd, serde_json::json!({"query": "needle"}));
+        assert_eq!(cut.matches.len(), 1);
+        assert!(cut.truncated, "bytes past the read cap were not searched");
+    }
+
+    /// Review on 2a5a534cc: a content read opens the checked path from the root without following
+    /// links, so an ancestor swapped for a link to an outside folder after the check is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_refuses_an_ancestor_swapped_for_a_link() {
+        use super::super::anchored;
+        let (_d, cwd) = ws(&[("a/f.txt", b"inside")]);
+        let root = Path::new(&cwd);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("a")).unwrap();
+        std::fs::write(outside.path().join("a/f.txt"), "secret").unwrap();
+        let rel = Path::new("a/f.txt");
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut anchored::open_file_in(&anchored::open_root(root).unwrap(), rel).unwrap(),
+            &mut text,
+        )
+        .unwrap();
+        assert_eq!(text, "inside");
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("a"), root.join("a")).unwrap();
+        assert!(anchored::open_file_in(&anchored::open_root(root).unwrap(), rel).is_err());
+        std::fs::create_dir(root.join("b")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("a/f.txt"), root.join("b/f.txt")).unwrap();
+        assert!(
+            anchored::open_file_in(&anchored::open_root(root).unwrap(), Path::new("b/f.txt"))
+                .is_err()
+        );
+        // Review on 0b8e879b3: the root itself is walked from "/" without links, so a folder above
+        // it swapped for a link to another tree after the root was resolved is refused.
+        let base = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(base.path()).unwrap();
+        std::fs::create_dir_all(base.join("up/ws")).unwrap();
+        let ws_root = base.join("up/ws");
+        assert!(anchored::open_root(&ws_root).is_ok());
+        std::fs::create_dir_all(base.join("other/ws")).unwrap();
+        std::fs::rename(base.join("up"), base.join("up.moved")).unwrap();
+        std::os::unix::fs::symlink(base.join("other"), base.join("up")).unwrap();
+        assert!(anchored::open_root(&ws_root).is_err());
+        // Review on 4bce109aa: a held root keeps reading the folder that was resolved when a real
+        // folder from elsewhere is moved into its path.
+        std::fs::write(base.join("up.moved/ws/f.txt"), "inside").unwrap();
+        std::fs::remove_file(base.join("up")).unwrap();
+        std::fs::rename(base.join("up.moved"), base.join("up")).unwrap();
+        let held = anchored::open_root(&ws_root).unwrap();
+        std::fs::rename(base.join("up/ws"), base.join("ws.away")).unwrap();
+        std::fs::write(base.join("other/ws/f.txt"), "secret").unwrap();
+        std::fs::rename(base.join("other/ws"), base.join("up/ws")).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut anchored::open_file_in(&held, Path::new("f.txt")).unwrap(),
+            &mut text,
+        )
+        .unwrap();
+        assert_eq!(text, "inside");
+        // Review on a33658bed: a real folder moved into the root's path between opening the named
+        // path and resolving it is refused.
+        let named = base.join("up/ws");
+        let swapped = anchored::hold_root_with(&named, || {
+            std::fs::rename(base.join("up/ws"), base.join("ws.second")).unwrap();
+            std::fs::rename(base.join("ws.away"), base.join("up/ws")).unwrap();
+        });
+        assert!(swapped.is_err());
+        assert!(anchored::hold_root(&named).is_ok());
+    }
+}
+
 fn names(entries: &[WorkspaceEntry]) -> Vec<(String, WorkspaceEntryKind, bool)> {
     entries
         .iter()
@@ -1335,6 +1695,50 @@ mod file_io_tests {
         );
     }
 
+    /// P5-M audit: a create never replaces a file; of many creating one name at once, exactly one
+    /// wins and the file holds its bytes (v1 createOnly).
+    #[test]
+    fn a_create_never_replaces_a_file_and_one_racer_wins() {
+        let (_d, cwd) = ws();
+        let made = file_io::create(&cwd, "new/a.txt", "first", None).unwrap();
+        assert_eq!(made.relative_path, "new/a.txt");
+        assert_eq!(
+            file_io::create(&cwd, "new/a.txt", "second", None).unwrap_err(),
+            FileFailure::ChangedOnDisk
+        );
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&cwd).join("new/a.txt")).unwrap(),
+            "first"
+        );
+        let racers: Vec<_> = (0..16)
+            .map(|i| {
+                let cwd = cwd.clone();
+                std::thread::spawn(move || {
+                    file_io::create(&cwd, "race.txt", &format!("racer {i}"), None).map(|_| i)
+                })
+            })
+            .collect();
+        let results: Vec<_> = racers.into_iter().map(|t| t.join().unwrap()).collect();
+        let winners: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(winners.len(), 1, "{results:?}");
+        assert!(
+            results
+                .iter()
+                .filter(|r| r.is_err())
+                .all(|r| *r.as_ref().unwrap_err() == FileFailure::ChangedOnDisk)
+        );
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&cwd).join("race.txt")).unwrap(),
+            format!("racer {}", winners[0])
+        );
+        let left: Vec<_> = std::fs::read_dir(&cwd)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".goat."))
+            .collect();
+        assert!(left.is_empty(), "no staging file is left behind");
+    }
+
     #[test]
     fn a_save_keeps_the_format_and_guards_the_version() {
         let (_d, cwd) = ws();
@@ -1478,5 +1882,98 @@ mod file_io_tests {
             let error = failure.to_command_error();
             assert!(!error.message.contains(sentinel) && !error.reason.contains(sentinel));
         }
+    }
+
+    /// A workspace with `sub/`, a folder outside it, and a step that moves `sub` out and leaves a
+    /// link to it in its place (reviews on 2a5a534cc and 0b8e879b3).
+    #[cfg(unix)]
+    fn moved_out_at(
+        stage: file_io::publish_hook::Stage,
+        existing: Option<&[u8]>,
+        then: impl FnOnce(&Path) + Send + 'static,
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        String,
+        std::path::PathBuf,
+    ) {
+        let (d, cwd) = ws();
+        put(&cwd, "sub/keep.txt", b"");
+        if let Some(bytes) = existing {
+            put(&cwd, "sub/x.txt", bytes);
+        }
+        let outside = tempfile::tempdir().unwrap();
+        let moved = std::fs::canonicalize(outside.path()).unwrap().join("sub");
+        let inside = Path::new(&cwd).join("sub");
+        let (from, to) = (inside.clone(), moved.clone());
+        file_io::publish_hook::set(inside.join("x.txt"), stage, move || {
+            std::fs::rename(&from, &to).unwrap();
+            std::os::unix::fs::symlink(&to, &from).unwrap();
+            then(&to);
+        });
+        (d, outside, cwd, moved)
+    }
+    #[cfg(unix)]
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A create whose folder moves out just before or just after publishing is refused and leaves
+    /// nothing outside.
+    #[cfg(unix)]
+    #[test]
+    fn a_create_refuses_a_folder_moved_out_around_publishing() {
+        use file_io::publish_hook::Stage;
+        for stage in [Stage::Before, Stage::After] {
+            let (_d, _o, cwd, moved) = moved_out_at(stage, None, |_| {});
+            assert_eq!(
+                file_io::create(&cwd, "sub/x.txt", "bytes", None).unwrap_err(),
+                FileFailure::ResolvedPathOutsideRoot,
+                "{stage:?}"
+            );
+            assert_eq!(names_in(&moved), vec!["keep.txt"], "{stage:?}");
+        }
+    }
+
+    /// The create's rollback removes only its own file: one that took the name meanwhile stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_create_rollback_never_removes_a_file_that_replaced_it() {
+        let (_d, _o, cwd, moved) =
+            moved_out_at(file_io::publish_hook::Stage::After, None, |to: &Path| {
+                std::fs::write(to.join("theirs.tmp"), "theirs").unwrap();
+                std::fs::rename(to.join("theirs.tmp"), to.join("x.txt")).unwrap();
+            });
+        assert_eq!(
+            file_io::create(&cwd, "sub/x.txt", "bytes", None).unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        assert_eq!(names_in(&moved), vec!["keep.txt", "x.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(moved.join("x.txt")).unwrap(),
+            "theirs"
+        );
+    }
+
+    /// A save over a file whose folder moves out just after publishing is undone: the old bytes are
+    /// back and nothing is staged outside.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_into_a_folder_moved_out_puts_the_old_bytes_back() {
+        let (_d, _o, cwd, moved) =
+            moved_out_at(file_io::publish_hook::Stage::After, Some(b"old"), |_| {});
+        let version = file_io::version_of(b"old");
+        assert_eq!(
+            file_io::write(&cwd, "sub/x.txt", "new", Some(&version), None).unwrap_err(),
+            FileFailure::ResolvedPathOutsideRoot
+        );
+        assert_eq!(names_in(&moved), vec!["keep.txt", "x.txt"]);
+        assert_eq!(std::fs::read_to_string(moved.join("x.txt")).unwrap(), "old");
     }
 }

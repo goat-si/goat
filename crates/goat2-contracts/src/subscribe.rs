@@ -1076,10 +1076,14 @@ pub enum ClientFrame {
     /// `expectedVersion` is at most [crate::limits::WORKSPACE_FILE_VERSION_MAX_BYTES] UTF-8 bytes
     /// (serde is authoritative; the schema counts code points). Answer: `command_result` with
     /// `workspaceFileWritten`.
-    /// Residual, as v1 (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked,
-    /// then published by name with one rename, so a folder swapped for a link in between can move
-    /// the save elsewhere. It needs write access inside the workspace and only redirects the
-    /// person's own save; descriptor-relative writes (`openat`/`renameat`) are a follow-up.
+    /// On Unix the host walks from `/` to the parent folder without following links and makes
+    /// folders, stages and publishes relative to it (`openat`/`linkat`/`renameat`), so a folder
+    /// swapped for a link cannot redirect the save. The folder is checked to still be in place just
+    /// before and after publishing: if it moved out, a save over a file is undone by an atomic
+    /// exchange (the old bytes return; filesystems that cannot exchange keep the new bytes) and a
+    /// new file is removed while it is still the host's. Residual on Windows, as v1
+    /// (atomicWorkspaceWrite.ts:284-296 @ 916b5ccc1b2): the staged file is checked, then published
+    /// by name, so a folder swapped for a link in between can move the person's own save elsewhere.
     #[serde(deserialize_with = "closed_workspace_write_file")]
     #[schemars(extend("additionalProperties" = false))]
     WorkspaceWriteFile {
