@@ -123,6 +123,10 @@ func nonceLineage(nonce string) int {
 	return 1 + int(binary.BigEndian.Uint16(sum[:2])%(MaxLineages-1))
 }
 
+// NonceLineage is the lineage a founder's admit with this invite nonce starts (relaytest lays out a large
+// fake mesh within the shares with it).
+func NonceLineage(nonce string) int { return nonceLineage(nonce) }
+
 // Lineages gives each record of recs whose signer is introduced in meshID the lineage it is charged to.
 func Lineages(meshID string, recs []*Record) map[string]int {
 	keys, _ := introductions(meshID, recs, false)

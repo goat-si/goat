@@ -21,6 +21,9 @@ type Server struct {
 
 	// BadAcks counts sockets closed 4402 for an ack that decreased or exceeded what was sent.
 	BadAcks atomic.Int64
+	// Log, set before the relay serves, receives one event per uplink, socket start and end, and message (the
+	// relay test mode's event file).
+	Log *EventLog
 	// ForwardDelay holds each binary client message this long before the relay forwards it to the
 	// node; PongDelay does the same for client text (ping), so the relay answers pong late. Set
 	// them before the relay serves (the relaytest command's flags); tests use HoldForwarding and
@@ -129,6 +132,7 @@ func NewWithLimits(l relayserver.Limits) *Server {
 		uplinks: map[string]chan struct{}{}, uplinkPings: map[string]chan struct{}{}, clientMsgs: map[string]chan struct{}{}}
 	s.Relay.Hooks = relayserver.Hooks{
 		OnUplink: func(nodeID string) {
+			s.Log.Emit("uplink", "node", nodeID)
 			s.mu.Lock()
 			if ch := s.online[nodeID]; ch != nil {
 				close(ch)
@@ -147,6 +151,18 @@ func NewWithLimits(l relayserver.Limits) *Server {
 			}
 		},
 		OnBadAck: func() { s.BadAcks.Add(1) },
+		OnSocketStart: func(nodeID, role string, control bool) {
+			s.Log.Emit("socket_open", "role", role, "node", nodeID, "control", control)
+		},
+		OnSocketDone: func(nodeID, role string) {
+			s.Log.Emit("socket_close", "role", role, "node", nodeID)
+		},
+		OnRead: func(nodeID, role string, text bool, n int) {
+			if s.Log != nil {
+				s.Log.Add("bytes_from_"+role, int64(n))
+				s.Log.Emit("msg", "role", role, "node", nodeID, "text", text, "bytes", n)
+			}
+		},
 		OnMessage: func(nodeID, role string, text bool) {
 			if role == "client" {
 				select {
