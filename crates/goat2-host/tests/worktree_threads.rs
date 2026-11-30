@@ -981,6 +981,124 @@ async fn a_checkout_made_by_someone_else_just_before_creation_is_refused() {
 }
 
 #[tokio::test]
+async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    // A draft: the thread exists, no message and no workspace yet.
+    let id = t
+        .host
+        .command(ClientFrame::StartThread {
+            req_id: "r-draft".into(),
+            client_request_id: "draft".into(),
+            kind: ThreadKind::User,
+            title: Some("draft".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(root.to_string_lossy().into_owned()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            machine: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let send = |key: &str, ws: Option<WorkspaceStrategy>| ClientFrame::SendInput {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        text: format!("message {key}"),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+        workspace_strategy: ws,
+    };
+    let ws = || {
+        Some(strategy(
+            serde_json::json!({"type": "worktree", "baseRef": "main", "startFromOrigin": false}),
+        ))
+    };
+    t.host.command(send("first", ws())).await.unwrap();
+    eventually("the run starts in the new worktree", 60, || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
+    let workspace = workspace(&t, &id);
+    assert_eq!(workspace.preparation, Some(WorktreePreparation::Ready));
+    let path = PathBuf::from(workspace.worktree_path.unwrap());
+    assert!(
+        path.starts_with(data.join("worktrees")),
+        "{}",
+        path.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join(".setup-done")).unwrap(),
+        "prepared\n"
+    );
+    // Later sends cannot choose another workspace.
+    let refused = t.host.command(send("second", ws())).await.unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("chosen with a thread's first message"),
+        "{refused:?}"
+    );
+    // A thread whose first message chose no workspace has a message and no workspace: refused.
+    let plain = t
+        .host
+        .command(ClientFrame::StartThread {
+            req_id: "r-plain".into(),
+            client_request_id: "plain".into(),
+            kind: ThreadKind::User,
+            title: Some("plain".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(root.to_string_lossy().into_owned()),
+            text: Some("hello".into()),
+            mode: None,
+            workspace_strategy: None,
+            machine: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert!(t.host.store().card(&plain).unwrap().workspace.is_none());
+    let refused = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r-plain-2".into(),
+            client_request_id: "plain-2".into(),
+            thread_id: plain.clone(),
+            text: "now in a worktree".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: ws(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("chosen with a thread's first message"),
+        "{refused:?}"
+    );
+    assert!(t.host.store().card(&plain).unwrap().workspace.is_none());
+}
+
+#[tokio::test]
 async fn a_branch_that_cannot_be_recorded_makes_no_worktree() {
     use goat2_host::worktree::git::Git;
     use goat2_host::worktree::prepare::{PrepareProgress, prepare_with};

@@ -849,11 +849,33 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             workspace_strategy,
             ..
         } => {
-            if workspace_strategy.is_some() {
-                return Err(Refused::passing(
-                    Reason::NotAvailable,
-                    "workspace strategy is not available",
-                ));
+            // P5-W: a strategy on a send chooses the workspace of a thread that has none and
+            // no message yet (v1 message.dispatch defer_start: the workspace is prepared before
+            // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to
+            // the thread, so a later send cannot change it (change_thread_workspace does).
+            if let Some(strategy) = workspace_strategy {
+                let card = host
+                    .inner
+                    .store
+                    .card(&thread_id)
+                    .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+                let started = card.workspace.is_some()
+                    || host
+                        .inner
+                        .store
+                        .read_after(&thread_id, 0)
+                        .map_err(store_error)?
+                        .iter()
+                        .any(|l| matches!(l.event, LogEvent::InputAccepted(_)));
+                if started {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "The workspace is chosen with a thread's first message; this thread already has one.",
+                    )
+                    .into());
+                }
+                crate::worktree::wiring::record_workspace(host, &card, strategy)
+                    .map_err(store_error)?;
             }
             send_input(
                 host,
