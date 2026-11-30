@@ -71,6 +71,31 @@ stream is already authenticated, so v1's `resolveDeviceHubAccess` step goes away
 Status 2026-11-30: P3-B agrees with sections 1 and 2 as written; browser-helper (lift of v1 `ServerBrowser*`)
 starts after its I4 slice, with viewer attach + tab events as its first slices (branch `goat2_browser`).
 
+## Settled 2026-11-30 (lane C, P3-B, P3-V)
+
+- **Contract (lane C C5-26):** `HostFrame::BrowserTabsReset {threadId, epoch, revision, tabs}` and
+  `HostFrame::BrowserTabChanged {threadId, epoch, revision, change, tabId, tab?}`, wire-only like `agent_cursor`.
+  `epoch` 1..=128 chars; `revision` u64, a reset may be 0, a change is >= 1, monotonic per epoch; `change` is an
+  open enum (a client ignores unknown values); `tab` absent only for `closed`. `BrowserTab` keeps v1's
+  `navStatus._tag` so the lifted views read it unchanged; bounds url 2048, title 512, description 1024, download
+  id 128 / fileName 255; `runtime` is **required** (open enum `server | desktop`); `updatedAt` RFC 3339; at most
+  64 tabs per thread (`BROWSER_TABS_MAX`, equal to the helper's cap). Delivery: only on `subscribe_thread` for
+  that thread, from a host with the browser surface; the first browser frame is a reset right after
+  `thread_caught_up` (`tabs: []` when none); a new epoch, resume or overflow catch-up gets a fresh reset; no reset
+  means no tabs.
+- **Producer (P3-B):** browser-helper emits them with epoch = helper process epoch; stream route built with lane E
+  behind `phone_may`; `navigate` and `takeControl` act with the person's authority.
+- **Secrets: deliberate difference (P3-V ruling, thread mcp:06b858fe-38ed-4b06-aeb3-01faa598410d).** These
+  person-facing frames carry full URLs, titles and descriptions unscrubbed (v1 parity) on five required conditions.
+  (1) Never persisted: not in goat.jsonl, card caches, checkpoints, host logs, tracing spans, crash or diagnostic
+  reports, or any host disk cache. The phone keeps them in memory only, with no notification or lock-screen text
+  built from them. (2) Sent only to the owner's UI and paired devices over the authenticated channel, never to an
+  agent, model, MCP result, relay log or non-controller viewer. (3) Agent-facing paths stay separate and go
+  through `packages/secret-redaction`. (4) URL userinfo (`user:password@`) is stripped before a frame leaves the
+  helper. (5) Picture frames keep v1's `private` rule plus P3-B's capture-time redaction.
+  For P3-M this means the mobile `preview` source holds tabs in memory only (no `mobile-database` rows, no
+  shell-cache entry), and push or Live Activity text never reads them.
+
 - Lane C: the two frames and `BrowserTab` in `goat2-contracts` (ts-rs into `packages/contracts-rs`).
 - P3-B: browser-helper viewer attach with the v1 message set, tab change events with `(epoch, revision)`, and the
   host relay route; tell P3-M the branch so the mobile source can be built against it.
