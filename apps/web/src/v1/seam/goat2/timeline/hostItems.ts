@@ -5,6 +5,7 @@
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat/contracts";
 import { hostItemRef } from "./itemKeys.ts";
+import { OUTPUT_NOT_KEPT } from "../../components/chat/OutputLoadError.tsx";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -30,7 +31,8 @@ export class TurnItemDetailError extends Error {}
 export function turnItemDetailErrorText(reason: string | undefined): string {
   switch (reason) {
     case "not_available":
-      return "Output isn't available any more.";
+      // No blob and no engine copy: an older run's output was never kept (OutputLoadError shows it calmly).
+      return OUTPUT_NOT_KEPT;
     case "request_not_found":
     case "thread_not_found":
       return "Output is no longer available.";

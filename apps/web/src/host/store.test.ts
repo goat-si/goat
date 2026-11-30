@@ -187,7 +187,8 @@ describe("tool output (P3-R: batched 100ms, never in the thread view)", () => {
   it("drops an item's output when it completes and a thread's output when it resets; ignores stale subscriptions", () => {
     let s = run(withSub(), out("c", 0, "one", "command_output"), out("d", 0, "two", "command_output"));
     s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "c", "t", { type: "command_execution", input: "ls", exitCode: 0 }) })));
-    expect(s.toolOutput).toEqual({ t: { d: { kind: "command_output", text: "two" } } });
+    // Its line omits the output, so the finished item keeps its live output as the row's copy (owner P1 2026-12-01).
+    expect(s.toolOutput).toEqual({ t: { c: { kind: "command_output", text: "one", finishedRunId: "r1" }, d: { kind: "command_output", text: "two" } } });
     expect(apply(s, { ...out("d", 3, "!", "command_output"), subId: "stale" } as HostFrame).state).toBe(s);
     s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
     expect(s.toolOutput).toEqual({});
@@ -387,7 +388,8 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
     expect(s.threads.t!.streaming).toEqual({});
     expect(s.threads.t!.streamKinds).toEqual({});
     expect(s.threads.t!.running).toEqual({});
-    expect(s.toolOutput.t).toBeUndefined();
+    // A command cut by the stop keeps its output as the row's only copy (owner P1 2026-12-01), no longer live.
+    expect(s.toolOutput.t!.c1).toMatchObject({ text: "stdout", finishedRunId: "run1" });
   });
 
   it("clears stale streaming, streamKinds, and toolOutput when card_changed transitions to idle, queued, or failed (but keeps on needs_you)", () => {
@@ -404,7 +406,7 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
       s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: endedStatus }) });
       expect(s.threads.t!.streaming).toEqual({});
       expect(s.threads.t!.streamKinds).toEqual({});
-      expect(s.toolOutput.t).toBeUndefined();
+      expect(s.toolOutput.t!.c1).toMatchObject({ text: "cmd out", finishedRunId: "" });
     }
   });
 
@@ -606,7 +608,8 @@ describe("G12 web rules (lane E's review of 8a5139c)", () => {
   it("P1-1: once an item has item.completed, no stream frame for it makes a live entry (replace at any offset, snapshot, append), with no resync", () => {
     let s = run(withSub(), runStarted(1, "r1"), append("c", 0, "building", { streamKind: "command_output" }));
     s = run(s, completed(2, "r1", "c", { type: "command_execution", input: "make", exitCode: 0 }));
-    expect(s.toolOutput).toEqual({});
+    // Kept as the finished row's copy (its line omits the output); never written again.
+    expect(s.toolOutput.t!.c).toMatchObject({ text: "building", finishedRunId: "r1" });
     for (const f of [append("c", 70000, "tail", { streamKind: "command_output", replace: true }), append("c", 0, "building", { streamKind: "command_output" }), append("c", 8, "!")]) {
       const r = apply(s, f);
       expect(r.state).toBe(s);
@@ -644,7 +647,7 @@ describe("G12 web rules (lane E's review of 8a5139c)", () => {
     s = run(s, ev(line(4, "t", { type: "run.finished", runId: "r2", outcome: "completed" })));
     expect(s.threads.t!.running).toEqual({});
     expect(s.threads.t!.streaming).toEqual({});
-    expect(s.toolOutput).toEqual({});
+    expect(s.toolOutput.t!.o).toMatchObject({ text: "out", finishedRunId: "r2" });
   });
 });
 
@@ -683,5 +686,38 @@ describe("item ids reused by a later run", () => {
       done(6, "r1", X, "assistant_message"), done(7, "r1", T, "command_execution"));
     expect(s.threads.t!.streaming[X]).toBe("new answer");
     expect(s.threads.t!.running[T]?.runId).toBe("r2");
+  });
+});
+
+// Owner P1 2026-12-01: the host kept no copy of omitted tool output, so the client keeps a finished command's live
+// output until the log holds it (inline output or ItemCompleted.blob).
+describe("finished tool output is kept until the log holds it", () => {
+  const C = "cmd-1";
+  const at = "2026-12-01T00:00:00Z";
+  const runStart = (seq: number, runId: string) => ev(line(seq, "t", { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null }));
+  const completed = (seq: number, runId: string, extra: { output?: string; blob?: { path: string; sizeBytes: number } }) =>
+    ev(line(seq, "t", { type: "item.completed", runId, engineLocator: null, ...(extra.blob ? { blob: extra.blob } : {}),
+      item: { ...item("t", runId, C, at, { type: "command_execution", input: "ls", exitCode: 0, output: extra.output ?? null }), ...(extra.output === undefined ? { outputOmitted: true } : {}) } }));
+  const live = (s: HostState) => s.toolOutput.t?.[C];
+  const streaming = () => run(withSub(), runStart(1, "r1"), { type: "text_append", subId: "s1", threadId: "t", itemId: C, offset: 0, text: "file-a\n", streamKind: "command_output" });
+
+  it("keeps the live output, tagged with its run, when the item finishes with its output omitted", () => {
+    const s = run(streaming(), completed(2, "r1", {}));
+    expect(live(s)).toMatchObject({ text: "file-a\n", finishedRunId: "r1" });
+  });
+  it("drops it once the line holds the output, inline or in a blob", () => {
+    expect(live(run(streaming(), completed(2, "r1", { output: "file-a\n" })))).toBeUndefined();
+    expect(live(run(streaming(), completed(2, "r1", { blob: { path: "blobs/cmd-1-x.txt", sizeBytes: 7 } })))).toBeUndefined();
+  });
+  it("keeps it past run.finished (a run stopped mid-command), and a late frame does not change it", () => {
+    const s = run(streaming(), ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted" })),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: C, offset: 7, text: "late\n", streamKind: "command_output" });
+    expect(live(s)).toMatchObject({ text: "file-a\n", finishedRunId: "r1" });
+  });
+  it("a later run that reuses the id streams afresh", () => {
+    const s = run(streaming(), completed(2, "r1", {}), runStart(3, "r2"),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: C, offset: 0, text: "r2 out\n", streamKind: "command_output" });
+    expect(live(s)?.text).toBe("r2 out\n");
+    expect(live(s)?.finishedRunId).toBeUndefined();
   });
 });

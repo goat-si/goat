@@ -36,12 +36,18 @@ export function commandOutputSource(state: HostState, threadId: string, key: str
     const line = lines[i]!;
     if (line.type !== "item.completed" || line.item.id !== itemId || (runId !== null && line.runId !== runId)) continue;
     const output = (line.item as { output?: unknown }).output;
-    return typeof output === "string" ? { kind: "text", text: output, running: false } : { kind: "fetch" };
+    if (typeof output === "string") return { kind: "text", text: output, running: false };
+    // The log omitted it: the live output this client kept for that run, without asking the host (owner P1 2026-12-01).
+    const kept = state.toolOutput[threadId]?.[itemId];
+    if (kept !== undefined && kept.finishedRunId === line.runId) return { kind: "text", text: kept.text, running: false, ...(kept.base ? { base: kept.base } : {}), ...(kept.rev ? { rev: kept.rev } : {}) };
+    return { kind: "fetch" };
   }
   // Not finished in its run: the live output, which is the live run's.
   const started = view?.running[itemId];
   const running = started !== undefined && (runId === null || started.runId === null || started.runId === runId);
-  const live = state.toolOutput[threadId]?.[itemId];
+  const found = state.toolOutput[threadId]?.[itemId];
+  // A finished output kept for another run (an engine reused the id) is not this row's.
+  const live = found !== undefined && (found.finishedRunId === undefined || runId === null || found.finishedRunId === runId) ? found : undefined;
   // base: the host kept only the command's last units (E2 bounded tail); v1 shows "Earlier output not shown".
   if (live !== undefined) return { kind: "text", text: live.text, running, ...(live.base ? { base: live.base } : {}), ...(live.rev ? { rev: live.rev } : {}) };
   if (running) return { kind: "text", text: "", running: true };
